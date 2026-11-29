@@ -9,6 +9,7 @@ NO_FRONTEND=0
 WITH_EXEC_CORE=0
 NO_EXEC_CORE=0
 FORCE=0
+PROFILE="release"
 
 usage() {
   cat <<'EOF'
@@ -21,6 +22,7 @@ usage() {
   --with-exec-core 强制重编并重装执行内核（默认已安装则自动重建）
   --no-exec-core   跳过执行内核；仅更新 Web 主服务
   --force          已是最新也强制重建前端并重启
+  --profile <release|dist> Rust 构建 profile；默认 release，dist 使用 fat LTO 用于发布
   -h, --help       显示帮助
 
 更新前要求工作树干净；data/、.master_key 与数据库不会被覆盖。
@@ -35,10 +37,17 @@ while [ "$#" -gt 0 ]; do
     --with-exec-core) WITH_EXEC_CORE=1; shift ;;
     --no-exec-core) NO_EXEC_CORE=1; shift ;;
     --force) FORCE=1; shift ;;
+    --profile) [ -n "${2:-}" ] || { usage >&2; echo "--profile 需要 release 或 dist" >&2; exit 1; }; PROFILE="$2"; shift 2 ;;
+    --profile=*) [ -n "${1#*=}" ] || { usage >&2; echo "--profile 需要 release 或 dist" >&2; exit 1; }; PROFILE="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; echo "未知参数: $1" >&2; exit 1 ;;
   esac
 done
+
+case "$PROFILE" in
+  release|dist) ;;
+  *) usage >&2; echo "未知 profile: $PROFILE" >&2; exit 1 ;;
+esac
 
 if [ "$WITH_EXEC_CORE" -eq 1 ] && [ "$NO_EXEC_CORE" -eq 1 ]; then
   usage >&2
@@ -92,6 +101,7 @@ if [ "$NO_EXEC_CORE" -eq 1 ]; then
 elif [ "$WITH_EXEC_CORE" -eq 1 ]; then
   args+=(--with-exec-core)
 fi
+args+=(--profile "$PROFILE")
 echo "[INFO] 构建并重启（install.sh ${args[*]}）"
 bash "$ROOT/scripts/install.sh" "${args[@]}"
 

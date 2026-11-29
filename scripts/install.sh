@@ -3,7 +3,8 @@ set -Eeuo pipefail
 umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="$ROOT/rust/nanoquant/target/release/nanoquant"
+BIN=""
+PROFILE="release"
 FRONTEND_DIST="$ROOT/frontend/dist"
 FRONTEND_INDEX="$FRONTEND_DIST/index.html"
 DEFAULT_PORT=8899
@@ -101,6 +102,7 @@ Linux 专用安装脚本：构建并就地安装 NanoQuant Rust 内核与前端�
   --no-frontend         只处理后端；要求已有 frontend/dist/index.html
   --force-frontend      即使 dist 已存在也重建前端
   --skip-build          复用已编译的 Rust 二进制
+   --profile <release|dist> Rust 构建 profile；默认 release，dist 为 fat LTO 发布构建
   --user <系统用户>     systemd 运行用户；需已存在，默认自动创建 nanoquant
 
 启动与检查:
@@ -252,6 +254,8 @@ parse_args() {
       --no-exec-core) INSTALL_EXEC_CORE=0; shift ;;
       --with-exec-core|--force-exec-core) INSTALL_EXEC_CORE=1; FORCE_EXEC_CORE=1; shift ;;
       --skip-build) SKIP_BUILD=1; shift ;;
+      --profile) [ -n "${2:-}" ] || die "--profile 需要 release 或 dist"; PROFILE="$2"; shift 2 ;;
+      --profile=*) [ -n "${1#*=}" ] || die "--profile 需要 release 或 dist"; PROFILE="${1#*=}"; shift ;;
       --no-start) NO_START=1; shift ;;
       --no-restart) NO_RESTART=1; shift ;;
       --check) CHECK_ONLY=1; shift ;;
@@ -261,6 +265,11 @@ parse_args() {
       *) usage >&2; die "未知参数: $1" ;;
     esac
   done
+  case "$PROFILE" in
+    release|dist) ;;
+    *) die "--profile 仅支持 release 或 dist: $PROFILE" ;;
+  esac
+  BIN="$ROOT/rust/nanoquant/target/$PROFILE/nanoquant"
   if [ "$NO_FRONTEND" -eq 1 ] && [ "$FORCE_FRONTEND" -eq 1 ]; then
     die "--no-frontend 与 --force-frontend 不能同时使用"
   fi
@@ -602,7 +611,7 @@ backup_binary() {
 }
 
 configure_build_env() {
-  local mem_mb cpus jobs cgu
+  local mem_mb cpus jobs
   mem_mb="$(awk '/MemTotal/ {print int($2/1024); exit}' /proc/meminfo 2>/dev/null || echo 0)"
   cpus="$(nproc 2>/dev/null || echo 2)"
   case "$cpus" in ''|*[!0-9]*) cpus=2 ;; esac
@@ -616,16 +625,7 @@ configure_build_env() {
     fi
     export CARGO_BUILD_JOBS="$jobs"
   fi
-  if [ -z "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" ]; then
-    cgu=8
-    if [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -lt 2048 ]; then
-      cgu=2
-    elif [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -lt 4096 ]; then
-      cgu=4
-    fi
-    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$cgu"
-  fi
-  log INFO "构建参数: jobs=${CARGO_BUILD_JOBS:-auto}, codegen-units=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-auto}（CPU $cpus / 内存 ${mem_mb:-未知} MB）"
+  log INFO "构建参数: jobs=${CARGO_BUILD_JOBS:-auto}, profile=$PROFILE（CPU $cpus / 内存 ${mem_mb:-未知} MB）"
   if [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -lt 2048 ]; then
     log WARN "可用内存低于 2GB：release 构建会很慢甚至卡在链接；建议先增加 2GB swap 再重试"
   fi
@@ -662,10 +662,15 @@ build_backend() {
     return
   fi
   backup_binary
-  local args=(build --release --locked --manifest-path "$ROOT/rust/nanoquant/Cargo.toml")
+  local args=(build --locked --manifest-path "$ROOT/rust/nanoquant/Cargo.toml")
+  if [ "$PROFILE" = "release" ]; then
+    args+=(--release)
+  else
+    args+=(--profile "$PROFILE")
+  fi
   if [ "$OFFLINE" -eq 1 ]; then args+=(--offline); fi
   configure_build_env
-  log INFO "构建 Rust 后端（release, locked；低配机器首次构建可能需要 10-20 分钟）"
+  log INFO "构建 Rust 后端（$PROFILE, locked；低配机器首次构建可能需要 10-20 分钟）"
   run_build_with_heartbeat "Rust 后端" cargo "${args[@]}"
   [ -x "$BIN" ] || die "构建后未找到二进制: $BIN"
   chmod 755 "$BIN"
@@ -1273,7 +1278,7 @@ main() {
   log OK "安装完成"
   report_exec_core_state
   if [ -n "$BACKUP_BIN" ] && [ -f "$BACKUP_BIN" ]; then log INFO "回滚二进制: $BACKUP_BIN"; fi
-  log INFO "端口: $PORT；模式: $([ "$SYSTEMD" -eq 1 ] && echo systemd || echo nohup)"
+  log INFO "端口: $PORT；模式: $([ "$SYSTEMD" -eq 1 ] && echo systemd || echo nohup)；profile: $PROFILE；commit: $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   log INFO "日志: ${LOG_FILE:-未写入（--check）}"
   print_generated_password
 }

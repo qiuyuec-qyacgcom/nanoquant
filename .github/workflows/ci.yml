@@ -13,15 +13,28 @@ name: CI
 #   镜像断言         镜像清单检索解释器 / pip / Python 目录                          P4~P5
 # P4 之前 backend/、scripts/ 等退役范围内的 Python 残留由
 # .github/ci/zero-python-allowlist.txt 登记；清单外的新增残留会直接失败。
+#
+# 分层策略（构建耗时优化）：
+#   PR：rust fmt/clippy/check + 前端 typecheck/test/build，不跑 release 全量
+#   push main/tag：release 构建 + 全量门禁，并上传发布制品与 timings
+#   schedule（nightly）：同 push，全量回归
 
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   shell-lint:
@@ -45,13 +58,23 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
+
       - name: Format check
         run: cargo fmt --all --check
 
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Cargo test
+      - name: Cargo check
+        run: cargo check --locked
+
+      - name: Cargo test (merge/nightly)
+        if: github.event_name != 'pull_request'
         # 逐域迁移中的主服务：每个域先用契约测试钉住响应形状再切换
         run: cargo test --release --locked
 
@@ -68,13 +91,23 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
+
       - name: Format check
         run: cargo fmt --all --check
 
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Cargo test
+      - name: Cargo check
+        run: cargo check --locked
+
+      - name: Cargo test (merge/nightly)
+        if: github.event_name != 'pull_request'
         run: cargo test --release --locked
 
   frontend:
@@ -105,13 +138,79 @@ jobs:
       - name: Build
         run: npm run build
 
-  e2e-rust:
-    name: e2e (rust binary + playwright)
+  release-build:
+    name: release artifact (build once)
     runs-on: ubuntu-latest
+    if: github.event_name == 'push'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build release with timings
+        run: |
+          start=$(date +%s)
+          cargo build --release --locked --timings --manifest-path rust/nanoquant/Cargo.toml
+          secs=$(( $(date +%s) - start ))
+          echo "release_build_sec=$secs" >> "$GITHUB_STEP_SUMMARY"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build frontend
+        run: |
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Package release artifact
+        run: |
+          VERSION="${GITHUB_REF_NAME//\//-}"
+          STAGE="nanoquant-${VERSION}-${GITHUB_SHA:0:12}"
+          mkdir -p "diststage/$STAGE"
+          cp rust/nanoquant/target/release/nanoquant "diststage/$STAGE/"
+          cp -R frontend/dist "diststage/$STAGE/frontend-dist"
+          printf 'commit=%s\nref=%s\nbuilt_at=%s\n' \
+            "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u +%FT%TZ)" \
+            > "diststage/$STAGE/BUILD_INFO.txt"
+          tar -C diststage -czf "$STAGE.tar.gz" "$STAGE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nanoquant-release-${{ github.sha }}
+          path: nanoquant-*.tar.gz
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings-${{ github.sha }}
+          path: rust/nanoquant/target/cargo-timings/*.html
+          retention-days: 14
+
+  e2e-rust:
+    name: e2e (rust binary + playwright)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
 
       - uses: actions/setup-node@v4
         with:
@@ -172,10 +271,17 @@ jobs:
   zero-python-runtime:
     name: gate (zero-python runtime)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
 
       - name: Build Rust binary
         run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
@@ -189,10 +295,17 @@ jobs:
   zero-python-repo:
     name: gate (zero-python repo)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
 
       - name: Build Rust binary
         run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
@@ -242,10 +355,17 @@ jobs:
   contract-diff:
     name: gate (contract diff)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
 
       - name: Build Rust binary
         run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
@@ -261,10 +381,17 @@ jobs:
   docker-image-assert:
     name: docker (build + image assert)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/nanoquant
+            rust/exec-core
 
       - name: Build Rust binary for manifest scan
         run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
