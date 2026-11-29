@@ -1546,6 +1546,10 @@ pub fn run_walkforward_basket_fixed(
             for result in [&mut train_result, &mut test_result, &mut stressed_result] {
                 tag_trades(result, &regimes, frame_ms);
             }
+            // 只要训练/测试窗口可跑，就说明该标的数据有效；目标 regime 的样本
+            // 由 fold_results / oos_trades 单独统计，不能把「当前没有该 regime 成交」
+            // 误判成「标的数据不可用」，否则证据门会直接报错而拿不到任何样本。
+            evaluated = true;
             let is_returns = target_returns(&train_result.trades, target);
             let oos_returns = target_returns(&test_result.trades, target);
             if oos_returns.is_empty() {
@@ -1560,7 +1564,6 @@ pub fn run_walkforward_basket_fixed(
             } else {
                 average(&is_returns)
             });
-            evaluated = true;
             for trade in test_result
                 .trades
                 .iter()

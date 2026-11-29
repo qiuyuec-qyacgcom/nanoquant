@@ -40,8 +40,12 @@ describe('paramSets formatting', () => {
     expect(summary).toContain('p 0.95')
   })
 
-  it('handles missing evidence without throwing', () => {
-    expect(evidenceSummary({})).toBe('0 折 · 0 笔 · 均收益 --')
+  it('handles missing evidence without showing zero trades', () => {
+    expect(evidenceSummary({})).toBe('未生成证据')
+    expect(evidenceSummary({ kind: 'manual' })).toBe('手动快照 · 未做回测')
+    expect(evidenceSummary({ error: '有效标的少于 6 个' })).toBe(
+      '未生成：有效标的少于 6 个',
+    )
   })
 
   it('maps status tags', () => {

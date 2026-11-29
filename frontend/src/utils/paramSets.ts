@@ -1,6 +1,10 @@
 /** 参数集页的纯格式化：证据摘要、状态标签、regime 中文与百分比。 */
 
 export interface EvidenceLike {
+  /** manual/bootstrap 快照等没有回测指标的证据会带 kind 而不是 data/candidate。 */
+  kind?: string
+  /** 证据门执行失败时后端写入的原因。 */
+  error?: string
   data?: { folds?: number; symbols_used?: string[]; target_regime?: string }
   candidate?: {
     oos_trades?: number
@@ -36,6 +40,15 @@ function fixedOrDash(value: number | null | undefined, digits: number): string {
 
 /** 证据摘要：折数、OOS 成交、均收益，并按需补充回撤/压力/CI/p。 */
 export function evidenceSummary(evidence: EvidenceLike): string {
+  // 没有回测指标时不能渲染成「0 折 · 0 笔」：手动快照根本没做回测，
+  // 执行失败也不等于样本为 0，必须把真实原因显示出来。
+  if (evidence.candidate == null && evidence.data == null) {
+    if (evidence.error) return `未生成：${evidence.error}`
+    const reason = evidence.gate?.reasons?.[0]
+    if (reason) return `未生成：${reason}`
+    if (evidence.kind === 'manual') return '手动快照 · 未做回测'
+    return '未生成证据'
+  }
   const folds = evidence.data?.folds ?? 0
   const trades = evidence.candidate?.oos_trades ?? 0
   const parts = [
