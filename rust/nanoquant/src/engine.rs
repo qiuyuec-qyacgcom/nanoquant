@@ -71,71 +71,105 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
          FROM trades {where_sql} ORDER BY closed_at DESC LIMIT ?{}",
         args.len()
     );
-    let mut stmt = conn.prepare(&sql).expect("prepare trades");
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(stmt) => stmt,
+        Err(err) => {
+            tracing::error!(%err, "成交查询准备失败");
+            return json!({"items": [], "stats": {}, "error": "成交查询失败"}).into();
+        }
+    };
     let params = rusqlite::params_from_iter(args.iter());
-    let items: Vec<Value> = stmt
-        .query_map(params, |r| {
-            let mantra_raw: String = r.get(22)?;
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "symbol": r.get::<_, String>(1)?,
-                "side": r.get::<_, String>(2)?,
-                "qty": r.get::<_, f64>(3)?,
-                "entry_price": r.get::<_, f64>(4)?,
-                "exit_price": r.get::<_, f64>(5)?,
-                "leverage": r.get::<_, f64>(6)?,
-                "notional": r.get::<_, f64>(7)?,
-                "pnl": round_n(r.get(8)?, 8),
-                "pnl_pct": round_n(r.get(9)?, 4),
-                "roi_pct": round_n(r.get(10)?, 4),
-                "fees": round_n(r.get(11)?, 8),
-                "opened_at": r.get::<_, i64>(12)?,
-                "closed_at": r.get::<_, i64>(13)?,
-                "hold_seconds": r.get::<_, i64>(14)?,
-                "exit_reason": r.get::<_, String>(15)?,
-                "ai_confidence": r.get::<_, f64>(16)?,
-                "ai_reason": r.get::<_, String>(17)?,
-                "signal_score": r.get::<_, f64>(18)?,
-                "mode": r.get::<_, String>(19)?,
-                "reviewed": r.get::<_, i64>(20)? != 0,
-                "review_note": r.get::<_, String>(21)?,
-                "mantra_ids": serde_json::from_str::<Value>(&mantra_raw).unwrap_or(json!([])),
-                "ai_action": r.get::<_, String>(23)?,
-                "ai_scale": r.get::<_, f64>(24)?,
-                "ai_reviewed": r.get::<_, i64>(25)? != 0,
-                "ai_provider": r.get::<_, String>(26)?,
-                "ai_model": r.get::<_, String>(27)?,
-                "ai_prompt_profile": r.get::<_, String>(28)?,
-                "ai_latency_ms": r.get::<_, i64>(29)?,
-                "regime": r.get::<_, String>(30)?,
-                "sub_regime": r.get::<_, String>(31)?,
-                "strategy_type": r.get::<_, String>(32)?,
-                "regime_metrics": r
-                    .get::<_, Option<String>>(33)?
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .unwrap_or(json!({})),
-            }))
-        })
-        .expect("query trades")
-        .collect::<Result<_, _>>()
-        .expect("trade rows");
+    let rows = match stmt.query_map(params, |r| {
+        // mantra_ids 是历史遗留的可空列，旧成交没有注入记录，
+        // 不能因为一行 NULL 让整个成交接口 panic 成 502。
+        let mantra_raw: Option<String> = r.get(22)?;
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "symbol": r.get::<_, String>(1)?,
+            "side": r.get::<_, String>(2)?,
+            "qty": r.get::<_, f64>(3)?,
+            "entry_price": r.get::<_, f64>(4)?,
+            "exit_price": r.get::<_, f64>(5)?,
+            "leverage": r.get::<_, f64>(6)?,
+            "notional": r.get::<_, f64>(7)?,
+            "pnl": round_n(r.get(8)?, 8),
+            "pnl_pct": round_n(r.get(9)?, 4),
+            "roi_pct": round_n(r.get(10)?, 4),
+            "fees": round_n(r.get(11)?, 8),
+            "opened_at": r.get::<_, i64>(12)?,
+            "closed_at": r.get::<_, i64>(13)?,
+            "hold_seconds": r.get::<_, i64>(14)?,
+            "exit_reason": r.get::<_, Option<String>>(15)?.unwrap_or_default(),
+            "ai_confidence": r.get::<_, Option<f64>>(16)?.unwrap_or(0.0),
+            "ai_reason": r.get::<_, Option<String>>(17)?.unwrap_or_default(),
+            "signal_score": r.get::<_, Option<f64>>(18)?.unwrap_or(0.0),
+            "mode": r.get::<_, String>(19)?,
+            "reviewed": r.get::<_, i64>(20)? != 0,
+            "review_note": r.get::<_, Option<String>>(21)?.unwrap_or_default(),
+            "mantra_ids": mantra_raw
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .unwrap_or_else(|| json!([])),
+            "ai_action": r.get::<_, Option<String>>(23)?.unwrap_or_default(),
+            "ai_scale": r.get::<_, Option<f64>>(24)?.unwrap_or(0.0),
+            "ai_reviewed": r.get::<_, Option<i64>>(25)?.unwrap_or(0) != 0,
+            "ai_provider": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
+            "ai_model": r.get::<_, Option<String>>(27)?.unwrap_or_default(),
+            "ai_prompt_profile": r.get::<_, Option<String>>(28)?.unwrap_or_default(),
+            "ai_latency_ms": r.get::<_, Option<i64>>(29)?.unwrap_or(0),
+            "regime": r
+                .get::<_, Option<String>>(30)?
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "unknown".into()),
+            "sub_regime": r
+                .get::<_, Option<String>>(31)?
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "unknown".into()),
+            "strategy_type": r
+                .get::<_, Option<String>>(32)?
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "unknown".into()),
+            "regime_metrics": r
+                .get::<_, Option<String>>(33)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or(json!({})),
+        }))
+    }) {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "成交查询失败");
+            return json!({"items": [], "stats": {}, "error": "成交查询失败"}).into();
+        }
+    };
+    let mut items = Vec::new();
+    for row in rows {
+        match row {
+            Ok(value) => items.push(value),
+            Err(err) => tracing::warn!(%err, "成交行解析失败，已跳过"),
+        }
+    }
     let stats = trade_stats(&conn, &mode);
     json!({ "items": items, "stats": stats }).into()
 }
 
 /// 成交统计，口径对齐 `evolution/review.py::trade_stats`：只看当前环境最近 200 笔。
 fn trade_stats(conn: &Connection, mode: &str) -> Value {
-    let mut stmt = conn
-        .prepare(
-            "SELECT symbol, pnl, exit_reason, hold_seconds FROM trades WHERE mode = ?1 \
-             ORDER BY closed_at DESC LIMIT 200",
-        )
-        .expect("prepare trade stats");
-    let rows: Vec<(String, f64, String, i64)> = stmt
-        .query_map([mode], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-        .expect("query trade stats")
-        .collect::<Result<_, _>>()
-        .expect("trade stat rows");
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT symbol, pnl, exit_reason, hold_seconds FROM trades WHERE mode = ?1 \
+         ORDER BY closed_at DESC LIMIT 200",
+    ) else {
+        return json!({"trades": 0, "win_rate": 0.0, "pnl": 0.0, "profit_factor": 0.0, "by_reason": {}, "by_symbol": {}, "avg_hold": 0});
+    };
+    let rows: Vec<(String, f64, String, i64)> = match stmt.query_map([mode], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+            r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+        ))
+    }) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    };
     let total = rows.len();
     if total == 0 {
         return json!({"trades": 0, "win_rate": 0.0, "pnl": 0.0, "profit_factor": 0.0, "by_reason": {}, "by_symbol": {}, "avg_hold": 0});
@@ -2749,6 +2783,49 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
         assert_eq!(body["stats"]["trades"], 2);
         assert_eq!(body["stats"]["wins"], 1);
         assert_eq!(body["stats"]["pnl"], 5.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn trades_tolerates_null_mantra_ids_on_legacy_rows() {
+        let path = std::env::temp_dir().join("nq-trades-null-mantras.db");
+        let db = ledger(&path);
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO trades(id,symbol,side,qty,entry_price,exit_price,leverage,notional,\
+                 pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,\
+                 ai_confidence,ai_reason,signal_score,mode,reviewed,review_note,mantra_ids) \
+                 VALUES(4,'SOLUSDT','long',1,10,11,5,50,5,10,50,0,1000,2200,1200,'take_profit',\
+                 0.8,'ok',0.7,'demo',0,'',NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/engine/trades?limit=10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3, "旧行 NULL mantra_ids 不能丢行或 panic");
+        let legacy = items.iter().find(|item| item["id"] == 4).unwrap();
+        assert_eq!(
+            legacy["mantra_ids"],
+            json!([]),
+            "NULL mantra_ids 回退为空数组"
+        );
+        assert_eq!(body["stats"]["trades"], 3);
         let _ = std::fs::remove_file(&path);
     }
 
