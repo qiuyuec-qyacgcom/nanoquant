@@ -616,12 +616,11 @@ impl BinanceProvider {
             )
             .await?;
         if let Some(interval) = crate::history::interval_ms(&self.timeframe) {
-            // 用「不按当前时间过滤」的解析取最后一根收盘时间，仅用于缓存过期；
-            // 真正返回给调用方的 candles 仍按交易所时间戳过滤。
-            if let Ok(all) = parse_closed_candles(&value, i64::MAX) {
-                if let Some(last) = all.last() {
-                    store_klines(key, &value, last.close_time.saturating_add(interval.max(1)));
-                }
+            // 过期时间必须从「已收盘」的最后一根算起：用 i64::MAX 解析会把
+            // 正在走的 bar 也算进来，它只有开盘几分钟的成交量，收盘后会被
+            // 当成完整 bar 复用，导致信号审计量比虚低。
+            if let Some(expires_ms) = kline_cache_expiry_ms(&value, now_ms, interval) {
+                store_klines(key, &value, expires_ms);
             }
         }
         Ok(value)
@@ -987,6 +986,16 @@ pub fn candle_metrics(candles: &[CandleSnapshot], atr_period: usize) -> Option<C
         atr_pct: round4(atr_pct),
         vol_ratio: round4(vol_ratio),
     })
+}
+
+/// 原始 K 线缓存的过期时间：最后一根「已收盘」bar 的下一根收盘时刻。
+///
+/// 不能把正在走的 bar 计入：它在响应里的成交量只是开盘几分钟的部分量，
+/// 等它收盘后被当成完整 bar 复用，量比会虚低。
+fn kline_cache_expiry_ms(raw: &Value, now_ms: i64, interval_ms: i64) -> Option<i64> {
+    let closed = parse_closed_candles(raw, now_ms).ok()?;
+    let last = closed.last()?;
+    Some(last.close_time.saturating_add(interval_ms.max(1)))
 }
 
 fn parse_closed_candles(value: &Value, now_ms: i64) -> Result<Vec<CandleSnapshot>, ProviderError> {
@@ -1578,6 +1587,21 @@ mod tests {
         assert!(
             cached_klines(&key, 1_700_000_900_000 + 900_000).is_none(),
             "跨过下一根收盘必须失效"
+        );
+    }
+
+    #[test]
+    fn kline_cache_expiry_ignores_the_unclosed_bar() {
+        // 第一根已收盘（close=900_000），第二根还在走（close=1_800_000）。
+        // 缓存只能活到第一根的下一根收盘，否则第二根的部分成交量会被当成完整 bar。
+        let raw = serde_json::json!([
+            [0_i64, "100", "110", "95", "105", "8", 900_000_i64],
+            [900_000_i64, "105", "115", "100", "110", "2", 1_800_000_i64]
+        ]);
+        let expiry = kline_cache_expiry_ms(&raw, 1_000_000, 900_000).expect("应能算出过期时间");
+        assert_eq!(
+            expiry, 1_800_000,
+            "缓存必须停在最后一根已收盘 bar 的下一根收盘时刻"
         );
     }
 

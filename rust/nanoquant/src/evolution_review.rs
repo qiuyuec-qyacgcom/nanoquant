@@ -22,7 +22,7 @@ use crate::evolution_api::{
 };
 
 const DETERMINISTIC_PREFIX: &str = "[本地台账推导]";
-const MIN_STRUCTURAL_SAMPLE: i64 = 10;
+pub(crate) const MIN_STRUCTURAL_SAMPLE: i64 = 10;
 const REPLACE_SIM: f64 = 0.62;
 const MERGE_WINDOW_SEC: i64 = 6 * 3600;
 const GLOBAL_REVIEW_LAST_KEY: &str = "evolution.global_review_last";
@@ -570,10 +570,8 @@ async fn maybe_run_global_review(state: &AiState) {
         return;
     }
     let _guard = GlobalReviewGuard;
-    {
-        let conn = state.db.lock();
-        write_engine_i64(&conn, GLOBAL_REVIEW_LAST_KEY, total);
-    }
+    // 进度只在复盘成功后由 global_review_inner 写入；失败时保留旧值，
+    // 下一笔成交后会重试，而不是被提前写掉导致长期不再自动触发。
     if let Err((status, body)) = global_review_inner(state, &cfg).await {
         let detail = body["detail"]
             .as_str()
@@ -748,12 +746,15 @@ pub(crate) async fn review_trade_inner(
             .unwrap_or(0);
         (evolution_cfg(&conn), pending, injected, trade.pnl)
     };
-    if !force && pending < cfg.batch_review_size {
+    // 自动复盘必须等够结构性样本：batch_review_size 配成 5 时，若按 5 笔就消费，
+    // 会永远到不了 10 笔，AI 复盘一次也跑不起来。force 仍可手动提前消费。
+    let required = cfg.batch_review_size.max(MIN_STRUCTURAL_SAMPLE);
+    if !force && pending < required {
         return Ok(json!({
             "ok": true,
             "skipped": true,
             "change_status": "NO_CHANGE",
-            "reason": format!("等待批量样本（{pending}/{}）", cfg.batch_review_size),
+            "reason": format!("等待批量样本（{pending}/{required}）"),
             "pending": pending,
             "applied": [],
             "insights": [],
@@ -808,18 +809,23 @@ pub(crate) async fn review_trade_and_record(
         return;
     }
     let result = review_trade_inner(&state, trade_id, false).await;
-    let mut batch_reviewed = false;
+    let mut consumed = false;
     let (level, message, payload) = match result {
-        Ok(value) if value["skipped"].as_bool().unwrap_or(false) => (
-            "warn",
-            format!(
-                "交易 #{trade_id} 复盘跳过: {}",
-                value["reason"].as_str().unwrap_or("样本不足")
-            ),
-            json!({"trade_id": trade_id, "skipped": true, "result": value}),
-        ),
+        Ok(value) if value["skipped"].as_bool().unwrap_or(false) => {
+            // 低样本批量会先把样本标记已复盘，虽然没有调 AI，也算消费了样本；
+            // 这种轮次同样要检查全局复盘，否则自动全局复盘永远等不到触发。
+            consumed = value["sample_size"].as_i64().unwrap_or(0) > 0;
+            (
+                "warn",
+                format!(
+                    "交易 #{trade_id} 复盘跳过: {}",
+                    value["reason"].as_str().unwrap_or("样本不足")
+                ),
+                json!({"trade_id": trade_id, "skipped": true, "result": value}),
+            )
+        }
         Ok(value) => {
-            batch_reviewed = true;
+            consumed = true;
             (
                 "info",
                 format!(
@@ -854,7 +860,7 @@ pub(crate) async fn review_trade_and_record(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&trade_id);
-    if batch_reviewed {
+    if consumed {
         maybe_run_global_review(&state).await;
     }
 }
@@ -1406,6 +1412,26 @@ async fn global_review_inner(
                 "health": health,
             }),
         );
+        // 全局复盘已经把样本消化掉了，待复盘状态必须清掉；否则面板会一直显示
+        // 「待复盘」，而且同一批交易还会被下一次批量复盘重复消费。
+        // 只更新 pending，避免覆盖逐笔复盘写下的 review_note。
+        let note = format!("全局复盘：{}（{} 笔样本）", change_status, rows.len());
+        for trade in &rows {
+            let _ = conn.execute(
+                "UPDATE trades SET reviewed = 1, review_note = ?2 \
+                 WHERE id = ?1 AND reviewed = 0",
+                (trade.id, note.chars().take(900).collect::<String>()),
+            );
+        }
+        // 手动与自动共用同一条链路：成功后才前移进度，失败时下一笔成交还能重试。
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM trades WHERE closed_at > 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        write_engine_i64(&conn, GLOBAL_REVIEW_LAST_KEY, total);
     }
     Ok(json!({
         "ok": true,
@@ -1958,6 +1984,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(runs, 1);
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM trades WHERE reviewed = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 0, "全局复盘后不能再显示待复盘");
+        let note: String = conn
+            .query_row("SELECT review_note FROM trades WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(note.contains("全局复盘"), "note={note}");
+        let last: i64 = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key = 'evolution.global_review_last'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(last, 3, "手动全局复盘也要前移进度，避免自动复盘重复跑");
         drop(conn);
 
         let empty_path = std::env::temp_dir().join("nq-evo-global-empty.db");
@@ -2163,6 +2213,51 @@ mod tests {
         let error = global_review_inner(&state, &cfg).await.unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert!(error.1["detail"].as_str().unwrap().contains("样本不足"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn auto_review_waits_for_the_structural_sample() {
+        let path = std::env::temp_dir().join("nq-evo-auto-wait.db");
+        let db = fixture(&path, false);
+        seed_pending_trades(&db, 4);
+        db.lock()
+            .execute(
+                "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
+                [r#"{"enabled":true,"min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5}"#],
+            )
+            .unwrap();
+        let state = AiState::with_transport(
+            db.clone(),
+            MASTER_KEY.as_bytes().to_vec(),
+            Arc::new(FakeTransport {
+                replies: Mutex::new(Vec::new()),
+            }),
+        );
+        let body = review_trade_inner(&state, 1, false).await.unwrap();
+        assert_eq!(body["skipped"], true, "{body}");
+        assert!(
+            body["reason"].as_str().unwrap().contains("10"),
+            "自动复盘必须等到结构门槛 10 笔: {body}"
+        );
+        let conn = db.lock();
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM trades WHERE reviewed = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 7, "不足 10 笔时不能提前消费样本");
+        let runs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM evolution_runs WHERE kind = 'batch_review'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(runs, 0);
+        drop(conn);
         let _ = std::fs::remove_file(&path);
     }
 

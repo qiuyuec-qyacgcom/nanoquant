@@ -2192,6 +2192,7 @@ mod tests {
             "mr_band_k": 2.0,
             "mr_sl_pct": 20,
             "mr_tp_pct": 30,
+            "mr_require_confirm": false,
         });
         let result = run(&bars, &config).unwrap();
         let mut trades: Vec<_> = result

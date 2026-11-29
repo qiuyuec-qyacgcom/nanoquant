@@ -446,6 +446,7 @@ onMounted(loadPool)
           <span class="tag tag-dim">扫描 {{ scanPlan.scanned ?? 0 }} 个</span>
           <span class="tag tag-dim">候选 {{ scanPlan.candidates?.length || 0 }} 个</span>
           <span class="tag tag-warn">将替换 {{ scanPlan.delete?.length || 0 }} 个</span>
+          <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
           <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
         </div>
 
@@ -455,6 +456,17 @@ onMounted(loadPool)
             <span v-for="symbol in scanPlan.delete" :key="symbol" class="scan-item">
               <b class="mono">{{ symbol }}</b>
               <span v-if="deleteReason(scanPlan, symbol)" class="scan-reason">{{ deleteReason(scanPlan, symbol) }}</span>
+            </span>
+          </div>
+          <div v-else class="hint">无</div>
+        </div>
+
+        <div class="scan-row">
+          <div class="scan-row-hd">闸门未通过（{{ scanPlan.blocked?.length || 0 }}）</div>
+          <div v-if="scanPlan.blocked?.length" class="scan-list">
+            <span v-for="item in scanPlan.blocked" :key="item.symbol" class="scan-item">
+              <b class="mono">{{ item.symbol }}</b>
+              <span class="scan-reason">{{ item.reason }}</span>
             </span>
           </div>
           <div v-else class="hint">无</div>
@@ -513,7 +525,7 @@ onMounted(loadPool)
 
         <div class="hint">
           计划仅为预览，不会自动执行。确认后将按上述替换/新增写入标的池；执行时会再次检查持仓与合约可用性，
-          被跳过的标的会保留在原池。
+          被跳过的标的会保留在原池。有持仓的标的不会替换，但闸门原因仍会列在「闸门未通过」里。
         </div>
       </div>
       <div v-if="scanError" class="scan-error scan-error-inline" role="alert" aria-live="assertive">

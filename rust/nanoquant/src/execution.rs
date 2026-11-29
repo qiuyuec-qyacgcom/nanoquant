@@ -94,7 +94,13 @@ fn apply_fill_tx(
     let qty = fill.qty.min(position.1);
     let pnl = (fill.price - position.2) * qty * if fill.side == "SELL" { 1.0 } else { -1.0 };
     let fee = fill.price * qty * fee_rate;
-    if !pnl.is_finite() || !fee.is_finite() {
+    let entry_fee = position_entry_fee(tx, position.0);
+    let entry_fee_share = if position.1 > 0.0 {
+        entry_fee * (qty / position.1).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if !pnl.is_finite() || !fee.is_finite() || !entry_fee_share.is_finite() {
         return Err("成交盈亏无效".into());
     }
     let position_side = if fill.side == "SELL" { "long" } else { "short" };
@@ -113,6 +119,7 @@ fn apply_fill_tx(
         &fill.reason,
         features.as_deref(),
         fee,
+        entry_fee_share,
     )?;
     if existing.is_some() {
         // 提交前已经写过 SUBMITTING 行：这里只推进状态，不能插第二条。
@@ -137,6 +144,7 @@ fn apply_fill_tx(
         &fill.reason,
         pnl,
         fee,
+        entry_fee_share,
     )?;
     if let Some(id) = trade_id {
         // 老库没有 trade_id 列时只跳过回填，成交本身已落库。
@@ -165,10 +173,186 @@ fn position_features(tx: &Transaction<'_>, position_id: i64) -> Option<String> {
     .flatten()
 }
 
+fn column_exists(tx: &Transaction<'_>, table: &str, column: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = tx.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    let mut found = false;
+    for name in rows.flatten() {
+        if name == column {
+            found = true;
+            break;
+        }
+    }
+    found
+}
+
+/// 开仓时预扣的手续费。旧库/测试夹具没有该列时按 0 处理；
+/// 读取失败同样按 0，不能因为缺列让整笔平仓失败。
+fn position_entry_fee(tx: &Transaction<'_>, position_id: i64) -> f64 {
+    if !column_exists(tx, "positions", "entry_fee") {
+        return 0.0;
+    }
+    tx.query_row(
+        "SELECT COALESCE(entry_fee,0) FROM positions WHERE id=?1",
+        [position_id],
+        |row| row.get::<_, f64>(0),
+    )
+    .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone)]
+struct PositionAiMeta {
+    leverage: f64,
+    signal_score: f64,
+    confidence: f64,
+    reason: String,
+    action: String,
+    scale: f64,
+    reviewed: bool,
+    provider: String,
+    model: String,
+    prompt_profile: String,
+    latency_ms: i64,
+}
+
+impl Default for PositionAiMeta {
+    fn default() -> Self {
+        Self {
+            leverage: 1.0,
+            signal_score: 0.0,
+            confidence: 0.0,
+            reason: String::new(),
+            action: String::new(),
+            scale: 0.0,
+            reviewed: false,
+            provider: String::new(),
+            model: String::new(),
+            prompt_profile: String::new(),
+            latency_ms: 0,
+        }
+    }
+}
+
+/// 成交继承开仓时的 AI 结论。旧库/测试夹具没有 AI 专列时回退到旧字段，
+/// 但 `ai_reason` 为空就保持为空——绝不能用退出原因冒充 AI 理由。
+fn position_ai_meta(
+    tx: &Transaction<'_>,
+    symbol: &str,
+    position_side: &str,
+    mode: &str,
+) -> PositionAiMeta {
+    if column_exists(tx, "positions", "ai_action") {
+        let row = tx
+            .query_row(
+                "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), COALESCE(ai_confidence,0.0), \
+                 COALESCE(ai_reason,''), COALESCE(ai_action,''), COALESCE(ai_scale,0), COALESCE(ai_reviewed,0), \
+                 COALESCE(ai_provider,''), COALESCE(ai_model,''), COALESCE(ai_prompt_profile,''), \
+                 COALESCE(ai_latency_ms,0) \
+                 FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
+                (symbol, position_side, mode),
+                |row| {
+                    Ok(PositionAiMeta {
+                        leverage: row.get(0)?,
+                        signal_score: row.get(1)?,
+                        confidence: row.get(2)?,
+                        reason: row.get(3)?,
+                        action: row.get(4)?,
+                        scale: row.get(5)?,
+                        reviewed: row.get::<_, i64>(6)? != 0,
+                        provider: row.get(7)?,
+                        model: row.get(8)?,
+                        prompt_profile: row.get(9)?,
+                        latency_ms: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(meta) = row {
+            return meta;
+        }
+    }
+    tx.query_row(
+        "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), \
+         COALESCE(ai_confidence,0.0), COALESCE(ai_reason,'') \
+         FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' \
+         ORDER BY id LIMIT 1",
+        (symbol, position_side, mode),
+        |row| {
+            Ok(PositionAiMeta {
+                leverage: row.get(0)?,
+                signal_score: row.get(1)?,
+                confidence: row.get(2)?,
+                reason: row.get(3)?,
+                ..PositionAiMeta::default()
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// 补记一笔已发生的平仓：写成交表、改仓位，不写委托。
 ///
 /// 交易所侧条件单成交时我们没发过任何请求，凭空插一条订单行只会让
 /// 订单流水与交易所对不上；成交表才是这笔盈亏的归属。
+#[derive(Debug, Clone)]
+struct PositionMrContext {
+    regime: String,
+    sub_regime: String,
+    strategy_type: String,
+    metrics: Option<String>,
+}
+
+impl Default for PositionMrContext {
+    fn default() -> Self {
+        Self {
+            regime: "unknown".to_string(),
+            sub_regime: "unknown".to_string(),
+            strategy_type: "unknown".to_string(),
+            metrics: None,
+        }
+    }
+}
+
+fn position_mr_context(
+    tx: &Transaction<'_>,
+    symbol: &str,
+    position_side: &str,
+    mode: &str,
+) -> PositionMrContext {
+    if !column_exists(tx, "positions", "strategy_type") {
+        return PositionMrContext::default();
+    }
+    tx.query_row(
+        "SELECT COALESCE(regime,'unknown'), COALESCE(sub_regime,'unknown'), \
+         COALESCE(strategy_type,'unknown'), regime_metrics \
+         FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' \
+         ORDER BY id LIMIT 1",
+        (symbol, position_side, mode),
+        |row| {
+            Ok(PositionMrContext {
+                regime: row.get(0)?,
+                sub_regime: row.get(1)?,
+                strategy_type: row.get(2)?,
+                metrics: row.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_trade(
     tx: &Transaction<'_>,
@@ -184,7 +368,13 @@ fn record_trade(
     reason: &str,
     features: Option<&str>,
     fee: f64,
+    entry_fee: f64,
 ) -> Result<Option<i64>, String> {
+    let total_fees = fee + entry_fee;
+    let net_pnl = pnl - total_fees;
+    if !total_fees.is_finite() || !net_pnl.is_finite() {
+        return Err("成交费用无效".into());
+    }
     let trades_table: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trades')",
@@ -242,36 +432,20 @@ fn record_trade(
     .iter()
     .all(|column| columns.iter().any(|name| name == column));
     if full {
-        let meta: Option<(f64, f64, f64, String)> = tx
-            .query_row(
-                "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), \
-                 COALESCE(ai_confidence,0.0), COALESCE(ai_reason,'') \
-                 FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' \
-                 ORDER BY id LIMIT 1",
-                (symbol, position_side, mode),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        let (leverage, signal_score, ai_confidence, ai_reason) =
-            meta.unwrap_or((1.0, 0.0, 0.0, String::new()));
-        let leverage = if leverage.is_finite() && leverage > 0.0 {
-            leverage
+        let ai = position_ai_meta(tx, symbol, position_side, mode);
+        let leverage = if ai.leverage.is_finite() && ai.leverage > 0.0 {
+            ai.leverage
         } else {
             1.0
         };
         let notional = qty * entry_price;
         let pnl_pct = if notional.is_finite() && notional > 0.0 {
-            pnl / notional * 100.0
+            net_pnl / notional * 100.0
         } else {
             0.0
         };
         let roi_pct = pnl_pct * leverage;
-        let ai_reason = if ai_reason.trim().is_empty() {
-            reason.to_string()
-        } else {
-            ai_reason
-        };
+        let ai_reason = ai.reason.clone();
         tx.execute(
             "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_confidence,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note,features,mantra_ids) \
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,0,'',?21,'[]')",
@@ -283,24 +457,69 @@ fn record_trade(
                 exit_price,
                 leverage,
                 notional,
-                pnl,
+                net_pnl,
                 pnl_pct,
                 roi_pct,
-                fee,
+                total_fees,
                 opened_at,
                 now,
                 now.saturating_sub(opened_at),
                 reason,
-                ai_confidence,
+                ai.confidence,
                 ai_reason,
-                signal_score,
+                ai.signal_score,
                 0.0_f64,
                 mode,
                 features,
             ],
         )
         .map_err(|error| error.to_string())?;
-        return Ok(Some(tx.last_insert_rowid()));
+        let trade_id = tx.last_insert_rowid();
+        let ai_full = [
+            "ai_action",
+            "ai_scale",
+            "ai_reviewed",
+            "ai_provider",
+            "ai_model",
+            "ai_prompt_profile",
+            "ai_latency_ms",
+        ]
+        .iter()
+        .all(|column| columns.iter().any(|name| name == column));
+        if ai_full {
+            let _ = tx.execute(
+                "UPDATE trades SET ai_action=?1, ai_scale=?2, ai_reviewed=?3, ai_provider=?4, \
+                 ai_model=?5, ai_prompt_profile=?6, ai_latency_ms=?7 WHERE id=?8",
+                (
+                    &ai.action,
+                    ai.scale,
+                    i64::from(ai.reviewed),
+                    &ai.provider,
+                    &ai.model,
+                    &ai.prompt_profile,
+                    ai.latency_ms,
+                    trade_id,
+                ),
+            );
+        }
+        let mr = position_mr_context(tx, symbol, position_side, mode);
+        let mr_full = ["regime", "sub_regime", "strategy_type", "regime_metrics"]
+            .iter()
+            .all(|column| columns.iter().any(|name| name == column));
+        if mr_full {
+            let _ = tx.execute(
+                "UPDATE trades SET regime=?1, sub_regime=?2, strategy_type=?3, regime_metrics=?4 \
+                 WHERE id=?5",
+                (
+                    &mr.regime,
+                    &mr.sub_regime,
+                    &mr.strategy_type,
+                    mr.metrics.as_deref(),
+                    trade_id,
+                ),
+            );
+        }
+        return Ok(Some(trade_id));
     }
     tx.execute(
         "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,pnl,opened_at,closed_at,hold_seconds,exit_reason,mode) \
@@ -311,7 +530,7 @@ fn record_trade(
             qty,
             entry_price,
             exit_price,
-            pnl,
+            net_pnl,
             opened_at,
             now,
             now.saturating_sub(opened_at),
@@ -341,6 +560,7 @@ fn write_close(
     reason: &str,
     pnl: f64,
     fee: f64,
+    entry_fee: f64,
 ) -> Result<(), String> {
     let remaining = qty_before - qty_closed;
     if remaining <= 1e-12 {
@@ -376,7 +596,7 @@ fn write_close(
         tx.execute(
             "UPDATE positions SET qty=0,status='closed',mark_price=?1,closed_at=?2,exit_price=?1,exit_reason=?3,\
              realized_pnl=COALESCE(realized_pnl,0)+?4,fees=COALESCE(fees,0)+?5 WHERE id=?6",
-            (exit_price, now, reason, pnl - fee, fee, position_id),
+            (exit_price, now, reason, pnl - fee - entry_fee, fee, position_id),
         )
         .map_err(|e| e.to_string())?;
         register_symbol_cooldown(tx, position_id, now)?;
@@ -384,7 +604,14 @@ fn write_close(
         tx.execute(
             "UPDATE positions SET qty=?1,mark_price=?2,partial_taken_at=?3,\
              realized_pnl=COALESCE(realized_pnl,0)+?4,fees=COALESCE(fees,0)+?5 WHERE id=?6",
-            (remaining, exit_price, now, pnl - fee, fee, position_id),
+            (
+                remaining,
+                exit_price,
+                now,
+                pnl - fee - entry_fee,
+                fee,
+                position_id,
+            ),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -484,7 +711,26 @@ pub(crate) fn close_position(
     }
     let direction = if side == "long" { 1.0 } else { -1.0 };
     let pnl = (exit_price - entry) * qty * direction;
-    let fee = 0.0;
+    let risk = tx
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='risk'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let fee_rate = risk
+        .as_ref()
+        .and_then(|risk| risk["fee_rate_taker"].as_f64())
+        .filter(|rate| rate.is_finite() && (0.0..=0.01).contains(rate))
+        .unwrap_or(0.0005);
+    let fee = exit_price * qty * fee_rate;
+    let entry_fee = position_entry_fee(&tx, position_id);
+    if !pnl.is_finite() || !fee.is_finite() || !entry_fee.is_finite() {
+        return Err("平仓盈亏或手续费无效".into());
+    }
     let features = position_features(&tx, position_id);
     let _ = record_trade(
         &tx,
@@ -500,6 +746,7 @@ pub(crate) fn close_position(
         reason,
         features.as_deref(),
         fee,
+        entry_fee,
     )?;
     write_close(
         &tx,
@@ -511,6 +758,7 @@ pub(crate) fn close_position(
         reason,
         pnl,
         fee,
+        entry_fee,
     )?;
     tx.commit().map_err(|error| error.to_string())
 }
@@ -523,7 +771,13 @@ pub(crate) fn close_venue_position_tx(
     symbol: &str,
     position_side: &str,
     exit_price: f64,
+    reason: &str,
 ) -> Result<bool, String> {
+    let reason = if reason.trim().is_empty() {
+        "venue_sync"
+    } else {
+        reason.trim()
+    };
     if !matches!(position_side, "long" | "short") {
         return Err("仓位方向无效".into());
     }
@@ -558,7 +812,8 @@ pub(crate) fn close_venue_position_tx(
     let direction = if position_side == "long" { 1.0 } else { -1.0 };
     let pnl = (exit_price - entry) * qty * direction;
     let fee = exit_price * qty * fee_rate;
-    if !pnl.is_finite() || !fee.is_finite() {
+    let entry_fee = position_entry_fee(tx, id);
+    if !pnl.is_finite() || !fee.is_finite() || !entry_fee.is_finite() {
         return Err("对账盈亏无效".into());
     }
     let features = position_features(tx, id);
@@ -573,11 +828,14 @@ pub(crate) fn close_venue_position_tx(
         exit_price,
         pnl,
         now,
-        "venue_sync",
+        reason,
         features.as_deref(),
         fee,
+        entry_fee,
     )?;
-    write_close(tx, id, qty, qty, exit_price, now, "venue_sync", pnl, fee)?;
+    write_close(
+        tx, id, qty, qty, exit_price, now, reason, pnl, fee, entry_fee,
+    )?;
     if let Some(trade_id) = trade_id {
         let _ = tx.execute(
             "UPDATE positions SET trade_id=?1 WHERE id=?2",
@@ -935,6 +1193,306 @@ mod tests {
             trade_features.contains("\"ai_review\"")
                 && trade_features.contains("\"reviewed\":true"),
             "开仓 AI 复核结论必须随成交记录落库，复盘时才能追溯: {trade_features}"
+        );
+    }
+
+    fn production_trades_table(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE trades(
+               id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL, qty REAL NOT NULL,
+               entry_price REAL NOT NULL, exit_price REAL NOT NULL, leverage REAL NOT NULL,
+               notional REAL NOT NULL, pnl REAL NOT NULL, pnl_pct REAL NOT NULL, roi_pct REAL NOT NULL,
+               fees REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
+               hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL,
+               ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
+               mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
+               features JSON, mantra_ids JSON, ai_tuning_set_id INTEGER
+             );",
+        )
+        .unwrap();
+    }
+
+    fn entry_fee_column(conn: &Connection, fee: f64) {
+        conn.execute_batch(&format!(
+            "ALTER TABLE positions ADD COLUMN entry_fee REAL NOT NULL DEFAULT 0; \
+             UPDATE positions SET entry_fee={fee}, fees={fee} WHERE id=1;"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn closing_trade_inherits_ai_metadata_and_keeps_exit_reason_separate() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
+             leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             partial_taken_at,mode,status,trade_id,ai_action,ai_scale,ai_reviewed,ai_provider,ai_model,\
+             ai_prompt_profile,ai_latency_ms,entry_fee) \
+             VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0.8,'AI 同意',0.7,0,95,0,\
+             'demo','open',0,'open_long',0.7,1,'deepseek','deepseek-chat','full',1200,0.01);",
+        )
+        .unwrap();
+        let fill = DemoFill {
+            client_order_id: "demo-ai-close".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 1.0,
+            price: 110.0,
+            reduce_only: true,
+            reason: "take_profit".into(),
+        };
+        let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let (action, scale, reviewed, provider, model, profile, latency, ai_reason, exit_reason): (
+            String,
+            f64,
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT ai_action,ai_scale,ai_reviewed,ai_provider,ai_model,ai_prompt_profile,\
+                 ai_latency_ms,ai_reason,exit_reason FROM trades WHERE id=?1",
+                [trade_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(action, "open_long");
+        assert!((scale - 0.7).abs() < 1e-9);
+        assert_eq!(reviewed, 1);
+        assert_eq!(provider, "deepseek");
+        assert_eq!(model, "deepseek-chat");
+        assert_eq!(profile, "full");
+        assert_eq!(latency, 1200);
+        assert_eq!(ai_reason, "AI 同意", "ai_reason 只能用开仓 AI 结论");
+        assert_eq!(exit_reason, "take_profit", "退出原因留在 exit_reason");
+    }
+
+    #[test]
+    fn closing_trade_inherits_mr_context() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
+             leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             partial_taken_at,mode,status,trade_id,regime,sub_regime,strategy_type,regime_metrics) \
+             VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
+             'demo','open',0,'range','volatile_range','mean_reversion','{\"adx\":18.5,\"touch_count\":4}');",
+        )
+        .unwrap();
+        let fill = DemoFill {
+            client_order_id: "demo-mr-close".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 1.0,
+            price: 101.0,
+            reduce_only: true,
+            reason: "take_profit".into(),
+        };
+        let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let (regime, sub_regime, strategy_type, metrics): (String, String, String, String) = conn
+            .query_row(
+                "SELECT regime,sub_regime,strategy_type,regime_metrics FROM trades WHERE id=?1",
+                [trade_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(regime, "range");
+        assert_eq!(sub_regime, "volatile_range");
+        assert_eq!(strategy_type, "mean_reversion");
+        assert!(metrics.contains("\"adx\":18.5"));
+    }
+
+    #[test]
+    fn empty_ai_reason_is_not_replaced_by_exit_reason() {
+        // 未复核或旧数据没有 AI 理由时保持为空，不能把 stop_loss 写成 ai_reason。
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
+             leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             partial_taken_at,mode,status,trade_id) \
+             VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
+             'demo','open',0);",
+        )
+        .unwrap();
+        let fill = DemoFill {
+            client_order_id: "demo-no-ai-close".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 1.0,
+            price: 95.0,
+            reduce_only: true,
+            reason: "stop_loss".into(),
+        };
+        let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let (ai_reason, exit_reason, ai_reviewed): (String, String, i64) = conn
+            .query_row(
+                "SELECT ai_reason,exit_reason,ai_reviewed FROM trades WHERE id=?1",
+                [trade_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert!(ai_reason.is_empty(), "退出原因不得冒充 AI 理由");
+        assert_eq!(exit_reason, "stop_loss");
+        assert_eq!(ai_reviewed, 0, "未复核必须如实标记");
+    }
+
+    #[test]
+    fn closing_fill_charges_entry_and_exit_fee_in_net_pnl() {
+        // 开仓费必须进入净盈亏：只扣平仓费会让统计偏乐观。
+        let conn = db();
+        production_trades_table(&conn);
+        entry_fee_column(&conn, 1.0);
+        let fill = DemoFill {
+            client_order_id: "demo-fee-close".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 0.25,
+            price: 98_500.0,
+            reduce_only: true,
+            reason: "stop_loss".into(),
+        };
+        let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let gross = (98_500.0 - 100_000.0) * 0.25;
+        let exit_fee = 98_500.0 * 0.25 * 0.0005;
+        let expected = gross - 1.0 - exit_fee;
+        let (realized, fees): (f64, f64) = conn
+            .query_row(
+                "SELECT realized_pnl, fees FROM positions WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(
+            (realized - expected).abs() < 1e-9,
+            "仓位净盈亏必须扣开仓费与平仓费: {realized} vs {expected}"
+        );
+        assert!(
+            (fees - (1.0 + exit_fee)).abs() < 1e-9,
+            "仓位费用累计应为开仓费 + 平仓费: {fees}"
+        );
+        let (trade_pnl, trade_fees): (f64, f64) = conn
+            .query_row(
+                "SELECT pnl, fees FROM trades WHERE id=?1",
+                [trade_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!((trade_pnl - expected).abs() < 1e-9, "成交净盈亏口径一致");
+        assert!(
+            (trade_fees - (1.0 + exit_fee)).abs() < 1e-9,
+            "成交费用口径一致"
+        );
+    }
+
+    #[test]
+    fn partial_close_prorates_entry_fee_and_accumulates_exit_fees() {
+        // 部分平仓只能分摊开仓费，不能把整笔开仓费一次性扣掉。
+        let conn = db();
+        production_trades_table(&conn);
+        entry_fee_column(&conn, 2.0);
+        conn.execute("UPDATE positions SET qty=2 WHERE id=1", [])
+            .unwrap();
+        let fill = DemoFill {
+            client_order_id: "demo-partial-fee".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 1.0,
+            price: 98_500.0,
+            reduce_only: true,
+            reason: "partial_take_profit".into(),
+        };
+        apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap();
+        let gross = (98_500.0 - 100_000.0) * 1.0;
+        let exit_fee = 98_500.0 * 1.0 * 0.0005;
+        let (qty, realized, fees, entry_fee): (f64, f64, f64, f64) = conn
+            .query_row(
+                "SELECT qty, realized_pnl, fees, entry_fee FROM positions WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert!((qty - 1.0).abs() < 1e-9);
+        assert!(
+            (realized - (gross - 1.0 - exit_fee)).abs() < 1e-9,
+            "部分平仓只分摊一半开仓费: {realized}"
+        );
+        assert!(
+            (fees - (2.0 + exit_fee)).abs() < 1e-9,
+            "累计费用保留完整开仓费并叠加平仓费: {fees}"
+        );
+        assert!((entry_fee - 2.0).abs() < 1e-9, "开仓费原值不能被子仓位抹掉");
+    }
+
+    #[test]
+    fn venue_sync_close_uses_supplied_reason_and_charges_fees() {
+        let conn = db();
+        production_trades_table(&conn);
+        entry_fee_column(&conn, 0.5);
+        let tx = conn.unchecked_transaction().unwrap();
+        let closed = close_venue_position_tx(
+            &tx,
+            "demo",
+            42,
+            0.0005,
+            "BTCUSDT",
+            "long",
+            98_500.0,
+            "stop_loss",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert!(closed);
+        let (exit_reason, realized): (String, f64) = conn
+            .query_row(
+                "SELECT exit_reason, realized_pnl FROM positions WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(exit_reason, "stop_loss", "归因结果不能被写死成 venue_sync");
+        let gross = (98_500.0 - 100_000.0) * 0.25;
+        let exit_fee = 98_500.0 * 0.25 * 0.0005;
+        assert!(
+            (realized - (gross - 0.5 - exit_fee)).abs() < 1e-9,
+            "对账平仓同样要扣开仓费与平仓费: {realized}"
         );
     }
 

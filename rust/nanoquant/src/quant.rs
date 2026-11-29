@@ -31,6 +31,10 @@ pub(crate) struct EntrySignalInput<'a> {
     pub(crate) risk: &'a Value,
     /// 交易所给出的最大杠杆；None 表示该字段缺失，按 100 兜底。
     pub(crate) exchange_max_leverage: Option<i64>,
+    /// 点差，仅用于 regime 快照与审计。
+    pub(crate) spread_bps: f64,
+    /// 高周期 regime；MR 分支不参与趋势过滤。
+    pub(crate) higher_regime: Option<Regime>,
 }
 
 /// 一次候选开仓的量化结论。
@@ -44,6 +48,8 @@ pub(crate) struct EntrySignal {
     pub(crate) preview_score: Option<f64>,
     pub(crate) quant_passed: bool,
     pub(crate) mean_reversion: bool,
+    /// 本次信号的区间质量快照；指标不可用时为 None。
+    pub(crate) regime: Option<crate::regime::RegimeSnapshot>,
     /// 量化信号给出的理由；仅审计用，空表示没有信号。
     pub(crate) reason: Option<String>,
     pub(crate) leverage: f64,
@@ -127,10 +133,31 @@ pub(crate) fn evaluate_entry(input: &EntrySignalInput<'_>) -> EntrySignal {
         relative_strength: input.relative_strength,
         relative_strength_available: input.relative_strength_available,
     };
+    let regime = crate::trade_policy::analyze_regime(
+        input.candles,
+        input.mark_price,
+        input.atr,
+        input.policy,
+        features,
+        input.higher_regime,
+        input.spread_bps,
+    );
     // range 市启用均值回归后，趋势信号不再作为开仓来源：
     // 有 MR 信号就用它，没有就只留审计草稿，避免震荡市被趋势假突破带偏。
-    let mr_signal = if input.mean_reversion_active {
-        crate::mean_reversion::mean_reversion_signal(input.candles, input.strategy)
+    let mr_allowed = input.mean_reversion_active
+        && regime.as_ref().is_some_and(|regime| {
+            regime.sub_regime.allows_mean_reversion() && !regime.breakout_risk
+        });
+    let fee_rate = input.risk["fee_rate_taker"].as_f64().unwrap_or(0.0005);
+    let cost_pct = (2.0 * fee_rate + input.spread_bps / 10_000.0) * 100.0
+        + input.funding_rate.abs() * 100.0 * 0.5;
+    let mr_signal = if mr_allowed {
+        crate::mean_reversion::mean_reversion_signal_with(
+            input.candles,
+            input.strategy,
+            regime.as_ref(),
+            cost_pct,
+        )
     } else {
         None
     };
@@ -244,21 +271,46 @@ pub(crate) fn evaluate_entry(input: &EntrySignalInput<'_>) -> EntrySignal {
         .unwrap_or(1)
         .clamp(1, upper);
     // 杠杆由本地规则按 ATR 与评分计算，AI 复核不再决定杠杆。
-    let leverage = local_leverage(
-        input.atr_pct,
-        score,
-        input.risk["local_leverage_base"].as_f64().unwrap_or(10.0),
-        input.risk["local_leverage_vol_target"]
+    // MR 使用独立、更保守的固定杠杆，不因分数高而放大；仍受 5–16x 硬约束。
+    let leverage = if mean_reversion {
+        let cap = input.risk["mr_leverage"].as_f64().unwrap_or(5.0);
+        let hard_upper = upper.clamp(1, 16) as f64;
+        let hard_lower = 5.0_f64.min(hard_upper);
+        cap.clamp(hard_lower, hard_upper)
+    } else {
+        local_leverage(
+            input.atr_pct,
+            score,
+            input.risk["local_leverage_base"].as_f64().unwrap_or(10.0),
+            input.risk["local_leverage_vol_target"]
+                .as_f64()
+                .unwrap_or(2.0),
+            input.risk["local_leverage_score_weight"]
+                .as_f64()
+                .unwrap_or(10.0),
+            lower as f64,
+            upper as f64,
+        )
+    };
+    // 保证金以参数值为量化中枢，AI 不再调整该比例；MR 使用更低的独立预算。
+    let margin_pct = if mean_reversion {
+        input.risk["mr_margin_pct"]
             .as_f64()
-            .unwrap_or(2.0),
-        input.risk["local_leverage_score_weight"]
-            .as_f64()
-            .unwrap_or(10.0),
-        lower as f64,
-        upper as f64,
-    );
-    // 保证金以参数值为量化中枢，AI 不再调整该比例。
-    let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
+            .unwrap_or(10.0)
+            .clamp(0.0, 20.0)
+    } else {
+        input.risk["margin_pct"].as_f64().unwrap_or(20.0)
+    };
+    let reason = if reason.is_none() && input.mean_reversion_active {
+        Some(crate::mean_reversion::reject_reason(
+            input.candles,
+            input.strategy,
+            regime.as_ref(),
+            cost_pct,
+        ))
+    } else {
+        reason
+    };
     // 趋势仓止损距离只由 ATR 决定，与杠杆解耦；止盈交给 ROI 阶梯与快平任务。
     let atr_stop_mult = input.risk["stop_distance_atr_mult"].as_f64().unwrap_or(1.3);
     // 均值回归仓使用独立的保证金止损止盈率，不继承趋势仓的全局阈值。
@@ -289,6 +341,7 @@ pub(crate) fn evaluate_entry(input: &EntrySignalInput<'_>) -> EntrySignal {
         preview_score,
         quant_passed,
         mean_reversion,
+        regime,
         reason,
         leverage,
         margin_pct,
@@ -322,6 +375,10 @@ pub(crate) fn entry_features(input: EntryFeatureInput<'_>) -> EntryFeatures {
         "preview_score": signal.preview_score,
         "quant_passed": signal.quant_passed,
         "mean_reversion": signal.mean_reversion,
+        "regime": signal.regime.as_ref().map(|regime| regime.regime.as_str()),
+        "sub_regime": signal.regime.as_ref().map(|regime| regime.sub_regime.as_str()),
+        "strategy_type": if signal.mean_reversion { "mean_reversion" } else { "trend" },
+        "regime_metrics": signal.regime.as_ref().map(|regime| regime.metrics_json()),
         "higher_timeframe": input.higher_timeframe,
         "higher_regime": input.higher_regime.map(|regime| regime.as_str()),
         "htf_status": input.htf_gate.status(),
@@ -475,6 +532,8 @@ mod tests {
             mean_reversion_active: false,
             risk: &risk(),
             exchange_max_leverage: Some(20),
+            spread_bps: 0.0,
+            higher_regime: None,
         });
         assert_eq!(signal.side, "long", "无信号时保持审计用的默认方向");
         assert_eq!(signal.score, 0.0);
@@ -506,6 +565,8 @@ mod tests {
             mean_reversion_active: false,
             risk: &risk(),
             exchange_max_leverage: Some(4),
+            spread_bps: 0.0,
+            higher_regime: None,
         });
         assert!(
             (2.0..=4.0).contains(&signal.leverage),
@@ -532,6 +593,8 @@ mod tests {
             mean_reversion_active: false,
             risk: &risk(),
             exchange_max_leverage: Some(20),
+            spread_bps: 0.0,
+            higher_regime: None,
         });
         let features = entry_features(EntryFeatureInput {
             mode: "demo",

@@ -241,6 +241,29 @@ pub(crate) fn regime_for(
         .and_then(|core| crate::regime::Regime::from_str(core.regime))
 }
 
+/// 与信号内核同口径的区间质量快照：供审计、复盘与 MR 分流共用。
+pub(crate) fn analyze_regime(
+    candles: &[crate::providers::CandleSnapshot],
+    mark: f64,
+    atr: f64,
+    policy: TradePolicy,
+    features: MarketFeatures,
+    higher_regime: Option<crate::regime::Regime>,
+    spread_bps: f64,
+) -> Option<crate::regime::RegimeSnapshot> {
+    let core = core(candles, mark, atr, policy, features)?;
+    crate::regime::analyze(
+        candles,
+        mark,
+        atr,
+        core.adx,
+        core.gap_pct,
+        core.volume_ratio,
+        higher_regime,
+        spread_bps,
+    )
+}
+
 pub(crate) fn preview(
     candles: &[crate::providers::CandleSnapshot],
     mark: f64,

@@ -31,6 +31,8 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "valid_bars"),
     // 均值回归开关是人工断路器，AI 调参不得自行关闭。
     ("strategy", "mr_enabled"),
+    ("strategy", "mr_require_confirm"),
+    ("strategy", "mr_ai_review_enabled"),
 ];
 
 /// 整数语义的策略键：AI 候选不做整数取整，直接排除，避免写入 9.5 后
@@ -98,6 +100,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "fee_rate_maker", 0.0, 0.01, 0.0001),
     ("risk", "global_stop_loss_pct", 0.0, 100.0, 0.1),
     ("risk", "global_take_profit_pct", 0.0, 100.0, 0.1),
+    // 下单 RTT 超过该阈值时暂停开仓（不阻塞平仓），单位毫秒。
+    ("risk", "max_order_rtt_ms", 100.0, 60000.0, 100.0),
     ("strategy", "ema_fast", 1.0, 200.0, 1.0),
     ("strategy", "ema_slow", 2.0, 400.0, 1.0),
     ("strategy", "rsi_period", 2.0, 100.0, 1.0),
@@ -124,6 +128,13 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "mr_band_k", 1.0, 4.0, 0.1),
     ("strategy", "mr_sl_pct", 5.0, 50.0, 1.0),
     ("strategy", "mr_tp_pct", 5.0, 100.0, 1.0),
+    ("strategy", "mr_volume_max", 0.1, 3.0, 0.05),
+    ("strategy", "mr_boundary_band", 0.05, 0.5, 0.01),
+    ("strategy", "mr_cost_buffer", 1.0, 3.0, 0.05),
+    ("risk", "mr_leverage", 5.0, 16.0, 1.0),
+    ("risk", "mr_margin_pct", 1.0, 20.0, 0.5),
+    ("risk", "mr_max_positions", 0.0, 10.0, 1.0),
+    ("risk", "mr_max_same_direction", 0.0, 10.0, 1.0),
     // v2 开仓盈亏比门槛：默认 0.8，低于此值的信号不开仓；1 步 = 0.1 R。
     ("strategy", "min_entry_rr", 0.0, 10.0, 0.1),
     // v2 信号有效期：AI 未给出有效期时使用的 K 线根数，默认 6；整数语义。
@@ -211,6 +222,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
         &[
             "cycle_interval_sec",
             "max_positions",
+            "max_symbols_per_cycle",
             "trading_windows",
             "timezone_offset",
             "order_type",
@@ -242,6 +254,9 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "mr_band_k",
             "mr_sl_pct",
             "mr_tp_pct",
+            "mr_volume_max",
+            "mr_boundary_band",
+            "mr_cost_buffer",
             "roi_table",
         ],
     ),
@@ -316,6 +331,11 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "min_notional_buffer",
             "fee_rate_taker",
             "fee_rate_maker",
+            "max_order_rtt_ms",
+            "mr_leverage",
+            "mr_margin_pct",
+            "mr_max_positions",
+            "mr_max_same_direction",
         ],
     ),
     (
@@ -973,6 +993,19 @@ mod tests {
         assert!(is_visible("ai", "use_entry_price"));
         assert!(!find("strategy", "min_entry_rr").unwrap().ai_writable);
         assert!(!find("strategy", "valid_bars").unwrap().ai_writable);
+    }
+
+    #[test]
+    fn max_symbols_per_cycle_is_visible_in_manual_settings() {
+        assert!(
+            is_visible("engine", "max_symbols_per_cycle"),
+            "每轮扫描标的必须能在参数配置页修改"
+        );
+        assert_eq!(
+            find("engine", "max_symbols_per_cycle").unwrap().min,
+            Some(1.0)
+        );
+        assert!(!is_ai_tuning_target("engine", "max_symbols_per_cycle"));
     }
 
     #[test]

@@ -3,6 +3,264 @@ use crate::providers::{candle_metrics, CandleSnapshot};
 const MIN_BARS_FOR_REGIME: usize = 30;
 pub(crate) const MARKET_QUORUM: usize = 6;
 
+/// 区间子类型：只让 `volatile_range` 进入 MR 主流程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubRegime {
+    QuietRange,
+    VolatileRange,
+    ChoppyTrend,
+    BreakoutRisk,
+    Trend,
+    Chaos,
+    Unknown,
+}
+
+impl SubRegime {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SubRegime::QuietRange => "quiet_range",
+            SubRegime::VolatileRange => "volatile_range",
+            SubRegime::ChoppyTrend => "choppy_trend",
+            SubRegime::BreakoutRisk => "breakout_risk",
+            SubRegime::Trend => "trend",
+            SubRegime::Chaos => "chaos",
+            SubRegime::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn allows_mean_reversion(self) -> bool {
+        self == SubRegime::VolatileRange
+    }
+}
+
+/// 一次 regime 判定的完整快照：既给流水线做分类，也给审计/复盘留可解释指标。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RegimeSnapshot {
+    pub regime: Regime,
+    pub sub_regime: SubRegime,
+    pub adx: f64,
+    pub atr_pct: f64,
+    pub ema_gap_pct: f64,
+    pub ema_slope_pct: f64,
+    pub bandwidth_pct: f64,
+    pub bandwidth_percentile: f64,
+    pub efficiency_ratio: f64,
+    pub touch_count: i64,
+    pub range_high: f64,
+    pub range_low: f64,
+    pub range_width_pct: f64,
+    /// 当前价到下边界 / 上边界的标准化距离（0=边界，1=另一侧边界）。
+    pub lower_distance: f64,
+    pub upper_distance: f64,
+    pub breakout_score: f64,
+    pub breakout_risk: bool,
+    pub higher_regime: Option<Regime>,
+    pub volume_ratio: f64,
+    pub spread_bps: f64,
+}
+
+impl RegimeSnapshot {
+    /// 供 `signals/positions/trades.regime_metrics` 与前端复用的稳定 JSON。
+    pub(crate) fn metrics_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "adx": round4(self.adx),
+            "atr_pct": round4(self.atr_pct),
+            "ema_gap_pct": round4(self.ema_gap_pct),
+            "ema_slope_pct": round4(self.ema_slope_pct),
+            "bandwidth_pct": round4(self.bandwidth_pct),
+            "bandwidth_percentile": round4(self.bandwidth_percentile),
+            "efficiency_ratio": round4(self.efficiency_ratio),
+            "touch_count": self.touch_count,
+            "range_high": round4(self.range_high),
+            "range_low": round4(self.range_low),
+            "range_width_pct": round4(self.range_width_pct),
+            "lower_distance": round4(self.lower_distance),
+            "upper_distance": round4(self.upper_distance),
+            "breakout_score": round4(self.breakout_score),
+            "breakout_risk": self.breakout_risk,
+            "higher_regime": self.higher_regime.map(|regime| regime.as_str()),
+            "volume_ratio": round4(self.volume_ratio),
+            "spread_bps": round4(self.spread_bps),
+        })
+    }
+}
+
+/// 区间质量判定：高波动有明确边界与多次触碰时仍是 range，不再被 ATR 直接打成 chaos。
+pub(crate) fn analyze(
+    candles: &[CandleSnapshot],
+    mark: f64,
+    atr: f64,
+    adx: f64,
+    gap_pct: f64,
+    volume_ratio: f64,
+    higher_regime: Option<Regime>,
+    spread_bps: f64,
+) -> Option<RegimeSnapshot> {
+    if candles.len() < MIN_BARS_FOR_REGIME + 1
+        || !mark.is_finite()
+        || mark <= 0.0
+        || !atr.is_finite()
+        || atr <= 0.0
+    {
+        return None;
+    }
+    let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
+    if !closes.iter().all(|value| value.is_finite() && *value > 0.0) {
+        return None;
+    }
+    let atr_pct = atr / mark * 100.0;
+    // 边界必须取当前 bar 之前，否则当前 high/low 会把突破包进区间，永远识别不出 breakout。
+    let range_end = candles.len().saturating_sub(1);
+    let range_start = range_end.saturating_sub(MIN_BARS_FOR_REGIME);
+    let window = &candles[range_start..range_end];
+    if window.is_empty() {
+        return None;
+    }
+    let range_high = window
+        .iter()
+        .map(|candle| candle.high)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let range_low = window
+        .iter()
+        .map(|candle| candle.low)
+        .fold(f64::INFINITY, f64::min);
+    if !(range_high.is_finite() && range_low.is_finite() && range_high > range_low) {
+        return None;
+    }
+    let width = range_high - range_low;
+    let range_width_pct = width / mark * 100.0;
+    let touch_tolerance = atr * 0.25;
+    let touch_count = window
+        .iter()
+        .filter(|candle| {
+            candle.high >= range_high - touch_tolerance || candle.low <= range_low + touch_tolerance
+        })
+        .count() as i64;
+    let last = *closes.last()?;
+    let lower_distance = ((last - range_low) / width).clamp(0.0, 1.0);
+    let upper_distance = ((range_high - last) / width).clamp(0.0, 1.0);
+    let bandwidth_pct = crate::indicators::bollinger(&closes, 20, 2.0)
+        .map(|bands| {
+            if bands.middle > 0.0 {
+                (bands.upper - bands.lower) / bands.middle * 100.0
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    let bandwidth_percentile = bandwidth_percentile(&closes).unwrap_or(0.5);
+    let efficiency_ratio = efficiency_ratio(&closes, 20).unwrap_or(0.0);
+    let ema_slope_pct = ema_slope_pct(&closes, 9).unwrap_or(0.0);
+    let close_out = if last > range_high {
+        ((last - range_high) / atr).min(1.0)
+    } else if last < range_low {
+        ((range_low - last) / atr).min(1.0)
+    } else {
+        0.0
+    };
+    let volume_break = ((volume_ratio - 1.0) / 1.5).clamp(0.0, 1.0);
+    let adx_break = ((adx - 20.0) / 20.0).clamp(0.0, 1.0);
+    let efficiency_break = ((efficiency_ratio - 0.3) / 0.4).clamp(0.0, 1.0);
+    let breakout_score =
+        0.4 * close_out + 0.25 * volume_break + 0.15 * adx_break + 0.2 * efficiency_break;
+    let breakout_risk = lower_distance <= 0.02 || upper_distance <= 0.02 || breakout_score >= 0.60;
+    let sub_regime = if breakout_risk {
+        SubRegime::BreakoutRisk
+    } else if adx >= 25.0 && gap_pct.abs() >= 0.15 && efficiency_ratio >= 0.45 {
+        SubRegime::Trend
+    } else if atr_pct >= 4.0 && efficiency_ratio >= 0.45 {
+        SubRegime::Chaos
+    } else if adx >= 20.0 && efficiency_ratio >= 0.40 {
+        SubRegime::ChoppyTrend
+    } else if touch_count >= 2 && range_width_pct >= (atr_pct * 1.5).max(0.6) {
+        if atr_pct >= 1.0 {
+            SubRegime::VolatileRange
+        } else {
+            SubRegime::QuietRange
+        }
+    } else if atr_pct >= 4.0 {
+        SubRegime::Chaos
+    } else {
+        SubRegime::QuietRange
+    };
+    let regime = match sub_regime {
+        SubRegime::Trend | SubRegime::ChoppyTrend | SubRegime::BreakoutRisk => Regime::Trend,
+        SubRegime::Chaos => Regime::Chaos,
+        SubRegime::QuietRange | SubRegime::VolatileRange | SubRegime::Unknown => Regime::Range,
+    };
+    Some(RegimeSnapshot {
+        regime,
+        sub_regime,
+        adx,
+        atr_pct,
+        ema_gap_pct: gap_pct,
+        ema_slope_pct,
+        bandwidth_pct,
+        bandwidth_percentile,
+        efficiency_ratio,
+        touch_count,
+        range_high,
+        range_low,
+        range_width_pct,
+        lower_distance,
+        upper_distance,
+        breakout_score,
+        breakout_risk,
+        higher_regime,
+        volume_ratio,
+        spread_bps,
+    })
+}
+
+fn efficiency_ratio(closes: &[f64], period: usize) -> Option<f64> {
+    if closes.len() < period || period < 2 {
+        return None;
+    }
+    let window = &closes[closes.len() - period..];
+    let net = (window.last()? - window.first()?).abs();
+    let path: f64 = window
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .sum();
+    (path > 0.0).then_some((net / path).clamp(0.0, 1.0))
+}
+
+fn ema_slope_pct(closes: &[f64], period: usize) -> Option<f64> {
+    let series = crate::indicators::ema_series(closes, period)?;
+    let len = series.len();
+    if len < 6 {
+        return None;
+    }
+    let prior = series[len - 6];
+    (prior.is_finite() && prior > 0.0).then(|| (series[len - 1] / prior - 1.0) * 100.0)
+}
+
+fn bandwidth_percentile(closes: &[f64]) -> Option<f64> {
+    let len = closes.len();
+    let start = len.saturating_sub(60).max(20);
+    if start >= len {
+        return None;
+    }
+    let mut widths: Vec<f64> = (start..=len)
+        .filter_map(|end| {
+            crate::indicators::bollinger(&closes[..end], 20, 2.0).and_then(|bands| {
+                (bands.middle > 0.0).then_some((bands.upper - bands.lower) / bands.middle * 100.0)
+            })
+        })
+        .collect();
+    if widths.len() < 5 {
+        return Some(0.5);
+    }
+    widths.sort_by(f64::total_cmp);
+    let current = *widths.last()?;
+    let rank = widths.iter().filter(|width| **width <= current).count();
+    Some((rank as f64 / widths.len() as f64).clamp(0.0, 1.0))
+}
+
+fn round4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Regime {
     Trend,
@@ -319,6 +577,99 @@ mod tests {
                     low: price - 0.5,
                     close: price,
                     volume: 100.0 + index as f64,
+                    close_time: index as i64 * 3_600_000,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn high_atr_with_boundaries_is_volatile_range_not_chaos() {
+        let candles = range_candles(40, 95.0, 105.0, 100.0, 100.5, 99.5);
+        let snapshot = analyze(&candles, 100.0, 2.5, 16.0, 0.02, 1.0, None, 2.0).unwrap();
+        assert_eq!(
+            snapshot.sub_regime,
+            SubRegime::VolatileRange,
+            "高 ATR 但有明确边界和多次触碰必须仍可做 MR"
+        );
+        assert_eq!(snapshot.regime, Regime::Range);
+        assert!(!snapshot.breakout_risk);
+        assert!(snapshot.touch_count >= 2);
+    }
+
+    #[test]
+    fn quiet_range_is_classified_but_not_mr_eligible() {
+        let candles = range_candles(40, 99.7, 100.3, 100.0, 100.05, 99.95);
+        let snapshot = analyze(&candles, 100.0, 0.2, 12.0, 0.01, 1.0, None, 1.0).unwrap();
+        assert_eq!(snapshot.sub_regime, SubRegime::QuietRange);
+        assert!(!snapshot.sub_regime.allows_mean_reversion());
+    }
+
+    #[test]
+    fn close_outside_prior_range_is_breakout_risk() {
+        let candles = range_candles(40, 95.0, 105.0, 108.0, 108.5, 104.0);
+        let snapshot = analyze(&candles, 108.0, 2.0, 22.0, 0.1, 2.0, None, 3.0).unwrap();
+        assert_eq!(snapshot.sub_regime, SubRegime::BreakoutRisk);
+        assert!(snapshot.breakout_risk);
+        assert!(!snapshot.sub_regime.allows_mean_reversion());
+    }
+
+    #[test]
+    fn steady_rise_with_prior_high_is_choppy_trend_not_mr() {
+        let candles = trend_candles(40);
+        let snapshot = analyze(&candles, 109.0, 2.0, 22.0, 0.2, 1.2, None, 2.0).unwrap();
+        assert_eq!(snapshot.sub_regime, SubRegime::ChoppyTrend);
+        assert_eq!(snapshot.regime, Regime::Trend);
+        assert!(!snapshot.sub_regime.allows_mean_reversion());
+    }
+
+    #[test]
+    fn strong_trend_is_trend() {
+        let candles = trend_candles(40);
+        let snapshot = analyze(&candles, 109.0, 2.0, 30.0, 0.3, 1.2, None, 2.0).unwrap();
+        assert_eq!(snapshot.sub_regime, SubRegime::Trend);
+    }
+
+    fn range_candles(
+        count: usize,
+        low: f64,
+        high: f64,
+        last_close: f64,
+        last_high: f64,
+        last_low: f64,
+    ) -> Vec<CandleSnapshot> {
+        (0..count)
+            .map(|index| {
+                let final_bar = index + 1 == count;
+                let close = if final_bar {
+                    last_close
+                } else if index % 2 == 0 {
+                    low + (high - low) * 0.25
+                } else {
+                    high - (high - low) * 0.25
+                };
+                CandleSnapshot {
+                    open: close,
+                    high: if final_bar { last_high } else { high },
+                    low: if final_bar { last_low } else { low },
+                    close,
+                    volume: 100.0,
+                    close_time: index as i64 * 3_600_000,
+                }
+            })
+            .collect()
+    }
+
+    fn trend_candles(count: usize) -> Vec<CandleSnapshot> {
+        (0..count)
+            .map(|index| {
+                let close = 96.0 + index as f64 * 0.35;
+                CandleSnapshot {
+                    open: close,
+                    high: close + 1.0,
+                    low: close - 1.0,
+                    close,
+                    volume: 100.0,
                     close_time: index as i64 * 3_600_000,
                 }
             })

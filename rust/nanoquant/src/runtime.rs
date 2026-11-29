@@ -170,6 +170,13 @@ struct EntryDraft {
     take_profit: f64,
     /// 该草稿来自 range 市的均值回归信号；止损止盈走独立阈值。
     mean_reversion: bool,
+    /// MR 的 AI 入场复核被人工关闭时，跳过复核并满仓放行。
+    skip_ai: bool,
+    /// 区间质量与策略类型：随 signal/position/trade 一起落库。
+    regime: String,
+    sub_regime: String,
+    strategy_type: String,
+    regime_metrics: Value,
     score: f64,
     mark_price: f64,
     filter: crate::live::SymbolFilter,
@@ -204,6 +211,20 @@ impl EntryDraft {
             stop_price: self.stop_price,
             take_profit: self.take_profit,
             mark_price: self.mark_price,
+            strategy_type: self.strategy_type.clone(),
+            regime: self.regime.clone(),
+            sub_regime: self.sub_regime.clone(),
+            range_low: self.regime_metrics["range_low"].as_f64().unwrap_or(0.0),
+            range_high: self.regime_metrics["range_high"].as_f64().unwrap_or(0.0),
+            breakout_risk: self.regime_metrics["breakout_risk"]
+                .as_bool()
+                .unwrap_or(false),
+            lower_distance: self.regime_metrics["lower_distance"]
+                .as_f64()
+                .unwrap_or(0.0),
+            upper_distance: self.regime_metrics["upper_distance"]
+                .as_f64()
+                .unwrap_or(0.0),
         }
     }
 
@@ -244,6 +265,10 @@ impl EntryDraft {
             .with_ai(ai_action, ai_confidence, ai_reason)
             .with_decision(decision)
             .with_reject_reason(reject_reason);
+        row.regime = self.regime.clone();
+        row.sub_regime = self.sub_regime.clone();
+        row.strategy_type = self.strategy_type.clone();
+        row.regime_metrics = self.regime_metrics.clone();
         // 复核成功时把 AI 扩展字段一并落库；初筛或复核失败时保持为空。
         if let Some(meta) = ai_meta {
             row.data_quality = meta.data_quality;
@@ -1741,6 +1766,23 @@ impl EngineRuntime {
             .iter()
             .filter_map(|(_, _, _, trade_id)| (*trade_id > 0).then_some(*trade_id))
             .collect();
+        let consecutive_limit = entry_cfg["consecutive_loss_limit"].as_i64().unwrap_or(4);
+        let loss_halt_seconds = entry_cfg["cooldown_minutes"]
+            .as_i64()
+            .unwrap_or(10)
+            .clamp(0, 1440)
+            * 60;
+        let mut consecutive_losses: i64 = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='consecutive_losses'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
         for (id, symbol, pnl, _) in closed_symbols {
             let seen: bool = tx
                 .query_row(
@@ -1751,6 +1793,24 @@ impl EngineRuntime {
                 .unwrap_or(false);
             if seen {
                 continue;
+            }
+            // 连亏计数必须真实落库：风控闸门读它，但此前只读不写。
+            if pnl < 0.0 {
+                consecutive_losses = consecutive_losses.saturating_add(1);
+            } else {
+                consecutive_losses = 0;
+                let _ = tx.execute("DELETE FROM engine_state WHERE key='loss_halt_until'", []);
+            }
+            upsert_state(&tx, "consecutive_losses", &consecutive_losses.to_string())?;
+            if consecutive_limit > 0
+                && consecutive_losses >= consecutive_limit
+                && loss_halt_seconds > 0
+            {
+                upsert_state(
+                    &tx,
+                    "loss_halt_until",
+                    &(crate::now() + loss_halt_seconds).to_string(),
+                )?;
             }
             if pnl < 0.0 && cooldown_seconds > 0 {
                 tx.execute("INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'symbol') ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind WHERE cooldowns.until_ts<excluded.until_ts", (&symbol, crate::now() + cooldown_seconds, format!("本笔亏损 {pnl:.4} USDT"))).map_err(|e| e.to_string())?;
@@ -2405,6 +2465,7 @@ impl EngineRuntime {
                 &symbol,
                 &side,
                 mark,
+                "venue_sync",
             )? {
                 closed.push(serde_json::json!({
                     "symbol": symbol,
@@ -2415,6 +2476,29 @@ impl EngineRuntime {
             }
         }
         Ok(closed)
+    }
+
+    /// 交易所已不在的仓位：按真实成交归因。
+    ///
+    /// 本地自己的订单 purpose 最可信（止损/止盈/部分止盈都是引擎发的）；
+    /// 认不出时由 `exit_attribution` 看交易所订单类型。
+    fn local_exit_purposes(&self, symbol: &str) -> std::collections::BTreeMap<String, String> {
+        let Ok(conn) = self.db.conn.lock() else {
+            return Default::default();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT exchange_order_id, purpose FROM orders \
+             WHERE mode='live' AND symbol=?1 AND exchange_order_id != '' \
+             ORDER BY ts DESC LIMIT 50",
+        ) else {
+            return Default::default();
+        };
+        let Ok(rows) = stmt.query_map([symbol], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return Default::default();
+        };
+        rows.flatten().collect()
     }
 
     /// 快速对账：只拉交易所持仓，关闭本地已不存在的实盘仓位。
@@ -2453,7 +2537,7 @@ impl EngineRuntime {
             .setting("data")
             .map_err(|error| error.to_string())?
             .unwrap_or(Value::Null);
-        let locals: Vec<(String, String, f64)> = {
+        let locals: Vec<(String, String, f64, i64)> = {
             let conn = self
                 .db
                 .conn
@@ -2461,7 +2545,7 @@ impl EngineRuntime {
                 .map_err(|_| "数据库锁不可用".to_string())?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT symbol, side, COALESCE(mark_price,0) FROM positions \
+                    "SELECT symbol, side, COALESCE(mark_price,0), opened_at FROM positions \
                      WHERE mode='live' AND status='open'",
                 )
                 .map_err(|error| error.to_string())?;
@@ -2471,6 +2555,7 @@ impl EngineRuntime {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                        row.get::<_, i64>(3)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -2482,7 +2567,7 @@ impl EngineRuntime {
         }
         let symbols: Vec<String> = locals
             .iter()
-            .map(|(symbol, _, _)| symbol.clone())
+            .map(|(symbol, _, _, _)| symbol.clone())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -2519,7 +2604,9 @@ impl EngineRuntime {
             .and_then(|risk| risk["fee_rate_taker"].as_f64())
             .unwrap_or(0.0005);
         let mut closed = Vec::new();
-        for (symbol, side, stored_mark) in locals {
+        let gateway = crate::live::HttpGateway::new();
+        let mut gate = crate::submit::BanGate::with_until(0);
+        for (symbol, side, stored_mark, opened_at) in locals {
             if venue_keys.contains(&(symbol.as_str(), side.as_str())) {
                 continue;
             }
@@ -2532,6 +2619,52 @@ impl EngineRuntime {
             if !(mark.is_finite() && mark > 0.0) {
                 continue;
             }
+            // 交易所侧已无仓位：先匹配成交/条件单，再决定真实退出原因。
+            // 查询失败只影响归因，不能阻塞平仓，按标记价回退 venue_sync。
+            let start_ms = opened_at.saturating_mul(1000).saturating_sub(60_000);
+            let mut attributed = None;
+            match crate::live::query_user_trades(
+                &mut gate,
+                &gateway,
+                &creds.base,
+                &creds.api_key,
+                &creds.secret,
+                &symbol,
+                start_ms,
+                creds.recv_window_ms,
+            )
+            .await
+            {
+                Ok(trades) => {
+                    let orders = crate::live::query_all_orders(
+                        &mut gate,
+                        &gateway,
+                        &creds.base,
+                        &creds.api_key,
+                        &creds.secret,
+                        &symbol,
+                        start_ms,
+                        creds.recv_window_ms,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let local_purposes = self.local_exit_purposes(&symbol);
+                    attributed = crate::exit_attribution::attribute_exit(
+                        &side,
+                        opened_at,
+                        &trades,
+                        &orders,
+                        &local_purposes,
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%symbol, %error, "交易所成交查询失败，按标记价回退 venue_sync");
+                }
+            }
+            let (reason, exit_price, evidence) = match attributed {
+                Some(exit) => (exit.reason, exit.exit_price, Some(exit.evidence)),
+                None => ("venue_sync".to_string(), mark, None),
+            };
             let mut conn = self
                 .db
                 .conn
@@ -2545,14 +2678,16 @@ impl EngineRuntime {
                 fee_rate,
                 &symbol,
                 &side,
-                mark,
+                exit_price,
+                &reason,
             )? {
                 tx.commit().map_err(|error| error.to_string())?;
                 closed.push(serde_json::json!({
                     "symbol": symbol,
                     "side": side,
-                    "exit_price": mark,
-                    "reason": "venue_sync",
+                    "exit_price": exit_price,
+                    "reason": reason,
+                    "evidence": evidence,
                 }));
             }
         }
@@ -2945,6 +3080,7 @@ impl EngineRuntime {
         let regime = current_regime(tx, mode)?;
         let mean_reversion_active =
             crate::mean_reversion::mean_reversion_active(regime.as_deref(), strategy);
+        let mr_ai_review_enabled = strategy["mr_ai_review_enabled"].as_bool().unwrap_or(true);
         // 高周期过滤：趋势仓只在高周期 Trend 下开仓；不可判定时放行。
         let base_timeframe = strategy
             .get("timeframe")
@@ -3005,6 +3141,34 @@ impl EngineRuntime {
 
         let mut drafts = Vec::new();
         let mut warned_htf = false;
+        // MR 独立风险预算：并发与同向仓位都按 strategy_type 单独计数，
+        // 不占用趋势仓的既有上限。列缺失（旧测试夹具）时按 0 回退。
+        let mr_position_limit = cfg["mr_max_positions"].as_i64().unwrap_or(2).max(0);
+        let mr_same_limit = cfg["mr_max_same_direction"].as_i64().unwrap_or(1).max(0);
+        let mut mr_open: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' \
+                 AND strategy_type='mean_reversion'",
+                [mode],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let mut mr_long: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' \
+                 AND strategy_type='mean_reversion' AND side='long'",
+                [mode],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let mut mr_short: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' \
+                 AND strategy_type='mean_reversion' AND side='short'",
+                [mode],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
         for symbol in scanned {
             let Some(filter) = filters.get(symbol) else {
                 continue;
@@ -3103,6 +3267,8 @@ impl EngineRuntime {
                 mean_reversion_active,
                 risk: &cfg,
                 exchange_max_leverage: exchange_max,
+                spread_bps: market.spread_bps,
+                higher_regime,
             });
             // 严格执行：量化没有方向就不开仓，也不再交给 AI 补方向。
             // 仍写一条 flat 审计，保留预览方向/评分，便于解释“扫描过但没开仓”。
@@ -3121,7 +3287,13 @@ impl EngineRuntime {
                         "quant_passed": signal.quant_passed,
                     }))
                     .with_decision("flat")
-                    .with_reject_reason("量化无方向，不开仓");
+                    .with_reject_reason(
+                        signal
+                            .reason
+                            .as_deref()
+                            .filter(|reason| !reason.trim().is_empty())
+                            .unwrap_or("量化无方向，不开仓"),
+                    );
                 if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
                     tracing::warn!(%error, "无方向信号审计写入失败，不影响本轮周期");
                 }
@@ -3149,6 +3321,48 @@ impl EngineRuntime {
                 injected_mantra_ids,
                 injected_experience_ids,
             });
+            if signal.mean_reversion {
+                let same = if signal.side == "long" {
+                    mr_long
+                } else {
+                    mr_short
+                };
+                let limit_reason = if mr_position_limit > 0 && mr_open >= mr_position_limit {
+                    Some(format!("MR 并发仓位已达上限 {mr_position_limit}"))
+                } else if mr_same_limit > 0 && same >= mr_same_limit {
+                    Some(format!("MR 同向仓位已达上限 {mr_same_limit}"))
+                } else {
+                    None
+                };
+                if let Some(reason) = limit_reason {
+                    let features: Value = serde_json::from_str(&entry.features_text)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let mut row = crate::signal_audit::AuditSignal::new(symbol)
+                        .with_direction(&signal.side)
+                        .with_score(signal.score)
+                        .with_stage("risk")
+                        .with_features(features)
+                        .with_decision("rejected")
+                        .with_reject_reason(&reason);
+                    if let Some(regime) = signal.regime.as_ref() {
+                        row.regime = regime.regime.as_str().to_string();
+                        row.sub_regime = regime.sub_regime.as_str().to_string();
+                        row.regime_metrics = regime.metrics_json();
+                    }
+                    row.strategy_type = "mean_reversion".to_string();
+                    if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row])
+                    {
+                        tracing::warn!(%error, "MR 风控拒绝审计写入失败");
+                    }
+                    continue;
+                }
+                mr_open += 1;
+                if signal.side == "long" {
+                    mr_long += 1;
+                } else {
+                    mr_short += 1;
+                }
+            }
             drafts.push(EntryDraft {
                 symbol: symbol.clone(),
                 side: signal.side,
@@ -3162,6 +3376,27 @@ impl EngineRuntime {
                 stop_price: signal.stop_price,
                 take_profit: signal.take_profit,
                 mean_reversion: signal.mean_reversion,
+                skip_ai: signal.mean_reversion && !mr_ai_review_enabled,
+                regime: signal
+                    .regime
+                    .as_ref()
+                    .map(|regime| regime.regime.as_str().to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                sub_regime: signal
+                    .regime
+                    .as_ref()
+                    .map(|regime| regime.sub_regime.as_str().to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                strategy_type: if signal.mean_reversion {
+                    "mean_reversion".to_string()
+                } else {
+                    "trend".to_string()
+                },
+                regime_metrics: signal
+                    .regime
+                    .as_ref()
+                    .map(|regime| regime.metrics_json())
+                    .unwrap_or(Value::Null),
                 score: signal.score,
                 mark_price: price,
                 filter: *filter,
@@ -3375,6 +3610,17 @@ impl EngineRuntime {
                         prompt_profile: None,
                     }),
                 });
+            } else if draft.skip_ai {
+                // MR 的 AI 入场复核被人工关闭：不再花 AI 调用，按满仓放行；
+                // 关闭原因写进复核理由，审计仍能看到 reviewed=false。
+                let proposal = draft.proposal();
+                let result =
+                    crate::review::apply_review(&proposal, None, false).map(|mut entry| {
+                        entry.scale = Some(1.0);
+                        entry.reason = "MR AI 复核已关闭（mr_ai_review_enabled=false）".to_string();
+                        entry
+                    });
+                results[idx] = Some(ReviewedDraft { draft, result });
             } else {
                 let cached = match (split_enabled, cache, reviewer) {
                     (true, Some(cache), Some(inner)) => Some(CachedReviewer {
@@ -3546,6 +3792,14 @@ impl EngineRuntime {
                         "margin_pct": margin_pct,
                         "stop_price": reviewed.stop_price,
                         "scale": reviewed.scale,
+                        "provider": reviewed.provider,
+                        "model": reviewed.model,
+                        "prompt_profile": reviewed.prompt_profile,
+                        "latency_ms": reviewed
+                            .latency
+                            .wall_ms
+                            .or(reviewed.latency.provider_ms)
+                            .unwrap_or(0),
                     }),
                 );
             }
@@ -3820,6 +4074,7 @@ impl EngineRuntime {
                 now,
                 Some(&features_text),
                 Some(&draft.decision_id),
+                Some(&crate::review::AiEntryMeta::from_reviewed(&reviewed)),
             )?;
             // 趋势仓没有预置止盈价时不能拿 0 价硬算，否则目标被记成 100%
             // 污染决策日志与经验学习。
@@ -3872,15 +4127,69 @@ impl EngineRuntime {
         now: i64,
         features: Option<&str>,
         decision_id: Option<&str>,
+        ai_meta: Option<&crate::review::AiEntryMeta>,
     ) -> Result<(), String> {
         tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_confidence,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
         let position_id = tx.last_insert_rowid();
+        // 开仓费单独存一列：部分平仓要按比例分摊，不能从累计 fees 反推。
+        // 旧库/测试夹具缺列时忽略，平仓侧会按 0 回退。
+        let _ = tx.execute(
+            "UPDATE positions SET entry_fee=?1 WHERE id=?2",
+            (qty * price * fee_rate, position_id),
+        );
+        if let Some(ai) = ai_meta {
+            // 旧库/测试夹具可能没有这些列：忽略即可，不能因为审计字段缺列拖垮开仓。
+            let scale = ai.scale.unwrap_or(if ai.reviewed { 1.0 } else { 0.0 });
+            let _ = tx.execute(
+                "UPDATE positions SET ai_confidence=?1, ai_reason=?2, ai_action=?3, ai_scale=?4, \
+                 ai_reviewed=?5, ai_provider=?6, ai_model=?7, ai_prompt_profile=?8, ai_latency_ms=?9 \
+                 WHERE id=?10",
+                (
+                    ai.confidence,
+                    &ai.reason,
+                    &ai.action,
+                    scale,
+                    i64::from(ai.reviewed),
+                    ai.provider.as_deref().unwrap_or(""),
+                    ai.model.as_deref().unwrap_or(""),
+                    ai.prompt_profile.as_deref().unwrap_or(""),
+                    ai.latency_ms,
+                    position_id,
+                ),
+            );
+        }
         if let Some(features) = features {
             tx.execute(
                 "UPDATE positions SET features=?1 WHERE id=?2",
                 (features, position_id),
             )
             .map_err(|e| e.to_string())?;
+            // 区间上下文从同一份 features 解析，避免开仓路径各自拼一份。
+            if let Ok(value) = serde_json::from_str::<Value>(features) {
+                let regime = value["regime"].as_str().unwrap_or("unknown");
+                let sub_regime = value["sub_regime"].as_str().unwrap_or("unknown");
+                let strategy_type = value["strategy_type"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        if value["mean_reversion"].as_bool().unwrap_or(false) {
+                            "mean_reversion".to_string()
+                        } else {
+                            "trend".to_string()
+                        }
+                    });
+                let metrics = value.get("regime_metrics").cloned().unwrap_or(Value::Null);
+                let metrics_text = if metrics.is_null() {
+                    None
+                } else {
+                    serde_json::to_string(&metrics).ok()
+                };
+                let _ = tx.execute(
+                    "UPDATE positions SET regime=?1, sub_regime=?2, strategy_type=?3, \
+                     regime_metrics=?4 WHERE id=?5",
+                    (regime, sub_regime, strategy_type, metrics_text, position_id),
+                );
+            }
         }
         if let Some(decision_id) = decision_id {
             // 决策溯源列在新库里一定存在；旧库/最小测试夹具缺列时忽略即可。
@@ -4351,6 +4660,7 @@ impl EngineRuntime {
         qty: f64,
         fee_rate: f64,
         reply: &crate::live::Reply,
+        latency_ms: i64,
     ) -> Result<Option<String>, String> {
         use crate::live::Reply;
         let mut conn = self
@@ -4409,6 +4719,9 @@ impl EngineRuntime {
                     crate::now(),
                     features.as_deref(),
                     plan.decision_id.as_deref(),
+                    Some(&crate::review::AiEntryMeta::from_features(
+                        features.as_deref(),
+                    )),
                 )?;
                 // 趋势仓 take_profit=0 时不得把目标记成 100%。
                 let target_pct = journal_target_pct(*avg_price, entry.take_profit);
@@ -4423,7 +4736,7 @@ impl EngineRuntime {
                     "实盘成交",
                     &serde_json::json!({}),
                 );
-                tx.execute("UPDATE orders SET status='FILLED',price=?1,qty=?2,exchange_order_id=?3 WHERE client_order_id=?4 AND mode='live'", (avg_price, executed_qty, order_id, client_order_id)).map_err(|e| e.to_string())?;
+                tx.execute("UPDATE orders SET status='FILLED',price=?1,qty=?2,exchange_order_id=?3,latency_ms=?4 WHERE client_order_id=?5 AND mode='live'", (avg_price, executed_qty, order_id, latency_ms, client_order_id)).map_err(|e| e.to_string())?;
                 // 成交后把当时记的「挂单中」审计行改成「已开仓」，否则信号审计的已开仓统计一直是 0。
                 tx.execute(
                     "UPDATE signals SET decision='opened' \
@@ -4489,9 +4802,9 @@ impl EngineRuntime {
                 } else {
                     // 仓位已被 venue_sync 关掉：只补订单状态，不能再减一次。
                     tx.execute(
-                        "UPDATE orders SET status='FILLED', price=?1, qty=?2, exchange_order_id=?3 \
-                         WHERE client_order_id=?4 AND mode='live'",
-                        (price, filled, order_id, client_order_id),
+                        "UPDATE orders SET status='FILLED', price=?1, qty=?2, exchange_order_id=?3, latency_ms=?4 \
+                         WHERE client_order_id=?5 AND mode='live'",
+                        (price, filled, order_id, latency_ms, client_order_id),
                     )
                     .map_err(|error| error.to_string())?;
                 }
@@ -4499,8 +4812,8 @@ impl EngineRuntime {
             }
             Reply::Accepted { order_id, status } => {
                 tx.execute(
-                    "UPDATE orders SET status=?1, exchange_order_id=?2 WHERE client_order_id=?3 AND mode='live'",
-                    (if status.is_empty() { "NEW" } else { status.as_str() }, order_id, client_order_id),
+                    "UPDATE orders SET status=?1, exchange_order_id=?2, latency_ms=?3 WHERE client_order_id=?4 AND mode='live'",
+                    (if status.is_empty() { "NEW" } else { status.as_str() }, order_id, latency_ms, client_order_id),
                 )
                 .map_err(|error| error.to_string())?;
                 // 交易所受理（NEW/PARTIALLY_FILLED）不是失败：开仓和平仓都等待下一轮对账，
@@ -4514,16 +4827,16 @@ impl EngineRuntime {
             }
             Reply::Rejected { code, message } => {
                 tx.execute(
-                    "UPDATE orders SET status='REJECTED' WHERE client_order_id=?1 AND mode='live'",
-                    [client_order_id],
+                    "UPDATE orders SET status='REJECTED', latency_ms=?1 WHERE client_order_id=?2 AND mode='live'",
+                    (latency_ms, client_order_id),
                 )
                 .map_err(|error| error.to_string())?;
                 Some(format!("{} 下单被拒 {code} {message}", plan.symbol))
             }
             Reply::NotFound | Reply::Unknown => {
                 tx.execute(
-                    "UPDATE orders SET status='UNKNOWN' WHERE client_order_id=?1 AND mode='live'",
-                    [client_order_id],
+                    "UPDATE orders SET status='UNKNOWN', latency_ms=?1 WHERE client_order_id=?2 AND mode='live'",
+                    (latency_ms, client_order_id),
                 )
                 .map_err(|error| error.to_string())?;
                 Some(format!(
@@ -4732,6 +5045,36 @@ impl EngineRuntime {
         ))
     }
 
+    /// 限频/RTT 超阈值时只暂停新开仓，不阻塞平仓。
+    fn entry_pause_active(&self) -> bool {
+        let Ok(conn) = self.db.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT value FROM engine_state WHERE key='entry_pause_until'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .map(|until| crate::now() < until)
+        .unwrap_or(false)
+    }
+
+    fn pause_entries(&self, reason: &str, seconds: i64) {
+        let until = crate::now() + seconds.max(1);
+        if let Ok(conn) = self.db.conn.lock() {
+            let _ = upsert_state(&conn, "entry_pause_until", &until.to_string());
+            let _ = upsert_state(&conn, "entry_pause_reason", reason);
+        }
+        self.events.record(
+            "warn",
+            "execution",
+            &format!("开仓已暂停: {reason}"),
+            serde_json::json!({"until": until, "seconds": seconds}),
+        );
+    }
+
     async fn run_live_with(
         &self,
         creds: &LiveCreds,
@@ -4746,6 +5089,7 @@ impl EngineRuntime {
             .unwrap_or_else(|| crate::settings_api::defaults_of("risk"));
         let taker_rate = risk["fee_rate_taker"].as_f64().unwrap_or(0.0005);
         let maker_rate = risk["fee_rate_maker"].as_f64().unwrap_or(0.0002);
+        let max_order_rtt = risk["max_order_rtt_ms"].as_i64().unwrap_or(5000);
         let buffer = risk["min_notional_buffer"].as_f64().unwrap_or(1.05);
         let symbols: Vec<String> = plans.iter().map(|plan| plan.symbol.clone()).collect();
         let filters = {
@@ -4761,6 +5105,11 @@ impl EngineRuntime {
         for (index, plan) in plans.into_iter().enumerate() {
             let t_total = Instant::now();
             let t_plan = Instant::now();
+            // 限频或 RTT 超阈值只暂停开仓，平仓照常走完。
+            if plan.purpose == "entry" && self.entry_pause_active() {
+                failures.push(format!("{} 开仓暂停中（限频或 RTT 超阈值）", plan.symbol));
+                continue;
+            }
             let filter = filters.get(&plan.symbol).copied().unwrap_or_default();
             let qty = match crate::live::admit_qty(plan.qty, plan.mark_price, &filter, buffer) {
                 Ok(qty) => qty,
@@ -4890,9 +5239,19 @@ impl EngineRuntime {
                     .await;
             }
             let wait_ms = elapsed_ms(t_wait);
+            if let crate::live::Reply::Rejected { code, .. } = &reply {
+                // 429/418 是限频/IP 封禁：暂停新开仓，避免重试续期。
+                if matches!(*code, 429 | 418) {
+                    self.pause_entries("交易所限频 429/418", 60);
+                }
+            }
             let t_settle = Instant::now();
             let fee_rate = Self::plan_fee_rate(&plan, taker_rate, maker_rate);
-            match self.settle_live(&plan, &client_order_id, qty, fee_rate, &reply) {
+            let latency_ms = (http_ms + wait_ms).round().max(0.0) as i64;
+            if plan.purpose == "entry" && max_order_rtt > 0 && latency_ms > max_order_rtt {
+                self.pause_entries("下单 RTT 超阈值", 60);
+            }
+            match self.settle_live(&plan, &client_order_id, qty, fee_rate, &reply, latency_ms) {
                 Ok(Some(failure)) => failures.push(failure),
                 Ok(None) => {}
                 Err(error) => {
@@ -5025,7 +5384,7 @@ impl EngineRuntime {
                     }
                     let filled = *executed_qty;
                     if let Some(failure) =
-                        self.settle_live(&plan, &client_order_id, filled, fee_rate, &reply)?
+                        self.settle_live(&plan, &client_order_id, filled, fee_rate, &reply, 0)?
                     {
                         failures.push(failure);
                     }
@@ -6236,7 +6595,7 @@ mod tests {
             invalidation_price: None,
         };
         EngineRuntime::insert_entry_position(
-            &tx, "live", "BTCUSDT", "long", 2.0, 100.0, &terms, 0.0005, 1, None, None,
+            &tx, "live", "BTCUSDT", "long", 2.0, 100.0, &terms, 0.0005, 1, None, None, None,
         )
         .unwrap();
         tx.commit().unwrap();
@@ -6288,6 +6647,7 @@ mod tests {
             1,
             None,
             Some("live:BTCUSDT:1700000000000:long"),
+            None,
         )
         .unwrap();
         tx.commit().unwrap();
@@ -6299,6 +6659,130 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored.as_deref(), Some("live:BTCUSDT:1700000000000:long"));
+    }
+
+    #[test]
+    fn entry_position_persists_ai_metadata() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        let terms = EntryTerms {
+            leverage: 5.0,
+            stop: 95.0,
+            take_profit: 0.0,
+            score: 0.8,
+            invalidation_price: None,
+        };
+        let ai = crate::review::AiEntryMeta {
+            reviewed: true,
+            action: "open_long".to_string(),
+            confidence: 0.8,
+            scale: Some(0.7),
+            reason: "AI 同意".to_string(),
+            provider: Some("deepseek".to_string()),
+            model: Some("deepseek-chat".to_string()),
+            prompt_profile: Some("full".to_string()),
+            latency_ms: 1200,
+        };
+        EngineRuntime::insert_entry_position(
+            &tx,
+            "live",
+            "BTCUSDT",
+            "long",
+            2.0,
+            100.0,
+            &terms,
+            0.0005,
+            1,
+            None,
+            None,
+            Some(&ai),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let (action, scale, reviewed, provider, model, profile, latency, reason, confidence): (
+            String,
+            f64,
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            f64,
+        ) = conn
+            .query_row(
+                "SELECT ai_action,ai_scale,ai_reviewed,ai_provider,ai_model,ai_prompt_profile,\
+                 ai_latency_ms,ai_reason,ai_confidence FROM positions WHERE symbol='BTCUSDT'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(action, "open_long");
+        assert!((scale - 0.7).abs() < 1e-9);
+        assert_eq!(reviewed, 1);
+        assert_eq!(provider, "deepseek");
+        assert_eq!(model, "deepseek-chat");
+        assert_eq!(profile, "full");
+        assert_eq!(latency, 1200);
+        assert_eq!(reason, "AI 同意");
+        assert!((confidence - 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn entry_position_persists_mr_context() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        let terms = EntryTerms {
+            leverage: 5.0,
+            stop: 95.0,
+            take_profit: 105.0,
+            score: 0.8,
+            invalidation_price: None,
+        };
+        let features = r#"{"regime":"range","sub_regime":"volatile_range",
+            "strategy_type":"mean_reversion","regime_metrics":{"adx":18.5,"touch_count":4}}"#;
+        EngineRuntime::insert_entry_position(
+            &tx,
+            "live",
+            "BTCUSDT",
+            "long",
+            2.0,
+            100.0,
+            &terms,
+            0.0005,
+            1,
+            Some(features),
+            None,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let (regime, sub_regime, strategy_type, metrics): (String, String, String, Option<String>) =
+            conn.query_row(
+                "SELECT regime,sub_regime,strategy_type,regime_metrics FROM positions \
+                 WHERE symbol='BTCUSDT'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(regime, "range");
+        assert_eq!(sub_regime, "volatile_range");
+        assert_eq!(strategy_type, "mean_reversion");
+        assert!(metrics.unwrap_or_default().contains("\"adx\":18.5"));
     }
 
     #[test]
@@ -6316,7 +6800,7 @@ mod tests {
             invalidation_price: Some(97.0),
         };
         EngineRuntime::insert_entry_position(
-            &tx, "live", "BTCUSDT", "long", 2.0, 100.0, &terms, 0.0005, 1, None, None,
+            &tx, "live", "BTCUSDT", "long", 2.0, 100.0, &terms, 0.0005, 1, None, None, None,
         )
         .unwrap();
         tx.commit().unwrap();
@@ -6344,7 +6828,7 @@ mod tests {
             invalidation_price: None,
         };
         EngineRuntime::insert_entry_position(
-            &tx, "live", "ETHUSDT", "short", 1.0, 200.0, &terms, 0.0005, 1, None, None,
+            &tx, "live", "ETHUSDT", "short", 1.0, 200.0, &terms, 0.0005, 1, None, None, None,
         )
         .unwrap();
         tx.commit().unwrap();
@@ -6657,6 +7141,8 @@ mod tests {
                     scale: None,
                     latency: Default::default(),
                     prompt_profile: None,
+                    provider: None,
+                    model: None,
                 });
             };
             Ok(crate::review::ReviewDecision {
@@ -6674,6 +7160,8 @@ mod tests {
                 scale: None,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }
@@ -7763,6 +8251,8 @@ mod tests {
                 scale: None,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }
@@ -7860,6 +8350,70 @@ mod tests {
             )
             .unwrap();
         assert!(expiry > crate::now());
+    }
+
+    fn risk_state(db: &Db, key: &str) -> Option<String> {
+        db.lock()
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                [key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+    }
+
+    #[tokio::test]
+    async fn consecutive_losses_reach_limit_and_set_loss_halt() {
+        let (db, mut snapshot) = entry_fixture().await;
+        db.lock()
+            .execute_batch(
+                "UPDATE app_settings SET value=json_set(value,'$.consecutive_loss_limit',2,'$.cooldown_minutes',10) \
+                 WHERE key='risk'; \
+                 INSERT INTO engine_state(key,value) VALUES('consecutive_losses','1') \
+                 ON CONFLICT(key) DO UPDATE SET value='1';",
+            )
+            .unwrap();
+        let runtime = test_runtime(&db);
+        runtime.persist_snapshot("demo", &snapshot).unwrap();
+        snapshot.markets[0].mark_price = 95.0;
+        runtime.persist_snapshot("demo", &snapshot).unwrap();
+        assert_eq!(
+            risk_state(&db, "consecutive_losses").as_deref(),
+            Some("2"),
+            "亏损平仓必须累加连亏计数"
+        );
+        let until = risk_state(&db, "loss_halt_until")
+            .and_then(|value| value.parse::<i64>().ok())
+            .expect("达到连亏上限必须写冷静期截止时间");
+        assert!(until > crate::now(), "冷静期必须指向未来");
+    }
+
+    #[tokio::test]
+    async fn profitable_close_resets_consecutive_losses() {
+        let (db, mut snapshot) = entry_fixture().await;
+        db.lock()
+            .execute_batch(
+                "UPDATE app_settings SET value=json_set(value,'$.consecutive_loss_limit',100,'$.cooldown_minutes',10) \
+                 WHERE key='risk'; \
+                 INSERT INTO engine_state(key,value) VALUES('consecutive_losses','3') \
+                 ON CONFLICT(key) DO UPDATE SET value='3'; \
+                 INSERT INTO engine_state(key,value) VALUES('loss_halt_until','9999999999') \
+                 ON CONFLICT(key) DO UPDATE SET value='9999999999';",
+            )
+            .unwrap();
+        let runtime = test_runtime(&db);
+        runtime.persist_snapshot("demo", &snapshot).unwrap();
+        snapshot.markets[0].mark_price = 110.0;
+        runtime.persist_snapshot("demo", &snapshot).unwrap();
+        assert_eq!(
+            risk_state(&db, "consecutive_losses").as_deref(),
+            Some("0"),
+            "盈利平仓必须清零连亏计数"
+        );
+        assert!(
+            risk_state(&db, "loss_halt_until").is_none(),
+            "盈利平仓必须清掉旧的冷静期"
+        );
     }
 
     fn test_runtime_with_events(db: &Db) -> EngineRuntime {
@@ -8273,6 +8827,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 scale: None,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }
@@ -8291,6 +8847,11 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             stop_price: 95.0,
             take_profit: 110.0,
             mean_reversion: false,
+            skip_ai: false,
+            regime: "unknown".to_string(),
+            sub_regime: "unknown".to_string(),
+            strategy_type: "trend".to_string(),
+            regime_metrics: serde_json::json!({}),
             score,
             mark_price: 100.0,
             filter: crate::live::SymbolFilter::default(),
@@ -8408,6 +8969,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 scale: None,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }
@@ -8453,6 +9016,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 scale: None,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }
@@ -8717,6 +9282,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 scale: self.scale,
                 latency: Default::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         }
     }

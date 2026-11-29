@@ -279,6 +279,14 @@ fn number(value: &Value) -> f64 {
 
 /// 判定一次回执。`method` 只用于区分读写，写请求才把不可读正文当未知。
 pub(crate) fn classify_reply(method: &str, status: u16, body: &str) -> Reply {
+    // 429/418 是限频/IP 封禁，不是「未知」：必须让调用方停开仓并退避，
+    // 否则继续重试只会把封禁续期。
+    if status == 429 || status == 418 {
+        return Reply::Rejected {
+            code: status as i64,
+            message: format!("HTTP {status} 限频"),
+        };
+    }
     // 5xx/429/3xx 与「2xx 但正文不可读」都由 `interpret` 判成结果未知，
     // 这里复用同一套分类，避免两处规则漂移。
     if crate::submit::interpret(method, status, body).uncertain {
@@ -411,6 +419,91 @@ pub(crate) fn query_params(
         ("origClientOrderId".to_string(), client_order_id.to_string()),
         ("recvWindow".to_string(), recv_window_ms.to_string()),
     ]
+}
+
+pub(crate) const USER_TRADES_PATH: &str = "/fapi/v1/userTrades";
+pub(crate) const ALL_ORDERS_PATH: &str = "/fapi/v1/allOrders";
+
+/// 只读查询交易所成交。用于对账归因：先看真实成交，再决定退出原因。
+pub(crate) async fn query_user_trades(
+    gate: &mut BanGate,
+    gateway: &dyn Gateway,
+    base: &str,
+    api_key: &str,
+    secret: &str,
+    symbol: &str,
+    start_ms: i64,
+    recv_window_ms: i64,
+) -> Result<Vec<Value>, String> {
+    let params = vec![
+        ("symbol".to_string(), symbol.to_string()),
+        ("startTime".to_string(), start_ms.max(0).to_string()),
+        ("limit".to_string(), "100".to_string()),
+        ("recvWindow".to_string(), recv_window_ms.to_string()),
+    ];
+    query_signed_list(
+        gate,
+        gateway,
+        base,
+        "GET",
+        USER_TRADES_PATH,
+        api_key,
+        secret,
+        params,
+    )
+    .await
+}
+
+/// 只读查询交易所历史订单（含条件单类型）。成交认不出订单时用它补 type。
+pub(crate) async fn query_all_orders(
+    gate: &mut BanGate,
+    gateway: &dyn Gateway,
+    base: &str,
+    api_key: &str,
+    secret: &str,
+    symbol: &str,
+    start_ms: i64,
+    recv_window_ms: i64,
+) -> Result<Vec<Value>, String> {
+    let params = vec![
+        ("symbol".to_string(), symbol.to_string()),
+        ("startTime".to_string(), start_ms.max(0).to_string()),
+        ("limit".to_string(), "100".to_string()),
+        ("recvWindow".to_string(), recv_window_ms.to_string()),
+    ];
+    query_signed_list(
+        gate,
+        gateway,
+        base,
+        "GET",
+        ALL_ORDERS_PATH,
+        api_key,
+        secret,
+        params,
+    )
+    .await
+}
+
+async fn query_signed_list(
+    gate: &mut BanGate,
+    gateway: &dyn Gateway,
+    base: &str,
+    method: &str,
+    path: &str,
+    api_key: &str,
+    secret: &str,
+    params: Vec<(String, String)>,
+) -> Result<Vec<Value>, String> {
+    let request = prepare(gate, base, method, path, &params, api_key, secret).await?;
+    let reply = gateway.send(&request).await;
+    if reply.transport_failed {
+        return Err(format!("{path} 请求失败"));
+    }
+    if !(200..300).contains(&reply.status) {
+        return Err(format!("{path} 返回 HTTP {}", reply.status));
+    }
+    serde_json::from_str::<Vec<Value>>(&reply.body)
+        .map_err(|error| format!("{path} 回包不是数组: {error}"))
 }
 
 /// 一道保护腿：优先 Algo 接口，只有明确拒绝才回落到老接口。
@@ -966,7 +1059,21 @@ mod tests {
             Reply::Unknown
         );
         assert_eq!(classify_reply("POST", 502, ""), Reply::Unknown);
-        assert_eq!(classify_reply("POST", 429, ""), Reply::Unknown);
+        assert_eq!(
+            classify_reply("POST", 429, ""),
+            Reply::Rejected {
+                code: 429,
+                message: "HTTP 429 限频".into()
+            },
+            "429 必须让调用方暂停开仓，不能当成未知结果"
+        );
+        assert_eq!(
+            classify_reply("POST", 418, ""),
+            Reply::Rejected {
+                code: 418,
+                message: "HTTP 418 限频".into()
+            }
+        );
         assert_eq!(classify_reply("POST", 302, ""), Reply::Unknown);
     }
 

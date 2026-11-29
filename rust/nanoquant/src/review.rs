@@ -49,8 +49,64 @@ pub(crate) struct ReviewDecision {
     pub scale: Option<f64>,
     /// 复核分段耗时；wall_ms 由 runtime 补齐。
     pub latency: AiLatency,
-    /// 本次复核使用的提示词档位：full / slim；未知时为空。
+    /// 本次复核使用的提示词档位。
     pub prompt_profile: Option<String>,
+    /// 实际执行复核的供应商与模型；fail-open 时为空。
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// 开仓 AI 元数据：落 positions / trades 的稳定字段，复盘与面板不再解析自由文本。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct AiEntryMeta {
+    pub reviewed: bool,
+    pub action: String,
+    pub confidence: f64,
+    pub scale: Option<f64>,
+    pub reason: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub prompt_profile: Option<String>,
+    pub latency_ms: i64,
+}
+
+impl AiEntryMeta {
+    pub(crate) fn from_reviewed(entry: &ReviewedEntry) -> Self {
+        Self {
+            reviewed: entry.reviewed,
+            action: entry.action.clone(),
+            confidence: entry.confidence,
+            scale: entry.scale,
+            reason: entry.reason.clone(),
+            provider: entry.provider.clone(),
+            model: entry.model.clone(),
+            prompt_profile: entry.prompt_profile.clone(),
+            latency_ms: entry
+                .latency
+                .wall_ms
+                .or(entry.latency.provider_ms)
+                .unwrap_or(0),
+        }
+    }
+
+    /// live 开仓的复核结论先写进 features，成交时再从 JSON 还原。
+    pub(crate) fn from_features(features: Option<&str>) -> Self {
+        let value: serde_json::Value = features
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let review = &value["ai_review"];
+        Self {
+            reviewed: review["reviewed"].as_bool().unwrap_or(false),
+            action: review["action"].as_str().unwrap_or("").to_string(),
+            confidence: review["confidence"].as_f64().unwrap_or(0.0),
+            scale: review["scale"].as_f64(),
+            reason: review["reason"].as_str().unwrap_or("").to_string(),
+            provider: review["provider"].as_str().map(str::to_string),
+            model: review["model"].as_str().map(str::to_string),
+            prompt_profile: review["prompt_profile"].as_str().map(str::to_string),
+            latency_ms: review["latency_ms"].as_i64().unwrap_or(0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +122,15 @@ pub(crate) struct EntryProposal {
     pub stop_price: f64,
     pub take_profit: f64,
     pub mark_price: f64,
+    /// MR/趋势语境：AI 只用来判断尾部风险，不得修改交易参数。
+    pub strategy_type: String,
+    pub regime: String,
+    pub sub_regime: String,
+    pub range_low: f64,
+    pub range_high: f64,
+    pub breakout_risk: bool,
+    pub lower_distance: f64,
+    pub upper_distance: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +166,9 @@ pub(crate) struct ReviewedEntry {
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
     pub prompt_profile: Option<String>,
+    /// 实际执行复核的供应商与模型；fail-open 时为空。
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 /// AI 自评字段的载体：拒单/观望也要把 dq、rr 等落进审计。
@@ -119,6 +187,9 @@ pub(crate) struct AiMeta {
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
     pub prompt_profile: Option<String>,
+    /// 实际执行复核的供应商与模型；fail-open 时为空。
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 impl From<&ReviewedEntry> for AiMeta {
@@ -134,6 +205,8 @@ impl From<&ReviewedEntry> for AiMeta {
             scale: value.scale,
             latency: value.latency,
             prompt_profile: value.prompt_profile.clone(),
+            provider: value.provider.clone(),
+            model: value.model.clone(),
         }
     }
 }
@@ -151,6 +224,8 @@ impl From<&ReviewDecision> for AiMeta {
             scale: value.scale,
             latency: value.latency,
             prompt_profile: value.prompt_profile.clone(),
+            provider: None,
+            model: None,
         }
     }
 }
@@ -168,6 +243,8 @@ impl From<&ReviewError> for AiMeta {
             scale: value.scale,
             latency: value.latency,
             prompt_profile: value.prompt_profile.clone(),
+            provider: None,
+            model: None,
         }
     }
 }
@@ -291,6 +368,8 @@ pub(crate) fn apply_review(
             scale: None,
             latency: AiLatency::default(),
             prompt_profile: None,
+            provider: None,
+            model: None,
         });
     };
     let decision = reviewer.review(proposal).map_err(|error| {
@@ -336,6 +415,8 @@ fn apply_decision(
             scale,
             latency,
             prompt_profile: meta.prompt_profile.clone(),
+            provider: meta.provider.clone(),
+            model: meta.model.clone(),
         }),
         ReviewAction::Hold => Err(ReviewError {
             reason: if decision.reason.is_empty() {
@@ -401,6 +482,14 @@ mod tests {
             stop_price: 95.0,
             take_profit: 110.0,
             mark_price: 100.0,
+            strategy_type: "mean_reversion".to_string(),
+            regime: "range".to_string(),
+            sub_regime: "volatile_range".to_string(),
+            range_low: 95.0,
+            range_high: 110.0,
+            breakout_risk: false,
+            lower_distance: 0.2,
+            upper_distance: 0.2,
         }
     }
 
@@ -419,6 +508,8 @@ mod tests {
             scale: None,
             latency: AiLatency::default(),
             prompt_profile: None,
+            provider: None,
+            model: None,
         }
     }
 
@@ -485,6 +576,8 @@ mod tests {
             scale: None,
             latency: AiLatency::default(),
             prompt_profile: None,
+            provider: None,
+            model: None,
         }));
         assert!(apply_review(&proposal(), Some(&reject), false).is_err());
         let timeout = FakeReviewer(Err("timeout".to_string()));
@@ -509,6 +602,8 @@ mod tests {
             scale: None,
             latency: AiLatency::default(),
             prompt_profile: None,
+            provider: None,
+            model: None,
         }));
         let error = apply_review(&proposal(), Some(&hold), true).unwrap_err();
         assert_eq!(error.action, "hold");

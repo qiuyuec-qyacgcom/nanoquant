@@ -6,6 +6,7 @@
 use serde_json::Value;
 
 use crate::providers::CandleSnapshot;
+use crate::regime::{RegimeSnapshot, SubRegime};
 
 const RSI_PERIOD: usize = 14;
 const BAND_PERIOD: usize = 20;
@@ -32,12 +33,31 @@ pub(crate) fn mean_reversion_active(regime: Option<&str>, cfg: &Value) -> bool {
     enabled && regime == Some("range")
 }
 
+/// 旧入口：不做区间质量与成本约束，保留给回放/单测的兼容路径。
 pub(crate) fn mean_reversion_signal(
     candles: &[CandleSnapshot],
     cfg: &Value,
 ) -> Option<MeanReversionSignal> {
+    mean_reversion_signal_with(candles, cfg, None, 0.0)
+}
+
+/// 实盘入口：只在 `volatile_range`、非突破风险、边界附近、反转确认与扣费后仍正期望时出信号。
+pub(crate) fn mean_reversion_signal_with(
+    candles: &[CandleSnapshot],
+    cfg: &Value,
+    regime: Option<&RegimeSnapshot>,
+    cost_pct: f64,
+) -> Option<MeanReversionSignal> {
     if candles.len() <= BAND_PERIOD {
         return None;
+    }
+    if let Some(regime) = regime {
+        if regime.sub_regime == SubRegime::Unknown
+            || !regime.sub_regime.allows_mean_reversion()
+            || regime.breakout_risk
+        {
+            return None;
+        }
     }
     let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
     if !closes.iter().all(|value| value.is_finite() && *value > 0.0) {
@@ -59,51 +79,197 @@ pub(crate) fn mean_reversion_signal(
         return None;
     }
     let rsi = rsi(&closes, RSI_PERIOD)?;
-    let window = &closes[closes.len() - BAND_PERIOD..];
-    let mean = window.iter().sum::<f64>() / BAND_PERIOD as f64;
-    let variance = window
-        .iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f64>()
-        / BAND_PERIOD as f64;
-    let sd = variance.sqrt();
-    if !sd.is_finite() || sd <= 0.0 {
-        return None;
-    }
-    let lower = mean - band_k * sd;
-    let upper = mean + band_k * sd;
-    let width = upper - lower;
-    if !width.is_finite() || width <= 0.0 {
-        return None;
-    }
+    let (mean, lower, upper, width, lower_distance, upper_distance) = if let Some(regime) = regime {
+        let width = regime.range_high - regime.range_low;
+        if !(width.is_finite() && width > 0.0) {
+            return None;
+        }
+        (
+            (regime.range_high + regime.range_low) / 2.0,
+            regime.range_low,
+            regime.range_high,
+            width,
+            regime.lower_distance,
+            regime.upper_distance,
+        )
+    } else {
+        let window = &closes[closes.len() - BAND_PERIOD..];
+        let mean = window.iter().sum::<f64>() / BAND_PERIOD as f64;
+        let variance = window
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / BAND_PERIOD as f64;
+        let sd = variance.sqrt();
+        if !sd.is_finite() || sd <= 0.0 {
+            return None;
+        }
+        let lower = mean - band_k * sd;
+        let upper = mean + band_k * sd;
+        let width = upper - lower;
+        if !width.is_finite() || width <= 0.0 {
+            return None;
+        }
+        (
+            mean,
+            lower,
+            upper,
+            width,
+            ((last - lower) / width).clamp(0.0, 1.0),
+            ((upper - last) / width).clamp(0.0, 1.0),
+        )
+    };
     let vol_ratio = volume_ratio(candles)?;
-    if vol_ratio >= 1.0 {
+    let volume_max = cfg["mr_volume_max"].as_f64().unwrap_or(1.0);
+    if vol_ratio >= volume_max {
         return None;
     }
-    let (side, rsi_deviation, band_deviation) = if rsi < rsi_low && last < lower {
+    let boundary_band = cfg["mr_boundary_band"]
+        .as_f64()
+        .unwrap_or(0.25)
+        .clamp(0.05, 0.5);
+    let near_lower = if regime.is_some() {
+        lower_distance <= boundary_band
+    } else {
+        last < lower
+    };
+    let near_upper = if regime.is_some() {
+        upper_distance <= boundary_band
+    } else {
+        last > upper
+    };
+    let (side, rsi_deviation, boundary_deviation) = if rsi < rsi_low && near_lower {
         (
             "long",
             ((rsi_low - rsi) / rsi_low).clamp(0.0, 1.0),
-            ((lower - last) / width).clamp(0.0, 1.0),
+            if regime.is_some() {
+                1.0 - lower_distance
+            } else {
+                ((lower - last) / width).clamp(0.0, 1.0)
+            },
         )
-    } else if rsi > rsi_high && last > upper {
+    } else if rsi > rsi_high && near_upper {
         (
             "short",
             ((rsi - rsi_high) / (100.0 - rsi_high)).clamp(0.0, 1.0),
-            ((last - upper) / width).clamp(0.0, 1.0),
+            if regime.is_some() {
+                1.0 - upper_distance
+            } else {
+                ((last - upper) / width).clamp(0.0, 1.0)
+            },
         )
     } else {
         return None;
     };
-    let strength = ((rsi_deviation + band_deviation) / 2.0).clamp(0.0, 1.0);
+    let previous = closes[closes.len() - 2];
+    let require_confirm = cfg
+        .get("mr_require_confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if require_confirm {
+        let confirmed = match side {
+            "long" => last > previous,
+            _ => last < previous,
+        };
+        if !confirmed {
+            return None;
+        }
+    }
+    // 边界到中轨的预期空间必须覆盖双边手续费、滑点与资金费并留出缓冲。
+    let expected_pct = ((mean - last).abs() / last * 100.0).max(0.0);
+    let cost_buffer = cfg["mr_cost_buffer"].as_f64().unwrap_or(1.2).max(1.0);
+    if cost_pct > 0.0 && expected_pct < cost_pct * cost_buffer {
+        return None;
+    }
+    let edge_ratio = if cost_pct > 0.0 {
+        (expected_pct / cost_pct).clamp(0.0, 2.0) / 2.0
+    } else {
+        1.0
+    };
+    let strength = ((rsi_deviation * 0.45) + (boundary_deviation * 0.35) + (edge_ratio * 0.20))
+        .clamp(0.0, 1.0);
     let score = (0.5 + 0.5 * strength).clamp(0.5, 1.0);
     Some(MeanReversionSignal {
         side,
         score,
         reason: format!(
-            "mean_reversion:side={side}:rsi={rsi:.2}:band={band_k:.1}:lower={lower:.4}:upper={upper:.4}:vol={vol_ratio:.2}"
+            "mean_reversion:side={side}:sub={}:rsi={rsi:.2}:band={band_k:.1}:\
+             lower={lower:.4}:upper={upper:.4}:edge={expected_pct:.3}%:cost={cost_pct:.3}%:vol={vol_ratio:.2}",
+            regime
+                .map(|regime| regime.sub_regime.as_str())
+                .unwrap_or("bb")
         ),
     })
+}
+
+/// 给出 MR 为什么没开仓的可审计原因；与 `mean_reversion_signal_with` 同口径。
+pub(crate) fn reject_reason(
+    candles: &[CandleSnapshot],
+    cfg: &Value,
+    regime: Option<&RegimeSnapshot>,
+    cost_pct: f64,
+) -> String {
+    let Some(regime) = regime else {
+        return "MR 缺少区间快照".to_string();
+    };
+    if !regime.sub_regime.allows_mean_reversion() {
+        return format!("MR 子区间不做: {}", regime.sub_regime.as_str());
+    }
+    if regime.breakout_risk {
+        return format!("MR 突破风险: score={:.2}", regime.breakout_score);
+    }
+    if candles.len() <= BAND_PERIOD {
+        return "MR K 线不足".to_string();
+    }
+    let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
+    let Some(last) = closes.last().copied() else {
+        return "MR 无收盘价".to_string();
+    };
+    let Some(rsi_value) = rsi(&closes, RSI_PERIOD) else {
+        return "MR RSI 不可用".to_string();
+    };
+    let rsi_low = cfg["mr_rsi_low"].as_f64().unwrap_or(30.0);
+    let rsi_high = cfg["mr_rsi_high"].as_f64().unwrap_or(70.0);
+    let band = cfg["mr_boundary_band"]
+        .as_f64()
+        .unwrap_or(0.25)
+        .clamp(0.05, 0.5);
+    let near_lower = regime.lower_distance <= band;
+    let near_upper = regime.upper_distance <= band;
+    if !((rsi_value < rsi_low && near_lower) || (rsi_value > rsi_high && near_upper)) {
+        return format!(
+            "MR 未到边界或 RSI 未极端: rsi={rsi_value:.1} lower={:.2} upper={:.2}",
+            regime.lower_distance, regime.upper_distance
+        );
+    }
+    let volume_max = cfg["mr_volume_max"].as_f64().unwrap_or(1.0);
+    if let Some(vol_ratio) = volume_ratio(candles) {
+        if vol_ratio >= volume_max {
+            return format!("MR 边界量能未收敛: vol={vol_ratio:.2}");
+        }
+    }
+    let require_confirm = cfg
+        .get("mr_require_confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if require_confirm {
+        let previous = closes[closes.len() - 2];
+        let long_side = rsi_value < rsi_low;
+        let confirmed = if long_side {
+            last > previous
+        } else {
+            last < previous
+        };
+        if !confirmed {
+            return "MR 缺少反转确认".to_string();
+        }
+    }
+    let expected_pct = ((regime.range_high + regime.range_low) / 2.0 - last).abs() / last * 100.0;
+    let cost_buffer = cfg["mr_cost_buffer"].as_f64().unwrap_or(1.2).max(1.0);
+    if cost_pct > 0.0 && expected_pct < cost_pct * cost_buffer {
+        return format!("MR 扣费后空间不足: edge={expected_pct:.3}% cost={cost_pct:.3}%");
+    }
+    "MR 无信号".to_string()
 }
 
 /// 保证金口径 → 价格止损/止盈。
@@ -225,7 +391,31 @@ mod tests {
             "mr_band_k": 2.0,
             "mr_sl_pct": 20,
             "mr_tp_pct": 30,
+            "mr_require_confirm": false,
         })
+    }
+
+    #[test]
+    fn confirmation_blocks_falling_knife() {
+        let mut cfg = cfg();
+        cfg["mr_require_confirm"] = Value::Bool(true);
+        assert!(
+            mean_reversion_signal(&oversold_series(50.0), &cfg).is_none(),
+            "最后一根继续下跌时不能接飞刀"
+        );
+    }
+
+    #[test]
+    fn confirmation_accepts_reversal_bar() {
+        let mut series = oversold_series(50.0);
+        let last = series.len() - 1;
+        let previous = series[last - 1].close;
+        series[last] = candle(previous + 1.0, 50.0);
+        let mut cfg = cfg();
+        cfg["mr_require_confirm"] = Value::Bool(true);
+        let signal =
+            mean_reversion_signal(&series, &cfg).expect("最后一根收回并高于前收，应允许 MR 入场");
+        assert_eq!(signal.side, "long");
     }
 
     #[test]

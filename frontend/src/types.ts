@@ -173,6 +173,17 @@ export interface Trade {
   reviewed: boolean
   review_note: string
   mantra_ids: number[]
+  ai_action: string
+  ai_scale: number
+  ai_reviewed: boolean
+  ai_provider: string
+  ai_model: string
+  ai_prompt_profile: string
+  ai_latency_ms: number
+  regime: string
+  sub_regime: string
+  strategy_type: string
+  regime_metrics: Record<string, any>
 }
 
 export interface EventItem {

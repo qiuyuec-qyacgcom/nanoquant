@@ -20,6 +20,10 @@ const archiveText = computed(() =>
     .map((row: any) => JSON.stringify(row))
     .join('\n')
 )
+const buildTimeText = computed(() => {
+  const raw = Number(info.value?.build_time || 0)
+  return raw > 0 ? new Date(raw * 1000).toLocaleString() : '—'
+})
 
 async function previewArchive(name: string) {
   try {
@@ -389,7 +393,7 @@ useSilentRefresh(load, 15000)
         <div class="panel-body">
           <table class="table">
             <tbody>
-              <tr><td class="muted" style="width: 120px">版本</td><td class="mono">{{ info?.app }} v{{ info?.version }}</td></tr>
+              <tr><td class="muted" style="width: 120px">版本</td><td class="mono">{{ info?.app }} v{{ info?.version }} · 构建 {{ buildTimeText }}</td></tr>
               <tr><td class="muted">平台</td><td class="mono" style="white-space: normal">{{ info?.platform }}</td></tr>
               <tr><td class="muted">启动时间</td><td class="mono">{{ timeStr(info?.started_at || 0) }}</td></tr>
               <tr><td class="muted">运行时长</td><td class="mono">{{ Math.floor((info?.uptime || 0) / 60) }} 分钟</td></tr>

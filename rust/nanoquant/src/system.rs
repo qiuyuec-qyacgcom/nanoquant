@@ -2206,7 +2206,7 @@ async fn info(State(state): State<SystemState>) -> impl IntoResponse {
         })
         .unwrap_or_default();
     Json(
-        json!({"version": env!("CARGO_PKG_VERSION"), "uptime_sec": crate::now().saturating_sub(state.started_at).max(0), "kernel": "rust", "engine": engine, "settings_groups": settings_groups}),
+        json!({"version": env!("CARGO_PKG_VERSION"), "build_time": env!("BUILD_TIME"), "uptime_sec": crate::now().saturating_sub(state.started_at).max(0), "kernel": "rust", "engine": engine, "settings_groups": settings_groups}),
     )
     .into_response()
 }

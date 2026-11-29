@@ -22,6 +22,7 @@ const signals = ref<any[]>([])
 const usage = ref<any>(null)
 const stages = ref<any>(null)
 const halfAiRaw = ref<any>(null)
+const aiValueRaw = ref<any>(null)
 const protection = ref<any[]>([])
 const orders = ref<any[]>([])
 const busy = ref(false)
@@ -47,6 +48,30 @@ function selectPosition(position: any) {
 
 function closeDrawer() {
   selectedPosition.value = null
+}
+
+/** 成交表 AI 列：区分「AI 复核」与「复盘」两套状态。 */
+function aiTradeLabel(trade: any): string {
+  if (!trade?.ai_reviewed) return '未复核'
+  const side = trade.ai_action === 'open_long'
+    ? '多'
+    : trade.ai_action === 'open_short'
+      ? '空'
+      : (trade.ai_action || 'AI')
+  const parts = [side]
+  const confidence = Number(trade.ai_confidence || 0)
+  if (confidence > 0) parts.push(`${(confidence * 100).toFixed(0)}%`)
+  const scale = Number(trade.ai_scale || 0)
+  if (scale > 0 && Math.abs(scale - 1) > 1e-9) parts.push(`×${scale.toFixed(2)}`)
+  return parts.join(' · ')
+}
+
+function aiTradeTitle(trade: any): string {
+  if (!trade?.ai_reviewed) return '该笔未经过 AI 复核'
+  const provider = trade.ai_provider || 'AI'
+  const model = trade.ai_model ? ` / ${trade.ai_model}` : ''
+  const latency = Number(trade.ai_latency_ms || 0)
+  return `${provider}${model} · ${trade.ai_prompt_profile || 'prompt 未知'} · ${latency}ms\n${trade.ai_reason || ''}`
 }
 
 async function closeSelected() {
@@ -140,12 +165,17 @@ const exec = computed(() => {
 /** 下单关键路径分段 p99（执行内核七段指标，未连接/无样本时为 0） */
 const p99 = computed(() => {
   const seg = stages.value?.segments || {}
+  const rtt = stages.value?.order_rtt || {}
   return {
     count: Number(seg.total?.count || 0),
     total: Number(seg.total?.p99 || 0),
     persist: Number(seg.persist?.p99 || 0),
     protect: Number(seg.protect?.p99 || 0),
     sign: Number(seg.sign?.p99 || 0),
+    orderCount: Number(rtt.samples || 0),
+    order50: Number(rtt.p50 || 0),
+    order95: Number(rtt.p95 || 0),
+    order99: Number(rtt.p99 || 0),
   }
 })
 
@@ -187,6 +217,53 @@ const HALF_AI_GATE_LABELS: Record<string, string> = {
   other: '其他',
   none: '无闸门',
 }
+
+const aiHorizons = computed(() => {
+  const horizons = aiValueRaw.value?.horizons || {}
+  return ['4h', '8h', '24h'].map((label) => {
+    const row: any = horizons[label] || {}
+    const veto = row.veto || {}
+    const adopt = row.adopt || {}
+    return {
+      label,
+      veto: {
+        samples: Number(veto.samples || 0),
+        net: Number(veto.avg_net_pct || 0),
+        win: Number(veto.win_rate_pct || 0),
+      },
+      adopt: {
+        samples: Number(adopt.samples || 0),
+        net: Number(adopt.avg_net_pct || 0),
+        win: Number(adopt.win_rate_pct || 0),
+      },
+      advantage: Number(row.adopt_advantage_pp || 0),
+      meetsGate: Boolean(row.meets_gate),
+    }
+  })
+})
+const aiHasSamples = computed(() =>
+  aiHorizons.value.some((row) => row.veto.samples > 0 || row.adopt.samples > 0),
+)
+
+/** MR 独立分账：信号按 regime/子类型，成交按 strategy_type=mean_reversion。 */
+const mrStats = computed(() => {
+  const mr: any = stats.value?.mr || {}
+  const signals = mr.signals?.mean_reversion || {}
+  const trades = mr.trades?.by_strategy?.mean_reversion || {}
+  return {
+    signals: Number(signals.signals || 0),
+    aiReviewed: Number(signals.ai_reviewed || 0),
+    aiVeto: Number(signals.ai_veto || 0),
+    opened: Number(signals.opened || 0),
+    trades: Number(trades.trades || 0),
+    winRate: Number(trades.win_rate_pct || 0),
+    pnl: Number(trades.pnl || 0),
+    fees: Number(trades.fees || 0),
+    pf: trades.profit_factor,
+    costRatio: Number(trades.cost_ratio_pct || 0),
+    exits: mr.trades?.mean_reversion_by_exit || {},
+  }
+})
 
 const halfAi = computed(() => {
   const h: any = halfAiRaw.value?.half_ai || {}
@@ -288,7 +365,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs, av] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -298,6 +375,7 @@ async function load() {
     http.get('/engine/protection'),
     http.get('/engine/orders?limit=30'),
     http.get('/engine/stats'),
+    http.get('/engine/ai-value'),
   ])
   if (eq.status === 'fulfilled') equity.value = eq.value.items
   if (tr.status === 'fulfilled') trades.value = tr.value.items
@@ -307,6 +385,7 @@ async function load() {
   if (pr.status === 'fulfilled') protection.value = pr.value.items || []
   if (od.status === 'fulfilled') orders.value = od.value.items || []
   if (hs.status === 'fulfilled') halfAiRaw.value = hs.value
+  if (av.status === 'fulfilled') aiValueRaw.value = av.value
   initialLoading.value = false
 }
 
@@ -527,8 +606,8 @@ useSilentRefresh(refreshQuotes, 3000)
         </div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
-            <span>下单 p99</span>
-            <span class="mono">{{ p99.count ? p99.total + 'ms' : '--' }}</span>
+            <span title="下单请求到回报的端到端延迟，最近 500 笔订单的 p50 / p95 / p99">下单 RTT</span>
+            <span class="mono">{{ p99.orderCount ? `${p99.order50} / ${p99.order95} / ${p99.order99}ms` : '--' }}</span>
           </div>
           <div class="metric">
             <span>写库 p99</span>
@@ -658,6 +737,53 @@ useSilentRefresh(refreshQuotes, 3000)
           <div class="metric">
             <span>盘口读取</span>
             <span class="mono muted">{{ halfAi.bookQueries }} 次</span>
+          </div>
+        </div>
+        <div class="stack" style="gap: 6px">
+          <div class="panel-hd" style="padding: 0">
+            <span class="panel-title" style="font-size: 12px">否决组 vs 采纳组 · 反事实净收益</span>
+            <span class="tag tag-dim">已扣双边费 + 滑点</span>
+          </div>
+          <table class="table">
+            <thead>
+              <tr><th>窗口</th><th>否决样本</th><th>否决净收益</th><th>否决胜率</th><th>采纳样本</th><th>采纳净收益</th><th>采纳胜率</th><th>采纳优势</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in aiHorizons" :key="row.label">
+                <td class="mono">{{ row.label }}</td>
+                <td class="mono">{{ row.veto.samples }}</td>
+                <td class="mono" :class="row.veto.net >= 0 ? 'up' : 'down'">{{ row.veto.net.toFixed(2) }}%</td>
+                <td class="mono">{{ row.veto.win.toFixed(0) }}%</td>
+                <td class="mono">{{ row.adopt.samples }}</td>
+                <td class="mono" :class="row.adopt.net >= 0 ? 'up' : 'down'">{{ row.adopt.net.toFixed(2) }}%</td>
+                <td class="mono">{{ row.adopt.win.toFixed(0) }}%</td>
+                <td class="mono" :class="row.advantage >= 1 ? 'up' : 'flat'">
+                  {{ row.advantage.toFixed(2) }}pp
+                  <span v-if="row.meetsGate" class="tag tag-long" style="margin-left: 4px">达标</span>
+                </td>
+              </tr>
+              <tr v-if="!aiHasSamples"><td colspan="8" class="empty">窗口内没有满窗口的真实 AI 复核样本</td></tr>
+            </tbody>
+          </table>
+          <div class="grid g4" style="gap: 10px">
+            <div class="metric"><span>MR 信号</span><span class="mono">{{ mrStats.signals }}</span></div>
+            <div class="metric"><span>MR AI 否决</span><span class="mono">{{ mrStats.aiVeto }}</span></div>
+            <div class="metric"><span>MR 成交</span><span class="mono">{{ mrStats.trades }}</span></div>
+            <div class="metric"><span>MR 胜率</span><span class="mono">{{ mrStats.winRate.toFixed(0) }}%</span></div>
+          </div>
+          <div class="grid g4" style="gap: 10px">
+            <div class="metric"><span>MR PF</span><span class="mono">{{ mrStats.pf ?? '--' }}</span></div>
+            <div class="metric"><span>MR 净 PnL</span><span class="mono" :class="mrStats.pnl >= 0 ? 'up' : 'down'">{{ usdt(mrStats.pnl, 4) }}</span></div>
+            <div class="metric"><span>MR 费用</span><span class="mono">{{ usdt(mrStats.fees, 4) }}</span></div>
+            <div class="metric"><span>成本 / \|PnL\|</span><span class="mono">{{ mrStats.costRatio.toFixed(0) }}%</span></div>
+          </div>
+          <div class="hint">
+            MR 独立分账：信号只在 `volatile_range` 准入；成交按 `strategy_type=mean_reversion` 统计。
+            详细出场归因与子区间拆分见 `/engine/stats.mr`。
+          </div>
+          <div class="hint">
+            只统计真实 AI 复核（排除低分量化拒绝与 fail-open）；净收益已扣 2×taker 手续费与滑点，资金费按信号快照估算。
+            采纳优势 = 采纳组净收益 - 否决组净收益；≥1pp 且两组样本各 ≥20 才算通过 AI 去留门。
           </div>
         </div>
         <div class="hint">
@@ -858,19 +984,23 @@ useSilentRefresh(refreshQuotes, 3000)
         </div>
         <div class="panel-body flush table-scroll" style="max-height: 300px">
           <table class="table">
-            <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>出场</th><th>盈亏</th><th>复盘</th></tr></thead>
+            <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>出场</th><th>盈亏</th><th>AI</th><th>复盘</th></tr></thead>
             <tbody>
               <tr v-for="t in trades" :key="t.id">
                 <td class="mono muted">{{ timeStr(t.closed_at, false) }}</td>
                 <td><b>{{ t.symbol }}</b></td>
-                <td><span class="tag" :class="t.side === 'long' ? 'tag-long' : 'tag-short'">{{ t.side === 'long' ? '多' : '空' }}</span></td>
+                <td>
+                  <span class="tag" :class="t.side === 'long' ? 'tag-long' : 'tag-short'">{{ t.side === 'long' ? '多' : '空' }}</span>
+                  <span v-if="t.strategy_type === 'mean_reversion'" class="tag tag-ai" style="margin-left: 4px" :title="t.sub_regime">MR</span>
+                </td>
                 <td class="muted">{{ EXIT_LABELS[t.exit_reason] || t.exit_reason }}</td>
                 <td class="mono" :class="numClass(t.pnl)">{{ usdt(t.pnl, 5) }}</td>
+                <td><span class="tag" :class="t.ai_reviewed ? 'tag-ai' : 'tag-dim'" :title="aiTradeTitle(t)">{{ aiTradeLabel(t) }}</span></td>
                 <td>
                   <span class="tag" :class="t.reviewed ? 'tag-long' : 'tag-dim'">{{ t.reviewed ? '已复盘' : '待复盘' }}</span>
                 </td>
               </tr>
-              <tr v-if="!trades.length"><td colspan="6" class="empty">暂无成交记录</td></tr>
+              <tr v-if="!trades.length"><td colspan="7" class="empty">暂无成交记录</td></tr>
             </tbody>
           </table>
         </div>

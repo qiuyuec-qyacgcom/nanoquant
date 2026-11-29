@@ -57,6 +57,11 @@ pub struct ScanPlan {
     pub candidates: Vec<String>,
     /// 与 `delete` 一一对应的删除原因（闸门失败原因，或缺少行情数据）。
     pub delete_reasons: Vec<(String, String)>,
+    /// 原池中闸门未通过的标的及原因，不截断到可替换数量。
+    ///
+    /// 有持仓的标的会带「持仓保留；」前缀：它们不参与替换，但要让面板能看到
+    /// 为什么信号审计说量能不足、换池扫描却仍把它留在池里。
+    pub blocked: Vec<(String, String)>,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -108,21 +113,25 @@ pub fn plan(
             plan.suspended.push(symbol.clone());
             continue;
         }
+        // 闸门对持仓标的也照算：持仓不参与替换，但原因要留给面板解释。
+        let reason = by_symbol
+            .get(symbol.as_str())
+            .map(|row| risk_gate(&as_candidate(row), gates))
+            .unwrap_or_else(|| "缺少行情数据".to_string());
         if held.contains(symbol) {
             plan.keep.push(symbol.clone());
             plan.held.push(symbol.clone());
+            if !reason.is_empty() {
+                plan.blocked
+                    .push((symbol.clone(), format!("持仓保留；{reason}")));
+            }
             continue;
         }
-        match by_symbol.get(symbol.as_str()) {
-            Some(row) => {
-                let reason = risk_gate(&as_candidate(row), gates);
-                if reason.is_empty() {
-                    plan.keep.push(symbol.clone());
-                } else {
-                    to_replace.push((symbol.clone(), reason));
-                }
-            }
-            None => to_replace.push((symbol.clone(), "缺少行情数据".to_string())),
+        if reason.is_empty() {
+            plan.keep.push(symbol.clone());
+        } else {
+            plan.blocked.push((symbol.clone(), reason.clone()));
+            to_replace.push((symbol.clone(), reason));
         }
     }
 
@@ -555,6 +564,11 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
             .iter()
             .map(|(symbol, reason)| json!({"symbol": symbol, "reason": reason}))
             .collect::<Vec<_>>(),
+        "blocked": plan
+            .blocked
+            .iter()
+            .map(|(symbol, reason)| json!({"symbol": symbol, "reason": reason}))
+            .collect::<Vec<_>>(),
         "applied": applied,
     })
 }
@@ -824,6 +838,13 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             map.insert("candidate_count".into(), json!(candidate_count));
+            // blocked 是面板诊断字段，事件里只留数量，避免每轮把整份原因表塞进事件表。
+            let blocked_count = map
+                .remove("blocked")
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            map.insert("blocked_count".into(), json!(blocked_count));
         }
         upsert_state(&tx, "symbol_scan.last_run_ts", &now.to_string())?;
         upsert_state(&tx, "symbol_scan.last_result", &payload)?;
@@ -957,6 +978,7 @@ mod tests {
             suspended: vec![],
             candidates: vec!["CCCUSDT".into()],
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
+            blocked: vec![("AAAUSDT".into(), "量能不足".into())],
         };
         let contracts = vec![contract("CCCUSDT")];
         let applied = apply_plan(&conn, "live", &plan, &contracts).unwrap();
@@ -1026,6 +1048,7 @@ mod tests {
             suspended: vec![],
             candidates: vec!["CCCUSDT".into()],
             delete_reasons: vec![],
+            blocked: vec![],
         };
         let applied = apply_plan(&conn, "live", &plan, &[contract("CCCUSDT")]).unwrap();
         assert!(applied.added.is_empty(), "已存在的标的不能重复写入");
@@ -1066,6 +1089,7 @@ mod tests {
             suspended: vec![],
             candidates: vec![],
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
+            blocked: vec![("AAAUSDT".into(), "量能不足".into())],
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(applied.deleted.is_empty(), "有持仓的标的实际未删除");
@@ -1106,6 +1130,10 @@ mod tests {
                 ("AAAUSDT".into(), "量能不足".into()),
                 ("MISSINGUSDT".into(), "缺少行情数据".into()),
             ],
+            blocked: vec![
+                ("AAAUSDT".into(), "量能不足".into()),
+                ("MISSINGUSDT".into(), "缺少行情数据".into()),
+            ],
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(
@@ -1142,6 +1170,10 @@ mod tests {
             suspended: vec![],
             candidates: vec!["CCCUSDT".into()],
             delete_reasons: vec![
+                ("AAAUSDT".into(), "量能不足".into()),
+                ("DDDUSDT".into(), "缺少行情数据".into()),
+            ],
+            blocked: vec![
                 ("AAAUSDT".into(), "量能不足".into()),
                 ("DDDUSDT".into(), "缺少行情数据".into()),
             ],
@@ -1456,6 +1488,51 @@ mod tests {
         assert_eq!(plan.held, owned(&["BBBUSDT"]));
         assert!(plan.delete.is_empty(), "持仓标的永不删除");
         assert!(plan.add.is_empty());
+    }
+
+    #[test]
+    fn blocked_lists_every_gate_failure_even_when_nothing_can_be_replaced() {
+        let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
+        let held: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        let rows = vec![
+            scanned("AAAUSDT", 0.5),
+            scanned("BBBUSDT", 0.5),
+            scanned("CCCUSDT", 1.5),
+        ];
+        // 没有任何可替换候选：old 实现会把 BBB 并回 keep 且丢掉原因。
+        let blocked_plan = plan(&current, &held, &HashSet::new(), &rows, &gates(), 3);
+        assert!(blocked_plan.delete.is_empty());
+        assert_eq!(
+            blocked_plan.blocked.len(),
+            2,
+            "持仓保留与普通不达标都要出现: {blocked_plan:?}"
+        );
+        assert!(
+            blocked_plan.blocked[0].0 == "AAAUSDT"
+                && blocked_plan.blocked[0].1.starts_with("持仓保留；量能不足"),
+            "持仓标的要带上保留前缀: {blocked_plan:?}"
+        );
+        assert!(
+            blocked_plan.blocked[1].0 == "BBBUSDT"
+                && blocked_plan.blocked[1].1.starts_with("量能不足"),
+            "没有候选时也必须保留不达标原因: {blocked_plan:?}"
+        );
+
+        // 有候选时 BBB 被替换，但 blocked 仍保留完整原因，供面板对照。
+        let rows = vec![
+            scanned("AAAUSDT", 0.5),
+            scanned("BBBUSDT", 0.5),
+            scanned("CCCUSDT", 1.5),
+            scanned("DDDUSDT", 2.0),
+        ];
+        let replaced_plan = plan(&current, &held, &HashSet::new(), &rows, &gates(), 3);
+        assert_eq!(replaced_plan.delete, owned(&["BBBUSDT"]));
+        assert_eq!(replaced_plan.add, owned(&["DDDUSDT"]));
+        assert_eq!(replaced_plan.blocked.len(), 2);
+        assert!(replaced_plan
+            .blocked
+            .iter()
+            .any(|(symbol, _)| symbol == "BBBUSDT"));
     }
 
     #[test]

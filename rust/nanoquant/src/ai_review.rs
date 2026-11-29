@@ -263,6 +263,22 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "stop_price": proposal.stop_price,
             "mark_price": proposal.mark_price,
         },
+        "mr_context": {
+            "strategy_type": proposal.strategy_type.as_str(),
+            "regime": proposal.regime.as_str(),
+            "sub_regime": proposal.sub_regime.as_str(),
+            "range": {"low": proposal.range_low, "high": proposal.range_high},
+            "boundary_distance": {
+                "lower": proposal.lower_distance,
+                "upper": proposal.upper_distance,
+            },
+            "breakout_risk": proposal.breakout_risk,
+            "review_focus": if proposal.strategy_type == "mean_reversion" {
+                "这是逆势均值回归：只判断真突破、事件、流动性与边界失效风险；不要复述趋势，不得修改止损止盈。"
+            } else {
+                "这是趋势/量化信号：判断事件与尾部风险，不得修改止损止盈。"
+            },
+        },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
     let messages = crate::ai_analysis::decision_messages_for_mode(&context, &cfg.personas);
@@ -307,6 +323,8 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         wall_ms: None,
     };
     reviewed.prompt_profile = Some(cfg.prompt_profile.clone());
+    reviewed.provider = Some(outcome.provider.clone());
+    reviewed.model = Some(outcome.model.clone());
     Ok(fill_default_valid_bars(reviewed, &strategy_cfg))
 }
 
@@ -340,6 +358,8 @@ fn reject(reason: impl Into<String>) -> ReviewDecision {
         scale: None,
         latency: AiLatency::default(),
         prompt_profile: None,
+        provider: None,
+        model: None,
     }
 }
 
@@ -423,6 +443,8 @@ fn decision_to_review(
                 scale: None,
                 latency: AiLatency::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             });
         }
     };
@@ -476,6 +498,8 @@ fn decision_to_review(
         scale,
         latency: AiLatency::default(),
         prompt_profile: None,
+        provider: None,
+        model: None,
     })
 }
 
@@ -494,6 +518,14 @@ mod tests {
             stop_price: if side == "long" { 95.0 } else { 105.0 },
             take_profit: if side == "long" { 110.0 } else { 90.0 },
             mark_price: 100.0,
+            strategy_type: "mean_reversion".to_string(),
+            regime: "range".to_string(),
+            sub_regime: "volatile_range".to_string(),
+            range_low: 95.0,
+            range_high: 110.0,
+            breakout_risk: false,
+            lower_distance: 0.2,
+            upper_distance: 0.2,
         }
     }
 

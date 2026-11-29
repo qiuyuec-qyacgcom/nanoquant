@@ -1070,6 +1070,10 @@ fn mantra_stats(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
         "max_injected": cfg.max_injected,
         "min_lesson_sample": cfg.min_lesson_sample,
         "batch_review_size": cfg.batch_review_size,
+        "auto_review_size": cfg
+            .batch_review_size
+            .max(crate::evolution_review::MIN_STRUCTURAL_SAMPLE),
+        "min_structural_sample": crate::evolution_review::MIN_STRUCTURAL_SAMPLE,
         "min_health_sample": cfg.min_health_sample,
     })
 }

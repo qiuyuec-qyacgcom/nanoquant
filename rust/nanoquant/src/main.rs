@@ -49,6 +49,7 @@ mod evolution_review;
 mod exchange_time;
 mod exec_client;
 mod execution;
+mod exit_attribution;
 mod exit_reason;
 mod fast_risk;
 mod ga_tune;
@@ -119,6 +120,7 @@ struct Health {
     ok: bool,
     name: &'static str,
     version: &'static str,
+    build_time: &'static str,
     uptime_sec: i64,
     kernel: &'static str,
 }
@@ -612,6 +614,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             ok: true,
             name: "NanoQuant",
             version: VERSION,
+            build_time: env!("BUILD_TIME"),
             uptime_sec: now() - state.started_at,
             kernel: "rust",
         }),

@@ -134,6 +134,9 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
 
         ensure_parameter_changes(conn)?;
         ensure_ai_tuning(conn)?;
+        ensure_position_entry_fee(conn)?;
+        ensure_ai_metadata(conn)?;
+        ensure_mr_metadata(conn)?;
         normalize_ai_tuning_interval(conn)?;
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
@@ -191,8 +194,65 @@ pub(crate) fn ensure_ai_tuning(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// 区间/策略上下文：signals、positions、trades 三张表统一列名，
+/// 成交时从持仓继承，复盘与面板不再靠 features 猜。
+fn ensure_mr_metadata(conn: &Connection) -> Result<(), String> {
+    const COLUMNS: &[(&str, &str)] = &[
+        ("regime", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("sub_regime", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("strategy_type", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("regime_metrics", "JSON"),
+    ];
+    for table in ["signals", "positions", "trades"] {
+        for (column, definition) in COLUMNS {
+            if !column_exists(conn, table, column)? {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))
+                .map_err(|e| format!("补列 {table}.{column} 失败: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
     Ok(column_names(conn, table)?.contains(column))
+}
+
+/// 开仓手续费单独一列：部分平仓按比例分摊，累计 `fees` 无法反推原始开仓费。
+fn ensure_position_entry_fee(conn: &Connection) -> Result<(), String> {
+    if !column_exists(conn, "positions", "entry_fee")? {
+        conn.execute_batch("ALTER TABLE positions ADD COLUMN entry_fee REAL NOT NULL DEFAULT 0;")
+            .map_err(|e| format!("补列 positions.entry_fee 失败: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 开仓 AI 复核结论独立成列：交易表要能直接按 reviewed/action/confidence/scale
+/// 归因，不能再从退出原因或 features JSON 里猜。`trades.reviewed` 仍是复盘状态，
+/// 与 AI 是否复核无关，所以新列叫 `ai_reviewed`。
+fn ensure_ai_metadata(conn: &Connection) -> Result<(), String> {
+    const COLUMNS: &[(&str, &str)] = &[
+        ("ai_action", "TEXT NOT NULL DEFAULT ''"),
+        ("ai_scale", "REAL NOT NULL DEFAULT 0"),
+        ("ai_reviewed", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("ai_provider", "TEXT NOT NULL DEFAULT ''"),
+        ("ai_model", "TEXT NOT NULL DEFAULT ''"),
+        ("ai_prompt_profile", "TEXT NOT NULL DEFAULT ''"),
+        ("ai_latency_ms", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    for table in ["positions", "trades"] {
+        for (column, definition) in COLUMNS {
+            if !column_exists(conn, table, column)? {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))
+                .map_err(|e| format!("补列 {table}.{column} 失败: {e}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 存量库的调参间隔 0 表示「每轮复核都可调参」，A 期解耦后语义变为独立任务间隔，

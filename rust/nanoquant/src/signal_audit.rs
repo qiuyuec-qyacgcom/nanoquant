@@ -54,6 +54,11 @@ pub struct AuditSignal {
     pub wall_ms: Option<i64>,
     /// 本次复核使用的提示词档位：full / slim。
     pub prompt_profile: Option<String>,
+    /// 区间与策略上下文：旧数据/未判定时为 unknown。
+    pub regime: String,
+    pub sub_regime: String,
+    pub strategy_type: String,
+    pub regime_metrics: Value,
 }
 
 impl AuditSignal {
@@ -81,6 +86,10 @@ impl AuditSignal {
             queue_ms: None,
             wall_ms: None,
             prompt_profile: None,
+            regime: "unknown".to_string(),
+            sub_regime: "unknown".to_string(),
+            strategy_type: "unknown".to_string(),
+            regime_metrics: Value::Null,
         }
     }
 
@@ -175,6 +184,12 @@ impl AuditSignal {
             }
             if let Some(profile) = self.prompt_profile.as_ref() {
                 object.insert("ai_prompt_profile".into(), json!(profile));
+            }
+            object.insert("regime".into(), json!(&self.regime));
+            object.insert("sub_regime".into(), json!(&self.sub_regime));
+            object.insert("strategy_type".into(), json!(&self.strategy_type));
+            if !self.regime_metrics.is_null() {
+                object.insert("regime_metrics".into(), self.regime_metrics.clone());
             }
             // 统一决策追踪：一层一行就能看清走到哪、被谁拦、AI 想做什么。
             let mut trace = json!({
@@ -301,6 +316,24 @@ fn stored_key(features: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = tx.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    let mut found = false;
+    for name in rows.flatten() {
+        if name == column {
+            found = true;
+            break;
+        }
+    }
+    found
+}
+
 /// 数值型 AI 自评字段：合并时新行缺失则沿用旧值，避免数据丢失。
 const AI_NUMERIC_META_KEYS: [&str; 5] = ["ai_dq", "ai_rr", "ai_vb", "ai_ip", "ai_ep"];
 
@@ -391,20 +424,68 @@ pub fn record(
                 .map(|(_, previous)| previous.clone())
                 .unwrap_or_else(|| "{}".to_string())
         });
+        let regime_metrics =
+            serde_json::to_string(&row.regime_metrics).unwrap_or_else(|_| "{}".to_string());
+        let structured = has_column(tx, "signals", "strategy_type");
         if let Some((id, _)) = mergeable {
+            if structured {
+                tx.execute(
+                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_confidence=?4, ai_reason=?5, \
+                     regime=?6, sub_regime=?7, strategy_type=?8, regime_metrics=?9, repeats=repeats+1 \
+                     WHERE id=?10",
+                    rusqlite::params![
+                        ts,
+                        row.score,
+                        features_text,
+                        row.ai_confidence,
+                        row.ai_reason,
+                        row.regime,
+                        row.sub_regime,
+                        row.strategy_type,
+                        regime_metrics,
+                        id,
+                    ],
+                )
+                .map_err(|error| format!("合并信号审计失败: {error}"))?;
+            } else {
+                tx.execute(
+                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_confidence=?4, ai_reason=?5, \
+                     repeats=repeats+1 WHERE id=?6",
+                    rusqlite::params![
+                        ts,
+                        row.score,
+                        features_text,
+                        row.ai_confidence,
+                        row.ai_reason,
+                        id,
+                    ],
+                )
+                .map_err(|error| format!("合并信号审计失败: {error}"))?;
+            }
+        } else if structured {
             tx.execute(
-                "UPDATE signals SET ts=?1, score=?2, features=?3, ai_confidence=?4, ai_reason=?5, \
-                 repeats=repeats+1 WHERE id=?6",
+                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence, \
+                 ai_reason,decision,reject_reason,mode,repeats,regime,sub_regime,strategy_type,regime_metrics) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15)",
                 rusqlite::params![
                     ts,
+                    row.symbol,
+                    row.direction,
                     row.score,
                     features_text,
+                    row.ai_action,
                     row.ai_confidence,
                     row.ai_reason,
-                    id,
+                    row.decision,
+                    row.reject_reason,
+                    mode,
+                    row.regime,
+                    row.sub_regime,
+                    row.strategy_type,
+                    regime_metrics,
                 ],
             )
-            .map_err(|error| format!("合并信号审计失败: {error}"))?;
+            .map_err(|error| format!("写入信号审计失败: {error}"))?;
         } else {
             tx.execute(
                 "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence, \
