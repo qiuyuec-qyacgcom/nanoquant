@@ -259,36 +259,57 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
          FROM signals {where_sql} ORDER BY ts DESC LIMIT ?{}",
         args.len()
     );
-    let mut stmt = conn.prepare(&sql).expect("prepare signals");
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(stmt) => stmt,
+        Err(err) => {
+            tracing::error!(%err, "信号审计查询准备失败");
+            return json!({"items": [], "summary": summary, "limit": limit, "error": "信号查询失败"})
+                .into();
+        }
+    };
     let params = rusqlite::params_from_iter(args.iter());
-    let items: Vec<Value> = stmt
-        .query_map(params, |r| {
-            let features: String = r.get(5)?;
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "ts": r.get::<_, i64>(1)?,
-                "symbol": r.get::<_, String>(2)?,
-                "direction": r.get::<_, String>(3)?,
-                "score": r.get::<_, f64>(4)?,
-                "features": serde_json::from_str::<Value>(&features).unwrap_or(json!({})),
-                "ai_action": r.get::<_, String>(6)?,
-                "ai_confidence": r.get::<_, f64>(7)?,
-                "ai_reason": r.get::<_, String>(8)?,
-                "decision": r.get::<_, String>(9)?,
-                "reject_reason": r.get::<_, String>(10)?,
-                "repeats": r.get::<_, i64>(11)?.max(1),
-                "regime": r.get::<_, String>(12)?,
-                "sub_regime": r.get::<_, String>(13)?,
-                "strategy_type": r.get::<_, String>(14)?,
-                "regime_metrics": r
-                    .get::<_, Option<String>>(15)?
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .unwrap_or(json!({})),
-            }))
-        })
-        .expect("query signals")
-        .collect::<Result<_, _>>()
-        .expect("signal rows");
+    let rows = match stmt.query_map(params, |r| {
+        // features 是历史遗留的可空列：旧信号没有特征快照，
+        // 不能因为一行 NULL 让整个信号审计接口 panic 成 502。
+        let features: Option<String> = r.get(5)?;
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "ts": r.get::<_, i64>(1)?,
+            "symbol": r.get::<_, String>(2)?,
+            "direction": r.get::<_, String>(3)?,
+            "score": r.get::<_, f64>(4)?,
+            "features": features
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .unwrap_or_else(|| json!({})),
+            "ai_action": r.get::<_, String>(6)?,
+            "ai_confidence": r.get::<_, f64>(7)?,
+            "ai_reason": r.get::<_, String>(8)?,
+            "decision": r.get::<_, String>(9)?,
+            "reject_reason": r.get::<_, String>(10)?,
+            "repeats": r.get::<_, i64>(11)?.max(1),
+            "regime": r.get::<_, String>(12)?,
+            "sub_regime": r.get::<_, String>(13)?,
+            "strategy_type": r.get::<_, String>(14)?,
+            "regime_metrics": r
+                .get::<_, Option<String>>(15)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or(json!({})),
+        }))
+    }) {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "信号审计查询失败");
+            return json!({"items": [], "summary": summary, "limit": limit, "error": "信号查询失败"})
+                .into();
+        }
+    };
+    let mut items = Vec::new();
+    for row in rows {
+        match row {
+            Ok(value) => items.push(value),
+            Err(err) => tracing::warn!(%err, "信号审计行解析失败，已跳过"),
+        }
+    }
     json!({ "items": items, "summary": summary, "limit": limit }).into()
 }
 
@@ -2728,6 +2749,44 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
         assert_eq!(body["stats"]["trades"], 2);
         assert_eq!(body["stats"]["wins"], 1);
         assert_eq!(body["stats"]["pnl"], 5.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn signals_tolerates_null_features_on_legacy_rows() {
+        let path = std::env::temp_dir().join("nq-signals-null-features.db");
+        let db = ledger(&path);
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO signals(id,ts,symbol,direction,score,features,ai_action,ai_confidence,\
+                 ai_reason,decision,reject_reason,mode,repeats,regime,sub_regime,strategy_type,\
+                 regime_metrics) \
+                 VALUES(4,400,'SOLUSDT','long',0.6,NULL,'','0','','rejected','','demo',1,\
+                 'unknown','unknown','trend',NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/engine/signals?limit=10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3, "旧行 NULL features 不能丢行或 panic");
+        let legacy = items.iter().find(|item| item["id"] == 4).unwrap();
+        assert_eq!(legacy["features"], json!({}), "NULL features 回退为空对象");
         let _ = std::fs::remove_file(&path);
     }
 
