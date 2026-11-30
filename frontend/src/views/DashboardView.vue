@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
-import { publicQuotes } from '../api/public'
+
 import EChart from '../components/EChart.vue'
 import EnvironmentSwitch from '../components/EnvironmentSwitch.vue'
 import EventFeed from '../components/EventFeed.vue'
@@ -87,58 +87,21 @@ async function closeSelected() {
 const status = computed(() => app.status)
 const stats = computed(() => status.value?.stats || ({} as any))
 
-/** 池内标的实时报价：让持仓浮盈与保护单距离随行情刷新，而不是等引擎周期落库。 */
-const tickers = ref<Record<string, { last: number }>>({})
-
-async function refreshQuotes() {
-  try {
-    const res = await publicQuotes()
-    tickers.value = res.tickers || {}
-  } catch {
-    /* 报价拉取失败时沿用上次读数，不打断页面 */
-  }
-}
-
-const positions = computed(() => {
-  const list: any[] = status.value?.positions || []
-  return list.map((p) => {
-    const live = Number(tickers.value[p.symbol]?.last || 0)
-    if (!(live > 0) || !(p.entry_price > 0) || !(p.qty > 0)) return p
-    const direction = p.side === 'long' ? 1 : -1
-    const unrealized = (live - p.entry_price) * p.qty * direction
-    return {
-      ...p,
-      mark_price: live,
-      notional: live * p.qty,
-      unrealized,
-      roi_pct: p.margin > 0 ? (unrealized / p.margin) * 100 : 0,
-      unrealized_source: 'live',
-    }
-  })
-})
+const positions = computed(() => status.value?.positions || [])
 
 /**
- * 顶部账户概览：钱包/可用来自 3 秒账户快照，浮盈用实时持仓（公共报价）重算，
- * 保证顶部权益、浮动盈亏与持仓表在同一帧、同一口径。
+ * 账户概览只取 /engine/status 的同一份实时快照：
+ * 顶栏、仪表盘 KPI、持仓表都从这里取数，不再用公共报价二次重算。
  */
 const account = computed(() => {
   const base: any = status.value?.account || {}
-  const wallet = Number(base.wallet || 0)
-  const liveUnrealized = positions.value.reduce(
-    (sum, p) => sum + Number(p.unrealized || 0),
-    0,
-  )
-  const marginUsed = positions.value.reduce(
-    (sum, p) => sum + Number(p.margin || 0),
-    0,
-  )
   return {
     ...base,
-    wallet,
+    wallet: Number(base.wallet || 0),
     available: Number(base.available || 0),
-    equity: wallet + liveUnrealized,
-    unrealized: liveUnrealized,
-    margin_used: marginUsed,
+    equity: Number(base.equity || 0),
+    unrealized: Number(base.unrealized || 0),
+    margin_used: Number(base.margin_used || 0),
   }
 })
 
@@ -431,13 +394,11 @@ async function closePosition(id: number) {
   try {
     await http.post(`/engine/positions/${id}/close`, { reason: 'manual' })
     app.notify('平仓指令已提交', 'ok')
-    // 平仓接口会同步刷新账户快照；立刻拉一次状态，再补一次报价刷新。
+    // 平仓接口会同步刷新账户快照；立刻拉一次状态，再补一次。
     await app.loadStatus()
-    await refreshQuotes()
     await load()
     window.setTimeout(() => {
       void app.loadStatus()
-      void refreshQuotes()
     }, 1200)
   } catch (err: any) {
     app.notify(err.message, 'error')
@@ -447,12 +408,10 @@ async function closePosition(id: number) {
 
 onMounted(async () => {
   await app.loadStatus()
-  await refreshQuotes()
   await load()
 })
 
 useSilentRefresh(load, 3000)
-useSilentRefresh(refreshQuotes, 3000)
 </script>
 
 <template>
@@ -479,14 +438,9 @@ useSilentRefresh(refreshQuotes, 3000)
         <div class="kpi-foot">钱包 {{ fmt(account.wallet, 4) }} · 可用 {{ fmt(account.available, 4) }} · {{ account.source === 'live' ? '实时' : '快照' }}</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">
-          浮动盈亏
-          <span v-if="account.stale" class="tag tag-warn" :title="account.error">缓存值</span>
-        </div>
+        <div class="kpi-label">浮动盈亏</div>
         <div class="kpi-value" :class="numClass(account.unrealized)">{{ usdt(account.unrealized, 4) }}</div>
-        <div class="kpi-foot">
-          {{ account.stale ? '账户接口暂不可用 · 沿用上次读数' : '占用保证金 ' + fmt(account.margin_used, 4) + ' USDT' }}
-        </div>
+        <div class="kpi-foot">占用保证金 {{ fmt(account.margin_used, 4) }} USDT</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">累计已实现</div>

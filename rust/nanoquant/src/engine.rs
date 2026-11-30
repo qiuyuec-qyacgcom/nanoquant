@@ -2054,12 +2054,7 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         "positions": position_count,
         "mode": mode,
         "source": source,
-        "updated_at": live
-            .as_ref()
-            .and_then(|value| value["ts"].as_i64())
-            .unwrap_or(0),
-        "stale": false,
-        "error": "",
+
     })
 }
 
@@ -2398,29 +2393,16 @@ mod tests {
         assert_eq!(view["equity"], json!(102.0));
         assert_eq!(view["margin_used"], json!(20.0));
         assert_eq!(view["positions"], json!(1));
-        assert!(view["updated_at"].as_i64().unwrap_or(0) > 0);
     }
 
     async fn post(app: Router, uri: &str, payload: &str) -> (StatusCode, Value) {
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("content-type", "application/json")
-                    .body(Body::from(payload.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        crate::test_support::request_json(
+            app,
+            axum::http::Method::POST,
+            uri,
+            Some(payload.to_string()),
         )
+        .await
     }
 
     #[test]
@@ -2531,6 +2513,27 @@ mod tests {
         assert!(body["account"]["wallet"].is_number(), "{body}");
         assert!(body["account"]["available"].is_number(), "{body}");
         assert!(body["positions"].is_array(), "{body}");
+        let position_unrealized: f64 = body["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|position| position["unrealized"].as_f64().unwrap_or(0.0))
+            .sum();
+        let position_margin: f64 = body["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|position| position["margin"].as_f64().unwrap_or(0.0))
+            .sum();
+        assert!(
+            (position_unrealized - body["account"]["unrealized"].as_f64().unwrap_or(0.0)).abs()
+                < 1e-6,
+            "账户浮盈必须等于持仓浮盈之和: {body}"
+        );
+        assert!(
+            (position_margin - body["account"]["margin_used"].as_f64().unwrap_or(0.0)).abs() < 1e-6,
+            "账户占用保证金必须等于持仓保证金之和: {body}"
+        );
         assert!(body["stats"]["trades"].is_number(), "{body}");
         assert!(body["stats"]["win_rate"].is_number(), "{body}");
     }
@@ -3073,18 +3076,7 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
     }
 
     async fn get(app: Router, uri: &str) -> (StatusCode, Value) {
-        let response = app
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        crate::test_support::request_json(app, axum::http::Method::GET, uri, None).await
     }
 
     #[tokio::test]
