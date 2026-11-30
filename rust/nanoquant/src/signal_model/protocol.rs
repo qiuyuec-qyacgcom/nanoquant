@@ -4,7 +4,7 @@
 
 use nanoquant_model_sdk::protocol::MAX_FRAME_BYTES;
 use nanoquant_model_sdk::{FeatureFrame, ModelError, ModelErrorCode, SignalBatch};
-use serde::Serialize;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// 模型回复：正常批次或结构化错误，两者靠字段形状区分。
@@ -112,10 +112,7 @@ pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
 }
 
 mod tests {
-    use std::time::Duration;
-
     use nanoquant_model_sdk::{Action, Signal};
-    use tokio::io::AsyncWriteExt;
 
     use super::*;
 
@@ -183,6 +180,6 @@ mod tests {
     async fn timeout_error_is_structured() {
         let error = timeout_error("模型无响应");
         assert_eq!(error.code, ModelErrorCode::Timeout);
-        let _ = Duration::from_secs(1);
+
     }
 }

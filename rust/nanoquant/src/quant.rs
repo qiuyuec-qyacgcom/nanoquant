@@ -7,6 +7,7 @@
 //! 半 AI 边界：内核只产出「量化结论」，不判断 AI 是否同意；
 //! AI 复核、fail-open 与最终下单由 runtime 在上层处理。
 
+use nanoquant_model_sdk::{Action, Signal};
 use serde_json::{json, Value};
 
 use crate::providers::CandleSnapshot;
@@ -119,6 +120,96 @@ pub(crate) fn local_leverage(
     (base * vol + (score - 0.5) * score_weight)
         .clamp(min_lev, max_lev)
         .round()
+}
+
+/// NQ-QXQY 模型方向的输入：模型只给方向/置信度/止损建议，杠杆与仓位仍由本地风控计算。
+pub(crate) struct ModelEntryInput<'a> {
+    pub(crate) signal: &'a Signal,
+    pub(crate) mark_price: f64,
+    pub(crate) atr_pct: f64,
+    pub(crate) risk: &'a Value,
+    pub(crate) exchange_max_leverage: Option<i64>,
+    pub(crate) model_version: &'a str,
+}
+
+/// 把模型信号转成入场内核的统一结构：杠杆/保证金/波动缩放全部本地计算，
+/// 止损价按模型建议距离换算后再由风控层裁剪。
+pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
+    let action = input.signal.action;
+    let side = action.as_str().to_string();
+    let score = input.signal.confidence.clamp(0.0, 1.0);
+    let upper = input.risk["max_leverage"]
+        .as_i64()
+        .unwrap_or(100)
+        .min(
+            input
+                .exchange_max_leverage
+                .filter(|value| *value > 0)
+                .unwrap_or(100),
+        )
+        .clamp(1, 100);
+    let lower = input.risk["min_leverage"]
+        .as_i64()
+        .unwrap_or(1)
+        .clamp(1, upper);
+    let leverage = local_leverage(
+        input.atr_pct,
+        score,
+        input.risk["local_leverage_base"].as_f64().unwrap_or(10.0),
+        input.risk["local_leverage_vol_target"]
+            .as_f64()
+            .unwrap_or(2.0),
+        input.risk["local_leverage_score_weight"]
+            .as_f64()
+            .unwrap_or(10.0),
+        lower as f64,
+        upper as f64,
+    );
+    let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
+    // 止损距离硬夹在 0.5%–8%：模型建议超出范围时以风控口径为准。
+    let stop_pct = input.signal.stop_distance_pct.clamp(0.5, 8.0);
+    let stop_price = match action {
+        Action::Long => input.mark_price * (1.0 - stop_pct / 100.0),
+        Action::Short => input.mark_price * (1.0 + stop_pct / 100.0),
+        Action::Flat => 0.0,
+    };
+    let target = input.risk["vol_target_atr_pct"].as_f64().unwrap_or(0.0);
+    let scale = if target > 0.0 && input.atr_pct > 0.0 {
+        (target / input.atr_pct).clamp(0.25, 2.0)
+    } else {
+        1.0
+    };
+    let votes = serde_json::to_value(&input.signal.expert_votes).unwrap_or_else(|_| json!([]));
+    EntrySignal {
+        side,
+        score,
+        quant_side: Some(action.as_str().to_string()),
+        quant_score: Some(score),
+        preview_side: Some(action.as_str().to_string()),
+        preview_score: Some(score),
+        quant_passed: true,
+        mean_reversion: false,
+        regime: None,
+        reason: Some(format!(
+            "nq_qxqy:{version}:confidence={score:.3}:edge_bps={edge:.1}",
+            version = input.model_version,
+            edge = input.signal.expected_edge_bps
+        )),
+        leverage,
+        margin_pct,
+        stop_price,
+        take_profit: 0.0,
+        scale,
+        journal_snapshot: json!({
+            "model_version": input.model_version,
+            "model_confidence": score,
+            "expert_votes": votes,
+            "expected_edge_bps": input.signal.expected_edge_bps,
+            "horizon_bars": input.signal.horizon_bars,
+            "suggested_stop_pct": input.signal.stop_distance_pct,
+            "invalidation_price": input.signal.invalidation_price,
+        }),
+    }
 }
 
 /// 给定行情与参数，计算本次候选开仓的全部量化字段。
@@ -435,6 +526,61 @@ mod tests {
             "stop_distance_atr_mult": 1.3,
             "vol_target_atr_pct": 0.0,
         })
+    }
+
+    #[test]
+    fn model_entry_uses_local_leverage_and_suggested_stop() {
+        let signal = Signal {
+            symbol: "BTCUSDT".into(),
+            action: Action::Long,
+            confidence: 0.8,
+            expected_edge_bps: 18.0,
+            horizon_bars: 8,
+            stop_distance_pct: 1.5,
+            invalidation_price: 98.5,
+            max_hold_minutes: 480,
+            expert_votes: vec![("trend".into(), 0.7)],
+        };
+        let entry = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal,
+            mark_price: 100.0,
+            atr_pct: 1.0,
+            risk: &risk(),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert_eq!(entry.side, "long");
+        assert_eq!(entry.quant_side.as_deref(), Some("long"));
+        assert!(entry.stop_price < 100.0);
+        assert!((entry.stop_price - 98.5).abs() < 1e-9);
+        assert!((2.0..=20.0).contains(&entry.leverage));
+        assert_eq!(entry.journal_snapshot["model_version"], "nq-qxqy-1.0.0");
+        assert_eq!(entry.journal_snapshot["expert_votes"][0][0], "trend");
+    }
+
+    #[test]
+    fn model_entry_short_stop_is_above_price() {
+        let signal = Signal {
+            symbol: "ETHUSDT".into(),
+            action: Action::Short,
+            confidence: 0.7,
+            expected_edge_bps: 12.0,
+            horizon_bars: 8,
+            stop_distance_pct: 2.0,
+            invalidation_price: 102.0,
+            max_hold_minutes: 480,
+            expert_votes: vec![],
+        };
+        let entry = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal,
+            mark_price: 100.0,
+            atr_pct: 1.0,
+            risk: &risk(),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert_eq!(entry.side, "short");
+        assert!((entry.stop_price - 102.0).abs() < 1e-9);
     }
 
     #[test]

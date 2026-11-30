@@ -1,11 +1,12 @@
 use crate::db::Db;
+use crate::providers::SnapshotProvider;
 use futures_util::FutureExt;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
@@ -152,6 +153,28 @@ struct EntryTerms {
     /// 旧版 entry_terms 快照不含该键，反序列化时缺省为 None，避免升级后 pending 结算报错。
     #[serde(default)]
     invalidation_price: Option<f64>,
+}
+
+const MODEL_NAME: &str = "nq-qxqy";
+
+/// 本轮模型输出快照：写入 engine_state 供同一轮同步的 collect_entries 读取。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ModelSignalState {
+    as_of: i64,
+    model_version: String,
+    available: bool,
+    reason: String,
+    signals: Vec<nanoquant_model_sdk::Signal>,
+}
+
+fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
+    ModelSignalState {
+        as_of: crate::now_millis(),
+        model_version: String::new(),
+        available: false,
+        reason: reason.into(),
+        signals: Vec::new(),
+    }
 }
 
 struct EntryDraft {
@@ -431,6 +454,10 @@ pub(crate) struct EngineRuntime {
     cycle_mode: Arc<std::sync::Mutex<String>>,
     /// 七段延迟样本的异步上报通道；None = 执行内核未连接。
     exec_client: Option<Arc<crate::exec_client::ExecClient>>,
+    /// NQ-QXQY 模型子进程；active 版本变化时重启。
+    model_client: tokio::sync::Mutex<Option<crate::signal_model::client::ModelClient>>,
+    /// 模型连续请求失败计数；达到 3 次触发自动回滚。
+    model_failures: AtomicU32,
 }
 
 #[derive(Clone)]
@@ -1551,6 +1578,8 @@ impl EngineRuntime {
             cycle_phases: Arc::new(std::sync::Mutex::new(Vec::new())),
             cycle_mode: Arc::new(std::sync::Mutex::new("demo".to_string())),
             exec_client: None,
+            model_client: tokio::sync::Mutex::new(None),
+            model_failures: AtomicU32::new(0),
         }
     }
 
@@ -3134,6 +3163,15 @@ impl EngineRuntime {
             }
         }
         let cfg = Self::risk_settings(tx)?;
+        let model_state: Option<ModelSignalState> = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                rusqlite::params![format!("model_signals.{mode}")],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| serde_json::from_str(&raw).ok());
         let policy = Self::trade_policy(strategy);
         let regime = current_regime(tx, mode)?;
         let mean_reversion_active =
@@ -3311,23 +3349,69 @@ impl EngineRuntime {
             else {
                 continue;
             };
-            let signal = crate::quant::evaluate_entry(&crate::quant::EntrySignalInput {
-                candles: &market.candles,
-                mark_price: price,
-                atr: metric.atr,
-                atr_pct: metric.atr_pct,
-                funding_rate: market.funding_rate,
-                open_interest_change_pct: market.open_interest_change_pct,
-                relative_strength: relative_strength.get(symbol).copied().unwrap_or(0.0),
-                relative_strength_available: relative_strength.contains_key(symbol),
-                strategy,
-                policy,
-                mean_reversion_active,
-                risk: &cfg,
-                exchange_max_leverage: exchange_max,
-                spread_bps: market.spread_bps,
-                higher_regime,
-            });
+            let model_signal = model_state
+                .as_ref()
+                .filter(|state| state.available)
+                .and_then(|state| {
+                    state
+                        .signals
+                        .iter()
+                        .find(|signal| signal.symbol == *symbol)
+                });
+            let signal = match model_signal {
+                Some(model_signal) => crate::quant::evaluate_model_entry(
+                    &crate::quant::ModelEntryInput {
+                        signal: model_signal,
+                        mark_price: price,
+                        atr_pct: metric.atr_pct,
+                        risk: &cfg,
+                        exchange_max_leverage: exchange_max,
+                        model_version: model_state
+                            .as_ref()
+                            .map(|state| state.model_version.as_str())
+                            .unwrap_or(""),
+                    },
+                ),
+                None if model_state.is_some() => {
+                    let reason = model_state
+                        .as_ref()
+                        .map(|state| state.reason.as_str())
+                        .filter(|reason| !reason.trim().is_empty())
+                        .unwrap_or("模型无信号，按 fail-closed 不开仓");
+                    let row = crate::signal_audit::AuditSignal::new(symbol)
+                        .with_direction("flat")
+                        .with_score(0.0)
+                        .with_stage("model")
+                        .with_features(serde_json::json!({
+                            "model_available": false,
+                            "model_reason": reason,
+                        }))
+                        .with_decision("flat")
+                        .with_reject_reason(reason);
+                    if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                        tracing::warn!(%error, "模型不可用信号审计写入失败，不影响本轮周期");
+                    }
+                    continue;
+                }
+                // 旧库/测试夹具没有模型状态时保留旧内核；生产每轮都会写入状态。
+                None => crate::quant::evaluate_entry(&crate::quant::EntrySignalInput {
+                    candles: &market.candles,
+                    mark_price: price,
+                    atr: metric.atr,
+                    atr_pct: metric.atr_pct,
+                    funding_rate: market.funding_rate,
+                    open_interest_change_pct: market.open_interest_change_pct,
+                    relative_strength: relative_strength.get(symbol).copied().unwrap_or(0.0),
+                    relative_strength_available: relative_strength.contains_key(symbol),
+                    strategy,
+                    policy,
+                    mean_reversion_active,
+                    risk: &cfg,
+                    exchange_max_leverage: exchange_max,
+                    spread_bps: market.spread_bps,
+                    higher_regime,
+                }),
+            };
             // 严格执行：量化没有方向就不开仓，也不再交给 AI 补方向。
             // 仍写一条 flat 审计，保留预览方向/评分，便于解释“扫描过但没开仓”。
             if signal.quant_side.is_none() {
@@ -3379,6 +3463,23 @@ impl EngineRuntime {
                 injected_mantra_ids,
                 injected_experience_ids,
             });
+            let mut features_text = entry.features_text;
+            if let Some(state) = model_state.as_ref().filter(|state| state.available) {
+                if let Some(model_signal) = model_signal {
+                    if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("model_version".into(), json!(state.model_version));
+                            object.insert("model_confidence".into(), json!(model_signal.confidence));
+                            object.insert("expert_votes".into(), json!(model_signal.expert_votes));
+                            object.insert(
+                                "expected_edge_bps".into(),
+                                json!(model_signal.expected_edge_bps),
+                            );
+                        }
+                        features_text = value.to_string();
+                    }
+                }
+            }
             if signal.mean_reversion {
                 let same = if signal.side == "long" {
                     mr_long
@@ -3393,7 +3494,7 @@ impl EngineRuntime {
                     None
                 };
                 if let Some(reason) = limit_reason {
-                    let features: Value = serde_json::from_str(&entry.features_text)
+                    let features: Value = serde_json::from_str(&features_text)
                         .unwrap_or_else(|_| serde_json::json!({}));
                     let mut row = crate::signal_audit::AuditSignal::new(symbol)
                         .with_direction(&signal.side)
@@ -3439,13 +3540,19 @@ impl EngineRuntime {
                     .regime
                     .as_ref()
                     .map(|regime| regime.regime.as_str().to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
+                    .unwrap_or_else(|| {
+                        regime
+                            .clone()
+                            .unwrap_or_else(|| "unknown".to_string())
+                    }),
                 sub_regime: signal
                     .regime
                     .as_ref()
                     .map(|regime| regime.sub_regime.as_str().to_string())
                     .unwrap_or_else(|| "unknown".to_string()),
-                strategy_type: if signal.mean_reversion {
+                strategy_type: if model_signal.is_some() {
+                    "nq_qxqy".to_string()
+                } else if signal.mean_reversion {
                     "mean_reversion".to_string()
                 } else {
                     "trend".to_string()
@@ -3459,7 +3566,7 @@ impl EngineRuntime {
                 mark_price: price,
                 filter: *filter,
                 scale: signal.scale,
-                features_text: entry.features_text,
+                features_text,
                 journal_snapshot: signal.journal_snapshot,
                 client_id: entry.client_id,
                 decision_id: entry.decision_id,
@@ -5948,6 +6055,286 @@ impl EngineRuntime {
         Ok(plans)
     }
 
+    /// 生产路径：拉快照 -> 请求 NQ-QXQY 模型 -> 把结果写入本轮状态 -> 落库。
+    /// 模型不可用时写入 available=false，collect_entries 按 fail-closed 不新开仓。
+    async fn refresh_snapshot_with_model(
+        &self,
+        mode: &str,
+        provider: &crate::providers::BinanceProvider,
+    ) -> Result<Vec<LivePlan>, String> {
+        use crate::providers::ProviderError;
+        let t_snapshot = Instant::now();
+        let snapshot = tokio::time::timeout(Duration::from_secs(30), provider.snapshot())
+            .await
+            .map_err(|_| "交易所快照超时".to_string())?
+            .map_err(|error| match error {
+                ProviderError::Timeout => "交易所快照超时".into(),
+                ProviderError::Unavailable(message) | ProviderError::InvalidData(message) => {
+                    message
+                }
+            })?;
+        self.record_phase("snapshot", elapsed_ms(t_snapshot));
+        let model_state = self.model_signals(mode, &snapshot, provider).await;
+        if let Err(error) = self.store_model_signals(mode, &model_state) {
+            tracing::warn!(%error, "模型信号状态写入失败，本轮按模型不可用处理");
+        }
+        let t_persist = Instant::now();
+        let plans = self.persist_snapshot(mode, &snapshot)?;
+        self.record_phase("persist", elapsed_ms(t_persist));
+        Ok(plans)
+    }
+
+    /// 请求模型进程；任何失败都返回 `available=false`，由调用方 fail-closed。
+    async fn model_signals(
+        &self,
+        mode: &str,
+        snapshot: &crate::providers::TradingSnapshot,
+        provider: &crate::providers::BinanceProvider,
+    ) -> ModelSignalState {
+        let active = {
+            let conn = match self.db.conn.lock() {
+                Ok(conn) => conn,
+                Err(_) => return model_unavailable("数据库锁不可用"),
+            };
+            match crate::signal_model::registry::active(&conn, MODEL_NAME) {
+                Ok(value) => value,
+                Err(error) => return model_unavailable(format!("读取 active 模型失败: {error}")),
+            }
+        };
+        let Some((version, _)) = active else {
+            return model_unavailable("没有 active 模型版本");
+        };
+        let full_version = format!("{}-{}", version.model_name, version.version);
+        let binary = PathBuf::from(&version.binary_path);
+        if !binary.is_file() {
+            return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
+        }
+        let strategy = self
+            .db
+            .setting("strategy")
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let timeframe = strategy["timeframe"].as_str().unwrap_or("4h").to_string();
+        let symbols: Vec<String> = snapshot
+            .markets
+            .iter()
+            .map(|market| market.symbol.clone())
+            .collect();
+        if symbols.is_empty() {
+            return model_unavailable("交易池为空");
+        }
+        let candles_1h = if timeframe == "1h" {
+            std::collections::HashMap::new()
+        } else {
+            Self::fetch_candles(provider, &symbols, "1h", 200).await
+        };
+        let candles_4h = if timeframe == "4h" {
+            std::collections::HashMap::new()
+        } else {
+            Self::fetch_candles(provider, &symbols, "4h", 200).await
+        };
+        let candles_1d = if timeframe == "1d" {
+            std::collections::HashMap::new()
+        } else {
+            Self::fetch_candles(provider, &symbols, "1d", 120).await
+        };
+        let extras = self.load_universe_extras(mode);
+        let as_of = crate::now_millis();
+        let build = match crate::signal_model::adapter::build_frame(
+            as_of,
+            "live",
+            &snapshot.markets,
+            &timeframe,
+            &candles_1h,
+            &candles_4h,
+            &candles_1d,
+            "unknown",
+            0.0,
+            &extras,
+        ) {
+            Ok(build) => build,
+            Err(error) => return model_unavailable(format!("特征帧构建失败: {error}")),
+        };
+        if build.dropped_future_bars > 0 {
+            tracing::warn!(
+                dropped = build.dropped_future_bars,
+                "模型特征帧丢弃了未来 bar"
+            );
+        }
+        let mut guard = self.model_client.lock().await;
+        let restart = guard
+            .as_ref()
+            .map_or(true, |client| client.version() != full_version);
+        if restart {
+            if let Some(mut old) = guard.take() {
+                old.shutdown().await;
+            }
+            match crate::signal_model::client::ModelClient::spawn(
+                binary,
+                full_version.clone(),
+                crate::signal_model::client::DEFAULT_TIMEOUT,
+            ) {
+                Ok(client) => *guard = Some(client),
+                Err(error) => return model_unavailable(format!("启动模型进程失败: {error}")),
+            }
+        }
+        let Some(client) = guard.as_mut() else {
+            return model_unavailable("模型客户端不可用");
+        };
+        match client.evaluate(&build.frame).await {
+            Ok(batch) => {
+                self.model_failures.store(0, Ordering::Relaxed);
+                ModelSignalState {
+                    as_of: batch.as_of,
+                    model_version: full_version,
+                    available: true,
+                    reason: String::new(),
+                    signals: batch.signals,
+                }
+            }
+            Err(error) => {
+                let failures = self.model_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                self.record_model_failure(mode, failures, &error);
+                model_unavailable(format!("模型请求失败: {error}"))
+            }
+        }
+    }
+
+    /// 并发拉取多周期 K 线；单个标的失败只跳过该周期，不拖垮整轮。
+    async fn fetch_candles(
+        provider: &crate::providers::BinanceProvider,
+        symbols: &[String],
+        interval: &str,
+        limit: usize,
+    ) -> std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>> {
+        let mut map = std::collections::HashMap::new();
+        let mut queue = symbols.iter().cloned();
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            while tasks.len() < 4 {
+                let Some(symbol) = queue.next() else { break };
+                let provider = provider.clone();
+                let interval = interval.to_string();
+                tasks.spawn(async move {
+                    let result = provider
+                        .klines_with_interval(&symbol, &interval, limit)
+                        .await;
+                    (symbol, result)
+                });
+            }
+            let Some(joined) = tasks.join_next().await else {
+                break;
+            };
+            if let Ok((symbol, Ok(candles))) = joined {
+                map.insert(symbol, candles);
+            }
+        }
+        map
+    }
+
+    /// 从最近一轮 universe 快照补上市天数与 ±1% 深度；表不存在时返回空。
+    fn load_universe_extras(&self, mode: &str) -> crate::signal_model::adapter::SymbolExtras {
+        let mut extras = crate::signal_model::adapter::SymbolExtras::default();
+        let Ok(conn) = self.db.conn.lock() else {
+            return extras;
+        };
+        let as_of: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1",
+                [mode],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some(as_of) = as_of else {
+            return extras;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
+             WHERE mode=?1 AND as_of=?2 AND admitted=1",
+        ) else {
+            return extras;
+        };
+        let Ok(rows) = stmt.query_map((mode, as_of), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+            ))
+        }) else {
+            return extras;
+        };
+        for (symbol, age, depth) in rows.flatten() {
+            if let Some(age) = age {
+                extras.listing_age_days.insert(symbol.clone(), age);
+            }
+            if let Some(depth) = depth {
+                extras.depth_usd.insert(symbol, depth);
+            }
+        }
+        extras
+    }
+
+    fn store_model_signals(&self, mode: &str, state: &ModelSignalState) -> Result<(), String> {
+        let conn = self
+            .db
+            .conn
+            .lock()
+            .map_err(|_| "数据库锁不可用".to_string())?;
+        let payload = serde_json::to_string(state).map_err(|error| error.to_string())?;
+        upsert_state(&conn, &format!("model_signals.{mode}"), &payload)
+    }
+
+    /// 连续 3 次失败自动回滚到上一版本；没有上一版本时只记录事件。
+    fn record_model_failure(
+        &self,
+        mode: &str,
+        failures: u32,
+        error: &nanoquant_model_sdk::ModelError,
+    ) {
+        tracing::warn!(%error, failures, "模型请求失败");
+        if failures != 3 {
+            return;
+        }
+        let Ok(conn) = self.db.conn.lock() else {
+            return;
+        };
+        let (level, message, payload) =
+            match crate::signal_model::registry::rollback(
+                &conn,
+                MODEL_NAME,
+                &format!("模型连续失败 3 次: {error}"),
+                "auto",
+            ) {
+                Ok(activation) => (
+                    "error",
+                    "模型连续失败已自动回滚",
+                    json!({
+                        "mode": mode,
+                        "from_version_id": activation.retired_version_id,
+                        "to_version_id": activation.version_id,
+                        "error": error.to_string(),
+                    }),
+                ),
+                Err(rollback_error) => (
+                    "error",
+                    "模型连续失败但自动回滚失败",
+                    json!({
+                        "mode": mode,
+                        "error": error.to_string(),
+                        "rollback_error": rollback_error,
+                    }),
+                ),
+            };
+        let _ = conn.execute(
+            "INSERT INTO engine_events(ts,level,category,message,payload) \
+             VALUES(?1,?2,'signal_model',?3,?4)",
+            rusqlite::params![crate::now(), level, message, payload.to_string()],
+        );
+    }
+
     async fn sync_exchange(&self) -> Result<(String, Vec<LivePlan>), String> {
         let engine = self
             .db
@@ -6043,7 +6430,7 @@ impl EngineRuntime {
                 .with_backups(backup_urls)
         })
         .map_err(|error| format!("无法初始化交易所快照客户端: {error:?}"))?;
-        let plans = self.refresh_snapshot(mode, &provider).await?;
+        let plans = self.refresh_snapshot_with_model(mode, &provider).await?;
         Ok((mode.to_string(), plans))
     }
 
