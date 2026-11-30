@@ -1,0 +1,20 @@
+[package]
+name = "nq-qxqy-1-0-0"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "NQ-全新全异 v1 信号模型"
+publish = false
+
+[lib]
+name = "nq_qxqy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nq-signal-model"
+path = "src/main.rs"
+
+[dependencies]
+nanoquant-model-sdk = { path = "../../../nanoquant-model-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
