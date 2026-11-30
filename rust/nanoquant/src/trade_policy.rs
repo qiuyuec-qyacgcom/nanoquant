@@ -308,6 +308,9 @@ pub(crate) fn evaluate(
     if core.confidence < 0.55 {
         return None;
     }
+    if trend_short_blocked(core.regime, core.score, core.gap_pct) {
+        return None;
+    }
     Some(TradeSignal {
         side: if core.score > 0.0 { "long" } else { "short" },
         score: core.score,
@@ -328,6 +331,13 @@ pub(crate) fn evaluate(
             core.coverage
         ),
     })
+}
+
+/// 趋势市逆势空过滤：基础周期 EMA 仍在上行（gap>=0）时禁止做空。
+///
+/// 只约束 trend 里的空头，多单和震荡市均值回归不受影响。
+fn trend_short_blocked(regime: &str, score: f64, gap_pct: f64) -> bool {
+    regime == "trend" && score < 0.0 && gap_pct >= 0.0
 }
 
 /// 高周期过滤：趋势仓只在高周期处于 Trend 时才允许开仓。
@@ -376,6 +386,17 @@ mod tests {
             ema: EmaPeriods { fast: 9, slow: 21 },
             adx_period: 14,
         }
+    }
+
+    #[test]
+    fn trend_short_requires_ema_heading_down() {
+        // 趋势市里 EMA 仍在上行：逆势空必须被拦。
+        assert!(trend_short_blocked("trend", -0.5, 0.3));
+        // EMA 下行确认的空单放行。
+        assert!(!trend_short_blocked("trend", -0.5, -0.3));
+        // 震荡市与多单不受这条规则影响。
+        assert!(!trend_short_blocked("range", -0.5, 0.3));
+        assert!(!trend_short_blocked("trend", 0.5, 0.3));
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
+#[derive(Default)]
 struct Options {
     command: String,
     json: bool,
@@ -855,6 +856,27 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "detail": "GA 候选已写入 ai_tuning_sets（source=ga），待证据门评估，通过后自动激活",
         }),
     ))
+}
+
+/// 定时任务入口：用默认参数运行一次 GA，不读命令行参数。
+///
+/// `ai_tuning.ga_enabled=false` 时视为本轮跳过而不是失败；数据不足等结果原样返回，
+/// 由调用方按 `ok` 字段记录日志。
+pub(crate) fn run_ga_scheduled(db_path: &str) -> Result<Value, String> {
+    let options = Options {
+        command: "ga-tune".to_string(),
+        db_path: db_path.to_string(),
+        ..Options::default()
+    };
+    match ga_tune_command(&options) {
+        Ok((exit_code, result)) => Ok(json!({"exit_code": exit_code, "result": result})),
+        Err((2, detail)) => Ok(json!({
+            "exit_code": 2,
+            "skipped": true,
+            "detail": detail,
+        })),
+        Err((exit_code, detail)) => Err(format!("GA 退出码 {exit_code}: {detail}")),
+    }
 }
 
 fn preflight(options: &Options) -> Result<(i32, Value), (i32, String)> {

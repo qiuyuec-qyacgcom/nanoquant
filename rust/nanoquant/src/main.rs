@@ -56,6 +56,7 @@ mod execution;
 mod exit_attribution;
 mod exit_reason;
 mod fast_risk;
+mod ga_task;
 mod ga_tune;
 mod history;
 mod indicators;
@@ -350,6 +351,12 @@ async fn main() {
         ));
         // 行情留存清理：落库的 K 线按 data.keep_days 保留，超期自动删除。
         crate::market_store::spawn_retention_task(db.clone(), stop_tx.subscribe());
+        // GA 调参定时任务：固定 24 小时一轮，复用 ai_tuning.ga_enabled 总开关；
+        // 只写 source='ga' 候选，由证据门决定是否激活。
+        tokio::spawn(crate::ga_task::spawn_ga_task(
+            db.clone(),
+            stop_tx.subscribe(),
+        ));
         // 可用余额/钱包直接读交易所账户接口，同样不受策略周期限制。
         tokio::spawn(crate::account_balance::run_account_balance_task(
             db,
