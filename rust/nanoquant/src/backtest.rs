@@ -479,7 +479,7 @@ async fn load_series(
 }
 
 fn engine_config(prepared: &Prepared, input: &BacktestIn, series: &HistorySeries) -> EngineConfig {
-    let policy = crate::runtime::EngineRuntime::trade_policy(&prepared.strategy);
+
     let manage = crate::runtime::EngineRuntime::manage_config(&prepared.strategy, &prepared.risk);
     let taker = prepared.risk["fee_rate_taker"].as_f64().unwrap_or(0.0005);
     EngineConfig {
@@ -504,13 +504,8 @@ fn engine_config(prepared: &Prepared, input: &BacktestIn, series: &HistorySeries
         // 回测没有 AI 决策，杠杆取全局下限：与实盘「AI 未给杠杆时的回退值」一致
         leverage: prepared.risk["min_leverage"].as_f64().unwrap_or(1.0),
         max_bars_hold: None,
-        policy,
         manage,
-        stop_distance_atr_mult: prepared.risk["stop_distance_atr_mult"]
-            .as_f64()
-            .unwrap_or(1.3),
         atr_period: crate::ai_analysis::atr_period_of(&prepared.strategy),
-        mr: prepared.strategy.clone(),
         signal_shift_bars: 0,
     }
 }

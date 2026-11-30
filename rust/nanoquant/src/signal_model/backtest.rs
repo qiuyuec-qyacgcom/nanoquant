@@ -10,6 +10,20 @@ pub fn evaluate_frame(frame: &FeatureFrame) -> Result<SignalBatch, String> {
     nq_qxqy::evaluate_frame(frame).map_err(|error| error.to_string())
 }
 
+/// 单根 bar 的模型信号：供 `backtest_engine` 交易模拟使用。
+pub fn signal_at(
+    symbol: &str,
+    bars: &[nanoquant_model_sdk::Bar],
+    as_of: i64,
+) -> Result<Option<Signal>, String> {
+    let frame = replay_frame(symbol, bars.to_vec(), as_of);
+    let batch = evaluate_frame(&frame)?;
+    Ok(batch
+        .signals
+        .into_iter()
+        .find(|signal| signal.action.is_directional()))
+}
+
 fn replay_frame(symbol: &str, window: Vec<Bar>, as_of: i64) -> FeatureFrame {
     FeatureFrame {
         as_of,

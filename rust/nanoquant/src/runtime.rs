@@ -2896,13 +2896,17 @@ impl EngineRuntime {
                 .collect()
         };
         let concurrency = Self::scan_concurrency_of(&engine);
-        // 预览评分必须与正式判定用同一份策略参数（含 EMA 周期），否则候选排序会与开仓口径不一致。
-        let policy = Self::trade_policy(strategy);
-        // range 市若启用均值回归，候选排序与方向也要跟着 MR 信号走，
-        // 否则趋势预览分低的正宗 MR 机会会在扫描阶段被 budget 截掉。
-        let regime = current_regime(tx, mode)?;
-        let mean_reversion_active =
-            crate::mean_reversion::mean_reversion_active(regime.as_deref(), strategy);
+        // 扫描排序直接使用本轮 NQ-QXQY 模型输出；模型不可用时 strength=0。
+        let model_state: Option<ModelSignalState> = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                rusqlite::params![format!("model_signals.{mode}")],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let model_signals = model_state.as_ref().filter(|state| state.available);
         let candidates: Vec<_> = Self::map_bounded(&snapshot.markets, concurrency, |market| {
             let metric = &metrics[market.symbol.as_str()];
             let recent = &market.candles[market.candles.len() - 20..];
@@ -2914,32 +2918,14 @@ impl EngineRuntime {
                 .windows(2)
                 .filter(|pair| pair[1].close_time.saturating_sub(pair[0].close_time) != interval_ms)
                 .count();
-            let preview = crate::trade_policy::preview(
-                &market.candles,
-                market.mark_price,
-                metric.atr,
-                policy,
-                crate::trade_policy::MarketFeatures {
-                    funding_rate: market.funding_rate,
-                    open_interest_change_pct: market.open_interest_change_pct,
-                    relative_strength: relative_strength
-                        .get(&market.symbol)
-                        .copied()
-                        .unwrap_or(0.0),
-                    relative_strength_available: relative_strength.contains_key(&market.symbol),
-                },
-            );
-            let (strength, preview_side) = if mean_reversion_active {
-                match crate::mean_reversion::mean_reversion_signal(&market.candles, strategy) {
-                    Some(signal) => (signal.score.abs(), Some(signal.side)),
-                    None => (0.0, None),
-                }
-            } else {
-                match preview {
-                    Some(preview) => (preview.score.abs(), Some(preview.side)),
-                    None => (0.0, None),
-                }
-            };
+            let (strength, preview_side) = model_signals
+                .and_then(|state| {
+                    state.signals.iter().find(|signal| {
+                        signal.symbol == market.symbol && signal.action.is_directional()
+                    })
+                })
+                .map(|signal| (signal.confidence, Some(signal.action.as_str())))
+                .unwrap_or((0.0, None));
             crate::scan::Candidate {
                 symbol: market.symbol.clone(),
                 data_ok: fresh && gaps <= max_gaps,
@@ -8252,6 +8238,32 @@ mod tests {
             candle.volume = 100.0;
         }
         market.candles.last_mut().unwrap().volume = 0.01;
+        let symbol = market.symbol.clone();
+        let state = serde_json::json!({
+            "as_of": 0,
+            "model_version": "nq-qxqy-1.0.0",
+            "available": true,
+            "reason": "",
+            "signals": [{
+                "symbol": symbol,
+                "action": "long",
+                "confidence": 0.8,
+                "expected_edge_bps": 18.0,
+                "horizon_bars": 8,
+                "stop_distance_pct": 1.5,
+                "invalidation_price": 98.0,
+                "max_hold_minutes": 480,
+                "expert_votes": [["trend", 0.6]]
+            }]
+        });
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('model_signals.demo',?1,0)",
+                [state.to_string()],
+            )
+            .unwrap();
+        }
         let runtime = test_runtime(&db);
         runtime.persist_snapshot("demo", &snapshot).unwrap();
         let conn = db.lock();

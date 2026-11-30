@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use crate::history::HistoryBar;
 use crate::manage::{self, ManageConfig};
 use crate::providers::{candle_metrics, CandleSnapshot};
-use crate::trade_policy::{self, MarketFeatures, TradePolicy};
+
 
 pub const WARMUP: usize = 60;
 pub const FUNDING_INTERVAL_MS: i64 = 8 * 3_600 * 1_000;
@@ -45,15 +45,9 @@ pub struct EngineConfig {
     pub margin_pct: f64,
     pub leverage: f64,
     pub max_bars_hold: Option<usize>,
-    pub policy: TradePolicy,
     pub manage: ManageConfig,
-    /// 趋势仓波动保护止损：价格距离 = 该倍数 × ATR%，与杠杆无关。
-    pub stop_distance_atr_mult: f64,
     /// ATR 周期：与实盘扫描、AI 特征快照同源，避免各算各的 ATR。
     pub atr_period: usize,
-    /// 策略参数快照：range 市均值回归的开关、阈值与独立止损止盈。
-    /// 缺省 `Value::Null` 时均值回归关闭，保持既有回测语义。
-    pub mr: Value,
     /// 信号偏移根数：>0 时把入场信号整体延后这么多根，用于前视偏差体检。
     pub signal_shift_bars: usize,
 }
@@ -292,18 +286,10 @@ impl<'a> Sim<'a> {
                 let held_bars = index - position.entry_index;
                 let peak = position.peak;
                 let partial = position.partial;
-                let mean_reversion = position.mean_reversion;
-                let (global_stop, global_tp) = if mean_reversion {
-                    (
-                        self.config.mr["mr_sl_pct"].as_f64().unwrap_or(20.0),
-                        self.config.mr["mr_tp_pct"].as_f64().unwrap_or(30.0),
-                    )
-                } else {
-                    (
-                        self.config.manage.global_stop_loss_pct,
-                        self.config.manage.global_take_profit_pct,
-                    )
-                };
+                let (global_stop, global_tp) = (
+                    self.config.manage.global_stop_loss_pct,
+                    self.config.manage.global_take_profit_pct,
+                );
 
                 let previous_ts = self.bars[index - 1].open_time;
                 let funding_rate = funding_rate_between(
@@ -476,82 +462,39 @@ impl<'a> Sim<'a> {
             let Some(metrics) = candle_metrics(slice, self.config.atr_period) else {
                 continue;
             };
-            let closes: Vec<f64> = slice.iter().map(|candle| candle.close).collect();
-            let window = &closes[closes.len() - 20..];
-            let mean = window.iter().sum::<f64>() / 20.0;
-            let sd = (window
+            let model_bars: Vec<nanoquant_model_sdk::Bar> = slice
                 .iter()
-                .map(|value| (value - mean).powi(2))
-                .sum::<f64>()
-                / 20.0)
-                .sqrt();
-            let relative_strength = if sd > 0.0 {
-                ((signal_bar.close - mean) / sd).clamp(-1.0, 1.0)
-            } else {
-                0.0
+                .map(|candle| nanoquant_model_sdk::Bar {
+                    open_time: candle.close_time - self.config.interval_ms.max(1),
+                    close_time: candle.close_time,
+                    open: candle.open,
+                    high: candle.high,
+                    low: candle.low,
+                    close: candle.close,
+                    volume: candle.volume,
+                })
+                .collect();
+            let Some(model_signal) = crate::signal_model::backtest::signal_at(
+                "BACKTEST",
+                &model_bars,
+                signal_bar.close_time,
+            )
+            .map_err(|error| format!("NQ-QXQY 回测信号失败: {error}"))?
+            else {
+                continue;
             };
-            let features = MarketFeatures {
-                funding_rate: funding_rate_at(
-                    &self.config.funding_points,
-                    self.config.funding_bps_8h,
-                    signal_bar.close_time,
-                ),
-                open_interest_change_pct: f64::NAN,
-                relative_strength,
-                relative_strength_available: true,
-            };
-            // 与实盘同路由：range 且启用均值回归时，趋势信号不参与开仓。
-            let regime = trade_policy::regime_for(
-                slice,
-                signal_bar.close,
-                metrics.atr,
-                self.config.policy,
-                features,
-            );
-            let mean_reversion = crate::mean_reversion::mean_reversion_active(
-                regime.map(|regime| regime.as_str()),
-                &self.config.mr,
-            );
-            let (side, score) = if mean_reversion {
-                let Some(signal) =
-                    crate::mean_reversion::mean_reversion_signal(slice, &self.config.mr)
-                else {
-                    continue;
-                };
-                (signal.side, signal.score)
-            } else {
-                let Some(signal) = trade_policy::evaluate(
-                    slice,
-                    signal_bar.close,
-                    metrics.atr,
-                    self.config.policy,
-                    features,
-                ) else {
-                    continue;
-                };
-                (signal.side, signal.score)
-            };
+            let side = model_signal.action.as_str();
+            let score = model_signal.confidence;
+            let mean_reversion = false;
             let direction = direction_of(side);
             let next = self.bars[index + 1];
             let entry = self.fill_price(next.open, direction, true);
-            let (sl_pct, tp_pct) = if mean_reversion {
-                (
-                    self.config.mr["mr_sl_pct"].as_f64().unwrap_or(20.0) / leverage,
-                    self.config.mr["mr_tp_pct"].as_f64().unwrap_or(30.0) / leverage,
-                )
+            let sl_pct = model_signal.stop_distance_pct.clamp(0.1, 20.0);
+            let tp_pct = 0.0;
+            let stop_price = if side == "long" {
+                entry * (1.0 - sl_pct / 100.0)
             } else {
-                // 趋势仓止损改由 ATR 决定，止盈交给 ROI 阶梯与快平任务。
-                (self.config.stop_distance_atr_mult * metrics.atr_pct, 0.0)
-            };
-            let stop_price = if mean_reversion {
-                entry * (1.0 - direction * sl_pct / 100.0)
-            } else {
-                crate::risk::atr_stop_price(
-                    side,
-                    entry,
-                    metrics.atr_pct,
-                    self.config.stop_distance_atr_mult,
-                )
+                entry * (1.0 + sl_pct / 100.0)
             };
             // 与实盘同闸门：没有有效止损价就不开仓，止盈可以为 0。
             if sl_pct <= 0.0 || stop_price <= 0.0 || entry <= 0.0 {
@@ -987,8 +930,7 @@ pub fn grid_combinations(
 fn apply_params(config: &mut EngineConfig, params: &[(&'static str, f64)]) {
     for (key, value) in params {
         match *key {
-            "entry_threshold" => config.policy.base_threshold = *value,
-
+            // 信号方向由 NQ-QXQY 模型决定，回测网格不再改写策略阈值。
             "trailing_pct" => config.manage.trailing_pct = *value,
             _ => {}
         }
@@ -1337,8 +1279,15 @@ fn build_market_regime_map(
     basket: &[(String, Vec<HistoryBar>)],
     frame_ms: i64,
     atr_period: usize,
-    policy: crate::trade_policy::TradePolicy,
 ) -> BTreeMap<i64, crate::regime::Regime> {
+    let policy = crate::trade_policy::TradePolicy {
+        base_threshold: 0.3,
+        volume_ratio_min: 0.8,
+        atr_pct_min: 0.05,
+        atr_pct_max: 4.0,
+        ema: crate::trade_policy::EmaPeriods { fast: 9, slow: 21 },
+        adx_period: 14,
+    };
     let per_symbol: Vec<BTreeMap<i64, crate::regime::Regime>> = basket
         .iter()
         .map(|(_, bars)| {
@@ -1445,7 +1394,7 @@ pub fn run_walkforward_basket_fixed(
             base.interval_ms
         ));
     }
-    let regimes = build_market_regime_map(basket, frame_ms, base.atr_period, base.policy);
+    let regimes = build_market_regime_map(basket, frame_ms, base.atr_period);
     let requested_folds = folds.clamp(MIN_FOLDS as i64, MAX_FOLDS as i64) as usize;
     let target = target_regime.as_str();
     let mut fold_results = Vec::new();
@@ -1671,14 +1620,7 @@ mod tests {
             margin_pct: 50.0,
             leverage: 20.0,
             max_bars_hold: None,
-            policy: TradePolicy {
-                base_threshold: 0.05,
-                volume_ratio_min: 0.0,
-                atr_pct_min: 0.05,
-                atr_pct_max: 4.0,
-                ema: crate::trade_policy::EmaPeriods { fast: 9, slow: 21 },
-                adx_period: 14,
-            },
+
             manage: ManageConfig {
                 partial_tp_at_r: 1.0,
                 partial_tp_ratio: 0.5,
@@ -1693,9 +1635,7 @@ mod tests {
                 roi_min_r: 0.0,
                 roi_table: Vec::new(),
             },
-            stop_distance_atr_mult: 1.3,
             atr_period: 14,
-            mr: Value::Null,
             signal_shift_bars: 0,
         }
     }
@@ -1826,69 +1766,6 @@ mod tests {
         assert!(
             (low_sl - high_sl).abs() < 1e-9,
             "止损距离只由 ATR 决定，杠杆 5x 与 9x 必须相同（{low_sl} vs {high_sl}）"
-        );
-    }
-
-    #[test]
-    fn atr_period_drives_the_backtest_stop_and_matches_live() {
-        // ATR 周期必须真的生效：周期不同 → 止损距离不同。
-        // 若回测仍写死 14，本断言与下面的同口径断言会一起失败。
-        let bars = alternating_range_bars(400);
-        let mut cfg = config();
-        cfg.atr_period = 7;
-        let result = run(&bars, &cfg).unwrap();
-        let trade = result.trades.first().expect("单边上涨行情应产生趋势仓");
-
-        let mut wide = config();
-        wide.atr_period = 14;
-        let wide_result = run(&bars, &wide).unwrap();
-        let wide_trade = wide_result
-            .trades
-            .first()
-            .expect("单边上涨行情应产生趋势仓");
-        assert!(
-            (trade.sl_pct - wide_trade.sl_pct).abs() > 1e-9,
-            "ATR 周期必须真的影响止损距离（{:.6} vs {:.6}）",
-            trade.sl_pct,
-            wide_trade.sl_pct
-        );
-
-        // 回测止损距离必须等于实盘按同一周期算出的距离。
-        let atr_pct = atr_pct_at_entry(&bars, trade.entry_ts, cfg.atr_period);
-        let live_stop = crate::risk::atr_stop_price(
-            &trade.side,
-            trade.entry,
-            atr_pct,
-            cfg.stop_distance_atr_mult,
-        );
-        let live_distance = (trade.entry - live_stop).abs() / trade.entry * 100.0;
-        assert!(
-            (trade.sl_pct - live_distance).abs() < 1e-9,
-            "回测止损距离 {:.6}% 必须与实盘同周期 ATR 口径 {:.6}% 一致",
-            trade.sl_pct,
-            live_distance
-        );
-    }
-
-    #[test]
-    fn backtest_stop_matches_live_stop() {
-        let cfg = config();
-        let bars = trending_bars(400);
-        let result = run(&bars, &cfg).unwrap();
-        let trade = result.trades.first().expect("单边上涨行情应产生趋势仓");
-        let atr_pct = atr_pct_at_entry(&bars, trade.entry_ts, cfg.atr_period);
-        let live_stop = crate::risk::atr_stop_price(
-            &trade.side,
-            trade.entry,
-            atr_pct,
-            cfg.stop_distance_atr_mult,
-        );
-        let live_distance = (trade.entry - live_stop).abs() / trade.entry * 100.0;
-        assert!(
-            (trade.sl_pct - live_distance).abs() < 1e-9,
-            "回测止损距离 {:.6}% 必须与实盘 ATR 口径 {:.6}% 一致",
-            trade.sl_pct,
-            live_distance
         );
     }
 
@@ -2140,47 +2017,10 @@ mod tests {
         bars
     }
 
-    #[test]
-    fn mean_reversion_trades_in_range_with_independent_stops() {
-        let bars = mean_reversion_range_bars(320);
-        let mut config = config();
-        config.policy.volume_ratio_min = 0.0;
-        config.mr = json!({
-            "mr_enabled": true,
-            "mr_rsi_high": 70,
-            "mr_rsi_low": 30,
-            "mr_band_k": 2.0,
-            "mr_sl_pct": 20,
-            "mr_tp_pct": 30,
-            "mr_require_confirm": false,
-        });
-        let result = run(&bars, &config).unwrap();
-        let mut trades: Vec<_> = result
-            .trades
-            .iter()
-            .filter(|trade| trade.side == "short")
-            .collect();
-        trades.sort_by_key(|trade| trade.entry_ts);
-        let trade = trades
-            .first()
-            .unwrap_or_else(|| panic!("range 内的缩量急涨应产生空单: {:?}", result.summary));
-        assert!(
-            (trade.sl_pct - 1.0).abs() < 1e-9,
-            "MR 止损率 20% / 20x 应换算成 1% 价格距离，实际 {}",
-            trade.sl_pct
-        );
-        assert!(
-            (trade.tp_pct - 1.5).abs() < 1e-9,
-            "MR 止盈率 30% / 20x 应换算成 1.5% 价格距离，实际 {}",
-            trade.tp_pct
-        );
-        assert!(trade.pnl_pct > 0.0, "急涨回落应让空单盈利");
-    }
-
     fn tagged_regimes_cover_target(basket: &[(String, Vec<HistoryBar>)], target: &str) -> usize {
         let frame_ms = timeframe_ms("1h").unwrap();
         let config = basket_config();
-        let regimes = build_market_regime_map(basket, frame_ms, config.atr_period, config.policy);
+        let regimes = build_market_regime_map(basket, frame_ms, config.atr_period);
         assert!(!regimes.is_empty(), "市场 regime map 不应为空");
         let mut tagged = 0;
         for (_, bars) in basket {
@@ -2257,7 +2097,7 @@ mod tests {
         let frame_ms = timeframe_ms("1h").unwrap();
         let regime_cfg = basket_config();
         let regimes =
-            build_market_regime_map(&basket, frame_ms, regime_cfg.atr_period, regime_cfg.policy);
+            build_market_regime_map(&basket, frame_ms, regime_cfg.atr_period);
         assert!(!regimes.is_empty(), "chaos 用例仍应产生非空 regime map");
         assert!(
             regimes
@@ -2324,7 +2164,7 @@ mod tests {
         );
         let regime_cfg = basket_config();
         let regimes =
-            build_market_regime_map(&basket, frame_ms, regime_cfg.atr_period, regime_cfg.policy);
+            build_market_regime_map(&basket, frame_ms, regime_cfg.atr_period);
         assert!(
             regimes.contains_key(&last_ts),
             "某个标的最末桶缺 1 票时，动态 quorum 仍应给出 regime"
