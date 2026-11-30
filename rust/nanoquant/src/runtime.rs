@@ -1251,6 +1251,37 @@ impl EngineControl {
             .map_err(|error| format!("{error:?}"))
     }
 
+    /// 同步刷新账户实时快照（钱包/可用/权益），供账户面板与平仓后立即更新。
+    pub(crate) async fn refresh_account_live(&self) -> Result<(), String> {
+        if self.mode() != "live" {
+            return Ok(());
+        }
+        let account = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.account_snapshot("live"),
+        )
+        .await
+        .map_err(|_| "账户快照超时（5 秒）".to_string())??;
+        let payload = serde_json::json!({
+            "ts": crate::now(),
+            "equity": account.equity,
+            "wallet": account.wallet,
+            "available": account.available_balance,
+            "unrealized": account.equity - account.wallet,
+        });
+        let conn = self
+            .db
+            .conn
+            .lock()
+            .map_err(|_| "数据库锁不可用".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO engine_state(key,value) VALUES('account.live',?1)",
+            [payload.to_string()],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
     fn mode(&self) -> String {
         self.db
             .conn
@@ -3858,8 +3889,21 @@ impl EngineRuntime {
                     qty = min_qty;
                 }
             }
+            let target_margin = snapshot.account.equity * margin_pct / 100.0;
             let blocked = if qty <= 0.0 {
                 Some("可用余额或风险预算不足，下单量为 0".to_string())
+            } else if position_margin_too_small(
+                qty,
+                draft.mark_price,
+                leverage,
+                snapshot.account.equity,
+                margin_pct,
+            ) {
+                Some(format!(
+                    "仓位过小：保证金 {:.2} USDT 低于目标 {:.2} USDT 的 40%，跳过开仓",
+                    qty * draft.mark_price / leverage,
+                    target_margin
+                ))
             } else {
                 Self::entry_allowed(
                     tx,
@@ -6439,6 +6483,23 @@ fn scale_qty_for_leverage(qty: f64, target: i64, actual: i64) -> f64 {
     qty * actual as f64 / target as f64
 }
 
+/// 实际保证金低于目标保证金的 40% 时视为无效小仓：
+/// 常见于可用余额快照异常或 AI/降档过度缩量，宁可不打也不留 1u 级碎片仓。
+fn position_margin_too_small(
+    qty: f64,
+    price: f64,
+    leverage: f64,
+    equity: f64,
+    margin_pct: f64,
+) -> bool {
+    if !(qty > 0.0 && price > 0.0 && leverage > 0.0 && equity > 0.0 && margin_pct > 0.0) {
+        return false;
+    }
+    let actual = qty * price / leverage;
+    let target = equity * margin_pct / 100.0;
+    actual + 1e-9 < target * 0.4
+}
+
 fn truncate_body(body: &str) -> String {
     let trimmed = body.trim();
     if trimmed.chars().count() > 200 {
@@ -8352,6 +8413,18 @@ mod tests {
             3.0,
             "交易所实际杠杆更高时不放大"
         );
+    }
+
+    #[test]
+    fn tiny_position_margin_is_rejected() {
+        // KITE 13:55 的碎片仓：126 × 0.12626 / 10 = 1.59 USDT，目标 20.9 USDT。
+        assert!(position_margin_too_small(126.0, 0.12626, 10.0, 104.5, 20.0));
+        // AI 降仓到 50% 仍应放行：827 × 0.12626 / 10 ≈ 10.44 USDT。
+        assert!(!position_margin_too_small(
+            827.0, 0.12626, 10.0, 104.5, 20.0
+        ));
+        // 目标预算为 0 或参数非法时不拦截。
+        assert!(!position_margin_too_small(1.0, 100.0, 10.0, 100.0, 0.0));
     }
 
     #[tokio::test]

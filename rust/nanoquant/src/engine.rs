@@ -1998,7 +1998,7 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
     let live_fresh = live
         .as_ref()
         .and_then(|value| value["ts"].as_i64())
-        .map(|ts| ts > 0 && now - ts < 10)
+        .map(|ts| ts > 0 && now - ts < 30)
         .unwrap_or(false);
     let snapshot_wallet = live
         .as_ref()
@@ -2054,6 +2054,10 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         "positions": position_count,
         "mode": mode,
         "source": source,
+        "updated_at": live
+            .as_ref()
+            .and_then(|value| value["ts"].as_i64())
+            .unwrap_or(0),
         "stale": false,
         "error": "",
     })
@@ -2352,6 +2356,49 @@ mod tests {
         });
         assert_eq!(third, json!(3), "TTL=0 必须重新计算");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn account_view_prefers_fresh_live_wallet() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let now = crate::now();
+        conn.execute_batch(
+            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT); \
+             CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, \
+             entry_price REAL, mark_price REAL, margin REAL, venue_unrealized REAL, venue_ts INTEGER, \
+             status TEXT, mode TEXT); \
+             CREATE TABLE equity_points(id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, wallet REAL, available REAL); \
+             CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO engine_state VALUES('account.live',?1)",
+            [json!({"ts": now, "equity": 110.0, "wallet": 100.0, "available": 90.0}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO engine_state VALUES('snapshot.live',?1)",
+            [
+                json!({"account": {"equity": 105.0, "wallet": 95.0, "available_balance": 85.0}})
+                    .to_string(),
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,margin,venue_unrealized,venue_ts,status,mode) \
+             VALUES('BTCUSDT','long',1,100,102,20,2.0,?1,'open','live')",
+            [now],
+        )
+        .unwrap();
+        let view = account_view(&conn, "live");
+        assert_eq!(view["source"], "live");
+        assert_eq!(view["wallet"], json!(100.0));
+        assert_eq!(view["available"], json!(90.0));
+        assert_eq!(view["unrealized"], json!(2.0));
+        assert_eq!(view["equity"], json!(102.0));
+        assert_eq!(view["margin_used"], json!(20.0));
+        assert_eq!(view["positions"], json!(1));
+        assert!(view["updated_at"].as_i64().unwrap_or(0) > 0);
     }
 
     async fn post(app: Router, uri: &str, payload: &str) -> (StatusCode, Value) {

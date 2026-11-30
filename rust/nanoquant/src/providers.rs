@@ -895,6 +895,9 @@ impl SnapshotProvider for BinanceProvider {
             let equity = number(&account, "totalMarginBalance")?;
             let available_balance = number(&account, "availableBalance")?;
             let wallet = number(&account, "totalWalletBalance").unwrap_or(equity);
+            // 已占用保证金：持仓初始保证金 + 挂单初始保证金。用于识别可用余额快照异常。
+            let margin_used = number(&account, "totalInitialMargin").unwrap_or(0.0)
+                + number(&account, "totalOpenOrderInitialMargin").unwrap_or(0.0);
             let rows = positions_value
                 .as_array()
                 .ok_or_else(|| ProviderError::InvalidData("持仓响应不是数组".into()))?;
@@ -910,8 +913,7 @@ impl SnapshotProvider for BinanceProvider {
                 .iter()
                 .map(parse_open_order)
                 .collect::<Result<Vec<_>, _>>()?;
-            let has_positions = !positions.is_empty() || !open_orders.is_empty();
-            let available_balance = sane_available(equity, available_balance, has_positions);
+            let available_balance = sane_available(equity, available_balance, margin_used);
             Ok(TradingSnapshot {
                 markets,
                 account: AccountSnapshot {
@@ -926,18 +928,22 @@ impl SnapshotProvider for BinanceProvider {
     }
 }
 
-/// 可用余额异常回退：无持仓且可用余额低于权益 10% 时，视为快照异常，按权益回退。
-fn sane_available(equity: f64, available: f64, has_positions: bool) -> f64 {
+/// 可用余额异常回退：当可用余额低于权益 10%，且明显低于「权益 - 已占用保证金」时，
+/// 视为快照异常，按账面可用回退，避免用零头开出 1u 小仓。
+fn sane_available(equity: f64, available: f64, margin_used: f64) -> f64 {
+    let fallback = (equity - margin_used.max(0.0)).max(0.0);
     if !available.is_finite() || available <= 0.0 {
-        return equity.max(0.0);
+        return fallback;
     }
-    if !has_positions && equity > 0.0 && available < equity * 0.1 {
+    if equity > 0.0 && available < equity * 0.1 && available < fallback * 0.5 {
         tracing::warn!(
             equity,
             available,
-            "可用余额显著低于权益且无持仓，按快照异常回退到权益"
+            margin_used,
+            fallback,
+            "可用余额显著低于权益与已占用保证金，按快照异常回退"
         );
-        return equity;
+        return fallback;
     }
     available
 }
@@ -1267,12 +1273,12 @@ mod tests {
     }
 
     #[test]
-    fn sane_available_falls_back_for_outlier_without_positions() {
-        assert_eq!(sane_available(113.86, 2.03, false), 113.86);
-        assert_eq!(sane_available(113.86, 2.03, true), 2.03);
-        assert_eq!(sane_available(113.86, 0.0, false), 113.86);
-        assert_eq!(sane_available(113.86, 50.0, false), 50.0);
-        assert_eq!(sane_available(113.86, f64::NAN, false), 113.86);
+    fn sane_available_falls_back_for_outlier_against_margin_used() {
+        assert_eq!(sane_available(113.86, 2.03, 0.0), 113.86);
+        assert!((sane_available(113.86, 2.03, 50.0) - 63.86).abs() < 1e-9);
+        assert!((sane_available(113.86, 0.0, 50.0) - 63.86).abs() < 1e-9);
+        assert_eq!(sane_available(113.86, 50.0, 50.0), 50.0);
+        assert_eq!(sane_available(113.86, f64::NAN, 0.0), 113.86);
     }
 
     #[test]

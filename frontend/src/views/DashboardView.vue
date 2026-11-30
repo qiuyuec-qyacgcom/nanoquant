@@ -117,16 +117,28 @@ const positions = computed(() => {
   })
 })
 
-/** 顶部账户概览与右上角同源：统一使用 /engine/status 的 account 快照，避免用实时持仓二次重算。 */
+/**
+ * 顶部账户概览：钱包/可用来自 3 秒账户快照，浮盈用实时持仓（公共报价）重算，
+ * 保证顶部权益、浮动盈亏与持仓表在同一帧、同一口径。
+ */
 const account = computed(() => {
   const base: any = status.value?.account || {}
+  const wallet = Number(base.wallet || 0)
+  const liveUnrealized = positions.value.reduce(
+    (sum, p) => sum + Number(p.unrealized || 0),
+    0,
+  )
+  const marginUsed = positions.value.reduce(
+    (sum, p) => sum + Number(p.margin || 0),
+    0,
+  )
   return {
     ...base,
-    wallet: Number(base.wallet || 0),
+    wallet,
     available: Number(base.available || 0),
-    equity: Number(base.equity || 0),
-    unrealized: Number(base.unrealized || 0),
-    margin_used: Number(base.margin_used || 0),
+    equity: wallet + liveUnrealized,
+    unrealized: liveUnrealized,
+    margin_used: marginUsed,
   }
 })
 
@@ -419,7 +431,14 @@ async function closePosition(id: number) {
   try {
     await http.post(`/engine/positions/${id}/close`, { reason: 'manual' })
     app.notify('平仓指令已提交', 'ok')
+    // 平仓接口会同步刷新账户快照；立刻拉一次状态，再补一次报价刷新。
+    await app.loadStatus()
+    await refreshQuotes()
     await load()
+    window.setTimeout(() => {
+      void app.loadStatus()
+      void refreshQuotes()
+    }, 1200)
   } catch (err: any) {
     app.notify(err.message, 'error')
   }
@@ -457,7 +476,7 @@ useSilentRefresh(refreshQuotes, 3000)
       <div class="kpi">
         <div class="kpi-label">账户权益 <span class="tag" :class="status?.mode === 'live' ? 'tag-short' : 'tag-long'">{{ status?.mode === 'live' ? '实盘' : '模拟盘' }}</span></div>
         <div class="kpi-value">{{ fmt(account.equity, 4) }}</div>
-        <div class="kpi-foot">钱包 {{ fmt(account.wallet, 4) }} · 可用 {{ fmt(account.available, 4) }}</div>
+        <div class="kpi-foot">钱包 {{ fmt(account.wallet, 4) }} · 可用 {{ fmt(account.available, 4) }} · {{ account.source === 'live' ? '实时' : '快照' }}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">

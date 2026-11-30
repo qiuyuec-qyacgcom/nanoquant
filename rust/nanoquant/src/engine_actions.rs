@@ -164,6 +164,8 @@ async fn close_position(
         .await
     {
         Ok(value) => {
+            // 平仓成交后立即刷新账户快照，前端立刻能看到已实现盈亏后的权益。
+            let _ = state.engine_control.refresh_account_live().await;
             state
                 .events
                 .record("warn", "trade", "手动平仓", value.clone());

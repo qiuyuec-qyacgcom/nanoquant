@@ -306,7 +306,7 @@ impl ReviewError {
         self.scale = decision
             .scale
             .filter(|value| value.is_finite() && *value > 0.0)
-            .map(|value| value.clamp(0.0, 1.0));
+            .map(|value| value.clamp(0.5, 1.0));
         self.latency = decision.latency;
         self.prompt_profile = meta.prompt_profile;
         self
@@ -390,7 +390,7 @@ fn apply_decision(
     let scale = decision
         .scale
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value.clamp(0.0, 1.0));
+        .map(|value| value.clamp(0.5, 1.0));
     if proposal.stop_price <= 0.0 {
         return Err(ReviewError::new("缺少有效止损价，无法开仓", "reject").with_meta(&decision));
     }
@@ -717,8 +717,14 @@ mod tests {
         rejected.scale = Some(1.5);
         let error = apply_review(&proposal(), Some(&FakeReviewer(Ok(rejected))), true)
             .expect_err("Reject 必须转成错误");
-        assert_eq!(error.scale, Some(1.0), "scale 必须夹到 0~1");
+        assert_eq!(error.scale, Some(1.0), "scale 必须夹到 0.5~1");
         assert_eq!(AiMeta::from(&error).scale, Some(1.0));
+
+        let mut tiny = decision(ReviewAction::Reject);
+        tiny.scale = Some(0.05);
+        let error = apply_review(&proposal(), Some(&FakeReviewer(Ok(tiny))), true)
+            .expect_err("Reject 必须转成错误");
+        assert_eq!(error.scale, Some(0.5), "AI 最低只能把仓位降到 50%");
     }
 
     #[test]
