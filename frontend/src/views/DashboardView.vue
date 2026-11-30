@@ -9,6 +9,7 @@ import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
 import { visibleEvents } from '../utils/events'
 import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition } from '../utils/dashboard'
+import { resolveEvolutionStatus } from '../utils/evolutionStatus'
 import { duration, EXIT_LABELS, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { displayDirection, displayScore } from '../utils/signalAudit'
 
@@ -23,6 +24,8 @@ const usage = ref<any>(null)
 const stages = ref<any>(null)
 const halfAiRaw = ref<any>(null)
 const aiValueRaw = ref<any>(null)
+const evoStats = ref<any>(null)
+const evoReport = ref<any>(null)
 const protection = ref<any[]>([])
 const orders = ref<any[]>([])
 const busy = ref(false)
@@ -313,6 +316,9 @@ const halfAi = computed(() => {
   }
 })
 
+/** 自进化最近复盘状态徽章：复用统一状态解析，区分 EVOLVED / NO_CHANGE / FAILED。 */
+const evoStatus = computed(() => resolveEvolutionStatus(evoReport.value?.change_status, evoReport.value?.llm_error))
+
 /** 图表配色统一读取全局 CSS 变量。 */
 function cssVar(name: string, fallback: string) {
   const host = document.querySelector('.shell') as HTMLElement | null
@@ -365,7 +371,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs, av] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs, av, evs, evr] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -376,6 +382,8 @@ async function load() {
     http.get('/engine/orders?limit=30'),
     http.get('/engine/stats'),
     http.get('/engine/ai-value'),
+    http.get('/evolution/stats'),
+    http.get('/evolution/report'),
   ])
   if (eq.status === 'fulfilled') equity.value = eq.value.items
   if (tr.status === 'fulfilled') trades.value = tr.value.items
@@ -386,6 +394,8 @@ async function load() {
   if (od.status === 'fulfilled') orders.value = od.value.items || []
   if (hs.status === 'fulfilled') halfAiRaw.value = hs.value
   if (av.status === 'fulfilled') aiValueRaw.value = av.value
+  if (evs.status === 'fulfilled') evoStats.value = evs.value
+  if (evr.status === 'fulfilled') evoReport.value = evr.value.report
   initialLoading.value = false
 }
 
@@ -791,6 +801,39 @@ useSilentRefresh(refreshQuotes, 3000)
           或 AI 明确 reject/hold）；fail-open 为 AI 复核失败后放行；
           排队 = 总耗时 - 供应商耗时 - 解析耗时，下限 0；
           盘口 stale 为本地 WebSocket 盘口过期并回退 REST 的进程累计比例。
+        </div>
+      </div>
+    </div>
+
+    <div class="panel studio-card" data-card="evolution">
+      <div class="panel-hd">
+        <span class="panel-title">自进化 · 最近复盘</span>
+        <div class="right">
+          <span class="tag" :class="evoStatus.adminBadgeClass">{{ evoStatus.key || 'EMPTY' }}</span>
+          <span class="muted" style="font-size: 11px">{{ timeStr(evoReport?.timestamp) }}</span>
+        </div>
+      </div>
+      <div class="panel-body stack" style="gap: 12px">
+        <div class="grid g4" style="gap: 10px">
+          <div class="metric">
+            <span>心法</span>
+            <span class="mono">{{ evoStats?.mantras ? `${evoStats.mantras.active}/${evoStats.mantras.total}` : '--' }}</span>
+          </div>
+          <div class="metric">
+            <span>证据评分</span>
+            <span class="mono">{{ evoStats?.mantras ? `${evoStats.mantras.evidence_scored}/${evoStats.mantras.total}` : '--' }}</span>
+          </div>
+          <div class="metric">
+            <span>开仓证据覆盖</span>
+            <span class="mono">{{ evoReport?.evidence_coverage_pct != null ? evoReport.evidence_coverage_pct + '%' : '--' }}</span>
+          </div>
+          <div class="metric">
+            <span>离场机制确认</span>
+            <span class="mono">{{ evoReport?.exit_cause_coverage_pct != null ? evoReport.exit_cause_coverage_pct + '%' : '--' }}</span>
+          </div>
+        </div>
+        <div class="hint">
+          最近复盘 {{ evoReport?.total_trades ?? '--' }} 笔<template v-if="evoStats?.pending != null"> · 待复盘 {{ evoStats.pending }}</template>
         </div>
       </div>
     </div>

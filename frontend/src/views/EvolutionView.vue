@@ -143,8 +143,15 @@ async function save() {
     app.notify('心法已保存', 'ok')
     await load()
   } catch (err: any) {
+    if (err.status === 409 || err.status === 428) {
+      const current = err.payload?.current_version
+      app.notify(`${err.message}${current != null ? `（当前 v${current}）` : ''}`, 'error')
+      showForm.value = false
+      editing.value = null
+      await load()
+      return
+    }
     app.notify(err.message, 'error')
-    if (err.status === 409 || err.status === 428) await load()
   }
 }
 
@@ -153,8 +160,13 @@ async function toggle(m: Mantra) {
     await http.patch(`/evolution/mantras/${m.id}`, { enabled: !m.enabled, expected_version: m.version })
     await load()
   } catch (err: any) {
+    if (err.status === 409 || err.status === 428) {
+      const current = err.payload?.current_version
+      app.notify(`${err.message}${current != null ? `（当前 v${current}）` : ''}`, 'error')
+      await load()
+      return
+    }
     app.notify(err.message, 'error')
-    if (err.status === 409 || err.status === 428) await load()
   }
 }
 

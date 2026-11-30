@@ -21,11 +21,13 @@ export function setMustChangePassword(flag: boolean) {
   else localStorage.removeItem(MUST_CHANGE_KEY)
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  payload: any
+  constructor(status: number, message: string, payload: any = null) {
     super(message)
     this.status = status
+    this.payload = payload
   }
 }
 
@@ -60,16 +62,16 @@ export async function api<T = any>(path: string, init: RequestInit = {}, timeout
     })
   } catch (err: any) {
     if (ctrl?.signal.aborted) {
-      throw new ApiError(0, `请求超时（${Math.round(timeoutMs / 1000)}s）：交易所响应过慢，请检查网络后重试`)
+      throw new ApiError(0, `请求超时（${Math.round(timeoutMs / 1000)}s）：交易所响应过慢，请检查网络后重试`, null)
     }
-    throw new ApiError(0, `网络错误: ${err?.message || '无法连接后端'}`)
+    throw new ApiError(0, `网络错误: ${err?.message || '无法连接后端'}`, null)
   } finally {
     if (timer !== null) window.clearTimeout(timer)
   }
   if (res.status === 401) {
     setToken('')
     if (!location.pathname.startsWith('/login')) location.hash = '#/login'
-    throw new ApiError(401, '登录已失效')
+    throw new ApiError(401, '登录已失效', null)
   }
   const text = await res.text()
   const payload = text ? safeJson(text) : null
@@ -78,9 +80,9 @@ export async function api<T = any>(path: string, init: RequestInit = {}, timeout
     // 否则用户只会看到一串莫名其妙的"请求失败"
     setMustChangePassword(true)
     if (!location.hash.startsWith('#/admin/settings/params')) location.hash = '#/admin/settings/params'
-    throw new ApiError(403, detailOf(payload))
+    throw new ApiError(403, detailOf(payload), payload)
   }
-  if (!res.ok) throw new ApiError(res.status, detailOf(payload))
+  if (!res.ok) throw new ApiError(res.status, detailOf(payload), payload)
   return payload as T
 }
 
