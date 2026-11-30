@@ -243,6 +243,8 @@
     "ttl_days": 7,
     "min_confidence": 0.5,
     "global_review_every_trades": 10,
+    "scheduler_enabled": false,
+    "scheduler_interval_min": 60,
     "guard_strict": true,
     "auto_disable_negative": true,
     "max_rule_chars": 420,

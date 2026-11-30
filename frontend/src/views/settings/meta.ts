@@ -443,6 +443,8 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     thinking_timeout: { label: '思考超时', unit: '秒', min: 60, max: 600, step: 10, hint: '单次自进化复盘思考的最长等待；范围 60–600 秒' },
     analysis_depth: { label: '分析深度', hint: 'standard=常规复盘，deep=更深层的证据与离场归因分析' },
     start_time: { label: '复盘开始时间', hint: '早于此时间的历史人工订单将被过滤，仅复盘之后的量化实盘单' },
+    scheduler_enabled: { label: '定时复盘（默认关闭）', hint: '开启后进程内每 60 秒检查一次，到期自动跑批量复盘；关闭时仅保留手动执行' },
+    scheduler_interval_min: { label: '定时复盘间隔（分钟）', unit: '分钟', hint: '范围 5–1440 分钟；两次自动批量复盘的最小间隔' },
   },
   journal: {
     enabled: { label: '启用决策经验闭环', hint: '关闭后不再记录决策、不打标、不归档、不注入' },

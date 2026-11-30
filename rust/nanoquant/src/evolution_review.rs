@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -32,8 +33,11 @@ const PRIOR_HEALTH: f64 = 0.55;
 const REPLACE_SIM: f64 = 0.62;
 const MERGE_WINDOW_SEC: i64 = 6 * 3600;
 const GLOBAL_REVIEW_LAST_KEY: &str = "evolution.global_review_last";
+const SCHEDULER_LAST_KEY: &str = "evolution.scheduler_last_ts";
+const SCHEDULER_TICK_SEC: u64 = 60;
 
 static GLOBAL_REVIEWING: AtomicBool = AtomicBool::new(false);
+static SCHEDULER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// 无论正常返回还是 panic，都在作用域结束时释放并发闸门。
 struct GlobalReviewGuard;
@@ -41,6 +45,15 @@ struct GlobalReviewGuard;
 impl Drop for GlobalReviewGuard {
     fn drop(&mut self) {
         GLOBAL_REVIEWING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 无论正常返回还是 panic，都在作用域结束时释放定时复盘的并发闸门。
+struct SchedulerGuard;
+
+impl Drop for SchedulerGuard {
+    fn drop(&mut self) {
+        SCHEDULER_RUNNING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -729,6 +742,66 @@ fn refresh_health(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
 /// 按配置间隔决定是否自动全局复盘：`every <= 0` 视为关闭。
 fn should_run_global_review(total_trades: i64, last: i64, every: i64) -> bool {
     every > 0 && total_trades - last >= every
+}
+
+/// 定时复盘是否到期：非正间隔视为关闭，从未跑过或达到间隔即到期。
+fn scheduler_due(last_ts: i64, now: i64, interval_min: i64) -> bool {
+    if interval_min <= 0 {
+        return false;
+    }
+    if last_ts <= 0 {
+        return true;
+    }
+    now - last_ts >= interval_min * 60
+}
+
+/// 进程内定时复盘：默认关闭；开启后每 60 秒检查一次是否到期。
+pub async fn spawn_scheduler(state: AiState, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(SCHEDULER_TICK_SEC)) => {}
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    return;
+                }
+            }
+        }
+        if *stop.borrow() {
+            return;
+        }
+        let due = {
+            let conn = state.db.lock();
+            let cfg = evolution_cfg(&conn);
+            if !(cfg.enabled && cfg.scheduler_enabled) {
+                false
+            } else {
+                let last = read_engine_i64(&conn, SCHEDULER_LAST_KEY).unwrap_or(0);
+                scheduler_due(last, crate::now(), cfg.scheduler_interval_min)
+            }
+        };
+        if !due || SCHEDULER_RUNNING.swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        let _guard = SchedulerGuard;
+        match run_batch(state.clone(), false, None, None).await {
+            Ok(_) => {
+                // 即使批量复盘因样本不足被 skipped 也前移时间戳，避免每个 tick 重跑。
+                let conn = state.db.lock();
+                write_engine_i64(&conn, SCHEDULER_LAST_KEY, crate::now());
+            }
+            Err((status, body)) => {
+                let detail = body["detail"]
+                    .as_str()
+                    .or_else(|| body["error"].as_str())
+                    .unwrap_or("未知错误");
+                tracing::warn!(
+                    status = status.as_u16(),
+                    detail = %detail,
+                    "定时复盘失败，下一轮重试"
+                );
+            }
+        }
+    }
 }
 
 fn read_engine_i64(conn: &rusqlite::Connection, key: &str) -> Option<i64> {
@@ -2771,6 +2844,37 @@ mod tests {
         assert!(!should_run_global_review(100, 95, 10), "不足间隔不触发");
         assert!(should_run_global_review(100, 90, 10), "恰好达到间隔触发");
         assert!(should_run_global_review(100, 0, 10), "首次累计达到间隔触发");
+    }
+
+    #[test]
+    fn scheduler_due_respects_interval_and_zero() {
+        assert!(!scheduler_due(1000, 5000, 0), "间隔 0 等于关闭");
+        assert!(!scheduler_due(1000, 5000, -5), "负间隔等于关闭");
+        assert!(scheduler_due(0, 5000, 60), "从未跑过视为到期");
+        assert!(scheduler_due(-1, 5000, 60), "非法时间戳视为到期");
+        assert!(!scheduler_due(5000, 5000 + 59 * 60, 60), "不足间隔不触发");
+        assert!(scheduler_due(5000, 5000 + 60 * 60, 60), "恰好达到间隔触发");
+        assert!(scheduler_due(5000, 5000 + 61 * 60, 60), "超过间隔触发");
+    }
+
+    #[test]
+    fn scheduler_cfg_reads_enabled_and_interval() {
+        let path = std::env::temp_dir().join("nq-evo-scheduler-cfg.db");
+        let db = fixture(&path, false);
+        let conn = db.lock();
+        let defaults = evolution_cfg(&conn);
+        assert!(!defaults.scheduler_enabled, "定时复盘默认关闭");
+        assert_eq!(defaults.scheduler_interval_min, 60, "默认间隔 60 分钟");
+        conn.execute(
+            "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
+            [r#"{"enabled":true,"scheduler_enabled":true,"scheduler_interval_min":15}"#],
+        )
+        .unwrap();
+        let cfg = evolution_cfg(&conn);
+        assert!(cfg.scheduler_enabled);
+        assert_eq!(cfg.scheduler_interval_min, 15);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

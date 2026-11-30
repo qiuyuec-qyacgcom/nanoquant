@@ -738,6 +738,8 @@ pub(crate) struct EvolutionCfg {
     pub(crate) archive_health_threshold: f64,
     pub(crate) auto_disable_negative: bool,
     pub(crate) global_review_every_trades: i64,
+    pub(crate) scheduler_enabled: bool,
+    pub(crate) scheduler_interval_min: i64,
 }
 
 pub(crate) fn evolution_cfg(conn: &rusqlite::Connection) -> EvolutionCfg {
@@ -770,6 +772,11 @@ pub(crate) fn evolution_cfg(conn: &rusqlite::Connection) -> EvolutionCfg {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         global_review_every_trades: int("global_review_every_trades", 10),
+        scheduler_enabled: raw
+            .get("scheduler_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        scheduler_interval_min: int("scheduler_interval_min", 60),
     }
 }
 

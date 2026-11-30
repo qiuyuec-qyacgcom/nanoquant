@@ -223,6 +223,8 @@ describe('参数配置目录', () => {
       thinking_timeout: '思考超时',
       analysis_depth: '分析深度',
       start_time: '复盘开始时间',
+      scheduler_enabled: '定时复盘（默认关闭）',
+      scheduler_interval_min: '定时复盘间隔（分钟）',
     }
     for (const [key, label] of Object.entries(labels)) {
       expect(evolution[key]?.label, key).toBe(label)
