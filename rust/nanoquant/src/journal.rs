@@ -295,6 +295,8 @@ pub(crate) fn record_decision(
     reason: &str,
     snapshot: &Value,
 ) -> Option<i64> {
+    // 调用方传的是带符号评分：空头为负。置信度只取强度，方向由 direction 单独表达。
+    let confidence = confidence.abs();
     if !matches!(direction, "long" | "short")
         || !entry_price.is_finite()
         || entry_price <= 0.0
@@ -1421,6 +1423,30 @@ mod tests {
                 )
                 .is_some(),
                 "达到阈值应正常写入"
+            );
+            let short_id = record_decision(
+                &conn,
+                "demo",
+                "BTCUSDT",
+                "short",
+                -0.7,
+                100.0,
+                3.0,
+                "",
+                &json!({}),
+            )
+            .expect("空头负分必须写入决策日志");
+            let (direction, confidence): (String, f64) = conn
+                .query_row(
+                    "SELECT direction, confidence FROM decision_journal WHERE id=?1",
+                    [short_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(direction, "short", "方向必须保留为空头");
+            assert!(
+                (confidence - 0.7).abs() < 1e-9,
+                "负分必须按强度存为正值: {confidence}"
             );
         }
         let _ = std::fs::remove_file(&path);

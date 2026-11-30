@@ -777,11 +777,12 @@ pub async fn chat(
 }
 
 /// 单供应商超时封顶：高频短调用按 p95×3 收紧并封顶 15 秒；
-/// 复盘是低频长任务（输出预算可达 8000 tokens），p95 样本主要来自短调用，
-/// 用它收紧只会误杀，因此返回 `None` 表示直接使用供应商配置的超时。
+/// 复核/复盘/调参是低频长任务（推理模型 p50 已超过 12 秒），
+/// 用短调用的 p95 收紧只会误杀，因此返回 `None` 表示直接使用供应商配置的超时。
 fn timeout_cap_for_purpose(purpose: &str) -> Option<i64> {
     match purpose {
-        "review" | "batch_review" | "global_review" | "evolution_review" => None,
+        "review" | "engine_review" | "batch_review" | "global_review" | "evolution_review"
+        | "parameter_tuning" => None,
         _ => Some(15),
     }
 }
@@ -2040,9 +2041,11 @@ mod tests {
     fn review_purposes_use_provider_timeout_without_p95_cap() {
         for purpose in [
             "review",
+            "engine_review",
             "batch_review",
             "global_review",
             "evolution_review",
+            "parameter_tuning",
         ] {
             assert!(
                 timeout_cap_for_purpose(purpose).is_none(),
@@ -2050,9 +2053,9 @@ mod tests {
             );
         }
         assert_eq!(
-            timeout_cap_for_purpose("engine_review"),
+            timeout_cap_for_purpose("diagnose"),
             Some(15),
-            "短调用仍需按 p95 收紧"
+            "诊断探针仍是短调用，按 p95 收紧"
         );
     }
 
