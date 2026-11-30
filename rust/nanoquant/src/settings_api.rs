@@ -22,6 +22,7 @@ pub fn routes() -> Router<Db> {
         .route("/settings/audit", get(audit))
         .route("/settings/catalog", get(catalog))
         .route("/settings/parameter-changes", get(parameter_changes))
+        .route("/settings/ai-tuning-records", get(ai_tuning_records))
         .route(
             "/settings/parameter-changes/{id}/rollback",
             post(rollback_parameter_change),
@@ -121,6 +122,78 @@ async fn parameter_changes(State(db): State<Db>, Query(query): Query<LimitQuery>
             })
         })
         .collect::<Vec<_>>();
+    json!({ "items": items }).into()
+}
+
+/// AI 调参运行记录：候选集 + 证据门/调参失败/无候选事件，按时间倒序合并。
+async fn ai_tuning_records(State(db): State<Db>, Query(query): Query<LimitQuery>) -> Json<Value> {
+    let conn = db.lock();
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let mut items: Vec<Value> = Vec::new();
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id,name,regime,timeframe,status,created_at,activated_at,evidence \
+         FROM ai_tuning_sets WHERE source='ai' ORDER BY created_at DESC LIMIT ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([limit], |row| {
+            let raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
+            let evidence: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            Ok(json!({
+                "type": "candidate",
+                "id": row.get::<_, i64>(0)?,
+                "ts": row.get::<_, i64>(5)?,
+                "name": row.get::<_, String>(1)?,
+                "regime": row.get::<_, String>(2)?,
+                "timeframe": row.get::<_, String>(3)?,
+                "status": row.get::<_, String>(4)?,
+                "activated_at": row.get::<_, Option<i64>>(6)?,
+                "gate": {
+                    "pass": evidence["gate"]["pass"],
+                    "reasons": evidence["gate"]["reasons"],
+                },
+                "oos_trades": evidence["candidate"]["oos_trades"]
+                    .as_i64()
+                    .or_else(|| evidence["baseline"]["oos_trades"].as_i64()),
+            }))
+        }) {
+            items.extend(rows.filter_map(Result::ok));
+        }
+    }
+
+    // 「生成AI 调参候选」已由候选记录承载，避免同一事件出现两次。
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT ts,level,message,payload FROM engine_events \
+         WHERE category='ai_tuning' AND message <> '生成AI 调参候选' \
+         ORDER BY id DESC LIMIT ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([limit], |row| {
+            let raw: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            let error = payload["error"]
+                .as_str()
+                .map(|text| text.chars().take(300).collect::<String>());
+            Ok(json!({
+                "type": "event",
+                "ts": row.get::<_, i64>(0)?,
+                "level": row.get::<_, String>(1)?,
+                "message": row.get::<_, String>(2)?,
+                "event": payload["event"],
+                "error": error,
+                "set_id": payload["set_id"],
+                "regime": payload["regime"],
+            }))
+        }) {
+            items.extend(rows.filter_map(Result::ok));
+        }
+    }
+
+    items.sort_by(|left, right| {
+        right["ts"]
+            .as_i64()
+            .unwrap_or(0)
+            .cmp(&left["ts"].as_i64().unwrap_or(0))
+    });
+    items.truncate(limit as usize);
     json!({ "items": items }).into()
 }
 
@@ -884,6 +957,44 @@ mod tests {
             let (status, body) = put_settings(app.clone(), "ai_tuning", patch).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{patch}: {body}");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn ai_tuning_records_merges_candidates_and_failures() {
+        let path = std::env::temp_dir().join("nq-settings-ai-tuning-records.db");
+        let db = fixture(&path);
+        db.lock()
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS ai_tuning_sets(id INTEGER PRIMARY KEY,name TEXT NOT NULL,regime TEXT NOT NULL,timeframe TEXT NOT NULL,version INTEGER NOT NULL,params TEXT NOT NULL,status TEXT NOT NULL,source TEXT NOT NULL,evidence TEXT NOT NULL DEFAULT '{}',parent_id INTEGER,created_at INTEGER NOT NULL,activated_at INTEGER);
+                 CREATE TABLE IF NOT EXISTS engine_events(id INTEGER PRIMARY KEY,ts INTEGER,level TEXT,category TEXT,message TEXT,payload TEXT);
+                 INSERT INTO ai_tuning_sets VALUES(1,'range-ai-1','range','1h',1,'{}','rejected','ai','{\"gate\":{\"pass\":false,\"reasons\":[\"oos negative\"]}}',NULL,120,0);
+                 INSERT INTO engine_events VALUES(1,130,'warn','ai_tuning','AI 调参调参失败','{\"event\":\"ai_tuning.tuning_failed\",\"error\":\"bad json\"}');",
+            )
+            .unwrap();
+        let app = Router::new()
+            .nest("/api/v1", routes())
+            .with_state(db.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/settings/ai-tuning-records?limit=10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "event");
+        assert_eq!(items[0]["error"], "bad json");
+        assert_eq!(items[1]["type"], "candidate");
+        assert_eq!(items[1]["gate"]["pass"], false);
+        assert_eq!(items[1]["gate"]["reasons"][0], "oos negative");
         let _ = std::fs::remove_file(&path);
     }
 

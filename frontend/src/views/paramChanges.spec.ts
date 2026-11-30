@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadParamChanges, rollbackParamChange, rollbackWarning } from './paramChanges'
+import { loadParamChanges, loadTuningRecords, rollbackParamChange, rollbackWarning } from './paramChanges'
 
 describe('AI 调参记录', () => {
   it('loads parameter changes and calls rollback', async () => {
@@ -31,6 +31,26 @@ describe('AI 调参记录', () => {
   it('returns an empty list when the response has no items', async () => {
     const apiMock = vi.fn().mockResolvedValueOnce({})
     expect(await loadParamChanges(apiMock)).toEqual([])
+  })
+
+  it('loads AI tuning run records including rejected candidates', async () => {
+    const apiMock = vi.fn().mockResolvedValueOnce({
+      items: [
+        {
+          type: 'candidate',
+          ts: 2,
+          name: 'range-ai-1',
+          status: 'rejected',
+          gate: { pass: false, reasons: ['oos negative'] },
+        },
+        { type: 'event', ts: 1, message: 'AI 调参调参失败', error: 'bad json' },
+      ],
+    })
+    const list = await loadTuningRecords(apiMock, 50)
+    expect(list).toHaveLength(2)
+    expect(list[0].gate?.pass).toBe(false)
+    expect(list[1].error).toBe('bad json')
+    expect(apiMock).toHaveBeenCalledWith('/settings/ai-tuning-records?limit=50')
   })
 })
 

@@ -47,6 +47,9 @@ pub(crate) const AI_TUNING_INTEGER_KEYS: &[&str] = &[
     "valid_bars",
 ];
 
+/// 强制保留在手动参数页的 strategy 数值键：这些闸门需要运营直接控制，不交给 AI 调参。
+pub(crate) const MANUAL_ONLY_STRATEGY_KEYS: &[&str] = &["max_spread_bps"];
+
 /// 软参数：只有配置默认值/审计展示语义，不参与特征或信号计算。
 ///
 /// 注册表里的整数策略参数都必须在「生效证据」里出现；软参数在此显式登记豁免，
@@ -469,7 +472,10 @@ pub(crate) fn is_ai_tuning_target(group: &str, key: &str) -> bool {
     if group != "strategy" || !is_ai_writable(group, key) {
         return false;
     }
-    if key == "timeframe" || AI_TUNING_INTEGER_KEYS.contains(&key) {
+    if key == "timeframe"
+        || AI_TUNING_INTEGER_KEYS.contains(&key)
+        || MANUAL_ONLY_STRATEGY_KEYS.contains(&key)
+    {
         return false;
     }
     defaults()
@@ -668,7 +674,6 @@ mod tests {
             "data_stale_mult",
             "partial_tp_at_r",
             "partial_tp_ratio",
-            "max_spread_bps",
             "funding_veto_bps",
             "mr_rsi_high",
             "mr_rsi_low",
@@ -696,6 +701,7 @@ mod tests {
             "higher_timeframe",
             "valid_bars",
             "min_entry_rr",
+            "max_spread_bps",
             "mr_enabled",
             "roi_table",
             "ema_fast",

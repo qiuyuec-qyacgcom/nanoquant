@@ -8,7 +8,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, http } from '../api/client'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { ago, timeStr } from '../utils/format'
-import { loadParamChanges, rollbackParamChange, rollbackWarning, type ParamChange } from './paramChanges'
+import { loadParamChanges, loadTuningRecords, rollbackParamChange, rollbackWarning, type ParamChange, type TuningRecord } from './paramChanges'
 import {
   canManuallyActivate,
   canRollback as canRollbackSet,
@@ -66,6 +66,7 @@ const error = ref('')
 const notice = ref('')
 const evidenceTarget = ref<SetItem | null>(null)
 const paramChanges = ref<ParamChange[]>([])
+const tuningRecords = ref<TuningRecord[]>([])
 const paramChangesBusy = ref(false)
 const paramChangesError = ref('')
 let paramChangesTimer: number | null = null
@@ -160,11 +161,41 @@ function displayParamValue(raw: string | null | undefined): string {
 
 async function refreshParamChanges() {
   try {
-    paramChanges.value = await loadParamChanges(api, 20)
+    const [changes, records] = await Promise.all([
+      loadParamChanges(api, 20),
+      loadTuningRecords(api, 50),
+    ])
+    paramChanges.value = changes
+    tuningRecords.value = records
     paramChangesError.value = ''
   } catch (err: any) {
     paramChangesError.value = err?.message || '加载失败'
   }
+}
+
+function recordClass(row: TuningRecord): string {
+  if (row.type === 'candidate') return row.gate?.pass ? 'tag-long' : 'tag-dim'
+  return row.level === 'warn' ? 'tag-dim' : 'tag-ai'
+}
+
+function recordTitle(row: TuningRecord): string {
+  if (row.type === 'candidate') {
+    return `${row.name || '候选'} · ${statusTag(row.status || '').text}`
+  }
+  return row.message || '运行事件'
+}
+
+function recordReason(row: TuningRecord): string {
+  if (row.type === 'candidate') {
+    const gate = row.gate
+    if (!gate) return '无证据'
+    if (gate.pass) return '证据门通过'
+    const reasons = gate.reasons || []
+    if (!reasons.length) return '证据门未通过'
+    const head = reasons.slice(0, 2).join('；')
+    return reasons.length > 2 ? `未通过：${head} 等 ${reasons.length} 条` : `未通过：${head}`
+  }
+  return row.error || '—'
 }
 
 async function rollbackChange(id: number) {
@@ -358,35 +389,69 @@ useSilentRefresh(() => load(true), 30000)
     <div class="panel">
       <div class="panel-hd">
         <span class="panel-title">AI 调参记录</span>
-        <span class="muted" style="font-size: 11px">最近 20 条 · 每分钟自动刷新</span>
+        <span class="muted" style="font-size: 11px">运行记录 + 已生效变更 · 每分钟自动刷新</span>
       </div>
       <div class="panel-body" style="padding: 10px 16px">
         <div v-if="paramChangesError" class="hint" style="color: var(--warn)">
           调参记录加载失败：{{ paramChangesError }}
         </div>
-        <div v-else-if="!paramChanges.length" class="empty" style="padding: 20px">暂无 AI 调参记录</div>
-        <div v-else class="change-table">
-          <div class="change-row change-head">
-            <span>时间</span>
-            <span>字段</span>
-            <span>旧值 → 新值</span>
-            <span>原因</span>
-            <span>效果</span>
-            <span>操作</span>
+        <template v-else>
+          <table v-if="tuningRecords.length" class="table" style="margin-bottom: 14px">
+            <thead>
+              <tr>
+                <th style="width: 130px">时间</th>
+                <th style="width: 56px">类型</th>
+                <th style="width: 90px">Regime</th>
+                <th>状态 / 消息</th>
+                <th>原因 / 证据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in tuningRecords"
+                :key="`${row.type}-${row.id ?? row.ts}-${row.event ?? row.message ?? ''}`"
+              >
+                <td class="muted">{{ timeStr(row.ts, false) }}</td>
+                <td>
+                  <span class="tag" :class="recordClass(row)">
+                    {{ row.type === 'candidate' ? '候选' : '运行' }}
+                  </span>
+                </td>
+                <td>{{ row.regime ? regimeLabel(row.regime) : '—' }}</td>
+                <td>{{ recordTitle(row) }}</td>
+                <td class="muted">{{ recordReason(row) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!tuningRecords.length && !paramChanges.length" class="empty" style="padding: 20px">
+            暂无 AI 调参记录
           </div>
-          <div v-for="row in paramChanges" :key="row.id" class="change-row">
-            <span class="muted">{{ timeStr(row.ts, false) }}</span>
-            <span class="mono">{{ row.group }}.{{ row.key }}</span>
-            <span class="mono">
-              <s>{{ displayParamValue(row.old_value) }}</s>
-              →
-              {{ displayParamValue(row.new_value) }}
-            </span>
-            <span>{{ row.reason }}</span>
-            <span class="muted">{{ row.effect?.trades ?? 0 }} 笔 · {{ (row.effect?.pnl ?? 0).toFixed(2) }} USDT</span>
-            <button class="btn btn-xs" :disabled="paramChangesBusy" @click="rollbackChange(row.id)">回滚</button>
+          <div v-if="paramChanges.length" class="muted" style="margin: 4px 0 6px; font-size: 11px">
+            已生效变更
           </div>
-        </div>
+          <div v-if="paramChanges.length" class="change-table">
+            <div class="change-row change-head">
+              <span>时间</span>
+              <span>字段</span>
+              <span>旧值 → 新值</span>
+              <span>原因</span>
+              <span>效果</span>
+              <span>操作</span>
+            </div>
+            <div v-for="row in paramChanges" :key="row.id" class="change-row">
+              <span class="muted">{{ timeStr(row.ts, false) }}</span>
+              <span class="mono">{{ row.group }}.{{ row.key }}</span>
+              <span class="mono">
+                <s>{{ displayParamValue(row.old_value) }}</s>
+                →
+                {{ displayParamValue(row.new_value) }}
+              </span>
+              <span>{{ row.reason }}</span>
+              <span class="muted">{{ row.effect?.trades ?? 0 }} 笔 · {{ (row.effect?.pnl ?? 0).toFixed(2) }} USDT</span>
+              <button class="btn btn-xs" :disabled="paramChangesBusy" @click="rollbackChange(row.id)">回滚</button>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </div>

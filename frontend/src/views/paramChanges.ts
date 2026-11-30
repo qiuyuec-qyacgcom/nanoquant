@@ -14,6 +14,33 @@ export interface ParamChange {
 
 export type ApiCall = (path: string, init?: RequestInit) => Promise<any>
 
+export interface TuningGate {
+  pass?: boolean | null
+  reasons?: string[] | null
+}
+
+export interface TuningRecord {
+  type: 'candidate' | 'event'
+  id?: number
+  ts: number
+  name?: string
+  regime?: string
+  timeframe?: string
+  status?: string
+  level?: string
+  message?: string
+  event?: string | null
+  error?: string | null
+  set_id?: number | null
+  gate?: TuningGate | null
+  oos_trades?: number | null
+}
+
+export async function loadTuningRecords(api: ApiCall, limit = 50): Promise<TuningRecord[]> {
+  const payload = await api(`/settings/ai-tuning-records?limit=${limit}`)
+  return Array.isArray(payload?.items) ? payload.items : []
+}
+
 export async function loadParamChanges(api: ApiCall, limit = 20): Promise<ParamChange[]> {
   const payload = await api(`/settings/parameter-changes?limit=${limit}`)
   return Array.isArray(payload?.items) ? payload.items : []

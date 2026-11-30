@@ -386,7 +386,15 @@ fn activate_in_savepoint(
             set.id, set.timeframe
         ));
     }
-    let after = crate::settings_api::normalized_group_value("strategy", &set.params);
+    let mut after = crate::settings_api::normalized_group_value("strategy", &set.params);
+    // 点差闸门等手动字段不随 AI 调参快照物化：保留当前 strategy 值，避免覆盖人工配置。
+    if let (Some(after_object), Some(before_object)) = (after.as_object_mut(), before.as_object()) {
+        for key in crate::param_registry::MANUAL_ONLY_STRATEGY_KEYS {
+            if let Some(value) = before_object.get(*key) {
+                after_object.insert((*key).to_string(), value.clone());
+            }
+        }
+    }
     crate::settings_api::validate_group("strategy", &after)?;
     crate::settings_api::validate_indicator_windows(
         &after,
@@ -1102,6 +1110,63 @@ mod tests {
             .unwrap()
             .unwrap_or_else(|| panic!("{regime} 应有 active AI 调参"))
             .params
+    }
+
+    #[test]
+    fn activating_snapshot_keeps_manual_spread_gate() {
+        let conn = conn_with_strategy("1h");
+        let mut strategy: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='strategy'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        strategy["max_spread_bps"] = json!(3.0);
+        conn.execute(
+            "UPDATE app_settings SET value=?1 WHERE key='strategy'",
+            [strategy.to_string()],
+        )
+        .unwrap();
+
+        let mut params = crate::settings_api::normalized_group_value("strategy", &json!({}));
+        params["timeframe"] = json!("1h");
+        params["max_spread_bps"] = json!(8.0);
+        params["entry_threshold"] = json!(0.45);
+        let set_id = insert_set(
+            &conn,
+            "range-manual",
+            "range",
+            "1h",
+            &params,
+            "manual",
+            "manual",
+            "{}",
+            None,
+            1,
+        )
+        .unwrap();
+        activate(&conn, set_id, "manual_test", "demo").unwrap();
+
+        let after: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='strategy'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after["max_spread_bps"],
+            json!(3.0),
+            "点差闸门必须保留人工配置，不能被快照覆盖"
+        );
+        assert_eq!(after["entry_threshold"], json!(0.45), "AI 字段仍按快照物化");
     }
 
     #[test]
