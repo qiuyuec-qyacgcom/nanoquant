@@ -143,6 +143,138 @@ pub fn admitted_symbols<'a>(
         .collect()
 }
 
+/// 新版本生成触发条件。任一命中即生成候选；同一事件由调用方去重。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationTrigger {
+    /// 自当前版本激活后新增 30 笔闭环交易。
+    TradeCount,
+    /// 从激活起账户回撤 ≥5%。
+    Drawdown,
+    /// 确认 regime 切换。
+    RegimeSwitch,
+    /// 滚动 7 天净 Sharpe <0 且样本 ≥30 笔。
+    SharpeDecay,
+    /// 当前版本年龄 ≥7 天。
+    VersionAge,
+    /// 管理员手动触发。
+    Manual,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TriggerInput {
+    pub trades_since_activation: i64,
+    pub drawdown_pct: f64,
+    /// regime 与激活时不同（由调用方确认，避免抖动）。
+    pub regime_switched: bool,
+    /// 滚动 7 天净 Sharpe；样本不足时 None。
+    pub rolling_sharpe_7d: Option<f64>,
+    pub version_age_days: i64,
+    pub manual: bool,
+}
+
+/// 按文档顺序返回命中的触发原因；手动优先级最高。
+pub fn generation_trigger(input: &TriggerInput) -> Option<GenerationTrigger> {
+    if input.manual {
+        return Some(GenerationTrigger::Manual);
+    }
+    if input.trades_since_activation >= 30 {
+        return Some(GenerationTrigger::TradeCount);
+    }
+    if input.drawdown_pct.is_finite() && input.drawdown_pct >= 5.0 {
+        return Some(GenerationTrigger::Drawdown);
+    }
+    if input.regime_switched {
+        return Some(GenerationTrigger::RegimeSwitch);
+    }
+    if input.trades_since_activation >= 30
+        && input.rolling_sharpe_7d.is_some_and(|sharpe| sharpe < 0.0)
+    {
+        return Some(GenerationTrigger::SharpeDecay);
+    }
+    if input.version_age_days >= 7 {
+        return Some(GenerationTrigger::VersionAge);
+    }
+    None
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    #[test]
+    fn manual_trigger_has_priority() {
+        let input = TriggerInput {
+            manual: true,
+            ..TriggerInput::default()
+        };
+        assert_eq!(generation_trigger(&input), Some(GenerationTrigger::Manual));
+    }
+
+    #[test]
+    fn each_event_triggers_exactly_once() {
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                trades_since_activation: 30,
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::TradeCount)
+        );
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                drawdown_pct: 5.0,
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::Drawdown)
+        );
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                regime_switched: true,
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::RegimeSwitch)
+        );
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                trades_since_activation: 30,
+                rolling_sharpe_7d: Some(-0.2),
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::TradeCount)
+        );
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                trades_since_activation: 40,
+                rolling_sharpe_7d: Some(-0.2),
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::TradeCount),
+            "30 笔事件优先于衰减事件"
+        );
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                version_age_days: 7,
+                ..TriggerInput::default()
+            }),
+            Some(GenerationTrigger::VersionAge)
+        );
+    }
+
+    #[test]
+    fn quiet_version_does_not_trigger() {
+        assert_eq!(
+            generation_trigger(&TriggerInput {
+                trades_since_activation: 10,
+                drawdown_pct: 2.0,
+                rolling_sharpe_7d: Some(-0.1),
+                version_age_days: 3,
+                ..TriggerInput::default()
+            }),
+            None
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

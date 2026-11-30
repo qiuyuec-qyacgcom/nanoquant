@@ -46,6 +46,7 @@ pub fn routes(state: SignalModelState) -> Router {
     Router::new()
         .route("/signal-model/versions", get(list_versions))
         .route("/signal-model/status", get(status))
+        .route("/signal-model/stats", get(model_stats))
         .route("/signal-model/upload", post(upload))
         .route("/signal-model/versions/{id}/activate", post(activate))
         .route("/signal-model/versions/{id}/rollback", post(rollback))
@@ -168,6 +169,47 @@ fn archive_path_is_safe(path: &Path) -> bool {
         && path
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// 按模型版本聚合已平仓表现；旧数据 features 无 model_version 时归入 legacy。
+pub(crate) fn model_version_stats(
+    conn: &rusqlite::Connection,
+    mode: &str,
+) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT COALESCE(json_extract(features, '$.model_version'), 'legacy') AS version, \
+             COUNT(*) AS closed, \
+             COALESCE(SUM(realized_pnl), 0) AS pnl, \
+             COALESCE(SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins, \
+             COALESCE(SUM(CASE WHEN realized_pnl < 0 THEN 1 ELSE 0 END), 0) AS losses \
+             FROM positions WHERE mode=?1 AND status='closed' \
+             GROUP BY version ORDER BY pnl DESC, version",
+        )
+        .map_err(|error| format!("准备模型统计查询失败: {error}"))?;
+    let rows = stmt
+        .query_map([mode], |row| {
+            let closed: i64 = row.get(1)?;
+            let wins: i64 = row.get(3)?;
+            Ok(json!({
+                "model_version": row.get::<_, String>(0)?,
+                "closed_positions": closed,
+                "net_pnl": row.get::<_, f64>(2)?,
+                "wins": wins,
+                "losses": row.get::<_, i64>(4)?,
+                "win_rate": if closed > 0 { wins as f64 / closed as f64 } else { 0.0 },
+            }))
+        })
+        .map_err(|error| format!("查询模型统计失败: {error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取模型统计失败: {error}"))
+}
+
+async fn model_stats(State(state): State<SignalModelState>) -> Result<Json<Value>, ApiError> {
+    let mode = crate::symbols::current_mode(&state.db);
+    let conn = state.db.lock();
+    let rows = model_version_stats(&conn, &mode).map_err(internal)?;
+    Ok(Json(json!({ "mode": mode, "versions": rows })))
 }
 
 async fn upload(
@@ -389,21 +431,60 @@ async fn build(
     State(state): State<SignalModelState>,
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<Value>, ApiError> {
-    let conn = state.db.lock();
-    let version = registry::get(&conn, id)
-        .map_err(internal)?
-        .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?;
-    drop(conn);
-    // 隔离构建器在 M5 接入；此处明确告知调用方，避免误以为已构建。
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "detail": "隔离构建器尚未接入（M5）",
-            "id": version.id,
-            "version": version.version,
-            "source_path": version.source_path,
-        })),
-    ))
+    let db = state.db.clone();
+    let models_root = state.models_root.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::signal_model::forge::build_version(&db, &models_root, id)
+    })
+    .await
+    .map_err(|error| internal(format!("构建任务异常: {error}")))?
+    .map_err(bad_request)?;
+    if !outcome.success {
+        return Ok(Json(json!({
+            "success": false,
+            "id": outcome.version_id,
+            "version": outcome.version,
+            "log": outcome.log,
+        })));
+    }
+    let version = {
+        let conn = state.db.lock();
+        registry::get(&conn, id)
+            .map_err(internal)?
+            .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?
+    };
+    let full_version = format!("{}-{}", version.model_name, version.version);
+    if let Err(error) = crate::signal_model::forge::contract_check(
+        Path::new(&version.binary_path),
+        &full_version,
+    )
+    .await
+    {
+        let conn = state.db.lock();
+        let _ = registry::mark_failed(&conn, id, &format!("契约失败: {error}"));
+        let _ = conn.execute(
+            "INSERT INTO engine_events(ts, level, category, message, payload) \
+             VALUES(?1, 'error', 'signal_model', '模型契约测试失败', ?2)",
+            rusqlite::params![
+                crate::now(),
+                json!({"id": id, "error": error}).to_string()
+            ],
+        );
+        return Err(bad_request(format!("契约测试失败: {error}")));
+    }
+    let activation = {
+        let conn = state.db.lock();
+        registry::activate(&conn, &version.model_name, id, "build").map_err(bad_request)?
+    };
+    Ok(Json(json!({
+        "success": true,
+        "id": id,
+        "model_name": activation.model_name,
+        "version": version.version,
+        "active_version_id": activation.version_id,
+        "previous_version_id": activation.previous_version_id,
+        "log": outcome.log,
+    })))
 }
 #[cfg(test)]
 mod tests {
@@ -452,6 +533,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn model_stats_group_by_version_and_fall_back_to_legacy() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE positions(id INTEGER PRIMARY KEY, mode TEXT, status TEXT, \
+             realized_pnl REAL, features TEXT);",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO positions(mode,status,realized_pnl,features) VALUES \
+             ('live','closed',10,'{\"model_version\":\"nq-qxqy-1.0.0\"}'), \
+             ('live','closed',-5,'{\"model_version\":\"nq-qxqy-1.0.0\"}'), \
+             ('live','closed',3,'{}'), \
+             ('demo','closed',99,'{\"model_version\":\"nq-qxqy-1.0.0\"}');",
+        )
+        .unwrap();
+        let rows = model_version_stats(&conn, "live").unwrap();
+        assert_eq!(rows.len(), 2);
+        let model = rows
+            .iter()
+            .find(|row| row["model_version"] == "nq-qxqy-1.0.0")
+            .unwrap();
+        assert_eq!(model["closed_positions"], 2);
+        assert_eq!(model["net_pnl"], 5.0);
+        assert_eq!(model["wins"], 1);
+        assert!((model["win_rate"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        let legacy = rows
+            .iter()
+            .find(|row| row["model_version"] == "legacy")
+            .unwrap();
+        assert_eq!(legacy["closed_positions"], 1);
     }
 
     #[test]

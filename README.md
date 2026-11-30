@@ -59,7 +59,7 @@
 | 后台 | `/admin/overview/*` | 总览（权益、持仓、事件流、引擎控制）、系统诊断、开仓检查 |
 | 后台 | `/admin/trading/*` | 信号审计（拒绝原因、扫描密度）、标的池管理 |
 | 后台 | `/admin/research/*` | 全局策略、回测 / 参数网格 / walk-forward、资讯情绪 |
-| 后台 | `/admin/ai/*` | AI 模型接入与诊断、AI 调参、自进化心法、决策经验 |
+| 后台 | `/admin/ai/*` | AI 模型接入与诊断、信号模型（NQ-QXQY 版本/构建/回滚）、自进化心法、决策经验 |
 | 后台 | `/admin/settings/*` | 参数配置、备份还原、落库补偿 |
 
 后台按 5 个工作区组织，工作区内用页签切换；旧地址（如 `/admin/dashboard`、`/admin/strategy`）会自动重定向到对应工作区并保留 `query/hash`。

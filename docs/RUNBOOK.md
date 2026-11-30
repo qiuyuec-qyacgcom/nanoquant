@@ -178,3 +178,14 @@ Webhook（钉钉/飞书/企业微信机器人）或 Telegram Bot，然后用「�
 P4 已完成 legacy 后端与虚拟环境退役，迁移期回滚开关不再存在。当前唯一内核为 Rust 二进制：
 `rust/nanoquant/target/release/nanoquant`。启动/停止/状态请使用 `scripts/start.sh|stop.sh|status.sh`。
 
+### 8.8 信号模型（NQ-QXQY）版本切换
+
+模型源码在 `rust/models/nq-qxqy/<version>/`，通过后台「AI 治理 → 信号模型」上传 `source.tar.gz`：
+
+- 隔离构建只允许 `nanoquant-model-sdk`、`serde`、`serde_json`，禁止 build.rs / git 依赖；
+- 构建成功后自动跑契约测试（正常帧 + 非法未来 bar），通过即切主；
+- 运行期连续 3 次请求失败自动回滚上一版本，也可在页面手动回滚；
+- 模型输出 `available=false` 时引擎按 fail-closed 不新开仓，已有仓位继续由独立风控管理。
+
+**首次上线必须先上传并构建激活 v1**，否则 runtime 不会新开仓。
+

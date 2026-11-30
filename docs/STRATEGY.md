@@ -275,3 +275,15 @@ if sig.direction == "flat":
 
 **核心诚实判断**：这套系统值钱的不是「信号能赚钱」（尚未证明），而是
 **执行链路、风控、可验证性**——这三样比一个「回测很好看」的策略稀缺得多。
+---
+
+## 十二、NQ-QXQY 统一信号层
+
+当前新开仓方向来自独立模型进程 NQ-QXQY v1（Trend / MeanReversion / CrossSection /
+Breakout / Carry / Flow 专家 + regime 门 + 元组合器）。模型只输出方向、置信度、
+止损建议与专家投票；杠杆、保证金、仓位上限、日亏熔断仍由本地风控计算。
+
+- 模型不可用（无 active 版本、二进制缺失、超时、契约错误）时 fail-closed，不新开仓；
+- 激活与回滚走 `model_versions/model_active`，连续 3 次运行失败自动回滚上一版本；
+- 回放与线上共用 `evaluate_frame`，同一 `FeatureFrame` 输出一致；
+- 旧 NQ-Fusion / MR 信号在模型激活后不再产生新方向，后续版本删除旧分支。

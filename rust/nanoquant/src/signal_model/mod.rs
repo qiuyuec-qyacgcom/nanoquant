@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod client;
 pub mod feature_store;
 pub mod features;
+pub mod forge;
 pub mod policy;
 pub mod protocol;
 pub mod registry;

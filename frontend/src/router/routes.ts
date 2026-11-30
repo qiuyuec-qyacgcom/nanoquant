@@ -65,6 +65,7 @@ export const routes: RouteRecordRaw[] = [
           { path: '', redirect: '/admin/ai/models' },
           { path: 'models', name: 'ai-models', component: () => import('../views/AiView.vue') },
           { path: 'tuning', name: 'ai-tuning', component: () => import('../views/ParameterSetsView.vue') },
+          { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
           { path: 'evolution', name: 'ai-evolution', component: () => import('../views/EvolutionView.vue') },
           { path: 'journal', name: 'ai-journal', component: () => import('../views/JournalView.vue') },
         ],

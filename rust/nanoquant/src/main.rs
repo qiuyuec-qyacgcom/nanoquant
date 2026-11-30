@@ -366,12 +366,7 @@ async fn main() {
         ));
         // 行情留存清理：落库的 K 线按 data.keep_days 保留，超期自动删除。
         crate::market_store::spawn_retention_task(db.clone(), stop_tx.subscribe());
-        // GA 调参定时任务：固定 12 小时一轮，复用 ai_tuning.ga_enabled 总开关；
-        // 只写 source='ga' 候选，写完立即激活，没有证据门。
-        tokio::spawn(crate::ga_task::spawn_ga_task(
-            db.clone(),
-            stop_tx.subscribe(),
-        ));
+
         // 可用余额/钱包直接读交易所账户接口，同样不受策略周期限制。
         tokio::spawn(crate::account_balance::run_account_balance_task(
             db,
@@ -380,12 +375,8 @@ async fn main() {
         ));
     }
 
-    // 独立调参任务：只在有数据库时启动，只生成候选参数集，与交易引擎完全解耦；生成后立即自动激活。
+    // 独立调参任务已由 NQ-QXQY 模型版本迭代替代，不再定时改 strategy。
     if let Some(ai) = ai_state.clone() {
-        tokio::spawn(crate::tuning::spawn_tuning_task(
-            ai.clone(),
-            stop_tx.subscribe(),
-        ));
         // 可选定时复盘：默认关闭，开启后按间隔自动跑批量复盘；手动 /evolution/run 不受影响。
         tokio::spawn(crate::evolution_review::spawn_scheduler(
             ai,
