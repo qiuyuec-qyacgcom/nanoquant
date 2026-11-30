@@ -58,8 +58,8 @@ describe('后台工作区路由', () => {
       strategies: '/admin/research/strategies',
       backtest: '/admin/research/backtest',
       news: '/admin/research/news',
-      'ai-tuning': '/admin/ai/tuning',
-      'parameter-sets': '/admin/ai/tuning',
+
+
       evolution: '/admin/ai/evolution',
       journal: '/admin/ai/journal',
       strategy: '/admin/settings/params',

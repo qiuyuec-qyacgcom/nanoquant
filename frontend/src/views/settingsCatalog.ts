@@ -67,11 +67,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     { title: '供应商编排与熔断', hint: '按最近 24h P95 延迟升序选择供应商；连续失败达到阈值后短路一段时间，避免反复打 503/超时', fields: ['provider_order_mode', 'circuit_breaker_failures', 'circuit_breaker_sec'] },
     { title: '提示词档位', hint: '完整=14 根 K 线/8 条资讯/全部经验与心法；瘦身=8 根/4 条/3 条，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
   ],
-  ai_tuning: [
-    { title: '启用', fields: ['enabled'] },
-    { title: 'regime 与回滚', fields: ['regime_confirm_sec', 'regime_cooldown_sec', 'no_candidate_rollback_sec'] },
 
-  ],
   rl_exec: [
     {
       title: '开关与探索',

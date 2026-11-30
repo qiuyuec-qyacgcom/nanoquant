@@ -39,7 +39,7 @@ describe('authRedirect', () => {
 
   it('公开页面与正常后台访问都放行', () => {
     expect(authRedirect(input({ path: '/', hasToken: false }))).toBeNull()
-    expect(authRedirect(input({ path: '/admin/ai/tuning' }))).toBeNull()
+    expect(authRedirect(input({ path: '/admin/ai/signal-model' }))).toBeNull()
   })
 })
 

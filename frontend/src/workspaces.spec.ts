@@ -23,7 +23,7 @@ describe('workspaces', () => {
   })
 
   it('按路径定位工作区，工作区根路径也算命中', () => {
-    expect(workspaceByPath('/admin/ai/tuning')?.id).toBe('ai')
+    expect(workspaceByPath('/admin/ai/signal-model')?.id).toBe('ai')
     expect(workspaceByPath('/admin/ai')?.id).toBe('ai')
     expect(workspaceByPath('/admin/trading/signals')?.id).toBe('trading')
     expect(workspaceByPath('/admin/settings/params')?.id).toBe('settings')

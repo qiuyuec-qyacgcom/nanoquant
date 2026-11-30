@@ -18,7 +18,7 @@ pub(crate) struct ParamMeta {
 pub(crate) const AI_FULL_WRITABLE_GROUPS: &[&str] = &["strategy"];
 
 /// 组级黑名单：即使整组对 AI 不可见也不得写入，避免新组默认变成可写。
-const AI_BLOCKED_GROUPS: &[&str] = &["ai_tuning", "risk", "symbol_scan", "rl_exec"];
+const AI_BLOCKED_GROUPS: &[&str] = &["risk", "symbol_scan", "rl_exec"];
 
 /// 运行时开关：即使不可见也不交给 AI，避免它把自己关掉或切环境。
 /// v2 业务门槛同理：盈亏比门槛与信号有效期由人工配置，AI 不得自行放宽。
@@ -35,17 +35,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "mr_ai_review_enabled"),
 ];
 
-/// 整数语义的策略键：AI 候选不做整数取整，直接排除，避免写入 9.5 后
-/// 运行时按 `strategy_int` 回退默认值，参数看起来变了但实际没生效。
-pub(crate) const AI_TUNING_INTEGER_KEYS: &[&str] = &[
-    "ema_fast",
-    "ema_slow",
-    "rsi_period",
-    "atr_period",
-    "adx_period",
-    "max_data_gaps",
-    "valid_bars",
-];
 
 /// 强制保留在手动参数页的 strategy 数值键：这些闸门需要运营直接控制，不交给 AI 调参。
 pub(crate) const MANUAL_ONLY_STRATEGY_KEYS: &[&str] = &["max_spread_bps"];
@@ -131,15 +120,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "min_entry_rr", 0.0, 10.0, 0.1),
     // v2 信号有效期：AI 未给出有效期时使用的 K 线根数，默认 6；整数语义。
     ("strategy", "valid_bars", 1.0, 24.0, 1.0),
-    (
-        "ai_tuning",
-        "no_candidate_rollback_sec",
-        60.0,
-        86400.0,
-        60.0,
-    ),
-    ("ai_tuning", "regime_confirm_sec", 60.0, 86400.0, 60.0),
-    ("ai_tuning", "regime_cooldown_sec", 0.0, 86400.0, 60.0),
+
 
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
     ("rl_exec", "epsilon", 0.0, 0.5, 0.01),
@@ -244,15 +225,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "ai_tuning",
-        &[
-            "enabled",
-            "no_candidate_rollback_sec",
-            "regime_confirm_sec",
-            "regime_cooldown_sec",
-        ],
-    ),
-    (
+
         "rl_exec",
         &["enabled", "epsilon", "max_wait_ms", "alpha", "gamma"],
     ),
@@ -433,35 +406,6 @@ fn is_ai_writable(group: &str, key: &str) -> bool {
     !is_visible(group, key)
 }
 
-/// AI 调参任务真正会写、且能从 `writable_parameters` 下发的字段。
-/// 与 `ai_writable` 的差别：只允许 strategy、只允许数字、排除整数键与
-/// `timeframe` 等结构字段；这些字段同时从手动参数页隐藏，由 AI 接管。
-pub(crate) fn is_ai_tuning_target(group: &str, key: &str) -> bool {
-    if group != "strategy" || !is_ai_writable(group, key) {
-        return false;
-    }
-    if key == "timeframe"
-        || AI_TUNING_INTEGER_KEYS.contains(&key)
-        || MANUAL_ONLY_STRATEGY_KEYS.contains(&key)
-    {
-        return false;
-    }
-    defaults()
-        .get(group)
-        .and_then(|value| value.get(key))
-        .is_some_and(|value| kind_of(value) == "number")
-}
-
-/// AI 调参专用边界：prompt 展示与候选校验共用同一区间。
-pub(crate) fn ai_bounds(group: &str, key: &str) -> Option<(f64, f64)> {
-    match (group, key) {
-        ("strategy", "atr_pct_min") => Some((0.0, 1.0)),
-        ("strategy", "atr_pct_max") => Some((0.1, 20.0)),
-        ("strategy", "volume_ratio_min") => Some((0.0, 1.0)),
-        ("strategy", "entry_threshold") => Some((0.01, 0.5)),
-        _ => None,
-    }
-}
 
 pub(crate) fn kind_of(value: &Value) -> &'static str {
     match value {
@@ -498,8 +442,7 @@ pub(crate) fn catalog() -> Value {
             if is_sensitive(group, key) {
                 continue;
             }
-            let ai_tuning = is_ai_tuning_target(group, key);
-            let visible = is_visible(group, key) && !ai_tuning;
+            let visible = is_visible(group, key);
             let ai_writable = is_ai_writable(group, key);
             let (min, max, step) = range_of(group, key);
             if !visible {
@@ -517,7 +460,7 @@ pub(crate) fn catalog() -> Value {
                     "step": step,
                     "visible": visible,
                     "ai_writable": ai_writable,
-                    "ai_tuning": ai_tuning,
+
                     "soft": is_soft(group, key),
                 }),
             );
@@ -543,7 +486,7 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
         min,
         max,
         step,
-        visible: is_visible(group, key) && !is_ai_tuning_target(group, key),
+        visible: is_visible(group, key),
         ai_writable: is_ai_writable(group, key),
     })
 }
@@ -624,63 +567,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn ai_tuning_fields_are_hidden_from_manual_page() {
-        let catalog = catalog();
-        let strategy = &catalog["groups"]["strategy"];
-        for key in [
-            "entry_threshold",
-            "exit_threshold",
-            "volume_ratio_min",
-            "atr_pct_min",
-            "atr_pct_max",
-            "min_24h_quote_volume",
-            "roi_min_r",
-            "trailing_pct",
-            "trailing_arm_r",
-            "breakeven_at_r",
-            "data_stale_mult",
-            "partial_tp_at_r",
-            "partial_tp_ratio",
-            "funding_veto_bps",
-
-        ] {
-            assert_eq!(strategy["meta"][key]["ai_tuning"], json!(true), "{key}");
-            assert_eq!(
-                strategy["meta"][key]["visible"],
-                json!(false),
-                "{key} 应交给 AI 后从手动页隐藏"
-            );
-            assert!(
-                strategy["hidden"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|value| value == key),
-                "{key} 应进入 hidden 列表"
-            );
-        }
-        for key in [
-            "timeframe",
-            "higher_timeframe",
-            "valid_bars",
-            "min_entry_rr",
-            "max_spread_bps",
-            "mr_enabled",
-            "roi_table",
-            "ema_fast",
-            "atr_period",
-            "max_data_gaps",
-        ] {
-            assert_eq!(
-                strategy["meta"][key]["ai_tuning"],
-                json!(false),
-                "{key} 不属于 AI 调参范围"
-            );
-        }
-    }
-
-    #[test]
     fn catalog_hides_sensitive_fields_and_covers_strategy() {
         let catalog = catalog();
         let strategy = &catalog["groups"]["strategy"];
@@ -881,30 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_tuning_group_is_visible_but_ai_blocked() {
-        let value = crate::param_registry::catalog();
-        let group = &value["groups"]["ai_tuning"];
-        assert_eq!(group["writable"], serde_json::json!([]));
-        for key in [
-            "enabled",
-            "no_candidate_rollback_sec",
-            "regime_confirm_sec",
-            "regime_cooldown_sec",
-        ] {
-            assert_eq!(
-                group["meta"][key]["visible"],
-                serde_json::json!(true),
-                "{key} 应可见"
-            );
-            assert_eq!(
-                group["meta"][key]["ai_writable"],
-                serde_json::json!(false),
-                "{key} 不可被 AI 写"
-            );
-        }
-    }
 
-    #[test]
     fn risk_is_not_ai_writable_after_a_phase() {
         assert!(
             !crate::param_registry::find("risk", "max_leverage")
@@ -1009,49 +872,9 @@ mod tests {
             find("engine", "max_symbols_per_cycle").unwrap().min,
             Some(1.0)
         );
-        assert!(!is_ai_tuning_target("engine", "max_symbols_per_cycle"));
+
     }
 
-    #[test]
-    fn ai_bounds_are_stricter_than_manual_ranges() {
-        for (group, key) in [
-            ("strategy", "atr_pct_min"),
-            ("strategy", "atr_pct_max"),
-            ("strategy", "volume_ratio_min"),
-            ("strategy", "entry_threshold"),
-        ] {
-            let (low, high) = ai_bounds(group, key).unwrap();
-            let (min, max, _) = range_of(group, key);
-            assert!(low >= min.unwrap(), "{group}.{key} 下界应落在 RANGES 内");
-            assert!(high <= max.unwrap(), "{group}.{key} 上界应落在 RANGES 内");
-        }
-        assert_eq!(
-            crate::param_registry::ai_bounds("strategy", "atr_pct_min"),
-            Some((0.0, 1.0))
-        );
-        assert_eq!(
-            crate::param_registry::ai_bounds("strategy", "atr_pct_max"),
-            Some((0.1, 20.0))
-        );
-        let (live_low, live_high) =
-            crate::param_registry::ai_bounds("strategy", "atr_pct_max").unwrap();
-        assert!(
-            live_low <= 4.0 && live_high >= 4.0,
-            "线上 ATR 上限 4% 必须落在 AI 候选范围内"
-        );
-        assert_eq!(
-            crate::param_registry::ai_bounds("strategy", "volume_ratio_min"),
-            Some((0.0, 1.0))
-        );
-        assert_eq!(
-            crate::param_registry::ai_bounds("strategy", "entry_threshold"),
-            Some((0.01, 0.5))
-        );
-        assert_eq!(ai_bounds("risk", "max_leverage"), None);
-        assert_eq!(ai_bounds("strategy", "ema_fast"), None);
-    }
-
-    #[test]
     fn provider_order_and_circuit_params_are_registered() {
         let d = defaults();
         assert_eq!(d["ai"]["provider_order_mode"], json!("fastest"));

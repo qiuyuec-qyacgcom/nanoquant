@@ -123,15 +123,6 @@ describe('参数配置目录', () => {
     }
   })
 
-  it('AI 调参分组只保留 regime 与回滚键', () => {
-    const keys = [...explicitKeys('ai_tuning')].sort()
-    expect(keys).toEqual([
-      'enabled',
-      'no_candidate_rollback_sec',
-      'regime_confirm_sec',
-      'regime_cooldown_sec',
-    ])
-  })
 
   it('自动换池分组覆盖五个字段', () => {
     const keys = [...explicitKeys('symbol_scan')].sort()

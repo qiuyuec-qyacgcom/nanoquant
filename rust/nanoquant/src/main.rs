@@ -25,8 +25,7 @@ mod ai_client;
 mod ai_market;
 mod ai_providers;
 mod ai_review;
-mod ai_tuning;
-mod ai_tuning_api;
+
 mod ai_value;
 mod app_state;
 mod archive;
@@ -55,8 +54,7 @@ mod execution;
 mod exit_attribution;
 mod exit_reason;
 mod fast_risk;
-mod ga_task;
-mod ga_tune;
+
 mod history;
 mod indicators;
 mod insight;
@@ -68,6 +66,7 @@ mod live;
 mod manage;
 mod market_store;
 mod mean_reversion;
+
 mod news;
 mod oi_regime;
 mod ops_tools;
@@ -100,8 +99,7 @@ mod symbol_scan;
 mod symbols;
 mod system;
 mod trade_policy;
-mod tuning;
-mod tuning_data;
+
 mod ws;
 mod wsauth;
 
@@ -310,9 +308,7 @@ async fn main() {
     };
     let database = state.db.clone();
     if let Some(db) = database.as_ref() {
-        if let Err(error) = crate::tuning::migrate_legacy_interval(db) {
-            tracing::warn!(%error, "AI 调参间隔迁移失败");
-        }
+
         if let Err(error) = crate::signal_model::builtin::ensure_builtin_active(db, &data_dir) {
             tracing::warn!(%error, "内置信号模型自动激活失败");
         }
@@ -536,7 +532,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         );
         api = api.merge(public::routes().with_state(database.clone()));
         api = api.merge(engine::routes().with_state(database.clone()));
-        api = api.merge(ai_tuning_api::routes().with_state(database.clone()));
+
         api = api.merge(engine_actions::routes().with_state(state.clone()));
         api = api.merge(protection_api::routes().with_state(state.clone()));
         api = api.merge(evolution_api::routes().with_state(database.clone()));

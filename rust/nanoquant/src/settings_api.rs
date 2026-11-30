@@ -22,7 +22,7 @@ pub fn routes() -> Router<Db> {
         .route("/settings/audit", get(audit))
         .route("/settings/catalog", get(catalog))
         .route("/settings/parameter-changes", get(parameter_changes))
-        .route("/settings/ai-tuning-records", get(ai_tuning_records))
+
         .route(
             "/settings/parameter-changes/{id}/rollback",
             post(rollback_parameter_change),
@@ -32,11 +32,10 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 15] = [
+pub(crate) const GROUPS: [&str; 14] = [
     "engine",
     "risk",
     "strategy",
-    "ai_tuning",
     "rl_exec",
     "symbol_scan",
     "ai",
@@ -126,68 +125,6 @@ async fn parameter_changes(State(db): State<Db>, Query(query): Query<LimitQuery>
 }
 
 /// AI 调参运行记录：候选集 + 激活/调参失败/无候选事件，按时间倒序合并。
-async fn ai_tuning_records(State(db): State<Db>, Query(query): Query<LimitQuery>) -> Json<Value> {
-    let conn = db.lock();
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let mut items: Vec<Value> = Vec::new();
-
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT id,name,regime,timeframe,status,created_at,activated_at \
-         FROM ai_tuning_sets WHERE source='ai' ORDER BY created_at DESC LIMIT ?1",
-    ) {
-        if let Ok(rows) = stmt.query_map([limit], |row| {
-            Ok(json!({
-                "type": "candidate",
-                "id": row.get::<_, i64>(0)?,
-                "ts": row.get::<_, i64>(5)?,
-                "name": row.get::<_, String>(1)?,
-                "regime": row.get::<_, String>(2)?,
-                "timeframe": row.get::<_, String>(3)?,
-                "status": row.get::<_, String>(4)?,
-                "activated_at": row.get::<_, Option<i64>>(6)?,
-            }))
-        }) {
-            items.extend(rows.filter_map(Result::ok));
-        }
-    }
-
-    // 「生成AI 调参候选」已由候选记录承载，避免同一事件出现两次。
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT ts,level,message,payload FROM engine_events \
-         WHERE category='ai_tuning' AND message <> '生成AI 调参候选' \
-           AND message NOT LIKE '%证据门%' \
-         ORDER BY id DESC LIMIT ?1",
-    ) {
-        if let Ok(rows) = stmt.query_map([limit], |row| {
-            let raw: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
-            let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let error = payload["error"]
-                .as_str()
-                .map(|text| text.chars().take(300).collect::<String>());
-            Ok(json!({
-                "type": "event",
-                "ts": row.get::<_, i64>(0)?,
-                "level": row.get::<_, String>(1)?,
-                "message": row.get::<_, String>(2)?,
-                "event": payload["event"],
-                "error": error,
-                "set_id": payload["set_id"],
-                "regime": payload["regime"],
-            }))
-        }) {
-            items.extend(rows.filter_map(Result::ok));
-        }
-    }
-
-    items.sort_by(|left, right| {
-        right["ts"]
-            .as_i64()
-            .unwrap_or(0)
-            .cmp(&left["ts"].as_i64().unwrap_or(0))
-    });
-    items.truncate(limit as usize);
-    json!({ "items": items }).into()
-}
 
 /// 调参效果只是时间窗参考值，不构成因果结论。
 const EFFECT_NOTE: &str = "仅供参考，不控制行情与其他变更";
@@ -570,13 +507,7 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
             object.remove("allow_ai_override");
         }
     }
-    if group == "ai_tuning" {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("auto_apply");
-            object.remove("auto_apply_timeframes");
-            object.remove("max_auto_apply_per_24h");
-        }
-    }
+
 }
 
 /// 只记变化的字段。命中注册表敏感词的值写成 "***"，审计日志不能变成泄密源。
@@ -660,9 +591,7 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
             continue;
         };
         if candidate.is_null() {
-            if group == "ai_tuning" {
-                return Err(format!("{key}: 不允许为 null"));
-            }
+
             continue;
         }
         let actual = crate::param_registry::kind_of(candidate);
@@ -955,69 +884,6 @@ mod tests {
         assert!(validate("strategy", &value).is_ok(), "空白同样视为关闭");
     }
 
-    #[test]
-    fn ai_tuning_validation_rejects_invalid_values() {
-        assert!(validate("ai_tuning", &defaults_of("ai_tuning")).is_ok());
-        for (key, bad) in [("enabled", json!("yes")), ("enabled", Value::Null)] {
-            let mut value = defaults_of("ai_tuning");
-            value[key] = bad;
-            assert!(validate("ai_tuning", &value).is_err(), "{key} 应被拒绝");
-        }
-    }
-
-    #[tokio::test]
-    async fn ai_tuning_validation_rejects_null() {
-        let path = std::env::temp_dir().join("nq-settings-parameter-set.db");
-        let db = fixture(&path);
-        let app = Router::new()
-            .nest("/api/v1", routes())
-            .with_state(db.clone());
-
-        for patch in [r#"{"enabled":null}"#] {
-            let (status, body) = put_settings(app.clone(), "ai_tuning", patch).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{patch}: {body}");
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[tokio::test]
-    async fn ai_tuning_records_merges_candidates_and_failures() {
-        let path = std::env::temp_dir().join("nq-settings-ai-tuning-records.db");
-        let db = fixture(&path);
-        db.lock()
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS ai_tuning_sets(id INTEGER PRIMARY KEY,name TEXT NOT NULL,regime TEXT NOT NULL,timeframe TEXT NOT NULL,version INTEGER NOT NULL,params TEXT NOT NULL,status TEXT NOT NULL,source TEXT NOT NULL,evidence TEXT NOT NULL DEFAULT '{}',parent_id INTEGER,created_at INTEGER NOT NULL,activated_at INTEGER);
-                 CREATE TABLE IF NOT EXISTS engine_events(id INTEGER PRIMARY KEY,ts INTEGER,level TEXT,category TEXT,message TEXT,payload TEXT);
-                 INSERT INTO ai_tuning_sets VALUES(1,'range-ai-1','range','1h',1,'{}','rejected','ai','{\"gate\":{\"pass\":false,\"reasons\":[\"oos negative\"]}}',NULL,120,0);
-                 INSERT INTO engine_events VALUES(1,130,'warn','ai_tuning','AI 调参调参失败','{\"event\":\"ai_tuning.tuning_failed\",\"error\":\"bad json\"}');",
-            )
-            .unwrap();
-        let app = Router::new()
-            .nest("/api/v1", routes())
-            .with_state(db.clone());
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/settings/ai-tuning-records?limit=10")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let items = body["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["type"], "event");
-        assert_eq!(items[0]["error"], "bad json");
-        assert_eq!(items[1]["type"], "candidate");
-        assert!(items[1].get("gate").is_none(), "调参记录不再展示证据门");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
     fn sensitive_mask_uses_the_same_registry() {
         assert_eq!(
             mask("system", "alert_webhook_url", &json!("https://x")),

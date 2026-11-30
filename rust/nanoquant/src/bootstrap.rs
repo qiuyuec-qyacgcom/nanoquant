@@ -96,7 +96,6 @@ pub fn initialize(
     }
 
     // 必须在默认配置逐组写入之后：空库此时才有 strategy 行可供快照。
-    crate::ai_tuning::seed_bootstrap(&conn)?;
 
     if created_database {
         // 新库没有标的池 = 引擎没有可扫的标的 = 每轮信号审计都是空的。
@@ -384,63 +383,6 @@ mod tests {
             security(&conn)["password_hash"].as_str().unwrap(),
             first_hash
         );
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn initialize_seeds_ai_tuning_sets_after_defaults_without_touching_strategy() {
-        let dir = workspace("param-sets");
-        let db = dir.join("nanoquant.db");
-        let key = dir.join(".master_key");
-        initialize(&db, &key, Some("test-password")).unwrap();
-
-        let conn = Connection::open(&db).unwrap();
-        let rows: Vec<(String, String)> = conn
-            .prepare("SELECT name,status FROM ai_tuning_sets")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .flatten()
-            .collect();
-        // 默认 strategy 是 4h：任意周期都要种子化当前周期的 range/chaos 快照，
-        // 不再只留一条 retired 审计快照，否则 AI 调参会缺父集。
-        assert_eq!(
-            rows,
-            vec![
-                ("range-snapshot".to_string(), "active".to_string()),
-                ("chaos-snapshot".to_string(), "active".to_string()),
-            ]
-        );
-        let raw: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='strategy'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let strategy: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(strategy["timeframe"], "4h");
-        let config_raw: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='ai_tuning'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let config: serde_json::Value = serde_json::from_str(&config_raw).unwrap();
-        assert!(
-            config.get("auto_apply").is_none(),
-            "默认配置不得再包含 auto_apply 键"
-        );
-        let since = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='ai_tuning.auto_apply_since'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok();
-        assert!(since.is_none(), "不得写自动启用起点");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -64,7 +64,7 @@ export const routes: RouteRecordRaw[] = [
         children: [
           { path: '', redirect: '/admin/ai/models' },
           { path: 'models', name: 'ai-models', component: () => import('../views/AiView.vue') },
-          { path: 'tuning', name: 'ai-tuning', component: () => import('../views/ParameterSetsView.vue') },
+
           { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
           { path: 'evolution', name: 'ai-evolution', component: () => import('../views/EvolutionView.vue') },
           { path: 'journal', name: 'ai-journal', component: () => import('../views/JournalView.vue') },
@@ -91,8 +91,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'strategies', redirect: legacy('/admin/research/strategies') },
       { path: 'backtest', redirect: legacy('/admin/research/backtest') },
       { path: 'news', redirect: legacy('/admin/research/news') },
-      { path: 'ai-tuning', redirect: legacy('/admin/ai/tuning') },
-      { path: 'parameter-sets', redirect: legacy('/admin/ai/tuning') },
+
       { path: 'evolution', redirect: legacy('/admin/ai/evolution') },
       { path: 'journal', redirect: legacy('/admin/ai/journal') },
       { path: 'strategy', redirect: legacy('/admin/settings/params') },
