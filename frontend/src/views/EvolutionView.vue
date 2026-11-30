@@ -299,6 +299,34 @@ onMounted(load)
           <span v-if="report.quality.overall"> · 平均兑现率 {{ report.quality.overall.avg_efficiency_pct ?? '--' }}%</span>
           <span v-if="report.quality.insufficient?.length"> · {{ report.quality.insufficient.join('；') }}</span>
         </div>
+        <div v-if="report.snapshot_audit" class="stack" style="gap: 6px">
+          <div class="label">快照可观测性</div>
+          <div class="grid g4" style="gap: 8px">
+            <div class="note" style="margin: 0">
+              <div class="hint">总笔数</div>
+              <div class="kpi-value" style="font-size: 16px; margin-top: 2px">{{ report.snapshot_audit.total ?? 0 }}</div>
+            </div>
+            <div class="note" style="margin: 0">
+              <div class="hint">完全可观测</div>
+              <div class="kpi-value" style="font-size: 16px; margin-top: 2px">{{ report.snapshot_audit.DYNAMICS_OBSERVED ?? 0 }}</div>
+            </div>
+            <div class="note" style="margin: 0">
+              <div class="hint">部分可观测</div>
+              <div class="kpi-value" style="font-size: 16px; margin-top: 2px">{{ report.snapshot_audit.PARTIAL ?? 0 }}</div>
+            </div>
+            <div class="note" style="margin: 0">
+              <div class="hint">仅价格</div>
+              <div class="kpi-value" style="font-size: 16px; margin-top: 2px">{{ report.snapshot_audit.PRICE_ONLY ?? 0 }}</div>
+            </div>
+          </div>
+          <div class="hint">
+            无快照 {{ report.snapshot_audit.NONE ?? 0 }} ·
+            开仓快照存在 {{ report.snapshot_audit.entry_snapshot_present ?? 0 }} ·
+            离场机制确认 {{ report.snapshot_audit.exit_mechanism ?? 0 }} ·
+            推断 {{ report.snapshot_audit.exit_inferred ?? 0 }} ·
+            未标注 {{ report.snapshot_audit.exit_unlabeled ?? 0 }}
+          </div>
+        </div>
       </div>
     </div>
 

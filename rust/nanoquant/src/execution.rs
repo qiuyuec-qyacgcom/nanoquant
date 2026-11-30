@@ -114,9 +114,12 @@ fn apply_fill_tx(
     }
     let position_side = if fill.side == "SELL" { "long" } else { "short" };
     let position_features = position_features(tx, position.0);
-    let features = merge_exit_quality_features(
+    let features = exit_evidence_features(
+        position_side,
+        position.2,
+        position.4,
+        position.5,
         position_features.as_deref(),
-        exit_quality_pcts(position_side, position.2, position.4, position.5),
         &fill.reason,
     );
     let trade_id = record_trade(
@@ -245,6 +248,23 @@ fn merge_exit_quality_features(
     );
     object.insert("entry_snapshot".into(), entry_snapshot);
     serde_json::to_string(&merged).ok()
+}
+
+/// 平仓时统一生成的离场证据：由开仓现场快照、峰谷价与离场原因拼装。
+/// 成交、手动平仓、对账补记都必须走这里，避免三处口径漂移。
+fn exit_evidence_features(
+    side: &str,
+    entry: f64,
+    peak: f64,
+    trough: f64,
+    features: Option<&str>,
+    reason: &str,
+) -> Option<String> {
+    merge_exit_quality_features(
+        features,
+        exit_quality_pcts(side, entry, peak, trough),
+        reason,
+    )
 }
 
 /// 决策时写入的 features（含心法与经验注入 ID）。旧库/测试库可能没有该列。
@@ -769,7 +789,8 @@ pub(crate) fn close_position(
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     let position = tx
         .query_row(
-            "SELECT mode, symbol, side, qty, entry_price, opened_at FROM positions \
+            "SELECT mode, symbol, side, qty, entry_price, opened_at, \
+             COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions \
              WHERE id=?1 AND status='open'",
             [position_id],
             |row| {
@@ -780,12 +801,14 @@ pub(crate) fn close_position(
                     row.get::<_, f64>(3)?,
                     row.get::<_, f64>(4)?,
                     row.get::<_, i64>(5)?,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, f64>(7)?,
                 ))
             },
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((mode, symbol, side, qty, entry, opened_at)) = position else {
+    let Some((mode, symbol, side, qty, entry, opened_at, peak, trough)) = position else {
         return Err("仓位不存在或已关闭".into());
     };
     if (mode == "live") != live || !matches!(side.as_str(), "long" | "short") {
@@ -816,7 +839,14 @@ pub(crate) fn close_position(
     if !pnl.is_finite() || !fee.is_finite() || !entry_fee.is_finite() {
         return Err("平仓盈亏或手续费无效".into());
     }
-    let features = position_features(&tx, position_id);
+    let features = exit_evidence_features(
+        &side,
+        entry,
+        peak,
+        trough,
+        position_features(&tx, position_id).as_deref(),
+        reason,
+    );
     let _ = record_trade(
         &tx,
         &mode,
@@ -874,7 +904,8 @@ pub(crate) fn close_venue_position_tx(
     }
     let position = tx
         .query_row(
-            "SELECT id, qty, entry_price, opened_at FROM positions \
+            "SELECT id, qty, entry_price, opened_at, \
+             COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions \
              WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
             (symbol, position_side, mode),
             |row| {
@@ -883,12 +914,14 @@ pub(crate) fn close_venue_position_tx(
                     row.get::<_, f64>(1)?,
                     row.get::<_, f64>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, f64>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((id, qty, entry, opened_at)) = position else {
+    let Some((id, qty, entry, opened_at, peak, trough)) = position else {
         return Ok(false);
     };
     if !qty.is_finite() || qty <= 0.0 || !entry.is_finite() || entry <= 0.0 {
@@ -901,7 +934,14 @@ pub(crate) fn close_venue_position_tx(
     if !pnl.is_finite() || !fee.is_finite() || !entry_fee.is_finite() {
         return Err("对账盈亏无效".into());
     }
-    let features = position_features(tx, id);
+    let features = exit_evidence_features(
+        position_side,
+        entry,
+        peak,
+        trough,
+        position_features(tx, id).as_deref(),
+        reason,
+    );
     let trade_id = record_trade(
         tx,
         mode,
@@ -1349,6 +1389,44 @@ mod tests {
             features["entry_snapshot"]["rsi_1h"].as_f64(),
             Some(55.0),
             "开仓现场快照必须随成交归档: {features}"
+        );
+        assert_eq!(features["rsi_1h"].as_f64(), Some(55.0));
+    }
+
+    #[test]
+    fn manual_close_writes_exit_evidence() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        seed_quality_position(&conn, "long", 100.0, 110.0, 95.0);
+        let db = crate::db::Db {
+            path: String::new(),
+            conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        };
+        close_position(&db, 1, 105.0, "manual", false).unwrap();
+        let raw: String = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT features FROM trades ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let features: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            (features["mfe_pct"].as_f64().unwrap() - 10.0).abs() < 1e-9,
+            "手动平仓也要按峰值写 MFE: {features}"
+        );
+        assert!(
+            (features["mae_pct"].as_f64().unwrap() - 5.0).abs() < 1e-9,
+            "手动平仓也要按谷值写 MAE: {features}"
+        );
+        assert_eq!(features["exit_cause"].as_str(), Some("manual"));
+        assert_eq!(features["exit_reason_source"].as_str(), Some("fill_reason"));
+        assert_eq!(
+            features["entry_snapshot"]["rsi_1h"].as_f64(),
+            Some(55.0),
+            "开仓现场快照必须随手动平仓归档: {features}"
         );
         assert_eq!(features["rsi_1h"].as_f64(), Some(55.0));
     }
