@@ -11,6 +11,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod protocol;
+
 /// SDK 契约版本。主服务与模型 manifest 必须声明同一版本。
 pub const SDK_VERSION: &str = "1.0.0";
 

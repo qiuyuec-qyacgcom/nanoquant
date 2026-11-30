@@ -217,9 +217,21 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
          candles_1h INTEGER NOT NULL, candles_4h INTEGER NOT NULL, candles_1d INTEGER NOT NULL, \
          features TEXT NOT NULL, frame_hash TEXT NOT NULL, created_at INTEGER NOT NULL, \
          UNIQUE(as_of, mode, symbol)); \
-         CREATE INDEX IF NOT EXISTS ix_feature_snapshots_symbol_ts ON feature_snapshots(symbol, as_of);",
+         CREATE INDEX IF NOT EXISTS ix_feature_snapshots_symbol_ts ON feature_snapshots(symbol, as_of); \
+         CREATE TABLE IF NOT EXISTS model_versions(\
+         id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, version TEXT NOT NULL, \
+         source_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \
+         manifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         activated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \
+         build_log TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, \
+         metrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)); \
+         CREATE INDEX IF NOT EXISTS ix_model_versions_name_status ON model_versions(model_name, status); \
+         CREATE INDEX IF NOT EXISTS ix_model_versions_status ON model_versions(status); \
+         CREATE TABLE IF NOT EXISTS model_active(\
+         model_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
+         previous_version_id INTEGER, updated_at INTEGER NOT NULL);",
     )
-    .map_err(|e| format!("建表 universe_snapshots/feature_snapshots 失败: {e}"))
+    .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))
 }
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
@@ -434,7 +446,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.created_tables.len(), 24);
-        assert_eq!(table_count(&conn), 30);
+        assert_eq!(table_count(&conn), 32);
     }
 
     #[test]
@@ -445,7 +457,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 30);
+        assert_eq!(table_count(&conn), 32);
     }
 
     #[test]

@@ -1,0 +1,468 @@
+//! 模型版本注册表：版本状态机（candidate -> active -> retired/failed）与原子 active 指针。
+//!
+//! 所有切换都在调用方提供的 SQLite 连接上以事务完成；`model_active` 是唯一权威指针，
+//! 进程重启后直接读表即可恢复，不依赖内存状态。
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+/// 版本状态常量，与库内字符串一一对应。
+pub const STATUS_CANDIDATE: &str = "candidate";
+pub const STATUS_ACTIVE: &str = "active";
+pub const STATUS_RETIRED: &str = "retired";
+pub const STATUS_FAILED: &str = "failed";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelVersion {
+    pub id: i64,
+    pub model_name: String,
+    pub version: String,
+    pub source_sha256: String,
+    pub source_path: String,
+    pub binary_path: String,
+    pub manifest_json: String,
+    pub status: String,
+    pub created_at: i64,
+    pub activated_at: Option<i64>,
+    pub retired_at: Option<i64>,
+    pub rollback_reason: Option<String>,
+    pub build_log: String,
+    pub trigger: String,
+    pub metrics_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activation {
+    pub model_name: String,
+    pub version_id: i64,
+    pub previous_version_id: Option<i64>,
+    pub retired_version_id: Option<i64>,
+}
+
+fn row_to_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelVersion> {
+    Ok(ModelVersion {
+        id: row.get(0)?,
+        model_name: row.get(1)?,
+        version: row.get(2)?,
+        source_sha256: row.get(3)?,
+        source_path: row.get(4)?,
+        binary_path: row.get(5)?,
+        manifest_json: row.get(6)?,
+        status: row.get(7)?,
+        created_at: row.get(8)?,
+        activated_at: row.get(9)?,
+        retired_at: row.get(10)?,
+        rollback_reason: row.get(11)?,
+        build_log: row.get(12)?,
+        trigger: row.get(13)?,
+        metrics_json: row.get(14)?,
+    })
+}
+
+const VERSION_COLUMNS: &str =
+    "id, model_name, version, source_sha256, source_path, binary_path, manifest_json, status, \
+     created_at, activated_at, retired_at, rollback_reason, build_log, trigger, metrics_json";
+
+/// 登记候选版本；同 `(model_name, version)` 已存在时直接返回已有 id，不覆盖历史。
+pub fn register_candidate(
+    conn: &Connection,
+    model_name: &str,
+    version: &str,
+    source_sha256: &str,
+    source_path: &str,
+    binary_path: &str,
+    manifest_json: &str,
+    trigger: &str,
+) -> Result<i64, String> {
+    if let Some(id) = conn
+        .query_row(
+            "SELECT id FROM model_versions WHERE model_name=?1 AND version=?2",
+            params![model_name, version],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("查询模型版本失败: {error}"))?
+    {
+        return Ok(id);
+    }
+    conn.execute(
+        "INSERT INTO model_versions(model_name, version, source_sha256, source_path, \
+         binary_path, manifest_json, status, created_at, build_log, trigger, metrics_json) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, '{}')",
+        params![
+            model_name,
+            version,
+            source_sha256,
+            source_path,
+            binary_path,
+            manifest_json,
+            STATUS_CANDIDATE,
+            crate::now(),
+            trigger
+        ],
+    )
+    .map_err(|error| format!("登记模型版本失败: {error}"))?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn get(conn: &Connection, id: i64) -> Result<Option<ModelVersion>, String> {
+    conn.query_row(
+        &format!("SELECT {VERSION_COLUMNS} FROM model_versions WHERE id=?1"),
+        params![id],
+        row_to_version,
+    )
+    .optional()
+    .map_err(|error| format!("读取模型版本失败: {error}"))
+}
+
+pub fn list(conn: &Connection, model_name: Option<&str>) -> Result<Vec<ModelVersion>, String> {
+    let (sql, param): (String, Option<&str>) = match model_name {
+        Some(name) => (
+            format!(
+                "SELECT {VERSION_COLUMNS} FROM model_versions WHERE model_name=?1 \
+                 ORDER BY created_at DESC, id DESC"
+            ),
+            Some(name),
+        ),
+        None => (
+            format!("SELECT {VERSION_COLUMNS} FROM model_versions ORDER BY created_at DESC, id DESC"),
+            None,
+        ),
+    };
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|error| format!("准备版本列表查询失败: {error}"))?;
+    let rows = match param {
+        Some(name) => stmt.query_map(params![name], row_to_version),
+        None => stmt.query_map([], row_to_version),
+    }
+    .map_err(|error| format!("查询版本列表失败: {error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取版本列表失败: {error}"))
+}
+
+/// 读取 active 版本与 `model_active.previous_version_id`。
+pub fn active(conn: &Connection, model_name: &str) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
+    let pointer: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT version_id, previous_version_id FROM model_active WHERE model_name=?1",
+            params![model_name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取 active 指针失败: {error}"))?;
+    let Some((version_id, previous)) = pointer else {
+        return Ok(None);
+    };
+    let version = get(conn, version_id)?
+        .ok_or_else(|| format!("active 指针指向不存在的版本 {version_id}"))?;
+    Ok(Some((version, previous)))
+}
+
+/// 原子切换 active：旧 active 退役，新候选转正；任何一步失败整体回滚。
+pub fn activate(
+    conn: &Connection,
+    model_name: &str,
+    version_id: i64,
+    trigger: &str,
+) -> Result<Activation, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启激活事务失败: {error}"))?;
+    let status: String = tx
+        .query_row(
+            "SELECT status FROM model_versions WHERE id=?1 AND model_name=?2",
+            params![version_id, model_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取待激活版本失败: {error}"))?
+        .ok_or_else(|| format!("版本 {version_id} 不存在或不属于 {model_name}"))?;
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT version_id FROM model_active WHERE model_name=?1",
+            params![model_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取当前 active 失败: {error}"))?;
+
+    // 重复激活同一 active 版本是幂等操作，不写退役。
+    if status == STATUS_ACTIVE && current == Some(version_id) {
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT previous_version_id FROM model_active WHERE model_name=?1",
+                params![model_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("读取 previous 指针失败: {error}"))?;
+        return Ok(Activation {
+            model_name: model_name.to_string(),
+            version_id,
+            previous_version_id: previous,
+            retired_version_id: None,
+        });
+    }
+    if status != STATUS_CANDIDATE && status != STATUS_ACTIVE {
+        return Err(format!("版本 {version_id} 状态为 {status}，不能激活"));
+    }
+
+    let now = crate::now();
+    let retired_version_id = current.filter(|id| *id != version_id);
+    if let Some(old) = retired_version_id {
+        tx.execute(
+            "UPDATE model_versions SET status=?1, retired_at=?2 WHERE id=?3 AND status=?4",
+            params![STATUS_RETIRED, now, old, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("退役旧 active 失败: {error}"))?;
+    }
+    let changed = tx
+        .execute(
+            "UPDATE model_versions SET status=?1, activated_at=?2 WHERE id=?3 AND status IN (?4, ?5)",
+            params![
+                STATUS_ACTIVE,
+                now,
+                version_id,
+                STATUS_CANDIDATE,
+                STATUS_ACTIVE
+            ],
+        )
+        .map_err(|error| format!("激活新版本失败: {error}"))?;
+    if changed != 1 {
+        return Err(format!("版本 {version_id} 状态已变化，激活失败"));
+    }
+    tx.execute(
+        "INSERT INTO model_active(model_name, version_id, previous_version_id, updated_at) \
+         VALUES(?1, ?2, ?3, ?4) \
+         ON CONFLICT(model_name) DO UPDATE SET \
+           previous_version_id = CASE WHEN model_active.version_id != excluded.version_id \
+                                      THEN model_active.version_id ELSE model_active.previous_version_id END, \
+           version_id = excluded.version_id, updated_at = excluded.updated_at",
+        params![model_name, version_id, current, now],
+    )
+    .map_err(|error| format!("更新 active 指针失败: {error}"))?;
+    write_event(&tx, "info", "模型版本已激活", serde_json::json!({
+        "model_name": model_name,
+        "version_id": version_id,
+        "previous_version_id": current,
+        "trigger": trigger,
+    }));
+    tx.commit()
+        .map_err(|error| format!("提交激活事务失败: {error}"))?;
+    Ok(Activation {
+        model_name: model_name.to_string(),
+        version_id,
+        previous_version_id: current,
+        retired_version_id,
+    })
+}
+
+/// 回滚到 `model_active.previous_version_id`；当前 active 标记为 retired 并记录原因。
+pub fn rollback(
+    conn: &Connection,
+    model_name: &str,
+    reason: &str,
+    trigger: &str,
+) -> Result<Activation, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启回滚事务失败: {error}"))?;
+    let (current, previous): (Option<i64>, Option<i64>) = tx
+        .query_row(
+            "SELECT version_id, previous_version_id FROM model_active WHERE model_name=?1",
+            params![model_name],
+            |row| Ok((Some(row.get(0)?), row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取回滚指针失败: {error}"))?
+        .unwrap_or((None, None));
+    let current = current.ok_or_else(|| "当前没有 active 版本，无法回滚".to_string())?;
+    let previous = previous.ok_or_else(|| "没有上一版本可回滚".to_string())?;
+    if previous == current {
+        return Err("上一版本与当前 active 相同，无法回滚".into());
+    }
+    let now = crate::now();
+    let target_status: String = tx
+        .query_row(
+            "SELECT status FROM model_versions WHERE id=?1 AND model_name=?2",
+            params![previous, model_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取上一版本失败: {error}"))?
+        .ok_or_else(|| format!("上一版本 {previous} 不存在"))?;
+    if target_status == STATUS_FAILED {
+        return Err(format!("上一版本 {previous} 已失败，不能回滚"));
+    }
+    tx.execute(
+        "UPDATE model_versions SET status=?1, retired_at=?2, rollback_reason=?3 WHERE id=?4",
+        params![STATUS_RETIRED, now, reason, current],
+    )
+    .map_err(|error| format!("标记当前版本退役失败: {error}"))?;
+    let changed = tx
+        .execute(
+            "UPDATE model_versions SET status=?1, activated_at=?2 WHERE id=?3 AND status IN (?4, ?5)",
+            params![STATUS_ACTIVE, now, previous, STATUS_RETIRED, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("恢复上一版本失败: {error}"))?;
+    if changed != 1 {
+        return Err(format!("上一版本 {previous} 状态异常，回滚失败"));
+    }
+    tx.execute(
+        "UPDATE model_active SET version_id=?1, previous_version_id=?2, updated_at=?3 \
+         WHERE model_name=?4",
+        params![previous, current, now, model_name],
+    )
+    .map_err(|error| format!("更新回滚指针失败: {error}"))?;
+    write_event(&tx, "warn", "模型版本已回滚", serde_json::json!({
+        "model_name": model_name,
+        "from_version_id": current,
+        "to_version_id": previous,
+        "reason": reason,
+        "trigger": trigger,
+    }));
+    tx.commit()
+        .map_err(|error| format!("提交回滚事务失败: {error}"))?;
+    Ok(Activation {
+        model_name: model_name.to_string(),
+        version_id: previous,
+        previous_version_id: Some(current),
+        retired_version_id: Some(current),
+    })
+}
+
+/// 构建失败/契约失败：只改状态，不触碰 active 指针。
+pub fn mark_failed(conn: &Connection, version_id: i64, reason: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE model_versions SET status=?1, rollback_reason=?2 WHERE id=?3 AND status=?4",
+        params![STATUS_FAILED, reason, version_id, STATUS_CANDIDATE],
+    )
+    .map_err(|error| format!("标记版本失败失败: {error}"))?;
+    Ok(())
+}
+
+pub fn set_build_log(conn: &Connection, version_id: i64, log: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE model_versions SET build_log=?1 WHERE id=?2",
+        params![log, version_id],
+    )
+    .map_err(|error| format!("写入构建日志失败: {error}"))?;
+    Ok(())
+}
+
+pub fn set_metrics(
+    conn: &Connection,
+    version_id: i64,
+    metrics: &serde_json::Value,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE model_versions SET metrics_json=?1 WHERE id=?2",
+        params![metrics.to_string(), version_id],
+    )
+    .map_err(|error| format!("写入版本指标失败: {error}"))?;
+    Ok(())
+}
+
+fn write_event(conn: &Connection, level: &str, message: &str, payload: serde_json::Value) {
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts, level, category, message, payload) \
+         VALUES(?1, ?2, 'signal_model', ?3, ?4)",
+        params![crate::now(), level, message, payload.to_string()],
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+
+    fn setup() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE engine_events(ts INTEGER, level TEXT, category TEXT, message TEXT, payload TEXT);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn register(conn: &Connection, version: &str) -> i64 {
+        register_candidate(
+            conn,
+            "nq-qxqy",
+            version,
+            "sha",
+            "data/models/nq-qxqy/1.0.0/source.tar.gz",
+            "data/models/nq-qxqy/1.0.0/nq-signal-model",
+            "{}",
+            "manual",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn activation_retires_previous_and_keeps_pointer() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        let second = register(&conn, "1.0.1");
+        let activation = activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        assert_eq!(activation.previous_version_id, None);
+        assert_eq!(active(&conn, "nq-qxqy").unwrap().unwrap().0.id, first);
+
+        let activation = activate(&conn, "nq-qxqy", second, "event").unwrap();
+        assert_eq!(activation.retired_version_id, Some(first));
+        assert_eq!(activation.previous_version_id, Some(first));
+        let (active_version, previous) = active(&conn, "nq-qxqy").unwrap().unwrap();
+        assert_eq!(active_version.id, second);
+        assert_eq!(previous, Some(first));
+        assert_eq!(get(&conn, first).unwrap().unwrap().status, STATUS_RETIRED);
+
+        // 重复激活同一版本幂等，不把 previous 改坏。
+        let again = activate(&conn, "nq-qxqy", second, "manual").unwrap();
+        assert_eq!(again.retired_version_id, None);
+        assert_eq!(active(&conn, "nq-qxqy").unwrap().unwrap().1, Some(first));
+    }
+
+    #[test]
+    fn rollback_restores_previous_and_marks_reason() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        let second = register(&conn, "1.0.1");
+        activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        activate(&conn, "nq-qxqy", second, "event").unwrap();
+
+        let rolled = rollback(&conn, "nq-qxqy", "契约失败", "auto").unwrap();
+        assert_eq!(rolled.version_id, first);
+        let (active_version, previous) = active(&conn, "nq-qxqy").unwrap().unwrap();
+        assert_eq!(active_version.id, first);
+        assert_eq!(previous, Some(second));
+        let failed = get(&conn, second).unwrap().unwrap();
+        assert_eq!(failed.status, STATUS_RETIRED);
+        assert_eq!(failed.rollback_reason.as_deref(), Some("契约失败"));
+    }
+
+    #[test]
+    fn failed_candidate_cannot_be_activated_and_duplicate_registration_is_idempotent() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        assert_eq!(register(&conn, "1.0.0"), first);
+        mark_failed(&conn, first, "构建失败").unwrap();
+        assert_eq!(
+            activate(&conn, "nq-qxqy", first, "manual").unwrap_err(),
+            format!("版本 {first} 状态为 failed，不能激活")
+        );
+        assert!(active(&conn, "nq-qxqy").unwrap().is_none());
+    }
+
+    #[test]
+    fn rollback_without_previous_is_rejected() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        assert_eq!(
+            rollback(&conn, "nq-qxqy", "no-op", "manual").unwrap_err(),
+            "没有上一版本可回滚"
+        );
+    }
+}
