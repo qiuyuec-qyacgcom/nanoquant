@@ -1,0 +1,12 @@
+[package]
+name = "nanoquant-model-sdk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "NQ-全新全异信号模型 SDK：主服务与模型进程的公共契约"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+[dev-dependencies]
+serde_json = "1"

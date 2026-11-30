@@ -91,6 +91,7 @@ mod secret;
 mod settings_api;
 mod sign;
 mod signal_audit;
+mod signal_model;
 
 mod strategies;
 mod submit;
