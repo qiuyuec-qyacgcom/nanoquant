@@ -787,6 +787,16 @@ fn timeout_cap_for_purpose(purpose: &str) -> Option<i64> {
     }
 }
 
+/// AI 总超时是单次请求的硬上限：供应商行配得再大，也不能超过 `ai.timeout_sec`。
+fn effective_timeout_sec(provider_timeout: i64, ai_timeout: i64) -> i64 {
+    let provider = provider_timeout.max(1);
+    if ai_timeout > 0 {
+        provider.min(ai_timeout.max(1))
+    } else {
+        provider
+    }
+}
+
 fn capped_timeout_sec(configured: i64, p95_ms: Option<f64>, cap: i64) -> i64 {
     let configured = configured.max(1);
     let cap = cap.max(2);
@@ -838,9 +848,10 @@ pub async fn chat_with_fallback(
             continue;
         }
         let mut effective = provider.clone();
+        effective.timeout_sec = effective_timeout_sec(effective.timeout_sec, cfg.timeout_sec);
         if let Some(cap) = timeout_cap {
             effective.timeout_sec =
-                capped_timeout_sec(provider.timeout_sec, p95.get(&provider.name).copied(), cap);
+                capped_timeout_sec(effective.timeout_sec, p95.get(&provider.name).copied(), cap);
         }
         let mut outcome = chat(transport, db, &effective, call).await;
         if outcome.ok {
@@ -2014,6 +2025,18 @@ mod tests {
             "清洗只做转义，不能改写字符串内容"
         );
         assert_eq!(data.get("c").and_then(Value::as_f64), Some(0.5));
+    }
+
+    #[test]
+    fn ai_total_timeout_is_a_hard_upper_bound_for_each_request() {
+        assert_eq!(
+            effective_timeout_sec(120, 45),
+            45,
+            "供应商行 120s 不能越过 ai.timeout_sec=45s"
+        );
+        assert_eq!(effective_timeout_sec(5, 45), 5, "只能收紧，不能放大");
+        assert_eq!(effective_timeout_sec(120, 0), 120, "0 表示不额外限制");
+        assert_eq!(effective_timeout_sec(0, 45), 1, "供应商超时至少 1 秒");
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rl-replay", "回放历史 orders/trades 训练 RL 执行 Q 表"),
     (
         "ga-tune",
-        "GA 离线参数搜索：写候选参数集并走证据门，通过后自动激活",
+        "GA 离线参数搜索：写候选参数集并立即自动激活",
     ),
     ("mock-exec-core", "模拟执行内核"),
     ("mock-exchange", "模拟交易所 /fapi/*"),
@@ -627,7 +627,6 @@ fn rl_replay(options: &Options) -> Result<(i32, Value), (i32, String)> {
 
 const GA_REGIME: &str = "range";
 const GA_FOLDS: i64 = 3;
-const GA_TRAIN_BARS: i64 = 800;
 
 /// GA 离线参数搜索：真实历史 + 固定 walk-forward，结果只写 `source='ga'` 候选。
 /// 候选必须有 6 个以上可用标的，否则只报告数据不足，不写半成品参数。
@@ -650,7 +649,7 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 .filter(|symbol| !symbol.is_empty())
                 .map(str::to_uppercase)
                 .collect::<Vec<_>>(),
-            None => crate::evidence_task::pool_symbols(&conn)
+            None => crate::tuning_data::pool_symbols(&conn)
                 .map_err(|error| (1, format!("读取启用标的失败: {error}")))?,
         };
         let stored_mode = conn
@@ -710,8 +709,7 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         .to_string();
     // 默认按实盘周期回测；`--interval` 允许在部署周期未对齐时做离线诊断。
     let timeframe = crate::ga_tune::resolve_timeframe(&live_timeframe, options.interval.as_deref());
-    // 证据门只接受与实盘一致的周期。
-    let evidence_gate_compatible = timeframe == live_timeframe;
+
     let interval_ms = crate::history::interval_ms(&timeframe)
         .ok_or_else(|| (2, format!("不支持的回测周期: {timeframe}")))?;
     let regime_name = options.regime.as_deref().unwrap_or(GA_REGIME);
@@ -728,17 +726,21 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         cfg.seed = seed.min(1_000_000);
     }
 
-    let (start_ms, end_ms) = crate::evidence_task::aligned_window(crate::now_millis(), interval_ms);
+    let bars_limit = crate::tuning_data::bars_limit_for(&timeframe);
+    let train_bars = crate::tuning_data::train_bars_for(&timeframe);
+    let (start_ms, end_ms) =
+        crate::tuning_data::aligned_window(crate::now_millis(), interval_ms, bars_limit);
     let history_timeframe = timeframe.clone();
     let history_symbols = symbols.clone();
     let (basket, skipped) = run_async(async move {
         let source = crate::history::BinanceHistory::new(live);
-        crate::evidence_task::load_basket(
+        crate::tuning_data::load_basket(
             &source,
             &history_symbols,
             &history_timeframe,
             start_ms,
             end_ms,
+            bars_limit,
         )
         .await
     })
@@ -758,7 +760,6 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 "timeframe": timeframe,
                 "live_timeframe": live_timeframe,
 
-                "evidence_gate_compatible": evidence_gate_compatible,
                 "symbols_requested": symbols.len(),
                 "basket": basket.len(),
                 "orders": order_trades.0,
@@ -779,15 +780,7 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let genes = crate::ga_tune::default_genes();
 
     let result = crate::ga_tune::run_ga(
-        &genes,
-        &base,
-        &risk,
-        &basket,
-        GA_FOLDS,
-        GA_TRAIN_BARS,
-        regime,
-        &timeframe,
-        &cfg,
+        &genes, &base, &risk, &basket, GA_FOLDS, train_bars, regime, &timeframe, &cfg,
     );
     if !result.best_fitness.is_finite() {
         return Ok((
@@ -799,7 +792,6 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 "timeframe": timeframe,
                 "live_timeframe": live_timeframe,
 
-                "evidence_gate_compatible": evidence_gate_compatible,
                 "basket": basket.len(),
                 "orders": order_trades.0,
                 "trades": order_trades.1,
@@ -841,7 +833,6 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "timeframe": timeframe,
             "live_timeframe": live_timeframe,
 
-            "evidence_gate_compatible": evidence_gate_compatible,
             "symbols_used": basket.iter().map(|(symbol, _)| symbol.clone()).collect::<Vec<_>>(),
             "skipped": skipped_json,
             "population": cfg.population,
@@ -853,7 +844,7 @@ fn ga_tune_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "history": result.history,
             "candidate_id": candidate_id,
             "auto_activated": false,
-            "detail": "GA 候选已写入 ai_tuning_sets（source=ga），待证据门评估，通过后自动激活",
+            "detail": "GA 候选已写入 ai_tuning_sets（source=ga），由 GA 定时任务立即激活",
         }),
     ))
 }

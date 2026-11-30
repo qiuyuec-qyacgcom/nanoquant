@@ -131,7 +131,7 @@ describe('参数配置目录', () => {
     }
   })
 
-  it('AI 调参分组覆盖全部十键', () => {
+  it('AI 调参分组覆盖全部九键', () => {
     const keys = [...explicitKeys('ai_tuning')].sort()
     expect(keys).toEqual([
       'enabled',
@@ -140,7 +140,7 @@ describe('参数配置目录', () => {
       'ga_mutation_rate',
       'ga_population',
       'ga_seed',
-      'min_oos_trades',
+
       'no_candidate_rollback_sec',
       'regime_confirm_sec',
       'regime_cooldown_sec',

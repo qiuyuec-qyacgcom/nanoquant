@@ -211,10 +211,10 @@ impl AuditSignal {
                 }
             }
             // fail-open 是「开仓 + 降 scale」而不是拒单，gate 通常为 none；
-            // 只在命中时写入，避免污染正常开仓行。
-            let fail_open = self.ai_reason.contains("fail-open")
-                || self.reject_reason.contains("fail-open")
-                || (self.scale.unwrap_or(1.0) < 1.0 && self.provider.is_none());
+            // 只在 AI 明确失败时写入。不能再用「scale<1 且无 provider」推断：
+            // AI 总开关关闭时同样会降 scale，那不是 fail-open。
+            let fail_open =
+                self.ai_reason.contains("fail-open") || self.reject_reason.contains("fail-open");
             if fail_open {
                 if let Some(trace) = trace.as_object_mut() {
                     trace.insert("fail_open".into(), json!(true));
@@ -605,6 +605,8 @@ struct SignalMetricRow {
     prompt_profile: Option<String>,
     /// 是否已带结构化 insight。
     has_insight: bool,
+    /// AI 是否真正执行了复核；缺字段的老数据用 None 走兼容推断。
+    reviewed: Option<bool>,
 }
 
 fn round2(value: f64) -> f64 {
@@ -677,11 +679,23 @@ pub fn half_ai_stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) -
             _ => {}
         }
         let action = row.ai_action.trim();
-        // AI 实际复核过的信号：有动作且不是 none/error，作为否决率分母。
-        if !action.is_empty() && action != "none" && action != "error" {
+        // 否决率分母只算真正调用模型的复核：
+        // - 高分跳过、fail-open、AI 总开关关闭都不算“复核过”；
+        // - `ai_review.reviewed` 是显式标记，老数据没有该字段时按动作兼容推断。
+        let action_reviewed = !action.is_empty() && action != "none" && action != "error";
+        let really_reviewed = !row.skip
+            && !row.fail_open
+            && gate_key != "ai_fail_open"
+            && match row.reviewed {
+                Some(flag) => flag && action_reviewed,
+                None => action_reviewed,
+            };
+        if really_reviewed {
             ai_reviewed += 1;
         }
-        if AI_VETO_GATES.contains(&gate_key) || action == "reject" || action == "hold" {
+        if really_reviewed
+            && (AI_VETO_GATES.contains(&gate_key) || action == "reject" || action == "hold")
+        {
             ai_veto += 1;
         }
         scales[scale_bucket(row.scale)] += 1;
@@ -776,17 +790,30 @@ fn latency_samples(
 ) -> (Vec<(i64, Option<String>)>, bool) {
     let row =
         |row: &rusqlite::Row<'_>| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?));
-    if let Ok(mut stmt) = conn.prepare(
+    // 老库/测试夹具可能没有 purpose 列；有该列时只统计复核调用，
+    // 避免把 global_review 的 100s+ 延迟混进 AI 复核分位数。
+    let has_purpose = conn
+        .prepare("SELECT purpose FROM ai_call_logs LIMIT 1")
+        .is_ok();
+    let purpose_clause = if has_purpose {
+        " AND (purpose='engine_review' OR purpose IS NULL OR purpose='')"
+    } else {
+        ""
+    };
+    let scoped = format!(
         "SELECT latency_ms, provider FROM ai_call_logs \
-         WHERE ts >= ?1 AND latency_ms > 0 AND mode = ?2",
-    ) {
+         WHERE ts >= ?1 AND latency_ms > 0 AND mode = ?2{purpose_clause}"
+    );
+    if let Ok(mut stmt) = conn.prepare(&scoped) {
         if let Ok(rows) = stmt.query_map(rusqlite::params![since, mode], row) {
             return (rows.flatten().collect(), true);
         }
     }
-    if let Ok(mut stmt) = conn
-        .prepare("SELECT latency_ms, provider FROM ai_call_logs WHERE ts >= ?1 AND latency_ms > 0")
-    {
+    let all_modes = format!(
+        "SELECT latency_ms, provider FROM ai_call_logs \
+         WHERE ts >= ?1 AND latency_ms > 0{purpose_clause}"
+    );
+    if let Ok(mut stmt) = conn.prepare(&all_modes) {
         if let Ok(rows) = stmt.query_map([since], row) {
             return (rows.flatten().collect(), false);
         }
@@ -845,7 +872,8 @@ fn json_extract_rows(conn: &Connection, mode: &str, since: i64) -> Option<Vec<Si
              json_extract(features, '$.ai_latency.wall_ms'), \
              json_extract(features, '$.ai_latency.queue_ms'), \
              json_extract(features, '$.ai_prompt_profile'), \
-             json_extract(features, '$.insight') IS NOT NULL \
+             json_extract(features, '$.insight') IS NOT NULL, \
+             json_extract(features, '$.ai_review.reviewed') \
              FROM signals WHERE ts >= ?1 AND mode = ?2",
         )
         .ok()?;
@@ -871,6 +899,7 @@ fn json_extract_rows(conn: &Connection, mode: &str, since: i64) -> Option<Vec<Si
                     .get::<_, Option<i64>>(9)?
                     .map(|flag| flag != 0)
                     .unwrap_or(false),
+                reviewed: r.get::<_, Option<i64>>(10)?.map(|flag| flag != 0),
             })
         })
         .ok()?;
@@ -911,6 +940,7 @@ fn features_rows(conn: &Connection, mode: &str, since: i64) -> Vec<SignalMetricR
                 queue_ms: value["ai_latency"]["queue_ms"].as_f64(),
                 prompt_profile: value["ai_prompt_profile"].as_str().map(str::to_string),
                 has_insight: value.get("insight").is_some(),
+                reviewed: value["ai_review"]["reviewed"].as_bool(),
             }
         })
         .collect()
@@ -1066,7 +1096,10 @@ mod tests {
         assert_eq!(value["signals_total"], 5, "窗口外的信号不计入");
         assert_eq!(value["opened"], 1);
         assert_eq!(value["rejected"], 3);
-        assert_eq!(value["ai_reviewed"], 5, "AI 有动作的信号都算复核过");
+        assert_eq!(
+            value["ai_reviewed"], 3,
+            "只算真正调用模型的复核：高分跳过与 fail-open 不计入"
+        );
         assert_eq!(value["ai_fail_open"], 1);
         assert_eq!(value["high_score_skip"], 1);
         assert_eq!(value["scale_0_5"], 1);
@@ -1079,8 +1112,8 @@ mod tests {
         assert_eq!(value["gates"]["none"], 2);
         assert_eq!(value["gates"]["news_veto"], 0, "窗口外的闸门不应计数");
         assert_eq!(
-            value["ai_veto_rate_pct"], 20.0,
-            "仅 AI 主动否决计入: 1 / ai_reviewed 5"
+            value["ai_veto_rate_pct"], 33.33,
+            "仅 AI 主动否决计入: 1 / ai_reviewed 3"
         );
         assert_eq!(value["ai_latency_samples"], 0, "无 AI 调用样本");
         assert_eq!(value["ai_latency_p99_ms"], 0.0);
@@ -1133,6 +1166,58 @@ mod tests {
         );
         assert_eq!(value["gates"]["ai_fail_open"], 2);
         assert_eq!(value["gates"]["none"], 2, "正常开仓仍归 none");
+    }
+
+    #[test]
+    fn ai_disabled_scale_is_not_counted_as_fail_open() {
+        let conn = table();
+        let now = 330_000;
+        // AI 总开关关闭：reason 不含 fail-open，reviewed=false，只是降 scale 开仓。
+        insert_signal(
+            &conn,
+            now - 10,
+            "opened",
+            "open_long",
+            r#"{"ai_scale":0.5,"ai_review":{"reviewed":false},"filter_trace":{"gate":"none"}}"#,
+        );
+        let value = half_ai_stats(&conn, "demo", now, 86_400);
+        assert_eq!(value["ai_fail_open"], 0, "AI 关闭不是 fail-open");
+        assert_eq!(value["ai_reviewed"], 0, "AI 关闭不是复核");
+
+        let mut row = AuditSignal::new("BTCUSDT").with_decision("opened").with_ai(
+            "open_long",
+            0.0,
+            "AI 复核未启用",
+        );
+        row.scale = Some(0.5);
+        row.provider = None;
+        let features = row.features_with_meta();
+        assert!(
+            features["filter_trace"].get("fail_open").is_none(),
+            "不能再用 scale<1 + provider 为空推断 fail-open: {features}"
+        );
+    }
+
+    #[test]
+    fn ai_latency_only_counts_review_calls() {
+        let conn = table();
+        let now = 340_000;
+        conn.execute(
+            "INSERT INTO ai_call_logs(ts,provider,latency_ms,purpose) VALUES(?1,'alpha',100,'engine_review')",
+            [now - 10],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ai_call_logs(ts,provider,latency_ms,purpose) VALUES(?1,'alpha',9999,'global_review')",
+            [now - 20],
+        )
+        .unwrap();
+        let value = half_ai_stats(&conn, "demo", now, 86_400);
+        assert_eq!(
+            value["ai_latency_samples"], 1,
+            "全局复盘延迟不能污染复核延迟"
+        );
+        assert_eq!(value["ai_latency_max_ms"], 100.0);
     }
 
     #[test]
@@ -1719,14 +1804,14 @@ mod tests {
     }
 
     #[test]
-    fn filter_trace_marks_fail_open_by_unreviewed_scale() {
+    fn filter_trace_does_not_infer_fail_open_from_unreviewed_scale() {
         let mut row = AuditSignal::new("BTCUSDT").with_decision("opened");
         row.scale = Some(0.5);
-        assert!(row.provider.is_none(), "fail-open 没有实际复核供应商");
+        assert!(row.provider.is_none(), "AI 关闭时同样没有复核供应商");
         let features = row.features_with_meta();
-        assert_eq!(
-            features["filter_trace"]["fail_open"], true,
-            "无供应商的降 scale 开仓必须按 fail-open 记录"
+        assert!(
+            features["filter_trace"].get("fail_open").is_none(),
+            "AI 关闭降 scale 不能冒充 fail-open: {features}"
         );
     }
 

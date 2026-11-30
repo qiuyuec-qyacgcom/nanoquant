@@ -318,7 +318,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
     valid_bars: { label: '信号有效期', unit: '根 K 线', min: 1, max: 24, step: 1, hint: 'AI 给出的判断有效期（K 线根数）；1 根 = 1 个当前 K 线周期，仅供审计展示，不改变开仓行为' },
     min_entry_rr: { label: '最低开仓盈亏比', unit: 'R', min: 0, max: 10, step: 0.1, hint: 'AI 预期盈亏比低于该值时不开仓' },
-    higher_timeframe: { label: '高周期过滤', hint: '趋势仓只在该周期处于趋势时开仓；留空 = 关闭。启用后若聚合 K 线不足（如 15m 基础周期配 4h，需约 480 根原始 K 线），本轮会在特征里标记 insufficient_htf_data 并放行' },
+    higher_timeframe: { label: '高周期过滤', hint: '趋势仓只在该周期处于趋势时开仓；留空 = 关闭。高周期必须严格大于 K 线周期，1d 已是最高周期只能留空。启用后若聚合 K 线不足（如 15m 基础周期配 4h，需约 480 根原始 K 线），本轮会在特征里标记 insufficient_htf_data 并放行' },
   },
   ai: {
     mode: { label: '模型编排', hint: 'single=单模型；多模型编排由供应商列表决定' },
@@ -408,7 +408,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
     allow_param_tuning: {
       label: '允许 AI 调参',
-      hint: '允许 AI 在参数注册表范围内生成调参候选；候选通过证据门后自动激活',
+      hint: '允许 AI 在参数注册表范围内生成调参候选；候选生成后立即自动激活',
     },
     min_confidence: { label: 'AI 最低置信度', hint: '低于该值的模型裁决不采纳' },
     use_invalidation_price: { label: '启用 AI 失效价平仓', hint: '开启后持仓触及 AI 失效价即平仓' },
@@ -435,7 +435,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
     param_tuning_min_interval_sec: {
       label: '调参最小间隔', unit: '秒', min: 60, max: 604800,
-      hint: '独立调参任务的最小间隔；0 已废弃，最低 60 秒，86400=每天一次',
+      hint: '独立调参任务的最小间隔；最低 60 秒，21600=每 6 小时一次',
     },
   },
   evolution: {
@@ -460,12 +460,11 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     keep_days: { label: '行情保留天数', unit: '天', hint: '落库的 K 线保留多久；超期自动清理，0=不清理' },
   },
   ai_tuning: {
-    enabled: { label: '启用 AI 调参', hint: '关闭后停止 regime 选择与无候选回滚，且无法改变已隐藏的参数；候选通过证据门后自动激活' },
-    no_candidate_rollback_sec: { label: '无候选回滚时长', unit: '秒', min: 60, max: 86400, hint: '生效后连续无 gate 候选的实跑时长，到期回滚上一套' },
+    enabled: { label: '启用 AI 调参', hint: '关闭后停止 regime 选择与无候选回滚；候选生成后自动激活' },
+    no_candidate_rollback_sec: { label: '无候选回滚时长', unit: '秒', min: 60, max: 86400, hint: '生效后连续无候选的实跑时长，到期回滚上一套' },
     regime_confirm_sec: { label: 'regime 确认时长', unit: '秒', min: 60, max: 86400, hint: 'market_regime 连续一致达到该时长才切换' },
     regime_cooldown_sec: { label: 'regime 冷却', unit: '秒', min: 0, max: 86400, hint: '两次 regime 切换的最小间隔' },
-    min_oos_trades: { label: '样本外成交下限', unit: '笔', min: 1, max: 1000, hint: '证据门中目标 regime 的样本外成交数下限' },
-    ga_enabled: { label: '启用遗传算法搜索', hint: '离线搜索参数候选；通过证据门后自动激活' },
+    ga_enabled: { label: '启用遗传算法搜索', hint: '离线搜索参数候选；生成后自动激活' },
     ga_population: { label: '遗传算法种群规模', unit: '个', min: 10, max: 100, step: 1, hint: '每代保留的候选参数集数量' },
     ga_generations: { label: '遗传算法迭代代数', unit: '代', min: 5, max: 100, step: 1, hint: '搜索迭代轮数；越大越慢' },
     ga_mutation_rate: { label: '遗传算法变异率', min: 0, max: 1, step: 0.01, hint: '0.1 = 10% 基因随机变异' },

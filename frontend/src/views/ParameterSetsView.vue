@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 参数集治理：展示各 regime 的参数集、证据摘要与守卫状态，
- * 并允许人工启用 approved/manual 集或回滚当前 active 集。
+ * 参数集治理：展示各 regime 的参数集与守卫状态，
+ * AI/GA 候选生成后自动激活；这里保留人工启用旧集/回滚当前 active 集。
  * 所有操作走后端同一事务与审计，页面只做确认与刷新。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -12,14 +12,9 @@ import { loadParamChanges, loadTuningRecords, rollbackParamChange, rollbackWarni
 import {
   canManuallyActivate,
   canRollback as canRollbackSet,
-  evidenceSummary,
-  formatPercent,
-  gateTag,
   regimeLabel,
   statusTag,
-  type EvidenceLike,
 } from '../utils/paramSets'
-import Modal from '../components/Modal.vue'
 
 interface SetItem {
   id: number
@@ -29,7 +24,7 @@ interface SetItem {
   version: number
   status: string
   source: string
-  evidence: EvidenceLike & Record<string, any>
+
   parent_id: number | null
   created_at: number
   activated_at: number | null
@@ -64,7 +59,7 @@ const loading = ref(false)
 const busyId = ref(0)
 const error = ref('')
 const notice = ref('')
-const evidenceTarget = ref<SetItem | null>(null)
+
 const paramChanges = ref<ParamChange[]>([])
 const tuningRecords = ref<TuningRecord[]>([])
 const paramChangesBusy = ref(false)
@@ -146,9 +141,6 @@ async function act(item: SetItem, action: 'activate' | 'rollback') {
   }
 }
 
-function openEvidence(item: SetItem) {
-  evidenceTarget.value = item
-}
 
 function displayParamValue(raw: string | null | undefined): string {
   if (raw === null || raw === undefined || raw === '') return '—'
@@ -174,7 +166,7 @@ async function refreshParamChanges() {
 }
 
 function recordClass(row: TuningRecord): string {
-  if (row.type === 'candidate') return row.gate?.pass ? 'tag-long' : 'tag-dim'
+  if (row.type === 'candidate') return statusTag(row.status || '').cls
   return row.level === 'warn' ? 'tag-dim' : 'tag-ai'
 }
 
@@ -186,15 +178,7 @@ function recordTitle(row: TuningRecord): string {
 }
 
 function recordReason(row: TuningRecord): string {
-  if (row.type === 'candidate') {
-    const gate = row.gate
-    if (!gate) return '无证据'
-    if (gate.pass) return '证据门通过'
-    const reasons = gate.reasons || []
-    if (!reasons.length) return '证据门未通过'
-    const head = reasons.slice(0, 2).join('；')
-    return reasons.length > 2 ? `未通过：${head} 等 ${reasons.length} 条` : `未通过：${head}`
-  }
+  if (row.type === 'candidate') return statusTag(row.status || '').text
   return row.error || '—'
 }
 
@@ -212,9 +196,6 @@ async function rollbackChange(id: number) {
   }
 }
 
-function numberOf(value: unknown): number | undefined {
-  return typeof value === 'number' ? value : undefined
-}
 
 onMounted(() => {
   void load()
@@ -246,8 +227,8 @@ useSilentRefresh(() => load(true), 30000)
           <span class="muted" style="font-size: 11px">每 30s 静默刷新 · 手动操作需确认</span>
         </div>
         <div class="hint" style="margin-top: 8px">
-          AI 每周期自动调整隐藏参数。系统按 regime 保存候选快照并走证据门，通过后自动激活；
-                  这里保留手动入口：当前 regime 的 approved/manual 集可立即启用，当前 regime 的 active 集可回滚到上一套。
+          AI 每周期自动调整隐藏参数。系统按 regime 保存候选快照并立即激活，旧 active 自动退役；
+                  这里保留手动入口：旧 approved/manual 集可立即启用，当前 regime 的 active 集可回滚到上一套。
                   跨 regime 的切换仍由自动流程处理。
         </div>
         <div v-if="notice" class="hint" style="margin-top: 6px; color: var(--long)">{{ notice }}</div>
@@ -302,8 +283,7 @@ useSilentRefresh(() => load(true), 30000)
               <th style="width: 64px">状态</th>
               <th style="width: 64px">来源</th>
               <th style="width: 56px">周期</th>
-              <th>证据摘要</th>
-              <th style="width: 80px">门</th>
+
               <th style="width: 150px">操作</th>
             </tr>
           </thead>
@@ -319,18 +299,8 @@ useSilentRefresh(() => load(true), 30000)
               <td><span class="tag" :class="statusTag(item.status).cls">{{ statusTag(item.status).text }}</span></td>
               <td class="mono muted">{{ item.source }}</td>
               <td class="mono">{{ item.timeframe }}</td>
-              <td class="muted" style="font-size: 10.5px">
-                {{ item.evidence ? evidenceSummary(item.evidence) : '暂无证据' }}
-                <div v-if="item.evidence?.relative_advantage_pp != null" style="font-size: 9.5px">
-                  相对 active {{ formatPercent(numberOf(item.evidence.relative_advantage_pp)) }}
-                </div>
-              </td>
-              <td>
-                <span class="tag" :class="gateTag(item.evidence || {}).cls">{{ gateTag(item.evidence || {}).text }}</span>
-              </td>
               <td>
                 <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <button class="btn btn-sm btn-ghost" @click="openEvidence(item)">证据</button>
                   <button
                     v-if="isActivatableStatus(item)"
                     class="btn btn-sm"
@@ -357,34 +327,6 @@ useSilentRefresh(() => load(true), 30000)
       </div>
     </div>
 
-    <Modal
-      v-if="evidenceTarget"
-      :title="`证据详情 · ${evidenceTarget.name}`"
-      wide
-      @close="evidenceTarget = null"
-    >
-      <div class="stack" style="gap: 10px; font-size: 11.5px">
-        <div class="row" style="gap: 8px; flex-wrap: wrap">
-          <span class="tag" :class="statusTag(evidenceTarget.status).cls">
-            {{ statusTag(evidenceTarget.status).text }}
-          </span>
-          <span class="tag tag-dim">{{ regimeLabel(evidenceTarget.regime) }}</span>
-          <span class="tag tag-dim">{{ evidenceTarget.timeframe }}</span>
-          <span class="tag" :class="gateTag(evidenceTarget.evidence || {}).cls">
-            {{ gateTag(evidenceTarget.evidence || {}).text }}
-          </span>
-        </div>
-        <div class="hint">{{ evidenceSummary(evidenceTarget.evidence || {}) }}</div>
-        <div v-if="evidenceTarget.evidence?.gate?.reasons?.length" class="hint" style="color: var(--warn)">
-          未通过原因：
-          <span v-for="reason in evidenceTarget.evidence.gate.reasons" :key="reason" class="mono" style="display: block">
-            · {{ reason }}
-          </span>
-        </div>
-        <div class="muted">原始证据</div>
-        <pre class="evidence-json">{{ JSON.stringify(evidenceTarget.evidence, null, 2) }}</pre>
-      </div>
-    </Modal>
 
     <div class="panel">
       <div class="panel-hd">
@@ -479,18 +421,7 @@ useSilentRefresh(() => load(true), 30000)
 .table tbody tr:hover {
   background: rgba(148, 170, 200, 0.04);
 }
-.evidence-json {
-  max-height: 420px;
-  overflow: auto;
-  margin: 0;
-  padding: 10px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  background: var(--surface-input);
-  border-radius: 6px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
+
 
 .change-table {
   display: flex;

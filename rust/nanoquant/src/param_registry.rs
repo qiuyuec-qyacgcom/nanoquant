@@ -151,8 +151,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ),
     ("ai_tuning", "regime_confirm_sec", 60.0, 86400.0, 60.0),
     ("ai_tuning", "regime_cooldown_sec", 0.0, 86400.0, 60.0),
-    ("ai_tuning", "min_oos_trades", 1.0, 1000.0, 1.0),
-    // GA 离线参数搜索：生成候选，证据门通过后自动激活。
+    // GA 离线参数搜索：生成候选后自动激活。
     ("ai_tuning", "ga_population", 10.0, 100.0, 1.0),
     ("ai_tuning", "ga_generations", 5.0, 100.0, 1.0),
     ("ai_tuning", "ga_mutation_rate", 0.0, 1.0, 0.01),
@@ -274,7 +273,6 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "no_candidate_rollback_sec",
             "regime_confirm_sec",
             "regime_cooldown_sec",
-            "min_oos_trades",
             "ga_enabled",
             "ga_population",
             "ga_generations",
@@ -926,7 +924,6 @@ mod tests {
             "no_candidate_rollback_sec",
             "regime_confirm_sec",
             "regime_cooldown_sec",
-            "min_oos_trades",
         ] {
             assert_eq!(
                 group["meta"][key]["visible"],
@@ -1085,7 +1082,6 @@ mod tests {
         );
         assert_eq!(ai_bounds("risk", "max_leverage"), None);
         assert_eq!(ai_bounds("strategy", "ema_fast"), None);
-        assert_eq!(ai_bounds("ai_tuning", "min_oos_trades"), None);
     }
 
     #[test]

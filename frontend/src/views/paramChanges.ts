@@ -14,10 +14,6 @@ export interface ParamChange {
 
 export type ApiCall = (path: string, init?: RequestInit) => Promise<any>
 
-export interface TuningGate {
-  pass?: boolean | null
-  reasons?: string[] | null
-}
 
 export interface TuningRecord {
   type: 'candidate' | 'event'
@@ -32,8 +28,7 @@ export interface TuningRecord {
   event?: string | null
   error?: string | null
   set_id?: number | null
-  gate?: TuningGate | null
-  oos_trades?: number | null
+
 }
 
 export async function loadTuningRecords(api: ApiCall, limit = 50): Promise<TuningRecord[]> {

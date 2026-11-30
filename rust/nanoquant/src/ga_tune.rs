@@ -1,4 +1,4 @@
-//! GA 离线参数搜索：只生成候选参数集；证据门通过后由证据任务自动激活。
+//! GA 离线参数搜索：只生成候选参数集；生成后立即自动激活。
 //!
 //! 适应度复用一个固定 walk-forward 回测：样本外平均收益 - 回撤惩罚 - 换手惩罚。
 //! 回测失败（数据不足或配置非法）一律返回 `f64::NEG_INFINITY`，避免坏基因被误选。
@@ -199,7 +199,7 @@ fn mutate(genome: &mut Genome, genes: &[Gene], rate: f64, rng: &mut StdRng) {
     }
 }
 
-/// 把基因写回完整 strategy 快照；其余键沿用基线，供证据门按全量参数回测。
+/// 把基因写回完整 strategy 快照；其余键沿用基线，供 GA 按全量参数回测。
 pub(crate) fn params_with_genome(base: &Value, genome: &Genome) -> Value {
     let mut params = base.clone();
     if let Some(map) = params.as_object_mut() {
@@ -210,7 +210,7 @@ pub(crate) fn params_with_genome(base: &Value, genome: &Genome) -> Value {
     params
 }
 
-/// 默认回测周期跟随实盘 `strategy.timeframe`；为空时回退证据门默认周期（1h）。
+/// 默认回测周期跟随实盘 `strategy.timeframe`；为空时回退调参默认周期（1h）。
 /// 显式 `--interval` 始终优先，便于离线诊断。
 pub(crate) fn resolve_timeframe(live_timeframe: &str, requested: Option<&str>) -> String {
     if let Some(frame) = requested.map(str::trim).filter(|frame| !frame.is_empty()) {
@@ -218,7 +218,7 @@ pub(crate) fn resolve_timeframe(live_timeframe: &str, requested: Option<&str>) -
     }
     let live = live_timeframe.trim();
     if live.is_empty() {
-        return crate::evidence_task::DEFAULT_TIMEFRAME.to_string();
+        return crate::tuning_data::DEFAULT_TIMEFRAME.to_string();
     }
     live.to_string()
 }
@@ -240,7 +240,7 @@ pub(crate) fn fitness(
     timeframe: &str,
 ) -> f64 {
     let params = params_with_genome(base_params, genome);
-    let config = match crate::evidence_task::build_config(&params, risk, timeframe) {
+    let config = match crate::tuning_data::build_config(&params, risk, timeframe) {
         Ok(config) => config,
         Err(error) => {
             tracing::debug!(%error, "GA 基因配置非法");
@@ -384,8 +384,8 @@ mod tests {
         );
         assert_eq!(
             resolve_timeframe("  ", None),
-            crate::evidence_task::DEFAULT_TIMEFRAME,
-            "实盘周期为空回退证据门默认周期"
+            crate::tuning_data::DEFAULT_TIMEFRAME,
+            "实盘周期为空回退调参默认周期"
         );
     }
 

@@ -2,9 +2,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 const BOOTSTRAP_TIMEFRAME: &str = "1h";
-const CURRENT_SNAPSHOT_EVIDENCE: &str =
-    "{\"kind\":\"manual\",\"reason\":\"current_snapshot\",\"snapshot\":\"full\"}";
-const INCIDENT_EVIDENCE: &str = "{\"kind\":\"manual\",\"historical\":true,\"snapshot\":\"partial\",\"incident_date\":\"2026-11-23\",\"known_keys\":[\"atr_pct_min\",\"atr_pct_max\",\"volume_ratio_min\",\"entry_threshold\"]}";
 
 /// A 期迁移种子化：只建AI 调参记录，绝不改写 `app_settings.strategy`（C 期才物化）。
 /// 幂等：`ai_tuning` 已有任何数据即跳过；`strategy` 缺失或损坏时直接返回。
@@ -109,16 +106,7 @@ fn insert_snapshot_set(
 ) -> Result<i64, String> {
     let name = format!("{regime}-snapshot");
     let id = insert_set(
-        conn,
-        &name,
-        regime,
-        timeframe,
-        current,
-        "active",
-        "manual",
-        CURRENT_SNAPSHOT_EVIDENCE,
-        None,
-        now,
+        conn, &name, regime, timeframe, current, "active", "manual", "{}", None, now,
     )?;
     insert_activation(conn, id, regime, None, "bootstrap", now)?;
     Ok(id)
@@ -170,7 +158,7 @@ fn seed_in_transaction(conn: &Connection, current: &Value, now: i64) -> Result<(
         &range,
         "active",
         "bootstrap",
-        "{\"kind\":\"bootstrap\"}",
+        "{}",
         None,
         now,
     )?;
@@ -183,7 +171,7 @@ fn seed_in_transaction(conn: &Connection, current: &Value, now: i64) -> Result<(
         &chaos,
         "active",
         "bootstrap",
-        "{\"kind\":\"bootstrap\"}",
+        "{}",
         None,
         now,
     )?;
@@ -196,7 +184,7 @@ fn seed_in_transaction(conn: &Connection, current: &Value, now: i64) -> Result<(
         &live,
         "retired",
         "manual",
-        INCIDENT_EVIDENCE,
+        "{}",
         None,
         now,
     )?;
@@ -265,8 +253,6 @@ fn insert_activation(
     Ok(())
 }
 
-const MAX_CANDIDATE_KEYS: usize = 3;
-const MAX_RELATIVE_CHANGE: f64 = 0.25;
 const SET_COLUMNS: &str = "id,name,regime,timeframe,version,params,status,source,evidence,parent_id,created_at,activated_at";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -331,7 +317,14 @@ pub(crate) fn load_set(conn: &Connection, id: i64) -> Result<AiTuningSet, String
     .map_err(|e| format!("读取AI 调参 {id} 失败: {e}"))
 }
 
-const ACTIVATABLE_STATUSES: &[&str] = &["approved", "active", "bootstrap", "manual", "rejected"];
+const ACTIVATABLE_STATUSES: &[&str] = &[
+    "candidate",
+    "approved",
+    "active",
+    "bootstrap",
+    "manual",
+    "rejected",
+];
 
 /// 激活指定AI 调参：切换 active 状态、物化 strategy、记录逐键变更与激活审计。
 ///
@@ -840,7 +833,7 @@ fn record_event(
     Ok(())
 }
 
-/// 只写候选记录：不直接激活；证据门通过后由证据任务自动激活。
+/// 只写候选记录：调用方通过参数校验后立即激活。
 pub(crate) fn insert_candidate(
     conn: &Connection,
     name: &str,
@@ -852,8 +845,7 @@ pub(crate) fn insert_candidate(
     insert_candidate_with_source(conn, name, regime, timeframe, params_value, "ai", parent_id)
 }
 
-/// GA 离线搜索结果同样只写候选：`source='ga'`，证据字段留空，待证据门评估。
-/// 证据门只落 approved/rejected；通过后由证据任务自动激活，失败保留 approved 可人工重试。
+/// GA 离线搜索结果同样只写候选：`source='ga'`，随后由 GA 任务立即激活。
 pub(crate) fn insert_ga_candidate(
     conn: &Connection,
     name: &str,
@@ -903,28 +895,6 @@ fn insert_candidate_with_source(
     )
 }
 
-/// 证据门结果落库：只允许改写待评估的 AI/GA 候选。
-/// `active`/`strategy` 与人工AI 调参一律不动；没有匹配行时返回 Err，避免静默丢结果。
-pub(crate) fn mark_evidence(
-    conn: &Connection,
-    id: i64,
-    pass: bool,
-    evidence: &Value,
-) -> Result<(), String> {
-    let status = if pass { "approved" } else { "rejected" };
-    let updated = conn
-        .execute(
-            "UPDATE ai_tuning_sets SET status=?1, evidence=?2 \
-             WHERE id=?3 AND source IN ('ai','ga') AND status='candidate'",
-            params![status, evidence.to_string(), id],
-        )
-        .map_err(|error| format!("写入AI 调参 {id} 证据失败: {error}"))?;
-    if updated == 0 {
-        return Err(format!("AI 调参 {id} 不是待评估的 AI/GA 候选，未写入证据"));
-    }
-    Ok(())
-}
-
 /// 把 AI 参数增量合并到 active 快照上并校验，返回完整 strategy 快照。
 /// 任何一条不合规都整体拒绝，避免部分写入。
 pub(crate) fn validate_candidate(
@@ -934,16 +904,7 @@ pub(crate) fn validate_candidate(
     let Some(mut next) = active.as_object().cloned() else {
         return Err("active AI 调参必须是对象".to_string());
     };
-    let unique_keys: std::collections::HashSet<(&str, &str)> = patch
-        .iter()
-        .map(|update| (update.group.as_str(), update.key.as_str()))
-        .collect();
-    if unique_keys.len() > MAX_CANDIDATE_KEYS {
-        return Err(format!(
-            "候选最多允许 {MAX_CANDIDATE_KEYS} 个键，实际 {}",
-            unique_keys.len()
-        ));
-    }
+
     for update in patch {
         if update.group != "strategy" {
             return Err(format!(
@@ -972,22 +933,10 @@ pub(crate) fn validate_candidate(
                 update.key, meta.kind
             ));
         }
-        // 基线始终取自不可变 active：重复键不得相对中间 next 复算。
-        let old = active
-            .get(update.key.as_str())
-            .and_then(Value::as_f64)
-            .ok_or_else(|| format!("候选键 strategy.{} 缺少基线值，拒绝调参", update.key))?;
         let new = update
             .value
             .as_f64()
             .ok_or_else(|| format!("候选键 strategy.{} 必须是数字", update.key))?;
-        if old != 0.0 && ((new - old).abs() / old.abs()) > MAX_RELATIVE_CHANGE {
-            return Err(format!(
-                "候选键 strategy.{} 相对变化超过 {}%",
-                update.key,
-                (MAX_RELATIVE_CHANGE * 100.0) as i64
-            ));
-        }
         if let Some((low, high)) = crate::param_registry::ai_bounds("strategy", &update.key) {
             if !(low..=high).contains(&new) {
                 return Err(format!(
@@ -1034,7 +983,7 @@ mod tests {
         timeframe: String,
         status: String,
         source: String,
-        evidence: Value,
+
         parent_id: Option<i64>,
         params: Value,
     }
@@ -1068,21 +1017,19 @@ mod tests {
 
     fn all_sets(conn: &Connection) -> Vec<SetRow> {
         conn.prepare(
-            "SELECT name,regime,timeframe,status,source,evidence,parent_id,params \
+            "SELECT name,regime,timeframe,status,source,parent_id,params \
              FROM ai_tuning_sets ORDER BY id",
         )
         .unwrap()
         .query_map([], |row| {
-            let evidence: String = row.get(5)?;
-            let params: String = row.get(7)?;
+            let params: String = row.get(6)?;
             Ok(SetRow {
                 name: row.get(0)?,
                 regime: row.get(1)?,
                 timeframe: row.get(2)?,
                 status: row.get(3)?,
                 source: row.get(4)?,
-                evidence: serde_json::from_str(&evidence).unwrap(),
-                parent_id: row.get(6)?,
+                parent_id: row.get(5)?,
                 params: serde_json::from_str(&params).unwrap(),
             })
         })
@@ -1175,7 +1122,7 @@ mod tests {
             &json!({"timeframe": "4h"}),
             "retired",
             "manual",
-            CURRENT_SNAPSHOT_EVIDENCE,
+            "{}",
             None,
             1,
         )
@@ -1196,7 +1143,7 @@ mod tests {
             assert_eq!(set.status, "active");
             assert_eq!(set.timeframe, "1h");
             assert_eq!(set.source, "manual");
-            assert_eq!(set.evidence["reason"], "current_snapshot");
+
             // 必须复制当前 strategy，而不是套用 bootstrap 的覆盖值
             assert_eq!(set.params["atr_pct_min"], 1.5);
             assert_eq!(set.params["atr_pct_max"], 8.0);
@@ -1227,7 +1174,7 @@ mod tests {
             &json!({"timeframe": "1h"}),
             "retired",
             "manual",
-            CURRENT_SNAPSHOT_EVIDENCE,
+            "{}",
             None,
             1,
         )
@@ -1273,7 +1220,7 @@ mod tests {
         assert_eq!(range.params["timeframe"], range.timeframe);
         assert_eq!(range.status, "active");
         assert_eq!(range.source, "bootstrap");
-        assert_eq!(range.evidence, json!({ "kind": "bootstrap" }));
+
         assert!(range.parent_id.is_none(), "种子集不应有父集");
         assert_eq!(range.params["atr_pct_min"], 0.6);
         assert_eq!(range.params["atr_pct_max"], 10.0);
@@ -1287,7 +1234,7 @@ mod tests {
         assert_eq!(chaos.params["timeframe"], chaos.timeframe);
         assert_eq!(chaos.status, "active");
         assert_eq!(chaos.source, "bootstrap");
-        assert_eq!(chaos.evidence, json!({ "kind": "bootstrap" }));
+
         assert!(chaos.parent_id.is_none(), "种子集不应有父集");
         assert_eq!(chaos.params["atr_pct_min"], 1.0);
         assert_eq!(chaos.params["atr_pct_max"], 8.0);
@@ -1301,19 +1248,7 @@ mod tests {
         assert_eq!(live.params["timeframe"], live.timeframe);
         assert_eq!(live.status, "retired");
         assert_eq!(live.source, "manual");
-        assert_eq!(live.evidence["kind"], "manual");
-        assert_eq!(live.evidence["historical"], true);
-        assert_eq!(live.evidence["snapshot"], "partial");
-        assert_eq!(live.evidence["incident_date"], "2026-11-23");
-        assert_eq!(
-            live.evidence["known_keys"],
-            json!([
-                "atr_pct_min",
-                "atr_pct_max",
-                "volume_ratio_min",
-                "entry_threshold"
-            ])
-        );
+
         assert!(live.parent_id.is_none());
         assert_eq!(live.params["atr_pct_min"], 1.5);
         assert_eq!(live.params["atr_pct_max"], 8.0);
@@ -1369,7 +1304,7 @@ mod tests {
             &params,
             "rejected",
             "ai",
-            r#"{"gate":{"pass":false,"lookahead_suspect":true}}"#,
+            r#"{"gate":{"pass":false}}"#,
             None,
             1,
         )
@@ -1442,8 +1377,7 @@ mod tests {
             assert_eq!(snapshot.params["timeframe"], "4h");
             assert_eq!(snapshot.params["atr_pct_min"], 1.5);
             assert_eq!(snapshot.params["atr_pct_max"], 8.0);
-            assert_eq!(snapshot.evidence["kind"], "manual");
-            assert_eq!(snapshot.evidence["reason"], "current_snapshot");
+
             assert!(snapshot.parent_id.is_none());
         }
         let activations: i64 = conn
@@ -1634,17 +1568,33 @@ mod tests {
     }
 
     #[test]
-    fn candidate_step_over_25_percent_is_rejected() {
+    fn candidate_step_over_25_percent_is_allowed() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let active = seeded_snapshot(&conn, "range");
         assert_eq!(active["entry_threshold"], 0.45);
 
-        let patch = [param_update("entry_threshold", json!(0.60))];
-        assert!(
-            validate_candidate(&active, &patch).is_err(),
-            "0.45→0.60 超过 25%"
-        );
+        let patch = [param_update("entry_threshold", json!(0.25))];
+        let snapshot = validate_candidate(&active, &patch).unwrap();
+        assert_eq!(snapshot["entry_threshold"], 0.25);
+    }
+
+    #[test]
+    fn more_than_three_keys_are_allowed() {
+        let conn = conn_with_strategy("1h");
+        seed_bootstrap(&conn).unwrap();
+        let active = seeded_snapshot(&conn, "range");
+        let patch = [
+            param_update("entry_threshold", json!(0.35)),
+            param_update("atr_pct_min", json!(0.5)),
+            param_update("atr_pct_max", json!(9.0)),
+            param_update("volume_ratio_min", json!(0.9)),
+        ];
+        let snapshot = validate_candidate(&active, &patch).unwrap();
+        assert_eq!(snapshot["entry_threshold"], 0.35);
+        assert_eq!(snapshot["atr_pct_min"], 0.5);
+        assert_eq!(snapshot["atr_pct_max"], 9.0);
+        assert_eq!(snapshot["volume_ratio_min"], 0.9);
     }
 
     #[test]
@@ -1658,10 +1608,9 @@ mod tests {
         assert_eq!(ok["atr_pct_min"], 0.75);
         assert_eq!(ok["timeframe"], active["timeframe"]);
 
-        assert!(
-            validate_candidate(&active, &[param_update("atr_pct_min", json!(0.5))]).is_err(),
-            "1.0→0.5 超过 25%"
-        );
+        let lower =
+            validate_candidate(&active, &[param_update("atr_pct_min", json!(0.5))]).unwrap();
+        assert_eq!(lower["atr_pct_min"], 0.5, "只受数值边界限制");
         assert!(
             validate_candidate(&active, &[param_update("atr_pct_min", json!(1.05))]).is_err(),
             "1.05 超出 ai_bounds 上界 1.0"
@@ -1705,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn evidence_approval_does_not_activate_by_itself() {
+    fn ga_candidate_is_activated_manually_or_automatically() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let parent = active_for_regime(&conn, "range").unwrap().unwrap();
@@ -1716,20 +1665,11 @@ mod tests {
         let candidate = load_set(&conn, id).unwrap();
         assert_eq!(candidate.source, "ga");
         assert_eq!(candidate.status, "candidate");
-        assert_eq!(candidate.evidence, json!({}), "证据字段留空待门评估");
+        assert_eq!(candidate.evidence, json!({}), "新候选不写证据");
         assert!(candidate.activated_at.is_none(), "GA 候选不得被激活");
 
-        mark_evidence(&conn, id, true, &json!({"gate": {"pass": true}})).unwrap();
-
-        let after = load_set(&conn, id).unwrap();
-        assert_eq!(after.status, "approved");
-        assert_eq!(after.source, "ga");
-        assert!(
-            after.activated_at.is_none(),
-            "mark_evidence 只落状态；自动激活由证据任务完成"
-        );
         let active = active_for_regime(&conn, "range").unwrap().unwrap();
-        assert_eq!(active.id, parent.id, "GA 候选不得替换 active");
+        assert_eq!(active.id, parent.id, "插入 GA 候选不得替换 active");
 
         activate(&conn, id, "manual", "demo").unwrap();
         assert_eq!(load_set(&conn, id).unwrap().status, "active");
@@ -1759,16 +1699,14 @@ mod tests {
     }
 
     #[test]
-    fn candidate_validation_requires_numeric_baseline_but_allows_zero() {
+    fn candidate_validation_allows_new_keys_and_zero_baseline() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let active = seeded_snapshot(&conn, "range");
 
         let missing = [param_update("exit_threshold", json!(0.5))];
-        assert!(
-            validate_candidate(&active, &missing).is_err(),
-            "active 缺少目标键时必须拒绝，不能跳过步长检查"
-        );
+        let added = validate_candidate(&active, &missing).unwrap();
+        assert_eq!(added["exit_threshold"], 0.5, "没有基线时只看数值边界");
 
         let mut zero = active;
         zero["trailing_pct"] = json!(0.0);
@@ -1778,7 +1716,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_candidate_keys_still_use_immutable_active_baseline() {
+    fn duplicate_candidate_keys_apply_in_order_without_relative_limit() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let mut active = seeded_snapshot(&conn, "range");
@@ -1788,10 +1726,8 @@ mod tests {
             param_update("trailing_pct", json!(2.4)),
             param_update("trailing_pct", json!(2.9)),
         ];
-        assert!(
-            validate_candidate(&active, &patch).is_err(),
-            "第二次必须相对 active 2.0 计算 45%，不能相对中间值 2.4 只算 20%"
-        );
+        let snapshot = validate_candidate(&active, &patch).unwrap();
+        assert_eq!(snapshot["trailing_pct"], 2.9);
     }
 
     #[test]
@@ -1859,60 +1795,6 @@ mod tests {
         (id, parent.id)
     }
 
-    #[test]
-    fn mark_evidence_approves_pending_candidate_without_touching_active() {
-        let conn = conn_with_strategy("1h");
-        seed_bootstrap(&conn).unwrap();
-        let (candidate_id, parent_id) = pending_candidate(&conn, "range-ai-approved");
-        let evidence = json!({"gate":{"pass":true,"reasons":[]}});
-
-        mark_evidence(&conn, candidate_id, true, &evidence).unwrap();
-
-        let set = load_set(&conn, candidate_id).unwrap();
-        assert_eq!(set.status, "approved");
-        assert_eq!(set.source, "ai");
-        assert_eq!(set.evidence, evidence);
-        assert!(set.activated_at.is_none(), "B 期证据门不得激活AI 调参");
-        assert_eq!(
-            active_for_regime(&conn, "range").unwrap().unwrap().id,
-            parent_id,
-            "落证据不得改变 active"
-        );
-
-        assert!(
-            mark_evidence(&conn, candidate_id, false, &json!({"gate":{"pass":false}})).is_err(),
-            "已评审候选不能再写一次证据"
-        );
-        let set = load_set(&conn, candidate_id).unwrap();
-        assert_eq!(set.status, "approved", "重复写入失败不得改状态");
-        assert_eq!(set.evidence, evidence, "重复写入失败不得改证据");
-
-        assert!(
-            mark_evidence(&conn, parent_id, true, &json!({})).is_err(),
-            "active 不是待评估 AI 候选，必须拒绝"
-        );
-        assert_eq!(
-            load_set(&conn, parent_id).unwrap().status,
-            "active",
-            "拒绝写入不得改动其他状态"
-        );
-    }
-
-    #[test]
-    fn mark_evidence_rejects_failed_candidate() {
-        let conn = conn_with_strategy("1h");
-        seed_bootstrap(&conn).unwrap();
-        let (candidate_id, _) = pending_candidate(&conn, "range-ai-rejected");
-        let evidence = json!({"gate":{"pass":false,"reasons":["insufficient_oos_trades: 0 < 30"]}});
-
-        mark_evidence(&conn, candidate_id, false, &evidence).unwrap();
-
-        let set = load_set(&conn, candidate_id).unwrap();
-        assert_eq!(set.status, "rejected");
-        assert_eq!(set.source, "ai");
-        assert_eq!(set.evidence, evidence);
-    }
-
     fn set_id_by_name(conn: &Connection, name: &str) -> i64 {
         conn.query_row("SELECT id FROM ai_tuning_sets WHERE name=?1", [name], |r| {
             r.get(0)
@@ -1938,7 +1820,6 @@ mod tests {
         let range_id = set_id_by_name(&conn, "range-bootstrap");
         let (candidate_id, parent_id) = pending_candidate(&conn, "range-ai-approved");
         assert_eq!(parent_id, range_id);
-        mark_evidence(&conn, candidate_id, true, &json!({"gate":{"pass":true}})).unwrap();
 
         activate(&conn, candidate_id, "regime", "demo").unwrap();
 
@@ -2033,7 +1914,11 @@ mod tests {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let (candidate_id, _) = pending_candidate(&conn, "range-ai-rejected");
-        mark_evidence(&conn, candidate_id, false, &json!({"gate":{"pass":false}})).unwrap();
+        conn.execute(
+            "UPDATE ai_tuning_sets SET status='rejected' WHERE id=?1",
+            [candidate_id],
+        )
+        .unwrap();
         activate(&conn, candidate_id, "regime", "demo").unwrap();
         assert_eq!(
             load_set(&conn, candidate_id).unwrap().status,
@@ -2085,7 +1970,7 @@ mod tests {
             Some(range.id),
         )
         .unwrap();
-        mark_evidence(&conn, bad_id, true, &json!({"gate":{"pass":true}})).unwrap();
+
         let before = strategy_value(&conn);
 
         let error = activate(&conn, bad_id, "regime", "demo").unwrap_err();
@@ -2098,46 +1983,13 @@ mod tests {
         );
         assert_eq!(
             load_set(&conn, bad_id).unwrap().status,
-            "approved",
+            "candidate",
             "失败的激活不得改状态"
         );
     }
 
     #[test]
-    fn activate_allows_candidate_with_overfit_suspicion() {
-        let conn = conn_with_strategy("1h");
-        seed_bootstrap(&conn).unwrap();
-        let range = active_for_regime(&conn, "range").unwrap().unwrap();
-        let id = insert_candidate(
-            &conn,
-            "range-lookahead",
-            "range",
-            "1h",
-            &range.params,
-            Some(range.id),
-        )
-        .unwrap();
-        mark_evidence(
-            &conn,
-            id,
-            true,
-            &json!({"gate":{"pass":true,"lookahead_suspect":true,"recursive_suspect":false}}),
-        )
-        .unwrap();
-        activate(&conn, id, "regime", "demo").unwrap();
 
-        assert!(
-            load_set(&conn, id).unwrap().activated_at.is_some(),
-            "无证据候选必须完成激活"
-        );
-        assert_eq!(
-            load_set(&conn, id).unwrap().status,
-            "active",
-            "成功的激活必须切换状态"
-        );
-    }
-
-    #[test]
     fn rollback_rejects_indicator_window_beyond_snapshot() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
@@ -2198,7 +2050,7 @@ mod tests {
         seed_bootstrap(&conn).unwrap();
         let range_id = set_id_by_name(&conn, "range-bootstrap");
         let (candidate_id, _) = pending_candidate(&conn, "range-ai-approved");
-        mark_evidence(&conn, candidate_id, true, &json!({"gate":{"pass":true}})).unwrap();
+
         activate(&conn, candidate_id, "regime", "demo").unwrap();
         assert_eq!(strategy_value(&conn)["entry_threshold"], 0.40);
 
@@ -2270,8 +2122,7 @@ mod tests {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let (candidate_id, _) = pending_candidate(&conn, "range-ai-rollback-guard");
-        mark_evidence(&conn, candidate_id, true, &json!({"gate":{"pass":true}})).unwrap();
-        assert_eq!(load_set(&conn, candidate_id).unwrap().status, "approved");
+        assert_eq!(load_set(&conn, candidate_id).unwrap().status, "candidate");
 
         let before_strategy = strategy_value(&conn);
         let before_activations: i64 = conn
@@ -2292,7 +2143,7 @@ mod tests {
         );
         assert_eq!(
             load_set(&conn, candidate_id).unwrap().status,
-            "approved",
+            "candidate",
             "拒绝回滚不得改状态"
         );
         assert_eq!(
@@ -2602,7 +2453,7 @@ mod tests {
         seed_bootstrap(&conn).unwrap();
         let range_id = set_id_by_name(&conn, "range-bootstrap");
         let (candidate_id, _) = pending_candidate(&conn, "range-ai-approved");
-        mark_evidence(&conn, candidate_id, true, &json!({"gate":{"pass":true}})).unwrap();
+
         let before_strategy = strategy_value(&conn);
         let before_activations: i64 = conn
             .query_row("SELECT COUNT(*) FROM ai_tuning_activations", [], |r| {
@@ -2622,7 +2473,7 @@ mod tests {
 
         assert_eq!(
             load_set(&conn, candidate_id).unwrap().status,
-            "approved",
+            "candidate",
             "目标集必须回到原状态"
         );
         assert!(
@@ -2657,9 +2508,7 @@ mod tests {
             &[param_update("entry_threshold", json!(0.40))],
         )
         .unwrap();
-        let id = insert_candidate(conn, name, regime, "1h", &snapshot, None).unwrap();
-        mark_evidence(conn, id, true, &json!({"gate":{"pass":true}})).unwrap();
-        id
+        insert_candidate(conn, name, regime, "1h", &snapshot, None).unwrap()
     }
 
     fn state_value(conn: &Connection, key: &str) -> Option<String> {

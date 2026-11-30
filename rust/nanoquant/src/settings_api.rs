@@ -125,19 +125,17 @@ async fn parameter_changes(State(db): State<Db>, Query(query): Query<LimitQuery>
     json!({ "items": items }).into()
 }
 
-/// AI 调参运行记录：候选集 + 证据门/调参失败/无候选事件，按时间倒序合并。
+/// AI 调参运行记录：候选集 + 激活/调参失败/无候选事件，按时间倒序合并。
 async fn ai_tuning_records(State(db): State<Db>, Query(query): Query<LimitQuery>) -> Json<Value> {
     let conn = db.lock();
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let mut items: Vec<Value> = Vec::new();
 
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id,name,regime,timeframe,status,created_at,activated_at,evidence \
+        "SELECT id,name,regime,timeframe,status,created_at,activated_at \
          FROM ai_tuning_sets WHERE source='ai' ORDER BY created_at DESC LIMIT ?1",
     ) {
         if let Ok(rows) = stmt.query_map([limit], |row| {
-            let raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
-            let evidence: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             Ok(json!({
                 "type": "candidate",
                 "id": row.get::<_, i64>(0)?,
@@ -147,13 +145,6 @@ async fn ai_tuning_records(State(db): State<Db>, Query(query): Query<LimitQuery>
                 "timeframe": row.get::<_, String>(3)?,
                 "status": row.get::<_, String>(4)?,
                 "activated_at": row.get::<_, Option<i64>>(6)?,
-                "gate": {
-                    "pass": evidence["gate"]["pass"],
-                    "reasons": evidence["gate"]["reasons"],
-                },
-                "oos_trades": evidence["candidate"]["oos_trades"]
-                    .as_i64()
-                    .or_else(|| evidence["baseline"]["oos_trades"].as_i64()),
             }))
         }) {
             items.extend(rows.filter_map(Result::ok));
@@ -164,6 +155,7 @@ async fn ai_tuning_records(State(db): State<Db>, Query(query): Query<LimitQuery>
     if let Ok(mut stmt) = conn.prepare(
         "SELECT ts,level,message,payload FROM engine_events \
          WHERE category='ai_tuning' AND message <> '生成AI 调参候选' \
+           AND message NOT LIKE '%证据门%' \
          ORDER BY id DESC LIMIT ?1",
     ) {
         if let Ok(rows) = stmt.query_map([limit], |row| {
@@ -645,8 +637,21 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
             let Some(text) = candidate.as_str() else {
                 return Err("higher_timeframe: 必须是周期字符串".to_string());
             };
-            if !text.trim().is_empty() && crate::history::interval_ms(text).is_none() {
-                return Err(format!("higher_timeframe: 不支持的周期 {text}"));
+            if !text.trim().is_empty() {
+                let Some(higher_ms) = crate::history::interval_ms(text) else {
+                    return Err(format!("higher_timeframe: 不支持的周期 {text}"));
+                };
+                // 高周期必须严格大于基础周期，否则运行时只会返回 InsufficientData
+                // 并静默放行，用户会误以为过滤已开启。
+                if let Some(base) = object.get("timeframe").and_then(Value::as_str) {
+                    if let Some(base_ms) = crate::history::interval_ms(base) {
+                        if higher_ms <= base_ms {
+                            return Err(format!(
+                                "higher_timeframe: {text} 必须大于基础周期 {base}"
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -876,6 +881,31 @@ mod tests {
         .await
     }
 
+    #[test]
+    fn higher_timeframe_must_be_greater_than_the_base_timeframe() {
+        assert!(
+            validate(
+                "strategy",
+                &json!({"timeframe": "1d", "higher_timeframe": "1h"})
+            )
+            .is_err(),
+            "1d 下填更小周期会在运行时静默放行，必须在保存前拒绝"
+        );
+        assert!(validate(
+            "strategy",
+            &json!({"timeframe": "1h", "higher_timeframe": "4h"})
+        )
+        .is_ok());
+        assert!(
+            validate(
+                "strategy",
+                &json!({"timeframe": "1d", "higher_timeframe": ""})
+            )
+            .is_ok(),
+            "留空表示关闭"
+        );
+    }
+
     fn test_conn() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
@@ -913,6 +943,11 @@ mod tests {
         value["higher_timeframe"] = json!(4);
         assert!(validate("strategy", &value).is_err(), "非字符串必须拒绝");
         value["higher_timeframe"] = json!("4h");
+        assert!(
+            validate("strategy", &value).is_err(),
+            "默认基础周期是 4h，同周期必须拒绝"
+        );
+        value["higher_timeframe"] = json!("1d");
         assert!(validate("strategy", &value).is_ok());
         value["higher_timeframe"] = json!("");
         assert!(validate("strategy", &value).is_ok(), "空字符串表示关闭");
@@ -923,11 +958,7 @@ mod tests {
     #[test]
     fn ai_tuning_validation_rejects_invalid_values() {
         assert!(validate("ai_tuning", &defaults_of("ai_tuning")).is_ok());
-        for (key, bad) in [
-            ("enabled", json!("yes")),
-            ("enabled", Value::Null),
-            ("min_oos_trades", json!(-5)),
-        ] {
+        for (key, bad) in [("enabled", json!("yes")), ("enabled", Value::Null)] {
             let mut value = defaults_of("ai_tuning");
             value[key] = bad;
             assert!(validate("ai_tuning", &value).is_err(), "{key} 应被拒绝");
@@ -942,7 +973,7 @@ mod tests {
             .nest("/api/v1", routes())
             .with_state(db.clone());
 
-        for patch in [r#"{"enabled":null}"#, r#"{"min_oos_trades":null}"#] {
+        for patch in [r#"{"enabled":null}"#] {
             let (status, body) = put_settings(app.clone(), "ai_tuning", patch).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{patch}: {body}");
         }
@@ -982,8 +1013,7 @@ mod tests {
         assert_eq!(items[0]["type"], "event");
         assert_eq!(items[0]["error"], "bad json");
         assert_eq!(items[1]["type"], "candidate");
-        assert_eq!(items[1]["gate"]["pass"], false);
-        assert_eq!(items[1]["gate"]["reasons"][0], "oos negative");
+        assert!(items[1].get("gate").is_none(), "调参记录不再展示证据门");
         let _ = std::fs::remove_file(&path);
     }
 

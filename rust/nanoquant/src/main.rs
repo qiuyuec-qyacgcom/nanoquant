@@ -45,8 +45,7 @@ mod db;
 mod engine;
 mod engine_actions;
 mod events;
-mod evidence;
-mod evidence_task;
+
 mod evolution_api;
 mod evolution_quality;
 mod evolution_review;
@@ -100,6 +99,7 @@ mod symbols;
 mod system;
 mod trade_policy;
 mod tuning;
+mod tuning_data;
 mod ws;
 mod wsauth;
 
@@ -307,6 +307,11 @@ async fn main() {
         klines,
     };
     let database = state.db.clone();
+    if let Some(db) = database.as_ref() {
+        if let Err(error) = crate::tuning::migrate_legacy_interval(db) {
+            tracing::warn!(%error, "AI 调参间隔迁移失败");
+        }
+    }
     let master_key = state
         .auth
         .security
@@ -328,6 +333,14 @@ async fn main() {
     // 签名时间戳依赖交易所时钟：先用 /fapi/v1/time 对时，之后每分钟刷新
     exchange_time::spawn_sync_task();
     let (stop_tx, stop_rx) = runtime::stop_channel();
+    // AI 复核/调参状态：GA 完成任务后要立即复用同一状态自动激活。
+    // AI 复核器必须注入引擎：漏了这一步，每个候选都会以「AI 复核不可用」被拒，
+    // 信号审计里全是同一句话，真正的复核原因根本落不了库。
+    let ai_state = database.as_ref().map(|db| {
+        ai_providers::AiState::new(db.clone(), master_key.clone()).with_market(std::sync::Arc::new(
+            ai_market::BinanceMarketSource::new(db.clone()),
+        ))
+    });
     // 自动换池独立任务：与交易引擎解耦，进程退出时随 stop_tx 一起收敛。
     if let Some(db) = database.clone() {
         tokio::spawn(crate::symbol_scan::run_loop(
@@ -351,8 +364,8 @@ async fn main() {
         ));
         // 行情留存清理：落库的 K 线按 data.keep_days 保留，超期自动删除。
         crate::market_store::spawn_retention_task(db.clone(), stop_tx.subscribe());
-        // GA 调参定时任务：固定 24 小时一轮，复用 ai_tuning.ga_enabled 总开关；
-        // 只写 source='ga' 候选，由证据门决定是否激活。
+        // GA 调参定时任务：固定 12 小时一轮，复用 ai_tuning.ga_enabled 总开关；
+        // 只写 source='ga' 候选，写完立即激活，没有证据门。
         tokio::spawn(crate::ga_task::spawn_ga_task(
             db.clone(),
             stop_tx.subscribe(),
@@ -364,14 +377,8 @@ async fn main() {
             stop_tx.subscribe(),
         ));
     }
-    // AI 复核器必须注入引擎：漏了这一步，每个候选都会以「AI 复核不可用」被拒，
-    // 信号审计里全是同一句话，真正的复核原因根本落不了库。
-    let ai_state = database.as_ref().map(|db| {
-        ai_providers::AiState::new(db.clone(), master_key.clone()).with_market(std::sync::Arc::new(
-            ai_market::BinanceMarketSource::new(db.clone()),
-        ))
-    });
-    // 独立调参任务：只在有数据库时启动，只生成候选参数集，与交易引擎完全解耦；证据门通过后自动激活。
+
+    // 独立调参任务：只在有数据库时启动，只生成候选参数集，与交易引擎完全解耦；生成后立即自动激活。
     if let Some(ai) = ai_state.clone() {
         tokio::spawn(crate::tuning::spawn_tuning_task(
             ai.clone(),

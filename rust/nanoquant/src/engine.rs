@@ -676,6 +676,8 @@ fn decision_trade(conn: &Connection, mode: &str, decision_id: &str) -> Option<Va
 /// 交易所仓位快照超过这个秒数就回退到按标记价估算，对齐 `position_view.VENUE_FRESH_SEC`。
 const VENUE_FRESH_SEC: i64 = 90;
 const MMR: f64 = 0.005;
+/// 成交统计统一窗口：概览、统计页、成交列表都用最近 200 笔，避免同刻三套口径。
+const TRADE_STATS_LIMIT: i64 = 200;
 
 #[derive(Deserialize)]
 struct PositionsQuery {
@@ -761,6 +763,7 @@ fn position_row(
         (mark - entry) * qty * direction
     };
     let leverage = leverage.max(1.0);
+    let tp_price = r.get::<_, f64>(9)?;
     let liq = if entry == 0.0 {
         0.0
     } else if side == "long" {
@@ -778,7 +781,10 @@ fn position_row(
         "leverage": leverage,
         "margin": margin,
         "sl_price": r.get::<_, f64>(8)?,
-        "tp_price": r.get::<_, f64>(9)?,
+        "tp_price": tp_price,
+        // 趋势仓不挂交易所止盈，由 ROI 阶梯/全局止盈接管；
+        // 前端据此显示“止损已挂（ROI 止盈）”，不要误标成“部分保护”。
+        "tp_mode": if tp_price > 0.0 { "exchange" } else { "roi" },
         "opened_at": r.get::<_, i64>(10)?,
         "status": r.get::<_, String>(11)?,
         "mode": r.get::<_, String>(12)?,
@@ -900,7 +906,18 @@ async fn reset_anchors(State(db): State<Db>) -> (StatusCode, Json<Value>) {
 }
 
 async fn status(State(db): State<Db>) -> Json<Value> {
-    Json(read_status(&db))
+    let segments = match crate::exec_client::global() {
+        Some(client) => client.query_segments().await.ok().unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    let mode = current_mode(&db);
+    let order_rtt = db
+        .read()
+        .map(|conn| order_rtt_stats(&conn, &mode))
+        .unwrap_or(Value::Null);
+    let mut view = read_status(&db);
+    view["stats"]["execution"] = execution_view(&segments, &order_rtt);
+    Json(view)
 }
 
 struct CachedValue {
@@ -1239,10 +1256,10 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
             .into();
         };
         let mut stmt = conn
-            .prepare(
-                "SELECT symbol, pnl, hold_seconds, exit_reason FROM trades \
-                 WHERE mode=?1 ORDER BY closed_at DESC LIMIT 50",
-            )
+            .prepare(&format!(
+                "SELECT symbol, COALESCE(pnl,0), COALESCE(hold_seconds,0), COALESCE(exit_reason,'') \
+                 FROM trades WHERE mode=?1 ORDER BY closed_at DESC LIMIT {TRADE_STATS_LIMIT}"
+            ))
             .expect("prepare stats");
         let rows = stmt
             .query_map([&mode], |row| {
@@ -1321,12 +1338,16 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
         .map(|(reason, (n, pnl))| (reason, json!({"n": n, "pnl": round2(pnl)})))
         .collect::<serde_json::Map<String, Value>>();
 
+    let exec_view = execution_view(&segments, &order_rtt);
+    let mut status_view = read_status(&db);
+    status_view["stats"]["execution"] = exec_view.clone();
     Json(json!({
         "trades": rows.len(),
+        "trades_window": TRADE_STATS_LIMIT,
         "wins": wins,
         "losses": losses,
         "win_rate": round2(win_rate),
-        "pnl": round2(rows.iter().map(|row| row.1).sum()),
+        "pnl": round4(rows.iter().map(|row| row.1).sum()),
         "avg_hold_seconds": if count == 0.0 { 0.0 } else { round2(hold as f64 / count) },
         "profit_factor": profit_factor,
         "sharpe": risk.0,
@@ -1334,8 +1355,8 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
         "calmar": risk.2,
         "by_symbol": symbols,
         "by_reason": reasons,
-        "engine": read_status(&db),
-        "execution": execution_view(&segments, &order_rtt),
+        "engine": status_view,
+        "execution": exec_view,
         "half_ai": half_ai,
         "mr": mr,
         "cycle_phases": cycle_phases,
@@ -1944,7 +1965,7 @@ fn read_status(db: &Db) -> Value {
 fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
     let now = crate::now();
     let mut margin_used = 0.0;
-    let mut unrealized = 0.0;
+    let mut position_unrealized = 0.0;
     let mut position_count = 0_i64;
     if let Ok(mut stmt) = conn.prepare(
         "SELECT side, qty, entry_price, mark_price, margin, venue_unrealized, venue_ts \
@@ -1966,7 +1987,7 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
                 let direction = if side == "long" { 1.0 } else { -1.0 };
                 let mark = if mark == 0.0 { entry } else { mark };
                 let fresh = venue_ts > 0 && now - venue_ts < VENUE_FRESH_SEC;
-                unrealized += if fresh {
+                position_unrealized += if fresh {
                     venue_unrealized
                 } else {
                     (mark - entry) * qty * direction
@@ -1984,9 +2005,6 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         )
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok());
-    let snapshot_equity = snapshot
-        .as_ref()
-        .and_then(|value| value["account"]["equity"].as_f64());
     let live = conn
         .query_row(
             "SELECT value FROM engine_state WHERE key='account.live'",
@@ -1995,34 +2013,34 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         )
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let live_fresh = live
+    let live_ts = live
         .as_ref()
         .and_then(|value| value["ts"].as_i64())
-        .map(|ts| ts > 0 && now - ts < 30)
-        .unwrap_or(false);
-    let snapshot_wallet = live
+        .unwrap_or(0);
+    let live_fresh = live_ts > 0 && now - live_ts < 30;
+    let snapshot_equity = snapshot
         .as_ref()
-        .filter(|_| live_fresh)
-        .and_then(|value| value["wallet"].as_f64())
-        .or_else(|| {
-            snapshot
-                .as_ref()
-                .and_then(|value| value["account"]["wallet"].as_f64())
-        });
-    let snapshot_available = live
+        .and_then(|value| value["account"]["equity"].as_f64());
+    let snapshot_wallet = snapshot
         .as_ref()
-        .filter(|_| live_fresh)
-        .and_then(|value| value["available"].as_f64())
-        .or_else(|| {
-            snapshot
-                .as_ref()
-                .and_then(|value| value["account"]["available_balance"].as_f64())
-        });
-    let point: Option<(f64, f64)> = conn
+        .and_then(|value| value["account"]["wallet"].as_f64());
+    let snapshot_available = snapshot
+        .as_ref()
+        .and_then(|value| value["account"]["available_balance"].as_f64());
+    let snapshot_ts = snapshot
+        .as_ref()
+        .and_then(|value| {
+            value["ts"]
+                .as_i64()
+                .or_else(|| value["updated_at"].as_i64())
+        })
+        .unwrap_or(0);
+    let point: Option<(f64, f64, f64)> = conn
         .query_row(
-            "SELECT wallet, available FROM equity_points WHERE mode=?1 ORDER BY ts DESC LIMIT 1",
+            "SELECT wallet, available, unrealized FROM equity_points \
+             WHERE mode=?1 ORDER BY ts DESC LIMIT 1",
             [mode],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok();
     let initial = conn
@@ -2035,26 +2053,78 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|value| value["initial_equity"].as_f64())
         .unwrap_or(1000.0);
-    let (wallet, available, source) = match (snapshot_equity, point) {
-        (Some(equity), _) => (
-            snapshot_wallet.unwrap_or_else(|| (equity - unrealized).max(0.0)),
+    // 权益口径：实时账户快照优先，其次最近一次账户快照，最后账本/初始资金。
+    // `wallet + unrealized == equity` 必须始终成立；仓位浮盈单独用
+    // `positions_unrealized` 暴露，便于对账时定位交易所快照与本地持仓的差异。
+    let (equity, wallet, available, unrealized, source, updated_at, stale, error) = if let (
+        true,
+        Some(equity),
+    ) =
+        (live_fresh, live.as_ref().and_then(|v| v["equity"].as_f64()))
+    {
+        let wallet = live
+            .as_ref()
+            .and_then(|value| value["wallet"].as_f64())
+            .unwrap_or((equity - position_unrealized).max(0.0));
+        let unrealized = live
+            .as_ref()
+            .and_then(|value| value["unrealized"].as_f64())
+            .unwrap_or(equity - wallet);
+        let available = live
+            .as_ref()
+            .and_then(|value| value["available"].as_f64())
+            .unwrap_or(0.0);
+        (
+            equity, wallet, available, unrealized, "live", live_ts, false, "",
+        )
+    } else if let Some(equity) = snapshot_equity {
+        let wallet = snapshot_wallet.unwrap_or_else(|| (equity - position_unrealized).max(0.0));
+        (
+            equity,
+            wallet,
             snapshot_available.unwrap_or(0.0),
-            if live_fresh { "live" } else { "snapshot" },
-        ),
-        (None, Some((wallet, available))) => (wallet, available, "ledger"),
-        (None, None) => (initial, initial, "initial"),
+            equity - wallet,
+            "snapshot",
+            snapshot_ts,
+            true,
+            "实时账户快照不可用，显示最近一次快照",
+        )
+    } else if let Some((wallet, available, unrealized)) = point {
+        (
+            wallet + unrealized,
+            wallet,
+            available,
+            unrealized,
+            "ledger",
+            0,
+            true,
+            "账户快照不可用，显示账本采样",
+        )
+    } else {
+        (
+            initial,
+            initial,
+            initial,
+            0.0,
+            "initial",
+            0,
+            true,
+            "账户快照不可用，显示初始资金",
+        )
     };
-    let equity = wallet + unrealized;
     json!({
         "equity": round4(equity),
         "wallet": round4(wallet),
         "available": round4(available),
         "unrealized": round4(unrealized),
+        "positions_unrealized": round4(position_unrealized),
         "margin_used": round4(margin_used),
         "positions": position_count,
         "mode": mode,
         "source": source,
-
+        "updated_at": updated_at,
+        "stale": stale,
+        "error": error,
     })
 }
 
@@ -2138,7 +2208,9 @@ fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
     let mut losses = 0_i64;
     let mut realized_pnl = 0.0;
     if let Ok(mut stmt) =
-        conn.prepare("SELECT pnl FROM trades WHERE mode=?1 ORDER BY closed_at DESC LIMIT 200")
+        conn.prepare(&format!(
+            "SELECT COALESCE(pnl,0) FROM trades WHERE mode=?1 ORDER BY closed_at DESC LIMIT {TRADE_STATS_LIMIT}"
+        ))
     {
         if let Ok(rows) = stmt.query_map([mode], |r| r.get::<_, f64>(0)) {
             for pnl in rows.flatten() {
@@ -2219,50 +2291,14 @@ fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
             r.get::<_, i64>(0)
         })
         .unwrap_or(0);
-    let mut latencies: Vec<f64> = Vec::new();
-    let mut slippage: Vec<f64> = Vec::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT key, value FROM engine_state WHERE key LIKE 'execution.%'")
-    {
-        if let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        {
-            for row in rows.flatten() {
-                let (key, value) = row;
-                let Ok(parsed) = value.parse::<f64>() else {
-                    continue;
-                };
-                if !parsed.is_finite() {
-                    continue;
-                }
-                if key.contains("slippage") {
-                    slippage.push(parsed);
-                } else {
-                    latencies.push(parsed);
-                }
-            }
-        }
-    }
-    latencies.sort_by(f64::total_cmp);
-    slippage.sort_by(f64::total_cmp);
-    let percentile = |values: &[f64], q: f64| -> f64 {
-        if values.is_empty() {
-            return 0.0;
-        }
-        let index = ((values.len() as f64 * q).floor() as usize).min(values.len() - 1);
-        (values[index] * 100.0).round() / 100.0
-    };
-    let average = |values: &[f64]| -> f64 {
-        if values.is_empty() {
-            return 0.0;
-        }
-        let sum: f64 = values.iter().sum();
-        (sum / values.len() as f64 * 100.0).round() / 100.0
-    };
+    // 执行质量不再读 `engine_state execution.%`：生产代码从未写过这些数字键，
+    // 读取只会恒定返回 0。真实七段指标由 `/engine/execution` 和调用方注入的
+    // `execution_view` 提供，这里保持 null 表示「本视图不负责执行指标」。
     // 风险调整指标与回测共用同一套 performance 实现，口径只由权益采样点决定。
     let (sharpe, sortino, calmar) = risk_adjusted(conn, mode);
     json!({
         "trades": trades,
+        "trades_window": TRADE_STATS_LIMIT,
         "wins": wins,
         "losses": losses,
         "win_rate": win_rate,
@@ -2278,12 +2314,7 @@ fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
             "stuck": dead_stuck,
             "last_ts": dead_last_ts,
         },
-        "execution": {
-            "latency_p50_ms": percentile(&latencies, 0.50),
-            "latency_p95_ms": percentile(&latencies, 0.95),
-            "avg_slippage_bps": average(&slippage),
-            "order_count": latencies.len() as i64,
-        },
+        "execution": Value::Null,
     })
 }
 
@@ -2368,7 +2399,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO engine_state VALUES('account.live',?1)",
-            [json!({"ts": now, "equity": 110.0, "wallet": 100.0, "available": 90.0}).to_string()],
+            [json!({"ts": now, "equity": 102.0, "wallet": 100.0, "available": 90.0, "unrealized": 2.0}).to_string()],
         )
         .unwrap();
         conn.execute(
@@ -2393,6 +2424,101 @@ mod tests {
         assert_eq!(view["equity"], json!(102.0));
         assert_eq!(view["margin_used"], json!(20.0));
         assert_eq!(view["positions"], json!(1));
+    }
+
+    #[test]
+    fn account_view_prefers_live_account_snapshot_over_position_marks() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let now = crate::now();
+        conn.execute_batch(
+            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT); \
+             CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, \
+             entry_price REAL, mark_price REAL, margin REAL, venue_unrealized REAL, venue_ts INTEGER, \
+             status TEXT, mode TEXT); \
+             CREATE TABLE equity_points(id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, wallet REAL, available REAL); \
+             CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO engine_state VALUES('account.live',?1)",
+            [json!({
+                "ts": now,
+                "equity": 110.0,
+                "wallet": 100.0,
+                "available": 90.0,
+                "unrealized": 10.0
+            })
+            .to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,margin,venue_unrealized,venue_ts,status,mode) \
+             VALUES('BTCUSDT','long',1,100,102,20,2.0,?1,'open','live')",
+            [now],
+        )
+        .unwrap();
+        let view = account_view(&conn, "live");
+        assert_eq!(view["source"], "live");
+        assert_eq!(view["equity"], json!(110.0), "权益必须直接取交易所账户快照");
+        assert_eq!(view["wallet"], json!(100.0));
+        assert_eq!(view["unrealized"], json!(10.0));
+        assert_eq!(view["stale"], json!(false));
+    }
+
+    #[test]
+    fn account_view_marks_stale_snapshot_instead_of_pretending_it_is_live() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT); \
+             CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, \
+             entry_price REAL, mark_price REAL, margin REAL, venue_unrealized REAL, venue_ts INTEGER, \
+             status TEXT, mode TEXT); \
+             CREATE TABLE equity_points(id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, wallet REAL, available REAL); \
+             CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO engine_state VALUES('snapshot.live',?1)",
+            [json!({
+                "account": {"equity": 105.0, "wallet": 95.0, "available_balance": 85.0}
+            })
+            .to_string()],
+        )
+        .unwrap();
+        let view = account_view(&conn, "live");
+        assert_eq!(view["source"], "snapshot");
+        assert_eq!(view["equity"], json!(105.0));
+        assert_eq!(view["wallet"], json!(95.0));
+        assert_eq!(view["unrealized"], json!(10.0));
+        assert_eq!(view["stale"], json!(true), "快照必须明确标记为陈旧");
+    }
+
+    #[tokio::test]
+    async fn stats_and_status_share_the_same_trade_window() {
+        let path = std::env::temp_dir().join("nq-stats-window.db");
+        let db = seed(&path);
+        {
+            let conn = db.lock();
+            for index in 0..60 {
+                conn.execute(
+                    "INSERT INTO trades(symbol,pnl,closed_at,exit_reason,mode) \
+                     VALUES('BTCUSDT',?1,?2,'manual','demo')",
+                    (if index % 2 == 0 { 1.0 } else { -1.0 }, index),
+                )
+                .unwrap();
+            }
+        }
+
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let (_, stats) = get(app.clone(), "/api/v1/engine/stats").await;
+        let (_, status) = get(app, "/api/v1/engine/status").await;
+        assert_eq!(stats["trades"], json!(60), "{stats}");
+        assert_eq!(
+            stats["trades"], status["stats"]["trades"],
+            "概览与统计页必须使用同一个成交窗口: stats={stats} status={status}"
+        );
+        assert_eq!(stats["trades_window"], json!(200), "{stats}");
+        let _ = std::fs::remove_file(&path);
     }
 
     async fn post(app: Router, uri: &str, payload: &str) -> (StatusCode, Value) {

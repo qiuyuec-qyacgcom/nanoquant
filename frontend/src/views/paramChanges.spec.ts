@@ -33,22 +33,22 @@ describe('AI 调参记录', () => {
     expect(await loadParamChanges(apiMock)).toEqual([])
   })
 
-  it('loads AI tuning run records including rejected candidates', async () => {
+  it('loads AI tuning run records without evidence gate fields', async () => {
     const apiMock = vi.fn().mockResolvedValueOnce({
       items: [
         {
           type: 'candidate',
           ts: 2,
           name: 'range-ai-1',
-          status: 'rejected',
-          gate: { pass: false, reasons: ['oos negative'] },
+          status: 'active',
         },
         { type: 'event', ts: 1, message: 'AI 调参调参失败', error: 'bad json' },
       ],
     })
     const list = await loadTuningRecords(apiMock, 50)
     expect(list).toHaveLength(2)
-    expect(list[0].gate?.pass).toBe(false)
+    expect(list[0].status).toBe('active')
+    expect('gate' in list[0]).toBe(false)
     expect(list[1].error).toBe('bad json')
     expect(apiMock).toHaveBeenCalledWith('/settings/ai-tuning-records?limit=50')
   })

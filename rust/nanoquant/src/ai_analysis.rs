@@ -130,7 +130,7 @@ pub(crate) fn ema_periods_of(strategy: &Value) -> crate::trade_policy::EmaPeriod
 
 /// 从 strategy 配置读 ATR 周期；缺省 14，配置存在但非法时同样回退 14。
 ///
-/// 与实盘扫描、回测、证据门共用 `param_registry` 的注册范围，
+/// 与实盘扫描、回测共用 `param_registry` 的注册范围，
 /// 避免各处各写一份边界导致 ATR 口径分叉。
 pub(crate) fn atr_period_of(strategy: &Value) -> usize {
     crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(14)

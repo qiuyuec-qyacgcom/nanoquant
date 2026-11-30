@@ -6,6 +6,9 @@ interface Account {
   equity: number
   mode?: string
   source?: string
+  stale?: boolean
+  updated_at?: number
+  positions_unrealized?: number
   error?: string
 }
 
@@ -22,6 +25,7 @@ interface Position {
   margin: number
   sl_price: number
   tp_price: number
+  tp_mode?: 'exchange' | 'roi'
   peak_price?: number
   opened_at: number
   closed_at?: number

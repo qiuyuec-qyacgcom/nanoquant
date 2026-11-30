@@ -244,6 +244,18 @@ pub(crate) fn load_history_bar(
         .collect()
 }
 
+/// 本地 K 线至少保留一个 regime 分析窗口；1d 周期下 `keep_days=30` 只有 30 根，
+/// 低于 `MIN_BARS_FOR_REGIME + 1`，会把 regime 分析饿死。用户配置的保留期只增不减。
+pub(crate) fn effective_keep_days(keep_days: i64, timeframe: &str) -> i64 {
+    if keep_days <= 0 {
+        return keep_days;
+    }
+    let interval_ms = crate::history::interval_ms(timeframe).unwrap_or(3_600_000) as f64;
+    let min_bars = (crate::regime::MIN_BARS_FOR_REGIME + 1) as f64;
+    let required_days = (min_bars * interval_ms / 86_400_000.0).ceil() as i64 + 1;
+    keep_days.max(required_days.max(1))
+}
+
 /// 行情保留期清理任务：每 6 小时一次，删掉超过 `data.keep_days` 的行。
 pub(crate) fn spawn_retention_task(
     db: crate::db::Db,
@@ -261,6 +273,13 @@ pub(crate) fn spawn_retention_task(
                 .flatten()
                 .and_then(|value| value["keep_days"].as_i64())
                 .unwrap_or(30);
+            let timeframe = db
+                .setting("strategy")
+                .ok()
+                .flatten()
+                .and_then(|value| value["timeframe"].as_str().map(str::to_string))
+                .unwrap_or_else(|| "1h".to_string());
+            let keep_days = effective_keep_days(keep_days, &timeframe);
             if keep_days <= 0 {
                 continue;
             }
@@ -379,6 +398,26 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM market_candles", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 1, "未过期的行必须留下");
+    }
+
+    #[test]
+    fn one_day_timeframe_keeps_at_least_one_regime_window() {
+        assert_eq!(
+            effective_keep_days(30, "1d"),
+            32,
+            "30 根日线不够 regime 所需的 31 根，必须自动兜底到 32 天"
+        );
+        assert_eq!(effective_keep_days(30, "1h"), 30, "短周期不放大保留期");
+        assert_eq!(
+            effective_keep_days(0, "1d"),
+            0,
+            "0 表示永久保留，不能被改写"
+        );
+        assert_eq!(
+            effective_keep_days(90, "1d"),
+            90,
+            "用户配置大于兜底值时保留"
+        );
     }
 
     #[test]

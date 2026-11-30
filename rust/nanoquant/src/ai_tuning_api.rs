@@ -1,5 +1,5 @@
-//! AI 调参接口。B 期只读列表、当前视图与完整证据；C 期追加手动启用/回滚，
-//! 复用 `ai_tuning` 的 SAVEPOINT 事务与审计，不在 API 层另写 `strategy`。
+//! AI 调参接口：列表、当前视图、手动启用/回滚，复用 `ai_tuning` 的 SAVEPOINT
+//! 事务与审计，不在 API 层另写 `strategy`。没有证据门接口。
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -20,7 +20,6 @@ pub fn routes() -> Router<Db> {
     Router::new()
         .route("/ai-tuning", get(list_sets))
         .route("/ai-tuning/current", get(current_view))
-        .route("/ai-tuning/{id}/evidence", get(set_evidence))
         .route("/ai-tuning/{id}/activate", post(activate_set))
         .route("/ai-tuning/{id}/rollback", post(rollback_set))
 }
@@ -93,7 +92,7 @@ struct ListQuery {
     status: Option<String>,
 }
 
-/// 列表只返回摘要字段，完整证据走单独的 evidence 接口。
+/// 列表只返回摘要字段；历史证据字段不再通过 API 暴露。
 fn summary(set: &AiTuningSet) -> Value {
     json!({
         "id": set.id,
@@ -103,7 +102,7 @@ fn summary(set: &AiTuningSet) -> Value {
         "version": set.version,
         "status": set.status,
         "source": set.source,
-        "evidence": set.evidence,
+
         "parent_id": set.parent_id,
         "created_at": set.created_at,
         "activated_at": set.activated_at,
@@ -239,23 +238,6 @@ async fn rollback_set(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<
     Ok(json!({ "ok": true, "id": id }).into())
 }
 
-async fn set_evidence(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
-    let conn = lock(&db)?;
-    let raw = conn.query_row(
-        "SELECT evidence FROM ai_tuning_sets WHERE id=?1",
-        [id],
-        |row| row.get::<_, String>(0),
-    );
-    match raw {
-        Ok(raw) => {
-            let evidence = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            Ok(json!({ "id": id, "evidence": evidence }).into())
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Err(not_found(format!("AI 调参 {id} 不存在"))),
-        Err(error) => Err(server_error(format!("读取AI 调参 {id} 证据失败: {error}"))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,7 +360,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_returns_items_newest_first_with_evidence_json() {
+    async fn list_returns_items_newest_first() {
         let db = memory_db();
         let range_id = insert_set(
             &db,
@@ -413,11 +395,8 @@ mod tests {
         assert_eq!(items[2]["timeframe"], "1h");
         assert_eq!(items[2]["status"], "active");
         assert_eq!(items[2]["source"], "bootstrap");
-        assert_eq!(items[2]["evidence"], json!({ "kind": "bootstrap" }));
-        assert_eq!(
-            items[0]["evidence"],
-            json!({ "kind": "ai", "gate": { "pass": true } })
-        );
+        assert!(items[2].get("evidence").is_none(), "列表不再回传证据");
+        assert!(items[0].get("evidence").is_none(), "列表不再回传证据");
         assert!(items[0]["params"].is_null(), "列表不应回传完整参数快照");
     }
 
@@ -517,32 +496,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evidence_returns_full_json_and_missing_is_404() {
-        let db = memory_db();
-        let id = insert_set(
-            &db,
-            "range-ai-1",
-            "range",
-            "approved",
-            "{\"kind\":\"ai\",\"gate\":{\"pass\":true,\"reasons\":[]}}",
-        );
 
-        let (status, body) =
-            get(app(db.clone()), &format!("/api/v1/ai-tuning/{id}/evidence")).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["id"], id);
-        assert_eq!(
-            body["evidence"],
-            json!({ "kind": "ai", "gate": { "pass": true, "reasons": [] } })
-        );
-
-        let (missing_status, missing_body) =
-            get(app(db), "/api/v1/ai-tuning/999999/evidence").await;
-        assert_eq!(missing_status, StatusCode::NOT_FOUND);
-        assert_eq!(missing_body["detail"], "AI 调参 999999 不存在");
-    }
-
-    #[tokio::test]
     async fn current_includes_guard_only() {
         let db = memory_db();
         insert_set(
@@ -686,7 +640,7 @@ mod tests {
             &db,
             "range-candidate",
             "range",
-            "candidate",
+            "retired",
             params_with_threshold(0.5),
         );
         let no_history = insert_set_with_params(

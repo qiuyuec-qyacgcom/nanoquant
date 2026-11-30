@@ -1,6 +1,5 @@
 //! 独立调参任务：按 `ai.param_tuning_min_interval_sec` 周期性让 AI 生成参数增量，
-//! 校验后只落一条 `candidate` AI 调参。绝不写 `app_settings.strategy`、绝不激活AI 调参；
-//! 证据门与启用由 B/C 期负责。
+//! 校验后立即激活并物化到 strategy，旧 active 自动退役。没有证据门，没有回测拦截。
 
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use crate::ai_providers::{provider_chain, AiState};
 use crate::ai_tuning::{active_for_regime, insert_candidate, validate_candidate, AiTuningSet};
 
 const STARTUP_DELAY_SEC: u64 = 300;
-const DEFAULT_INTERVAL_SEC: i64 = 86_400;
+const DEFAULT_INTERVAL_SEC: i64 = 6 * 3600;
 const MIN_INTERVAL_SEC: i64 = 60;
 const MAX_INTERVAL_SEC: i64 = 604_800;
 const TRADES_WINDOW_SEC: i64 = 30 * 24 * 3600;
@@ -43,41 +42,12 @@ pub(crate) fn spawn_tuning_task(
             if *stop.borrow() {
                 break;
             }
-            // 失败候选重试：先扫描旧候选再生成新候选，避免同轮重复评估刚 spawn 的 id。
-            if crate::evidence_task::sweep_due(&state) {
-                let sweep_state = state.clone();
-                let sweep_stop = stop.clone();
-                tokio::spawn(async move {
-                    if *sweep_stop.borrow() {
-                        return;
-                    }
-                    if let Err(error) = crate::evidence_task::sweep_pending(&sweep_state, 1).await {
-                        tracing::warn!(
-                            error = %sanitize_error(&error),
-                            "候选AI 调参证据门扫描失败"
-                        );
-                    }
-                });
-            }
             match run_once(&state).await {
                 Ok(Some(set_id)) => {
-                    // 证据门独立 spawn：网络回测不阻塞下一轮调参。
-                    let evidence_state = state.clone();
-                    let evidence_stop = stop.clone();
-                    tokio::spawn(async move {
-                        if *evidence_stop.borrow() {
-                            return;
-                        }
-                        if let Err(error) =
-                            crate::evidence_task::evaluate_candidate(evidence_state, set_id).await
-                        {
-                            tracing::warn!(
-                                set_id,
-                                error = %sanitize_error(&error),
-                                "候选AI 调参证据门失败, 保留 candidate 待重试"
-                            );
-                        }
-                    });
+                    // 没有证据门：候选通过参数校验后立即激活，旧 active 退役。
+                    if let Err(error) = activate_candidate(&state, set_id) {
+                        record_auto_activate_failure(&state, set_id, &error);
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => record_failure(&state, &error),
@@ -485,6 +455,74 @@ fn write_last_tuning_ts(conn: &Connection, now: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 立即激活刚生成的 AI 候选。失败时候选保留，不阻断下一轮生成。
+fn activate_candidate(state: &AiState, set_id: i64) -> Result<(), String> {
+    let conn = state
+        .db
+        .conn
+        .lock()
+        .map_err(|_| "数据库连接锁不可用".to_string())?;
+    let mode = current_mode(&conn);
+    crate::ai_tuning::activate(&conn, set_id, "auto_tuning", &mode)
+}
+
+fn record_auto_activate_failure(state: &AiState, set_id: i64, error: &str) {
+    if let Ok(conn) = state.db.conn.lock() {
+        let _ = record_event(
+            &conn,
+            "warn",
+            "AI 调参自动激活失败",
+            json!({
+                "event": "ai_tuning.auto_activate_failed",
+                "set_id": set_id,
+                "error": sanitize_error(error),
+            }),
+        );
+    }
+}
+
+/// 旧库的 AI 调参间隔是 24h 默认值，首次启动迁移到 6h；迁移一次后尊重用户后续手动设置。
+pub(crate) fn migrate_legacy_interval(db: &crate::db::Db) -> Result<(), String> {
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| "数据库连接锁不可用".to_string())?;
+    let marker = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='ai_tuning.interval_6h_migrated'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok();
+    if marker.is_some() {
+        return Ok(());
+    }
+    let mut ai = group_json(&conn, "ai");
+    if ai
+        .get("param_tuning_min_interval_sec")
+        .and_then(Value::as_i64)
+        == Some(86_400)
+    {
+        if let Some(object) = ai.as_object_mut() {
+            object.insert("param_tuning_min_interval_sec".to_string(), json!(21_600));
+            let raw = serde_json::to_string(&ai).map_err(|error| error.to_string())?;
+            conn.execute(
+                "UPDATE app_settings SET value=?1, updated_at=?2 WHERE key='ai'",
+                params![raw, crate::now()],
+            )
+            .map_err(|error| format!("迁移 AI 调参间隔失败: {error}"))?;
+            tracing::info!("AI 调参间隔已从旧默认 24h 迁移到 6h");
+        }
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+         VALUES('ai_tuning.interval_6h_migrated',?1,?2)",
+        params!["true", crate::now()],
+    )
+    .map_err(|error| format!("写入 AI 调参间隔迁移标记失败: {error}"))?;
+    Ok(())
+}
+
 fn interval_seconds(state: &AiState) -> i64 {
     let Ok(conn) = state.db.conn.lock() else {
         return DEFAULT_INTERVAL_SEC;
@@ -634,7 +672,7 @@ mod tests {
             "timeout_sec": 5,
             "decision_schema_version": 2,
             "allow_param_tuning": allow,
-            "param_tuning_min_interval_sec": 86400
+            "param_tuning_min_interval_sec": 21600
         })
     }
 
@@ -884,6 +922,92 @@ mod tests {
             strategy_value(&db),
             before,
             "调参任务绝不能改写 app_settings.strategy"
+        );
+    }
+
+    #[test]
+    fn default_interval_is_six_hours() {
+        assert_eq!(DEFAULT_INTERVAL_SEC, 21_600);
+        assert_eq!(tuning_interval_sec(&json!({})), 21_600);
+    }
+
+    #[test]
+    fn legacy_24h_interval_migrates_once() {
+        let db = memory_db();
+        seed_settings(&db, true, true);
+        let mut ai = ai_config(true, true);
+        ai["param_tuning_min_interval_sec"] = json!(86_400);
+        db.lock()
+            .execute(
+                "UPDATE app_settings SET value=?1 WHERE key='ai'",
+                [ai.to_string()],
+            )
+            .unwrap();
+
+        migrate_legacy_interval(&db).unwrap();
+        {
+            let conn = db.lock();
+            assert_eq!(
+                group_json(&conn, "ai")["param_tuning_min_interval_sec"],
+                json!(21_600)
+            );
+            conn.execute(
+                "UPDATE app_settings SET value=?1 WHERE key='ai'",
+                [ai.to_string()],
+            )
+            .unwrap();
+        }
+        // 迁移只做一次；用户之后主动设回 24h 不再被覆盖。
+        migrate_legacy_interval(&db).unwrap();
+        let conn = db.lock();
+        assert_eq!(
+            group_json(&conn, "ai")["param_tuning_min_interval_sec"],
+            json!(86_400)
+        );
+    }
+
+    #[test]
+    fn generated_candidate_is_activated_immediately() {
+        let db = memory_db();
+        seed_settings(&db, true, true);
+        let id = {
+            let conn = db.lock();
+            crate::ai_tuning::seed_bootstrap(&conn).unwrap();
+            let active = crate::ai_tuning::active_for_regime(&conn, "range")
+                .unwrap()
+                .unwrap();
+            let snapshot = validate_candidate(
+                &active.params,
+                &[crate::ai_client::ParamUpdate {
+                    group: "strategy".to_string(),
+                    key: "entry_threshold".to_string(),
+                    value: json!(0.30),
+                    reason: String::new(),
+                }],
+            )
+            .unwrap();
+            insert_candidate(
+                &conn,
+                "range-auto",
+                "range",
+                "1h",
+                &snapshot,
+                Some(active.id),
+            )
+            .unwrap()
+        };
+        let state = state(db.clone(), Vec::new());
+        activate_candidate(&state, id).unwrap();
+
+        let conn = db.lock();
+        let set = crate::ai_tuning::load_set(&conn, id).unwrap();
+        assert_eq!(set.status, "active");
+        assert_eq!(
+            crate::ai_tuning::active_for_regime(&conn, "range")
+                .unwrap()
+                .unwrap()
+                .id,
+            id
         );
     }
 

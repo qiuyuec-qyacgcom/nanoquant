@@ -8,7 +8,7 @@ import EventFeed from '../components/EventFeed.vue'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
 import { visibleEvents } from '../utils/events'
-import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition } from '../utils/dashboard'
+import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
 import { resolveEvolutionStatus } from '../utils/evolutionStatus'
 import { duration, EXIT_LABELS, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { displayDirection, displayScore } from '../utils/signalAudit'
@@ -118,7 +118,7 @@ const positionProtectionRows = computed(() =>
       exchange_tp_price: tp,
       sl_distance_pct: distancePct(mark, sl),
       tp_distance_pct: distancePct(mark, tp),
-      protection_status: stop && takeProfit ? '已挂' : stop || takeProfit ? '部分' : '未挂',
+      protection_status: protectionStatus(p, stop, takeProfit),
     }
   }),
 )
@@ -435,7 +435,7 @@ useSilentRefresh(load, 3000)
       <div class="kpi">
         <div class="kpi-label">账户权益 <span class="tag" :class="status?.mode === 'live' ? 'tag-short' : 'tag-long'">{{ status?.mode === 'live' ? '实盘' : '模拟盘' }}</span></div>
         <div class="kpi-value">{{ fmt(account.equity, 4) }}</div>
-        <div class="kpi-foot">钱包 {{ fmt(account.wallet, 4) }} · 可用 {{ fmt(account.available, 4) }} · {{ account.source === 'live' ? '实时' : '快照' }}</div>
+        <div class="kpi-foot">钱包 {{ fmt(account.wallet, 4) }} · 可用 {{ fmt(account.available, 4) }} · {{ account.source === 'live' ? '实时' : account.source === 'snapshot' ? '快照' : account.source === 'ledger' ? '账本' : '初始' }}<span v-if="account.stale"> · 陈旧</span></div>
       </div>
       <div class="kpi">
         <div class="kpi-label">浮动盈亏</div>
@@ -443,7 +443,7 @@ useSilentRefresh(load, 3000)
         <div class="kpi-foot">占用保证金 {{ fmt(account.margin_used, 4) }} USDT</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">累计已实现</div>
+        <div class="kpi-label">近 200 笔已实现</div>
         <div class="kpi-value" :class="numClass(stats.realized_pnl)">{{ usdt(stats.realized_pnl, 4) }}</div>
         <div class="kpi-foot">{{ stats.trades || 0 }} 笔闭环 · 胜率 {{ (stats.win_rate || 0).toFixed(1) }}%</div>
       </div>
@@ -849,7 +849,7 @@ useSilentRefresh(load, 3000)
             </span>
             <span class="mono pos-qty">{{ p.qty }}</span>
             <span class="mono" :class="numClass(p.unrealized)">{{ usdt(p.unrealized, 4) }}</span>
-            <span class="tag pos-state" :class="p.protection_status === '已挂' ? 'tag-long' : p.protection_status === '部分' ? 'tag-warn' : 'tag-dim'">
+            <span class="tag pos-state" :class="protectionTagClass(p.protection_status)">
               {{ p.protection_status }}
             </span>
           </button>
@@ -950,7 +950,7 @@ useSilentRefresh(load, 3000)
               <td class="mono">{{ p.exchange_tp_price > 0 ? px(p.exchange_tp_price) : '--' }}</td>
               <td class="mono muted">{{ p.sl_distance_pct != null ? `${p.sl_distance_pct.toFixed(2)}%` : '--' }}</td>
               <td class="mono muted">{{ p.tp_distance_pct != null ? `${p.tp_distance_pct.toFixed(2)}%` : '--' }}</td>
-              <td><span class="tag" :class="p.protection_status === '已挂' ? 'tag-long' : p.protection_status === '部分' ? 'tag-warn' : 'tag-dim'">{{ p.protection_status }}</span></td>
+              <td><span class="tag" :class="protectionTagClass(p.protection_status)">{{ p.protection_status }}</span></td>
             </tr>
             <tr v-if="!positionProtectionRows.length">
               <td colspan="10" class="empty">当前没有持仓 · 交易所保护单挂出后这里显示触发价</td>

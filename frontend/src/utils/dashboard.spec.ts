@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeOrders, distancePct, isActiveOrder, isMakerOrder, orderPurposeLabel, protectionForPosition } from './dashboard'
+import { activeOrders, distancePct, isActiveOrder, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from './dashboard'
 
 describe('dashboard helpers', () => {
   it('filters final order statuses out of active orders', () => {
@@ -53,6 +53,16 @@ describe('dashboard helpers', () => {
     expect(distancePct(100, 98)).toBeCloseTo(2)
     expect(distancePct(0, 102)).toBeNull()
     expect(distancePct(100, 0)).toBeNull()
+  })
+
+  it('labels a stop-only trend position as ROI take-profit instead of partial protection', () => {
+    expect(protectionStatus({ tp_mode: 'roi', sl_price: 95 }, { trigger_price: 95 })).toBe('止损已挂（ROI 止盈）')
+    expect(protectionStatus({ tp_mode: 'roi', sl_price: 95 })).toBe('未挂')
+    expect(protectionStatus({ tp_mode: 'exchange', tp_price: 110 }, { trigger_price: 95 })).toBe('部分')
+    expect(protectionStatus({ tp_mode: 'exchange' }, { trigger_price: 95 }, { trigger_price: 110 })).toBe('已挂')
+    expect(protectionTagClass('止损已挂（ROI 止盈）')).toBe('tag-long')
+    expect(protectionTagClass('部分')).toBe('tag-warn')
+    expect(protectionTagClass('未挂')).toBe('tag-dim')
   })
 
   it('matches exchange protection orders by symbol and close side', () => {

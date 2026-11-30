@@ -174,6 +174,12 @@ struct StreamEntry {
 struct HubStatus {
     connected: bool,
     env: String,
+    /// idle / connecting / connected / backoff，前端据此区分「空闲」与「重连中」。
+    state: String,
+    /// 最近一次连接的交易环境；断线后 env 会清空，last_env 便于排障。
+    last_env: String,
+    /// 最近一次连接/订阅错误，连接恢复后清空。
+    last_error: String,
     last_message_at: Option<Instant>,
 }
 
@@ -203,7 +209,10 @@ impl KlineHub {
                 mode,
                 streams: Mutex::new(HashMap::new()),
                 notify,
-                status: Mutex::new(HubStatus::default()),
+                status: Mutex::new(HubStatus {
+                    state: "idle".to_string(),
+                    ..HubStatus::default()
+                }),
                 started: AtomicBool::new(false),
                 stop_tx,
             }),
@@ -276,7 +285,10 @@ impl KlineHub {
         let status = self.inner.status.lock().expect("status");
         json!({
             "connected": status.connected,
+            "state": status.state,
             "env": status.env,
+            "last_env": status.last_env,
+            "last_error": status.last_error,
             "subscriptions": streams
                 .keys()
                 .map(|(symbol, interval)| format!("{symbol}@{interval}"))
@@ -319,6 +331,11 @@ async fn manager(
         let names = stream_names_of(&inner);
         if names.is_empty() {
             // 没有订阅时不占着上游连接，等有人订阅再连。
+            if let Ok(mut status) = inner.status.lock() {
+                status.connected = false;
+                status.state = "idle".to_string();
+                status.env.clear();
+            }
             tokio::select! {
                 _ = stop.changed() => break,
                 _ = notify.changed() => {},
@@ -327,6 +344,9 @@ async fn manager(
             continue;
         }
         let env = normalize_env(&(inner.mode)());
+        if let Ok(mut status) = inner.status.lock() {
+            status.state = "connecting".to_string();
+        }
         let url = stream_url(env);
         let connect = inner.source.connect(url);
         let connected = tokio::select! {
@@ -338,6 +358,10 @@ async fn manager(
             Ok(upstream) => upstream,
             Err(error) => {
                 tracing::warn!(%error, url, "K 线流连接失败");
+                if let Ok(mut status) = inner.status.lock() {
+                    status.state = "backoff".to_string();
+                    status.last_error = error.clone();
+                }
                 if wait_backoff(&mut stop, backoff).await {
                     break;
                 }
@@ -348,12 +372,18 @@ async fn manager(
         {
             let mut status = inner.status.lock().expect("status");
             status.connected = true;
+            status.state = "connected".to_string();
             status.env = env.to_string();
+            status.last_env = env.to_string();
+            status.last_error.clear();
         }
         backoff = Duration::from_secs(1);
         let mut subscribed: HashSet<String> = HashSet::new();
         if upstream.send_text(subscribe_command(&names)).await.is_ok() {
             subscribed = names.into_iter().collect();
+        } else if let Ok(mut status) = inner.status.lock() {
+            status.last_error = "K 线订阅发送失败".to_string();
+            status.state = "backoff".to_string();
         }
         tracing::info!(url, streams = subscribed.len(), "K 线流已连接");
         loop {
@@ -377,9 +407,19 @@ async fn manager(
                 Step::Message(Some(Ok(text))) => dispatch(&inner, &text),
                 Step::Message(Some(Err(error))) => {
                     tracing::warn!(%error, "K 线流断开");
+                    if let Ok(mut status) = inner.status.lock() {
+                        status.last_error = error;
+                        status.state = "backoff".to_string();
+                    }
                     break;
                 }
-                Step::Message(None) => break,
+                Step::Message(None) => {
+                    if let Ok(mut status) = inner.status.lock() {
+                        status.last_error = "K 线上游连接已关闭".to_string();
+                        status.state = "backoff".to_string();
+                    }
+                    break;
+                }
                 Step::Changed => {
                     let now = stream_names_of(&inner);
                     let added: Vec<String> = now
@@ -422,12 +462,14 @@ async fn manager(
                 }
             }
         }
+        let has_subscriptions = !stream_names_of(&inner).is_empty();
         {
             let mut status = inner.status.lock().expect("status");
             status.connected = false;
             status.env.clear();
+            status.state = if has_subscriptions { "backoff" } else { "idle" }.to_string();
         }
-        if stream_names_of(&inner).is_empty() {
+        if !has_subscriptions {
             // 订阅清空后不用等退避，直接回到等待状态。
             continue;
         }
@@ -574,8 +616,11 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["connected"], false, "没有订阅时上游不会连");
+        assert_eq!(body["state"], "idle", "空闲不是故障，前端要明确区分");
         assert_eq!(body["clients"], 0);
         assert_eq!(body["subscriptions"].as_array().unwrap().len(), 0);
+        assert_eq!(body["last_error"], "");
+        assert_eq!(body["last_env"], "");
     }
 
     /// 假上游：记录收到的指令，按脚本吐消息。

@@ -1606,10 +1606,11 @@ impl EngineRuntime {
         snapshot: &crate::providers::TradingSnapshot,
     ) -> Result<(), String> {
         let now = crate::now();
+        let point_key = format!("equity_point_ts.{mode}");
         let last: Option<i64> = tx
             .query_row(
-                "SELECT value FROM engine_state WHERE key='equity_point_ts'",
-                [],
+                "SELECT value FROM engine_state WHERE key=?1",
+                [&point_key],
                 |row| row.get::<_, String>(0),
             )
             .ok()
@@ -1634,12 +1635,14 @@ impl EngineRuntime {
                 |row| row.get(0),
             )
             .unwrap_or(0);
+        let wallet = snapshot.account.wallet;
+        let unrealized = snapshot.account.equity - snapshot.account.wallet;
         tx.execute(
-            "INSERT INTO equity_points(ts,mode,wallet,available,unrealized,margin_used,positions) VALUES(?1,?2,?3,?4,0,?5,?6)",
-            (now, mode, snapshot.account.equity, snapshot.account.available_balance, margin_used, open_positions),
+            "INSERT INTO equity_points(ts,mode,wallet,available,unrealized,margin_used,positions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            (now, mode, wallet, snapshot.account.available_balance, unrealized, margin_used, open_positions),
         )
         .map_err(|error| error.to_string())?;
-        upsert_state(tx, "equity_point_ts", &now.to_string())
+        upsert_state(tx, &point_key, &now.to_string())
     }
 
     fn persist_snapshot(
@@ -5693,7 +5696,7 @@ impl EngineRuntime {
     ///
     /// 默认只接管引擎自己开过的仓（本地有 `entry` 委托）；手上手动开的仓
     /// 要等 `risk.auto_protect_external` 打开，否则会替别人的仓位擅自挂单。
-    fn protection_targets(&self) -> Result<Vec<(String, String, f64, f64)>, String> {
+    fn protection_targets(&self) -> Result<Vec<(String, String, f64, f64, bool, bool)>, String> {
         let auto_external = self
             .db
             .setting("risk")
@@ -5706,16 +5709,29 @@ impl EngineRuntime {
         } else {
             "AND EXISTS(SELECT 1 FROM orders e WHERE e.mode=p.mode AND e.symbol=p.symbol AND e.purpose='entry')"
         };
-        let sql = format!(
-            "SELECT p.symbol,p.side,p.sl_price,p.tp_price FROM positions p \
-             WHERE p.mode='live' AND p.status='open' AND p.qty > 0 \
-             AND (p.sl_price > 0 OR p.tp_price > 0) {ownership} \
-             AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.mode=p.mode AND o.symbol=p.symbol \
+        // 按腿分别判断是否已存在：止损成功、止盈被拒时不能因为“有一条腿”
+        // 就跳过整个 symbol，否则止盈腿永远不会补挂。
+        let active_leg = |purpose: &str| {
+            format!(
+                "EXISTS(SELECT 1 FROM orders o WHERE o.mode=p.mode AND o.symbol=p.symbol \
                  AND o.side = CASE p.side WHEN 'long' THEN 'SELL' ELSE 'BUY' END \
-                 AND o.purpose IN ('stop_loss','take_profit') \
+                 AND o.purpose='{purpose}' \
                  AND o.status IN ('SUBMITTING','ACCEPTED','NEW','UNKNOWN') \
                  AND o.ts >= p.opened_at \
                  AND (o.status != 'ACCEPTED' OR o.exchange_order_id != ''))"
+            )
+        };
+        let sl_exists = active_leg("stop_loss");
+        let tp_exists = active_leg("take_profit");
+        let sql = format!(
+            "SELECT p.symbol,p.side,p.sl_price,p.tp_price, \
+             CASE WHEN p.sl_price > 0 AND NOT {sl_exists} THEN 1 ELSE 0 END, \
+             CASE WHEN p.tp_price > 0 AND NOT {tp_exists} THEN 1 ELSE 0 END \
+             FROM positions p \
+             WHERE p.mode='live' AND p.status='open' AND p.qty > 0 \
+             AND (p.sl_price > 0 OR p.tp_price > 0) {ownership} \
+             AND ((p.sl_price > 0 AND NOT {sl_exists}) \
+               OR (p.tp_price > 0 AND NOT {tp_exists}))"
         );
         let conn = self
             .db
@@ -5730,6 +5746,8 @@ impl EngineRuntime {
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
                     row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                    row.get::<_, i64>(4)? != 0,
+                    row.get::<_, i64>(5)? != 0,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -5765,7 +5783,7 @@ impl EngineRuntime {
             crate::live::ProtectionLeg,
             crate::submit::PreparedRequest,
         )> = Vec::new();
-        for (index, (symbol, side, sl, tp)) in targets.iter().enumerate() {
+        for (index, (symbol, side, sl, tp, missing_sl, missing_tp)) in targets.iter().enumerate() {
             let filter = filters.get(symbol).copied().unwrap_or_default();
             let legs = crate::live::protection_legs_mode(
                 symbol,
@@ -5778,6 +5796,14 @@ impl EngineRuntime {
                 dual_side,
             );
             for leg in legs {
+                let missing = if leg.kind == "STOP_MARKET" {
+                    *missing_sl
+                } else {
+                    *missing_tp
+                };
+                if !missing {
+                    continue;
+                }
                 let purpose = if leg.kind == "STOP_MARKET" {
                     crate::exit_reason::ExitReason::StopLoss.as_str()
                 } else {
@@ -6699,7 +6725,7 @@ fn apply_regime_transition_at(
     Ok(())
 }
 
-/// 周期尾AI 调参治理：只推进无候选守卫；候选由证据门通过后自动激活。
+/// 周期尾AI 调参治理：只推进无候选守卫；候选生成后立即自动激活。
 ///
 /// 调用方在 regime 切换处理后、同一事务内调用；错误由调用方告警，不阻断周期。
 fn apply_ai_tuning_governance(
@@ -10515,6 +10541,66 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
+    async fn missing_take_profit_is_rearmed_even_when_stop_loss_is_accepted() {
+        let db = test_db();
+        {
+            let conn = db.lock();
+            conn.execute(
+                "UPDATE app_settings SET value=?1 WHERE key='engine'",
+                [r#"{"enabled":true,"mode":"live"}"#],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,sl_price,tp_price,\
+                 peak_price,initial_sl_price,signal_score,opened_at,status,mode) \
+                 VALUES('BTCUSDT','long',0.5,51000,50500,49000,60000,51000,49000,0.0,1,'open','live'); \
+                 INSERT INTO orders(ts,symbol,side,order_type,qty,price,status,purpose,client_order_id,exchange_order_id,reduce_only,mode) \
+                 VALUES(1,'BTCUSDT','BUY','MARKET',0.5,51000,'FILLED','entry','nq-entry','',0,'live');",
+            )
+            .unwrap();
+        }
+        let runtime = test_runtime(&db);
+        let first = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (200, r#"{"orderId":101,"status":"NEW"}"#),
+            (400, r#"{"code":-2019,"msg":"Margin is insufficient."}"#),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &first, Vec::new())
+            .await
+            .unwrap();
+        assert!(failures.iter().any(|failure| failure.contains("保护单")));
+
+        // 第二轮只应补缺失的止盈腿；止损腿已 ACCEPTED，不能重复挂。
+        let retry = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (200, r#"{"orderId":102,"status":"NEW"}"#),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &retry, Vec::new())
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            retry.sent_count(),
+            2,
+            "第二轮应只发「持仓模式 + 止盈」两条请求，实际 {:?}",
+            retry.sent_urls()
+        );
+        let conn = db.lock();
+        let (stop, take): (i64, i64) = conn
+            .query_row(
+                "SELECT SUM(purpose='stop_loss' AND status='ACCEPTED'), \
+                 SUM(purpose='take_profit' AND status='ACCEPTED') \
+                 FROM orders WHERE mode='live'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((stop, take), (1, 1), "止损只保留一条，止盈必须补挂成功");
+    }
+
+    #[tokio::test]
     async fn an_unknown_close_is_reconciled_by_the_next_cycle() {
         let db = test_db();
         seed_live_position(&db);
@@ -11280,7 +11366,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             }],
         )
         .unwrap();
-        let id = crate::ai_tuning::insert_candidate(
+        crate::ai_tuning::insert_candidate(
             conn,
             "range-ai-governance",
             "range",
@@ -11288,10 +11374,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             &snapshot,
             Some(parent.id),
         )
-        .unwrap();
-        crate::ai_tuning::mark_evidence(conn, id, true, &serde_json::json!({"gate":{"pass":true}}))
-            .unwrap();
-        id
+        .unwrap()
     }
 
     #[test]

@@ -32,6 +32,26 @@ export function distancePct(mark: number, trigger: number): number | null {
   if (!(mark > 0) || !(trigger > 0)) return null
   return Math.abs((trigger - mark) / mark) * 100
 }
+export function protectionStatus(
+  position: { tp_mode?: string; tp_price?: number; sl_price?: number },
+  stop?: { trigger_price?: number },
+  takeProfit?: { trigger_price?: number },
+): '已挂' | '止损已挂（ROI 止盈）' | '部分' | '未挂' {
+  const hasStop = Number(stop?.trigger_price || 0) > 0
+  const hasTakeProfit = Number(takeProfit?.trigger_price || 0) > 0
+  const roiTakeProfit =
+    position.tp_mode === 'roi' ||
+    (Number(position.tp_price || 0) <= 0 && Number(position.sl_price || 0) > 0)
+  if (roiTakeProfit) return hasStop ? '止损已挂（ROI 止盈）' : '未挂'
+  return hasStop && hasTakeProfit ? '已挂' : hasStop || hasTakeProfit ? '部分' : '未挂'
+}
+
+export function protectionTagClass(status?: string): string {
+  if (status === '已挂' || status === '止损已挂（ROI 止盈）') return 'tag-long'
+  if (status === '部分') return 'tag-warn'
+  return 'tag-dim'
+}
+
 export function protectionForPosition(
   position: { symbol?: string; side?: string },
   protections: { symbol?: string; side?: string; type?: string; trigger_price?: number }[],

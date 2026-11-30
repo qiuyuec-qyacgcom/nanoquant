@@ -1,6 +1,6 @@
 use crate::providers::{candle_metrics, CandleSnapshot};
 
-const MIN_BARS_FOR_REGIME: usize = 30;
+pub(crate) const MIN_BARS_FOR_REGIME: usize = 30;
 pub(crate) const MARKET_QUORUM: usize = 6;
 
 /// 区间子类型：只让 `volatile_range` 进入 MR 主流程。

@@ -60,6 +60,8 @@ const execTag = computed(() => {
 const klineTag = computed(() => {
   if (!klines.value) return { text: '读取中…', cls: 'tag-dim' }
   if (klines.value.connected) return { text: '已连接', cls: 'tag-long' }
+  if (klines.value.state === 'connecting') return { text: '连接中', cls: 'tag-warn' }
+  if (klines.value.state === 'backoff') return { text: '重连中', cls: 'tag-warn' }
   const subs = (klines.value.subscriptions || []).length
   if (subs > 0) return { text: '未连接', cls: 'tag-warn' }
   return { text: '空闲', cls: 'tag-dim' }
@@ -265,8 +267,8 @@ useSilentRefresh(load, 15000)
             <tr>
               <td class="muted">上游</td>
               <td class="mono">
-                {{ klines.connected ? '已连接' : '未连接' }}
-                <span class="muted">{{ klines.env ? ' · ' + klines.env : '' }}</span>
+                {{ klines.connected ? '已连接' : klines.state === 'backoff' ? '重连中' : klines.state === 'connecting' ? '连接中' : '未连接' }}
+                <span class="muted">{{ klines.env || klines.last_env ? ' · ' + (klines.env || klines.last_env) : '' }}</span>
               </td>
             </tr>
             <tr>
@@ -274,6 +276,10 @@ useSilentRefresh(load, 15000)
               <td class="mono">
                 {{ (klines.subscriptions || []).length }} 路 · 客户端 {{ klines.clients ?? 0 }} 个
               </td>
+            </tr>
+            <tr v-if="klines.last_error">
+              <td class="muted">最近错误</td>
+              <td class="mono">{{ klines.last_error }}</td>
             </tr>
             <tr>
               <td class="muted">最后消息</td>

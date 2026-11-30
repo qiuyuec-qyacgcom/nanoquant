@@ -111,7 +111,7 @@ struct OpenPosition {
     initial_qty: f64,
     sl_pct: f64,
     tp_pct: f64,
-    /// 开仓时该标的的 ATR%，落库到成交明细供证据门/GA 使用。
+    /// 开仓时该标的的 ATR%，落库到成交明细供回测/GA 使用。
     atr_pct: f64,
     stop_price: f64,
     tp_price: f64,
@@ -780,56 +780,6 @@ pub fn run_with_cancel(
 
 pub fn run(bars: &[HistoryBar], config: &EngineConfig) -> Result<BacktestResult, String> {
     run_with_cancel(bars, config, &AtomicBool::new(false))
-}
-
-/// 跑两遍回测（基线 / 信号延后 N 根），产出前视偏差结论。
-pub fn run_lookahead(
-    bars: &[HistoryBar],
-    base: &EngineConfig,
-    shift_bars: usize,
-) -> Result<crate::overfit::LookaheadReport, String> {
-    let baseline = run(bars, base)?;
-    let mut shifted = base.clone();
-    shifted.signal_shift_bars = shift_bars;
-    let shifted = run(bars, &shifted)?;
-    let expectancy = |result: &BacktestResult| {
-        result
-            .summary
-            .get("expectancy")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0)
-    };
-    Ok(crate::overfit::evaluate_lookahead(
-        expectancy(&baseline),
-        expectancy(&shifted),
-    ))
-}
-
-/// 对序列末尾的 bar，用两种 warmup 长度算 ATR%，比较相对差异。
-pub fn measure_recursive_divergence(
-    candles: &[crate::providers::CandleSnapshot],
-    atr_period: usize,
-) -> f64 {
-    let end = candles.len();
-    let short = end.saturating_sub(30);
-    let long = end.saturating_sub(120);
-    if short == 0 || long == 0 || short == long {
-        return 0.0;
-    }
-    let short_atr = crate::providers::candle_metrics(&candles[short..], atr_period);
-    let long_atr = crate::providers::candle_metrics(&candles[long..], atr_period);
-    match (short_atr, long_atr) {
-        (Some(short), Some(long)) => {
-            let a = short.atr_pct;
-            let b = long.atr_pct;
-            if a.abs() > 1e-9 {
-                (b - a).abs() / a.abs()
-            } else {
-                0.0
-            }
-        }
-        _ => 0.0,
-    }
 }
 
 pub fn funding_crossings(previous_ts: i64, ts: i64) -> i64 {
@@ -1548,7 +1498,7 @@ pub fn run_walkforward_basket_fixed(
             }
             // 只要训练/测试窗口可跑，就说明该标的数据有效；目标 regime 的样本
             // 由 fold_results / oos_trades 单独统计，不能把「当前没有该 regime 成交」
-            // 误判成「标的数据不可用」，否则证据门会直接报错而拿不到任何样本。
+            // 误判成「标的数据不可用」，否则调参回测会直接报错而拿不到任何样本。
             evaluated = true;
             let is_returns = target_returns(&train_result.trades, target);
             let oos_returns = target_returns(&test_result.trades, target);
@@ -1655,7 +1605,7 @@ fn average(values: &[f64]) -> f64 {
 }
 
 fn bootstrap_ci(returns: &[f64]) -> Value {
-    // 少于 10 笔不构建置信区间；B3 证据门的 30 笔门槛由调用方另行保证。
+    // 少于 10 笔不构建置信区间；样本门槛由调用方另行保证。
     if returns.len() < 10 {
         return json!({"ci_low":0.0,"ci_high":0.0,"p_positive":0.0,"n_trades":returns.len()});
     }

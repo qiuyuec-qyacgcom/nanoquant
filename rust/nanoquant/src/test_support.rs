@@ -10,7 +10,7 @@ use axum::Router;
 use serde_json::Value;
 use tower::ServiceExt;
 
-/// 测试统一使用的主密钥；evidence_task 的 test-master-key 语义不同，不在此列。
+/// 测试统一使用的主密钥。
 pub(crate) const MASTER_KEY: &str = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
 
 /// AI 测试共用表结构；各夹具只插入自己需要的数据。
