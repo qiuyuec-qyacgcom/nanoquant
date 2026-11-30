@@ -1290,44 +1290,25 @@ mod tests {
         }
     }
 
-    const MASTER_KEY: &str = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    use crate::test_support::MASTER_KEY;
 
     fn fixture(path: &std::path::Path, with_provider: bool) -> Db {
-        let _ = std::fs::remove_file(path);
-        let conn = rusqlite::Connection::open(path).unwrap();
         let provider_sql = if with_provider {
             "INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1', \
              'Z2luZGVy', 'deepseek-v4', 0.2, 1024, 'auto', 5, 1, 1, 10, 'primary', '{}', 1, 1);"
         } else {
             ""
         };
-        // 用固定主密钥加密的 api_key 密文由测试内临时生成，避免依赖外部夹具。
-        let sql = format!(
-            "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-             CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-             CREATE TABLE ai_call_logs(id INTEGER PRIMARY KEY, ts INTEGER, provider TEXT, model TEXT, purpose TEXT, \
-             ok INTEGER, latency_ms INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd REAL, error TEXT, raw_text TEXT); \
-             CREATE TABLE ai_providers(id INTEGER PRIMARY KEY, name TEXT, protocol TEXT, base_url TEXT, \
-             api_key_enc TEXT, model TEXT, temperature REAL, max_tokens INTEGER, reasoning_effort TEXT, \
-             timeout_sec INTEGER, json_mode INTEGER, enabled INTEGER, priority INTEGER, role TEXT, \
-             extra TEXT, created_at INTEGER, updated_at INTEGER); \
-             CREATE TABLE news_items(id INTEGER PRIMARY KEY, ts INTEGER, source TEXT, title TEXT, url TEXT, \
-             summary TEXT, sentiment REAL, symbols TEXT, dedupe TEXT, raw TEXT); \
-CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, \
-              source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, \
-              enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, \
-              created_at INTEGER, updated_at INTEGER, expires_at INTEGER); \
-             CREATE TABLE strategy_profiles(id INTEGER PRIMARY KEY, name TEXT UNIQUE, description TEXT, rule TEXT, \
-              enabled INTEGER, priority INTEGER, filters TEXT, created_at INTEGER, updated_at INTEGER); \
-             INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{{\"symbols\":[\"BTCUSDT\"],\"side\":\"long\"}}',1,1); \
+        let data = format!(
+            "INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{{\"symbols\":[\"BTCUSDT\"],\"side\":\"long\"}}',1,1); \
              INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"monthly_budget_usd\":3,\"temperature\":0.2,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO app_settings VALUES('risk','{{\"max_leverage\":20}}',0); \
              INSERT INTO app_settings VALUES('strategy','{{\"timeframe\":\"15m\"}}',0); \
              {provider_sql}"
         );
-        conn.execute_batch(&sql).unwrap();
-        drop(conn);
-        Db::open(path.to_str().unwrap()).unwrap()
+        let db = crate::test_support::temp_db(path, crate::test_support::AI_SCHEMA);
+        db.lock().execute_batch(&data).unwrap();
+        db
     }
 
     fn encrypt_fixture_key(db: &Db) {

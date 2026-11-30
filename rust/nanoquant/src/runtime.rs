@@ -7438,15 +7438,19 @@ mod tests {
         assert_eq!(both.spread_bps_max, 2.0, "新键优先于旧键");
     }
 
-    fn test_runtime(db: &Db) -> EngineRuntime {
+    fn test_runtime_with_bus(db: &Db, events: crate::events::EventBus) -> EngineRuntime {
         let lock = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
         EngineRuntime::new(
             db.clone(),
             lock,
-            b"MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=".to_vec(),
-            crate::events::EventBus::new(None),
+            crate::test_support::MASTER_KEY.as_bytes().to_vec(),
+            events,
         )
         .with_reviewer(Arc::new(TestApproveReviewer::default()))
+    }
+
+    fn test_runtime(db: &Db) -> EngineRuntime {
+        test_runtime_with_bus(db, crate::events::EventBus::new(None))
     }
 
     #[derive(Default)]
@@ -8873,14 +8877,7 @@ mod tests {
     }
 
     fn test_runtime_with_events(db: &Db) -> EngineRuntime {
-        let lock = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-        EngineRuntime::new(
-            db.clone(),
-            lock,
-            b"MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=".to_vec(),
-            crate::events::EventBus::new(Some(db.clone())),
-        )
-        .with_reviewer(Arc::new(TestApproveReviewer::default()))
+        test_runtime_with_bus(db, crate::events::EventBus::new(Some(db.clone())))
     }
 
     /// 一笔已开仓的 demo 夹具：由标记价决定触发止损（亏损）还是止盈（盈利）。

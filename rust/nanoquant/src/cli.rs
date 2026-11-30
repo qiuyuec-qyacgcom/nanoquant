@@ -45,10 +45,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "set-exchange-credentials",
         "写入交易所 API Key/Secret 并切换交易环境（--api-key/--api-secret 或 --from-stdin 两行；默认 live）",
     ),
-    (
-        "seed-symbols",
-        "为既有数据库补默认标的池（默认 dry-run，--apply 才写入）",
-    ),
+
     ("rl-replay", "回放历史 orders/trades 训练 RL 执行 Q 表"),
     (
         "ga-tune",
@@ -57,7 +54,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mock-exec-core", "模拟执行内核"),
     ("mock-exchange", "模拟交易所 /fapi/*"),
     ("verify-partial-tp", "部分止盈复核"),
-    ("contract-diff", "契约对照：与 P0 基线逐端点比对"),
+
     (
         "zero-python",
         "零解释器门禁：仓库/运行时/镜像/文本/归档分层检索",
@@ -109,7 +106,7 @@ struct Options {
     api_key: Option<String>,
     api_secret: Option<String>,
     from_stdin: bool,
-    baseline: Option<String>,
+
     episodes: Option<u32>,
     alpha: Option<f64>,
     gamma: Option<f64>,
@@ -157,7 +154,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut api_key = None;
     let mut api_secret = None;
     let mut from_stdin = false;
-    let mut baseline = None;
+
     let mut episodes: Option<u32> = None;
     let mut alpha: Option<f64> = None;
     let mut gamma: Option<f64> = None;
@@ -319,10 +316,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 api_secret = argv.get(index).cloned();
             }
             "--from-stdin" => from_stdin = true,
-            "--baseline" => {
-                index += 1;
-                baseline = argv.get(index).cloned();
-            }
+
             "--episodes" => {
                 index += 1;
                 episodes = argv.get(index).and_then(|value| value.parse().ok());
@@ -394,7 +388,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         api_key,
         api_secret,
         from_stdin,
-        baseline,
+
         episodes,
         alpha,
         gamma,
@@ -456,11 +450,10 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "verify-exec-core" => verify_exec_core_command(&options),
         "show-exec-secret" => show_exec_secret(&options, config),
         "set-exchange-credentials" => set_exchange_credentials(&options, config),
-        "seed-symbols" => seed_symbols(&options),
+
         "rl-replay" => rl_replay(&options),
         "ga-tune" => ga_tune_command(&options),
 
-        "contract-diff" => contract_diff_command(&options, config),
         "zero-python" => zero_python(&options, config),
         _ => Err((
             2,
@@ -591,61 +584,6 @@ fn print_zero_python_human(value: &Value) {
             value["archive"]["exec_in_archive"].as_u64().unwrap_or(0),
         );
     }
-}
-
-/// 为既有数据库补默认标的池。
-///
-/// bootstrap 只在「新建数据库」时写默认标的池，老库的池一直是空的：
-/// 引擎扫不到标的 → 每轮信号审计都是空的。这里对老库做一次幂等回填：
-/// 池为空才写入，非空一律不动（尊重用户自己增删过的池子）。
-fn seed_symbols(options: &Options) -> Result<(i32, Value), (i32, String)> {
-    let db = open_db(&options.db_path)?;
-    let conn = db
-        .conn
-        .lock()
-        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
-    let existing: i64 = conn
-        .query_row("SELECT COUNT(*) FROM trading_symbols", [], |row| row.get(0))
-        .map_err(|error| (1, format!("读取标的池失败: {error}")))?;
-    if existing > 0 {
-        return Ok((
-            0,
-            json!({
-                "ok": true,
-                "seeded": 0,
-                "dry_run": !options.apply,
-                "skipped": true,
-                "existing": existing,
-                "detail": format!("标的池已有 {existing} 个标的，未做任何改动"),
-            }),
-        ));
-    }
-    if !options.apply {
-        return Ok((
-            0,
-            json!({
-                "ok": true,
-                "seeded": 0,
-                "dry_run": true,
-                "skipped": false,
-                "existing": existing,
-                "detail": "标的池为空；加 --apply 执行写入".to_string(),
-            }),
-        ));
-    }
-    let seeded =
-        crate::bootstrap::seed_default_symbols(&conn, crate::now()).map_err(|error| (1, error))?;
-    Ok((
-        0,
-        json!({
-            "ok": true,
-            "seeded": seeded,
-            "dry_run": false,
-            "skipped": false,
-            "existing": existing,
-            "detail": format!("已写入 {seeded} 个默认标的（币安 U 本位规格）"),
-        }),
-    ))
 }
 
 fn open_db(path: &str) -> Result<Db, (i32, String)> {
@@ -1684,20 +1622,6 @@ fn mock_service(options: &Options, exchange: bool) -> Result<(i32, Value), (i32,
     }
 }
 
-fn contract_diff_command(
-    options: &Options,
-    config: &Config,
-) -> Result<(i32, Value), (i32, String)> {
-    let baseline = options
-        .baseline
-        .clone()
-        .ok_or((2, "缺少 --baseline <file>".to_string()))?;
-    let output = crate::ops_tools::contract_diff(&config.home, Path::new(&baseline))
-        .map_err(|error| (1, error))?;
-    let ok = output["ok"].as_bool().unwrap_or(false);
-    Ok((if ok { 0 } else { 1 }, output))
-}
-
 fn verify_exec_core_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let output =
         crate::ops_tools::verify_exec_core(options.target.as_deref(), options.secret.as_deref())
@@ -2322,7 +2246,7 @@ mod tests {
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 25);
+        assert_eq!(text.len(), 23);
         for name in [
             "preflight",
             "reconcile",
@@ -2341,13 +2265,11 @@ mod tests {
             "verify-exec-core",
             "show-exec-secret",
             "set-exchange-credentials",
-            "seed-symbols",
             "rl-replay",
             "ga-tune",
             "mock-exec-core",
             "mock-exchange",
             "verify-partial-tp",
-            "contract-diff",
             "zero-python",
         ] {
             assert!(text.contains(&name), "缺少命令 {name}");
@@ -2467,54 +2389,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_symbols_backfills_an_empty_pool_and_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!("nq-cli-seed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("nanoquant.db");
-        crate::bootstrap::initialize(&db_path, &dir.join(".master_key"), Some("test-password"))
-            .unwrap();
-        {
-            // 模拟老库：建库后清空标的池
-            let db = Db::open(db_path.to_string_lossy().as_ref()).unwrap();
-            let conn = db.lock();
-            conn.execute_batch("DELETE FROM trading_symbols").unwrap();
-        }
-        let mut cfg = config();
-        cfg.db_path = db_path.to_string_lossy().into_owned();
-        let args = [
-            "ops".to_string(),
-            "seed-symbols".to_string(),
-            "--db".to_string(),
-            cfg.db_path.clone(),
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        let apply_args = [
-            "ops".to_string(),
-            "seed-symbols".to_string(),
-            "--apply".to_string(),
-            "--db".to_string(),
-            cfg.db_path.clone(),
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        let count = |db_path: &str| -> i64 {
-            let db = Db::open(db_path).unwrap();
-            let conn = db.lock();
-            conn.query_row("SELECT COUNT(*) FROM trading_symbols", [], |row| row.get(0))
-                .unwrap()
-        };
-        assert_eq!(run(&args, &cfg), 0, "dry-run 应成功");
-        assert_eq!(count(&cfg.db_path), 0, "dry-run 不应写入");
-        assert_eq!(run(&apply_args, &cfg), 0, "空池应该被回填");
-        assert_eq!(count(&cfg.db_path), 3, "默认池应为 3 个标的");
-        assert_eq!(run(&apply_args, &cfg), 0, "重复执行应仍成功");
-        assert_eq!(count(&cfg.db_path), 3, "重复执行不应重复写入");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
     fn preflight_passes_on_a_bootstrapped_database() {
         let dir = std::env::temp_dir().join(format!("nq-cli-preflight-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

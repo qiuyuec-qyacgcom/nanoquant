@@ -793,18 +793,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn contract(symbol: &str, contract_type: &str, status: &str, quote: &str) -> Value {
-        json!({
-            "symbol": symbol,
-            "baseAsset": symbol.trim_end_matches(quote),
-            "contractType": contract_type,
-            "status": status,
-            "quoteAsset": quote,
-            "filters": [
-                {"filterType": "LOT_SIZE", "stepSize": "0.0010", "minQty": "0.0010"},
-                {"filterType": "PRICE_FILTER", "tickSize": "0.010"},
-                {"filterType": "MIN_NOTIONAL", "notional": "5"}
-            ]
-        })
+        crate::test_support::contract_json(symbol, contract_type, status, quote)
     }
 
     #[test]

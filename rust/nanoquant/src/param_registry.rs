@@ -416,7 +416,7 @@ static DEFAULTS: OnceLock<Value> = OnceLock::new();
 
 fn defaults() -> &'static Value {
     DEFAULTS.get_or_init(|| {
-        serde_json::from_str(include_str!("default_settings.json")).expect("default_settings.json")
+        serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).expect("default_settings.json")
     })
 }
 
@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn every_non_sensitive_default_field_is_registered() {
-        let defaults: Value = serde_json::from_str(include_str!("default_settings.json")).unwrap();
+        let defaults: Value = serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).unwrap();
         for (group, object) in defaults.as_object().unwrap() {
             if group == "security" {
                 continue;
@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn require_agreement_is_removed_from_defaults() {
-        let defaults: Value = serde_json::from_str(include_str!("default_settings.json")).unwrap();
+        let defaults: Value = serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).unwrap();
         assert!(
             defaults
                 .get("ai")

@@ -967,202 +967,6 @@ pub async fn p99_real(
         "close": stats("close", &close_samples),
     }))
 }
-// ---------------------------------------------------------------- contract-diff
-
-/// 契约对照：解析 P0 基线与 Rust 源码路由，比较方法与被归一化的路径。
-pub fn contract_diff(root: &Path, baseline_path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(baseline_path)
-        .map_err(|error| format!("读取基线 {} 失败: {error}", baseline_path.display()))?;
-    let baseline: Value =
-        serde_json::from_str(&text).map_err(|error| format!("基线不是合法 JSON: {error}"))?;
-    let endpoints = baseline["endpoints"]
-        .as_array()
-        .ok_or_else(|| "基线缺少 endpoints 数组".to_string())?;
-    let routes = scan_rust_routes(&root.join("rust/nanoquant/src"))?;
-    let mut missing = Vec::new();
-    let mut baseline_keys = std::collections::HashSet::new();
-    for endpoint in endpoints {
-        let raw_method = endpoint["method"].as_str().unwrap_or("");
-        let method = if raw_method == "WEBSOCKET" {
-            "GET".to_string()
-        } else {
-            raw_method.to_ascii_uppercase()
-        };
-        let path = endpoint["full_path"]
-            .as_str()
-            .or_else(|| endpoint["path"].as_str())
-            .unwrap_or("");
-        let full = if path.starts_with("/api/") {
-            path.to_string()
-        } else {
-            format!("/api/v1{path}")
-        };
-        let key = normalize_route(&full);
-        baseline_keys.insert((method.clone(), key.clone()));
-        if !routes
-            .iter()
-            .any(|(route_method, route_path, _, _)| *route_method == method && *route_path == key)
-        {
-            missing.push(json!({
-                "method": method,
-                "path": full,
-                "group": endpoint["group"],
-                "auth": endpoint["auth"],
-            }));
-        }
-    }
-    let extra: Vec<Value> = routes
-        .iter()
-        .filter(|(method, path, _, _)| !baseline_keys.contains(&(method.clone(), path.clone())))
-        .map(|(method, path, file, line)| {
-            json!({"method": method, "path": path, "file": file, "line": line})
-        })
-        .collect();
-    Ok(json!({
-        "ok": missing.is_empty(),
-        "baseline_count": endpoints.len(),
-        "baseline_totals": baseline["totals"],
-        "rust_route_count": routes.len(),
-        "missing_count": missing.len(),
-        "extra_count": extra.len(),
-        "missing": missing,
-        "extra": extra,
-        "baseline_sha256": baseline["endpoints_sha256"],
-    }))
-}
-
-fn normalize_route(path: &str) -> String {
-    let mut out = String::new();
-    let mut in_brace = false;
-    for character in path.chars() {
-        match character {
-            '{' => in_brace = true,
-            '}' => {
-                in_brace = false;
-                out.push_str("{}");
-            }
-            _ if in_brace => {}
-            _ => out.push(character),
-        }
-    }
-    out
-}
-
-fn scan_rust_routes(dir: &Path) -> Result<Vec<(String, String, String, usize)>, String> {
-    let mut routes = Vec::new();
-    walk_rust_sources(dir, dir, &mut routes)?;
-    Ok(routes)
-}
-
-fn walk_rust_sources(
-    root: &Path,
-    dir: &Path,
-    routes: &mut Vec<(String, String, String, usize)>,
-) -> Result<(), String> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|error| format!("读取 {} 失败: {error}", dir.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().and_then(|name| name.to_str()) == Some("target") {
-                continue;
-            }
-            walk_rust_sources(root, &path, routes)?;
-            continue;
-        }
-        if path.extension().and_then(|value| value.to_str()) != Some("rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
-        // 测试模块里的 Router 是夹具，不是对外契约。
-        let text = match text.find("mod tests") {
-            Some(position) => &text[..position],
-            None => text.as_str(),
-        };
-        let relative = path
-            .strip_prefix(root)
-            .map(|value| value.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| path.to_string_lossy().to_string());
-        let mut search = 0;
-        while let Some(position) = text[search..].find(".route(") {
-            let call_start = search + position;
-            let open = call_start + ".route".len();
-            let Some(close) = matching_paren(&text, open) else {
-                break;
-            };
-            let call = &text[open..=close];
-            if let Some(literal) = first_string_literal(call) {
-                let full = if literal.starts_with("/api/") {
-                    literal
-                } else {
-                    format!("/api/v1{literal}")
-                };
-                let normalized = normalize_route(&full);
-                let line = text[..call_start].matches('\n').count() + 1;
-                for (needle, method) in [
-                    ("get(", "GET"),
-                    ("post(", "POST"),
-                    ("delete(", "DELETE"),
-                    ("put(", "PUT"),
-                    ("patch(", "PATCH"),
-                    ("patch_route(", "PATCH"),
-                ] {
-                    if call.contains(needle) {
-                        routes.push((
-                            method.to_string(),
-                            normalized.clone(),
-                            relative.clone(),
-                            line,
-                        ));
-                    }
-                }
-            }
-            search = close + 1;
-        }
-    }
-    Ok(())
-}
-
-fn matching_paren(text: &str, open: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if bytes.get(open) != Some(&b'(') {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (offset, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *byte == b'\\' {
-                escaped = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn first_string_literal(call: &str) -> Option<String> {
-    let start = call.find('"')? + 1;
-    let end = call[start..].find('"')? + start;
-    Some(call[start..end].to_string())
-}
 
 // ---------------------------------------------------------------- config-audit
 
@@ -1180,9 +984,6 @@ pub const CONFIG_AUDIT_ALLOWLIST: &[&str] = &[
     "auto_disable_negative",
     "global_review_every_trades",
 ];
-
-/// 配置键来源：编译期嵌入，发布环境没有源码也能列出全部键。
-const DEFAULT_SETTINGS: &str = include_str!("default_settings.json");
 
 /// 递归收集 JSON 对象键名；数组展开，键名去重。
 fn collect_leaf_keys(value: &Value, out: &mut BTreeSet<String>) {
@@ -1310,8 +1111,8 @@ fn scan_source_literals(source_dir: &Path) -> Result<(BTreeSet<String>, usize), 
 /// 配置消费审计：列出 `default_settings.json` 中未被 Rust 源码字符串字面量
 /// 引用的叶子键（白名单除外）。源码目录缺失时返回 `source_available=false`。
 pub fn config_audit(source_dir: &Path, allowlist: &[&str]) -> Result<Value, String> {
-    let parsed: Value =
-        serde_json::from_str(DEFAULT_SETTINGS).map_err(|error| error.to_string())?;
+    let parsed: Value = serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON)
+        .map_err(|error| error.to_string())?;
     let mut keys = BTreeSet::new();
     collect_leaf_keys(&parsed, &mut keys);
     if !source_dir.is_dir() {
@@ -1525,36 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_diff_reports_missing_paths_and_extra_routes() {
-        let dir = std::env::temp_dir().join(format!("nq-contract-{}", crate::now_millis()));
-        let src = dir.join("rust/nanoquant/src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(
-            src.join("api.rs"),
-            "Router::new()\n    .route(\"/health\", get(health))\n    .route(\"/thing/{id}\", post(thing).delete(drop_thing));\n",
-        )
-        .unwrap();
-        let baseline = dir.join("baseline.json");
-        std::fs::write(
-            &baseline,
-            json!({"endpoints": [
-                {"method": "GET", "full_path": "/api/v1/health", "group": "auth", "auth": "public"},
-                {"method": "POST", "full_path": "/api/v1/thing/{thing_id}", "group": "x", "auth": "user"},
-                {"method": "GET", "full_path": "/api/v1/missing", "group": "x", "auth": "user"}
-            ]})
-            .to_string(),
-        )
-        .unwrap();
-        let value = contract_diff(&dir, &baseline).unwrap();
-        assert_eq!(value["ok"], false);
-        assert_eq!(value["missing_count"], 1);
-        assert_eq!(value["missing"][0]["path"], "/api/v1/missing");
-        assert_eq!(value["extra_count"], 1, "DELETE 路由不在基线中");
-        assert_eq!(value["extra"][0]["method"], "DELETE");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
     fn config_audit_reports_unreferenced_keys() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let report = config_audit(&source, CONFIG_AUDIT_ALLOWLIST).unwrap();

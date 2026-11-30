@@ -2204,7 +2204,7 @@ mod tests {
     use std::sync::Mutex;
     use tower::ServiceExt;
 
-    const MASTER_KEY: &str = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    use crate::test_support::MASTER_KEY;
 
     struct FakeTransport {
         replies: Mutex<Vec<HttpReply>>,
@@ -2247,8 +2247,6 @@ mod tests {
     }
 
     fn fixture(path: &std::path::Path, with_ai: bool) -> Db {
-        let _ = std::fs::remove_file(path);
-        let conn = rusqlite::Connection::open(path).unwrap();
         let provider_sql = if with_ai {
             "INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1', \
              'k', 'deepseek-v4', 0.2, 1024, 'auto', 5, 1, 1, 10, 'primary', '{}', 1, 1);"
@@ -2282,22 +2280,23 @@ mod tests {
              INSERT INTO mantras VALUES(1,'追高','当突破前高时追多','[]','entry','manual',0.8,0.7,0,0,0,1,1,1,0,'{{}}',100,100,0); \
              {provider_sql}"
         );
-        conn.execute_batch(&sql).unwrap();
+        let db = crate::test_support::temp_db(path, &sql);
         if with_ai {
-            conn.execute("UPDATE ai_providers SET api_key_enc = ?1", [&cipher])
+            db.lock()
+                .execute("UPDATE ai_providers SET api_key_enc = ?1", [&cipher])
                 .unwrap();
         }
-        conn.execute_batch(
-            "INSERT INTO trades VALUES(1,'BTCUSDT','long',0.1,100,110,5,0,10,10,50,0.2,900,1000,100,'tp',0.7,'ok',0.8,0,'demo',0,'', \
+        db.lock()
+            .execute_batch(
+                "INSERT INTO trades VALUES(1,'BTCUSDT','long',0.1,100,110,5,0,10,10,50,0.2,900,1000,100,'tp',0.7,'ok',0.8,0,'demo',0,'', \
              '{\"injected_mantra_ids\":[1]}','[1]'); \
              INSERT INTO trades VALUES(2,'BTCUSDT','short',0.1,100,90,5,0,-10,-10,-50,0.2,800,900,100,'sl',0.6,'bad',0.5,0,'demo',0,'', \
              '{\"injected_mantra_ids\":[1]}','[]'); \
              INSERT INTO trades VALUES(3,'ETHUSDT','long',0.1,100,120,5,0,20,20,100,0.2,700,800,100,'tp',0.8,'ok',0.9,0,'demo',0,'', \
              '{}','[]');",
-        )
-        .unwrap();
-        drop(conn);
-        Db::open(path.to_str().unwrap()).unwrap()
+            )
+            .unwrap();
+        db
     }
 
     /// 追加 `count` 笔待复盘闭环交易，用于跨过 10 笔结构性证据门。

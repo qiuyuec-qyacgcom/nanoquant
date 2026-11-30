@@ -566,7 +566,7 @@ mod tests {
     use crate::db::Db;
     use std::sync::{Arc, Mutex};
 
-    const MASTER_KEY: &str = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    use crate::test_support::MASTER_KEY;
 
     struct FakeTransport {
         replies: Mutex<Vec<HttpReply>>,

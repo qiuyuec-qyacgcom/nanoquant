@@ -94,15 +94,7 @@ mod tests {
     use super::*;
 
     fn gates() -> ScanGates {
-        ScanGates {
-            atr_pct_min: 0.3,
-            atr_pct_max: 5.0,
-            volume_ratio_min: 0.8,
-            min_24h_quote_volume: 3e6,
-            spread_bps_max: 8.0,
-            funding_veto_bps: 5.0,
-            entry_threshold: 0.5,
-        }
+        crate::test_support::scan_gates(0.3, 5.0, 0.8, 3e6, 8.0, 5.0, 0.5)
     }
 
     fn candidate(symbol: &str, atr: f64, vol: f64, quote: f64, strength: f64) -> Candidate {

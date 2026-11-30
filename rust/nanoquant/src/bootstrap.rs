@@ -14,7 +14,6 @@ pub struct BootstrapReport {
 }
 
 const SCHEMA_VERSION: &str = "1";
-const DEFAULT_SETTINGS: &str = include_str!("default_settings.json");
 
 /// 递归补齐缺失键：已有值（含用户改动与密码哈希）一律保留，数组整体不合并。
 fn merge_missing(target: &mut Value, defaults: &Value) {
@@ -46,7 +45,8 @@ pub fn initialize(
     crate::schema::migrate(&conn)?;
 
     let defaults: serde_json::Map<String, Value> =
-        serde_json::from_str(DEFAULT_SETTINGS).map_err(|e| format!("默认配置无法解析: {e}"))?;
+        serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON)
+            .map_err(|e| format!("默认配置无法解析: {e}"))?;
     let now = crate::now();
     for (key, value) in &defaults {
         let raw = serde_json::to_string(value).map_err(|e| format!("序列化 {key} 失败: {e}"))?;

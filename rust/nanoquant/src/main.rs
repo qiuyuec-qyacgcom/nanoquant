@@ -16,6 +16,9 @@
 
 mod ai;
 
+#[cfg(test)]
+mod test_support;
+
 mod account_balance;
 mod ai_analysis;
 mod ai_client;

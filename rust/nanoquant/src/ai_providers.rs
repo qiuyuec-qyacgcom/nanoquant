@@ -980,25 +980,16 @@ mod tests {
         }
     }
 
-    const MASTER_KEY: &str = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    use crate::test_support::MASTER_KEY;
 
     fn fixture(path: &std::path::Path) -> Db {
-        let _ = std::fs::remove_file(path);
-        let conn = rusqlite::Connection::open(path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-             CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-             CREATE TABLE ai_call_logs(id INTEGER PRIMARY KEY, ts INTEGER, provider TEXT, model TEXT, purpose TEXT, \
-             ok INTEGER, latency_ms INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd REAL, error TEXT, raw_text TEXT); \
-             CREATE TABLE ai_providers(id INTEGER PRIMARY KEY, name TEXT, protocol TEXT, base_url TEXT, \
-             api_key_enc TEXT, model TEXT, temperature REAL, max_tokens INTEGER, reasoning_effort TEXT, \
-             timeout_sec INTEGER, json_mode INTEGER, enabled INTEGER, priority INTEGER, role TEXT, \
-             extra TEXT, created_at INTEGER, updated_at INTEGER); \
-             INSERT INTO app_settings VALUES('ai','{\"enabled\":true,\"mode\":\"single\",\"provider_id\":0,\"fallback_provider_ids\":[],\"max_calls_per_hour\":30,\"monthly_budget_usd\":3}',0);",
-        )
-        .unwrap();
-        drop(conn);
-        Db::open(path.to_str().unwrap()).unwrap()
+        let db = crate::test_support::temp_db(path, crate::test_support::AI_SCHEMA);
+        db.lock()
+            .execute_batch(
+                r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":0,"fallback_provider_ids":[],"max_calls_per_hour":30,"monthly_budget_usd":3}',0);"#,
+            )
+            .unwrap();
+        db
     }
 
     fn app(db: Db, transport: Arc<dyn AiTransport>) -> Router {
@@ -1012,10 +1003,7 @@ mod tests {
     }
 
     async fn body(response: axum::response::Response) -> Value {
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        crate::test_support::response_json(response).await
     }
 
     #[allow(clippy::await_holding_lock)]

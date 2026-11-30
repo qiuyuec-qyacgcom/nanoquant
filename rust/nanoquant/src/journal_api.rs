@@ -445,15 +445,10 @@ mod tests {
     }
 
     async fn get_json(app: axum::Router, uri: &str) -> Value {
-        let response = app
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        let (status, body) =
+            crate::test_support::request_json(app, axum::http::Method::GET, uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        body
     }
 
     #[tokio::test]

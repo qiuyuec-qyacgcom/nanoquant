@@ -291,7 +291,7 @@ nanoquant ops preflight --yes
 nanoquant ops zero-python --scope all --manifest image-manifest.txt
 
 # 契约与签名检查
-nanoquant ops contract-diff --baseline .codeartsdoer/specs/rust_full_migration/baseline/contract_baseline.json
+
 nanoquant ops verify-exec-core
 nanoquant ops reconcile --self-test
 ```
@@ -335,7 +335,7 @@ npm --prefix frontend run e2e
 ```
 
 CI 覆盖 Rust 双 crate 的 fmt/clippy/test、前端 typecheck/test/build、Playwright 冒烟、
-`bash -n` 脚本检查、零解释器门禁与 `contract-diff`。
+`bash -n` 脚本检查、零解释器门禁。
 
 ---
 

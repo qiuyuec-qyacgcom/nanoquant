@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+/// 全项目共用的默认配置源；发布环境没有源码也能读取。
+pub(crate) const DEFAULT_SETTINGS_JSON: &str = include_str!("default_settings.json");
+
 pub struct Config {
     pub home: PathBuf,
     pub data_dir: PathBuf,
@@ -85,8 +88,7 @@ fn normalize_log_level(value: &str) -> Option<String> {
 }
 
 fn default_log_level() -> Option<String> {
-    let settings: serde_json::Value =
-        serde_json::from_str(include_str!("default_settings.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(DEFAULT_SETTINGS_JSON).ok()?;
     settings
         .get("system")?
         .get("log_level")?

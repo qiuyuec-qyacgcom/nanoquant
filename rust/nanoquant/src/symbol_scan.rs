@@ -1032,18 +1032,7 @@ mod tests {
     }
 
     fn contract_with(symbol: &str, contract_type: &str, status: &str, quote: &str) -> Value {
-        json!({
-            "symbol": symbol,
-            "baseAsset": symbol.strip_suffix("USDT").unwrap_or(symbol),
-            "contractType": contract_type,
-            "status": status,
-            "quoteAsset": quote,
-            "filters": [
-                {"filterType": "LOT_SIZE", "stepSize": "0.0010", "minQty": "0.0010"},
-                {"filterType": "PRICE_FILTER", "tickSize": "0.010"},
-                {"filterType": "MIN_NOTIONAL", "notional": "5"}
-            ]
-        })
+        crate::test_support::contract_json(symbol, contract_type, status, quote)
     }
 
     fn contract(symbol: &str) -> Value {
@@ -1599,15 +1588,7 @@ mod tests {
     }
 
     fn gates() -> ScanGates {
-        ScanGates {
-            atr_pct_min: 0.05,
-            atr_pct_max: 4.0,
-            volume_ratio_min: 0.8,
-            min_24h_quote_volume: 3_000_000.0,
-            spread_bps_max: 8.0,
-            funding_veto_bps: 0.0,
-            entry_threshold: 0.3,
-        }
+        crate::test_support::scan_gates(0.05, 4.0, 0.8, 3_000_000.0, 8.0, 0.0, 0.3)
     }
 
     fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {

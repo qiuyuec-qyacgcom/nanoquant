@@ -615,11 +615,12 @@ fn mask(group: &str, key: &str, value: &Value) -> Value {
     }
 }
 
-static DEFAULT_SETTINGS: &str = include_str!("default_settings.json");
 static DEFAULTS: OnceLock<Value> = OnceLock::new();
 
 fn all_defaults() -> &'static Value {
-    DEFAULTS.get_or_init(|| serde_json::from_str(DEFAULT_SETTINGS).unwrap_or_else(|_| json!({})))
+    DEFAULTS.get_or_init(|| {
+        serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).unwrap_or_else(|_| json!({}))
+    })
 }
 
 pub(crate) fn defaults_of(name: &str) -> Value {
@@ -866,25 +867,13 @@ mod tests {
     }
 
     async fn put_settings(app: Router, group: &str, patch: &str) -> (StatusCode, Value) {
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("PUT")
-                    .uri(format!("/api/v1/settings/{group}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!("{{\"patch\":{patch}}}")))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        crate::test_support::request_json(
+            app,
+            axum::http::Method::PUT,
+            &format!("/api/v1/settings/{group}"),
+            Some(format!("{{\"patch\":{patch}}}")),
         )
+        .await
     }
 
     fn test_conn() -> rusqlite::Connection {

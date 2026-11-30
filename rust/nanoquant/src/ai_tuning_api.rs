@@ -259,9 +259,6 @@ async fn set_evidence(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt;
 
     fn memory_db() -> Db {
         let conn = Connection::open_in_memory().unwrap();
@@ -339,24 +336,7 @@ mod tests {
     }
 
     async fn post(app: Router, uri: &str) -> (StatusCode, Value) {
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        crate::test_support::request_json(app, axum::http::Method::POST, uri, None).await
     }
 
     fn params_with_threshold(threshold: f64) -> Value {
@@ -390,18 +370,7 @@ mod tests {
     }
 
     async fn get(app: Router, uri: &str) -> (StatusCode, Value) {
-        let response = app
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        crate::test_support::request_json(app, axum::http::Method::GET, uri, None).await
     }
 
     fn app(db: Db) -> Router {
