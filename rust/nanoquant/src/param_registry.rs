@@ -161,6 +161,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("rl_exec", "gamma", 0.5, 0.99, 0.01),
     ("symbol_scan", "interval_hours", 1.0, 24.0, 1.0),
     ("symbol_scan", "market_limit", 50.0, 500.0, 10.0),
+    ("symbol_scan", "min_listing_days", 0.0, 365.0, 1.0),
     ("ai", "min_confidence", 0.0, 1.0, 0.01),
     ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
@@ -284,7 +285,12 @@ const VISIBLE: &[(&str, &[&str])] = &[
     ),
     (
         "symbol_scan",
-        &["enabled", "interval_hours", "market_limit"],
+        &[
+            "enabled",
+            "interval_hours",
+            "market_limit",
+            "min_listing_days",
+        ],
     ),
     (
         "ai",
@@ -958,7 +964,7 @@ mod tests {
             serde_json::json!(true),
             "enabled 应可见"
         );
-        for key in ["interval_hours", "market_limit"] {
+        for key in ["interval_hours", "market_limit", "min_listing_days"] {
             assert_eq!(
                 group["meta"][key]["visible"],
                 serde_json::json!(true),
@@ -980,6 +986,18 @@ mod tests {
             Some(500.0)
         );
         assert_eq!(
+            find("symbol_scan", "min_listing_days").unwrap().min,
+            Some(0.0)
+        );
+        assert_eq!(
+            find("symbol_scan", "min_listing_days").unwrap().max,
+            Some(365.0)
+        );
+        assert_eq!(
+            find("symbol_scan", "min_listing_days").unwrap().step,
+            Some(1.0)
+        );
+        assert_eq!(
             find("symbol_scan", "interval_hours").unwrap().step,
             Some(1.0)
         );
@@ -991,6 +1009,7 @@ mod tests {
         assert_eq!(defaults["symbol_scan"]["enabled"], json!(true));
         assert_eq!(defaults["symbol_scan"]["interval_hours"], json!(3));
         assert_eq!(defaults["symbol_scan"]["market_limit"], json!(300));
+        assert_eq!(defaults["symbol_scan"]["min_listing_days"], json!(30));
         assert!(!is_ai_writable("symbol_scan", "enabled"));
         assert!(!is_ai_writable("symbol_scan", "future_hidden_field"));
     }

@@ -81,6 +81,7 @@ fn as_candidate(row: &ScannedSymbol) -> Candidate {
 }
 
 /// 计算一轮换池计划。纯函数，不产生副作用。
+#[cfg(test)]
 pub fn plan(
     current: &[String],
     held: &HashSet<String>,
@@ -88,6 +89,30 @@ pub fn plan(
     scanned: &[ScannedSymbol],
     gates: &ScanGates,
     target: usize,
+) -> ScanPlan {
+    plan_with_listing(
+        current,
+        held,
+        suspended,
+        scanned,
+        gates,
+        target,
+        &HashSet::new(),
+        0,
+    )
+}
+
+/// 在 `plan` 基础上增加「合约上线未满 N 天」规则：
+/// 当前池中未满且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
+pub fn plan_with_listing(
+    current: &[String],
+    held: &HashSet<String>,
+    suspended: &HashSet<String>,
+    scanned: &[ScannedSymbol],
+    gates: &ScanGates,
+    target: usize,
+    listing_short: &HashSet<String>,
+    min_listing_days: i64,
 ) -> ScanPlan {
     // `HashMap::collect` 对重复 symbol 保留最后一条扫描记录；原池判定与候选生成共用它，
     // 避免同一标的在两处采用不同行。如需首条优先，应在扫描层先去重。
@@ -111,6 +136,19 @@ pub fn plan(
         if suspended.contains(symbol) {
             plan.keep.push(symbol.clone());
             plan.suspended.push(symbol.clone());
+            continue;
+        }
+        if listing_short.contains(symbol.as_str()) {
+            let reason = format!("上线未满 {min_listing_days} 天");
+            if held.contains(symbol) {
+                plan.keep.push(symbol.clone());
+                plan.held.push(symbol.clone());
+                plan.blocked
+                    .push((symbol.clone(), format!("持仓保留；{reason}")));
+            } else {
+                plan.blocked.push((symbol.clone(), reason.clone()));
+                to_replace.push((symbol.clone(), reason));
+            }
             continue;
         }
         // 闸门对持仓标的也照算：持仓不参与替换，但原因要留给面板解释。
@@ -140,6 +178,7 @@ pub fn plan(
         .values()
         .copied()
         .filter(|s| !current_set.contains(s.symbol.as_str()))
+        .filter(|s| !listing_short.contains(s.symbol.as_str()))
         .filter(|s| risk_gate(&as_candidate(s), gates).is_empty())
         .collect();
     candidates.sort_by(|a, b| b.vol_ratio.total_cmp(&a.vol_ratio));
@@ -190,6 +229,43 @@ pub(crate) fn tradable_symbols(contracts: &[Value]) -> HashSet<String> {
             let symbol = row["symbol"].as_str()?;
             crate::symbols::valid_contract(row, symbol).then_some(symbol.to_string())
         })
+        .collect()
+}
+
+/// 合约是否已上线满 `min_listing_days` 天。0=关闭；缺失/非法日期按未知放行，避免误杀。
+fn listed_long_enough(row: &Value, now: i64, min_listing_days: i64) -> bool {
+    if min_listing_days <= 0 {
+        return true;
+    }
+    let Some(onboard_ms) = row["onboardDate"].as_i64().filter(|value| *value > 0) else {
+        return true;
+    };
+    let onboard = onboard_ms / 1000;
+    if onboard > now {
+        return false;
+    }
+    now.saturating_sub(onboard) >= min_listing_days.saturating_mul(86_400)
+}
+
+/// 当前可交易但上线未满 `min_listing_days` 天的 USDT 永续。
+pub(crate) fn listing_short_symbols(
+    contracts: &[Value],
+    now: i64,
+    min_listing_days: i64,
+) -> HashSet<String> {
+    if min_listing_days <= 0 {
+        return HashSet::new();
+    }
+    contracts
+        .iter()
+        .filter(|row| {
+            let Some(symbol) = row["symbol"].as_str() else {
+                return false;
+            };
+            crate::symbols::valid_contract(row, symbol)
+                && !listed_long_enough(row, now, min_listing_days)
+        })
+        .filter_map(|row| row["symbol"].as_str().map(str::to_string))
         .collect()
 }
 
@@ -253,6 +329,7 @@ struct Config {
     enabled: bool,
     interval_hours: i64,
     market_limit: usize,
+    min_listing_days: i64,
     target: usize,
     concurrency: usize,
     kline_limit: usize,
@@ -353,6 +430,11 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         enabled: scan["enabled"].as_bool().unwrap_or(true),
         interval_hours: scan["interval_hours"].as_i64().unwrap_or(3).clamp(1, 24),
         market_limit: scan["market_limit"].as_i64().unwrap_or(300).clamp(50, 500) as usize,
+        // 0=不限制；默认 30 天，避免把新上线合约的高波动当成可交易机会。
+        min_listing_days: scan["min_listing_days"]
+            .as_i64()
+            .unwrap_or(30)
+            .clamp(0, 365),
         target,
         concurrency: engine["scan_concurrency"]
             .as_i64()
@@ -704,6 +786,10 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     let current = current_pool(db)?;
     let current_set: HashSet<String> = current.iter().cloned().collect();
+    // 上线未满 N 天的合约不参与新增，池内无持仓的也会被替换。
+    let listing_short = listing_short_symbols(&contracts, crate::now(), cfg.min_listing_days);
+    // 持仓标的即使未满 N 天也保留，提前读取以便跳过无意义的 K 线扫描。
+    let held = held_symbols(db, &mode)?;
     let all_pool = all_pool_symbols(db)?;
     // 用户手动禁用的标的仍在池表里，不能进入候选，否则新增会主键冲突。
     let blocked: HashSet<String> = all_pool.difference(&current_set).cloned().collect();
@@ -723,9 +809,11 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     // 与标的池写入共用同一套可交易规则。
     let tradable = tradable_symbols(&contracts);
+    // 候选必须同时满足可交易与上线满 N 天。
+    let eligible: HashSet<String> = tradable.difference(&listing_short).cloned().collect();
     // 全市场 BREAK 集合：候选不得新增休市标的；原池休市保留由 plan 负责。
     let all_suspended = suspended_symbols(&contracts);
-    let ranked = rank_candidates(&tickers, &tradable, &all_suspended, cfg.market_limit);
+    let ranked = rank_candidates(&tickers, &eligible, &all_suspended, cfg.market_limit);
 
     // 原池标的即使跌出 Top N 也要扫描，否则会被当作缺行情误删；
     // 但本轮休市标的没有 K 线，入队只会白跑请求，直接跳过。
@@ -738,6 +826,10 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     }
     for symbol in &current {
         if suspended.contains(symbol) {
+            continue;
+        }
+        // 未满 N 天且无持仓：计划会直接替换，不必为它拉 K 线。
+        if listing_short.contains(symbol) && !held.contains(symbol) {
             continue;
         }
         if seen.insert(symbol.clone()) {
@@ -806,9 +898,15 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     let scanned = exclude_blocked(scanned, &blocked);
 
-    let held = held_symbols(db, &mode)?;
-    let plan = plan(
-        &current, &held, &suspended, &scanned, &cfg.gates, cfg.target,
+    let plan = plan_with_listing(
+        &current,
+        &held,
+        &suspended,
+        &scanned,
+        &cfg.gates,
+        cfg.target,
+        &listing_short,
+        cfg.min_listing_days,
     );
 
     if !apply {
@@ -1403,6 +1501,101 @@ mod tests {
             20,
             "每轮上限不能超过手动添加的标的池上限"
         );
+    }
+
+    fn contract_listed(symbol: &str, onboard_ms: Option<i64>) -> Value {
+        let mut row = contract(symbol);
+        if let Some(ms) = onboard_ms {
+            row["onboardDate"] = json!(ms);
+        }
+        row
+    }
+
+    #[test]
+    fn listing_short_symbols_respects_onboard_age() {
+        let now = 1_800_000_000i64;
+        let day = 86_400i64;
+        let contracts = vec![
+            contract_listed("OLDUSDT", Some((now - 31 * day) * 1000)),
+            contract_listed("BOUNDUSDT", Some((now - 30 * day) * 1000)),
+            contract_listed("NEWUSDT", Some((now - 29 * day) * 1000)),
+            contract_listed("FUTUREUSDT", Some((now + day) * 1000)),
+            contract_listed("MISSUSDT", None),
+            contract_with("BREAKUSDT", "PERPETUAL", "BREAK", "USDT"),
+        ];
+        let short = listing_short_symbols(&contracts, now, 30);
+        assert!(!short.contains("OLDUSDT"));
+        assert!(!short.contains("BOUNDUSDT"), "恰好满 30 天应放行");
+        assert!(short.contains("NEWUSDT"));
+        assert!(short.contains("FUTUREUSDT"), "未来上线时间视为未满");
+        assert!(!short.contains("MISSUSDT"), "缺失日期按未知放行");
+        assert!(!short.contains("BREAKUSDT"), "非可交易合约不参与");
+        assert!(
+            listing_short_symbols(&contracts, now, 0).is_empty(),
+            "0 关闭限制"
+        );
+    }
+
+    #[test]
+    fn plan_with_listing_replaces_new_listing_and_keeps_held() {
+        let current = owned(&["NEWUSDT"]);
+        let rows = vec![scanned("NEWUSDT", 2.0), scanned("OLDUSDT", 1.5)];
+        let short: HashSet<String> = ["NEWUSDT".to_string()].into_iter().collect();
+        let plan = plan_with_listing(
+            &current,
+            &HashSet::new(),
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            2,
+            &short,
+            30,
+        );
+        assert_eq!(plan.delete, owned(&["NEWUSDT"]));
+        assert_eq!(plan.add, owned(&["OLDUSDT"]));
+        assert!(plan
+            .delete_reasons
+            .iter()
+            .any(|(symbol, reason)| symbol.as_str() == "NEWUSDT"
+                && reason.contains("上线未满 30 天")));
+
+        let held: HashSet<String> = ["NEWUSDT".to_string()].into_iter().collect();
+        let kept = plan_with_listing(
+            &current,
+            &held,
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            2,
+            &short,
+            30,
+        );
+        assert_eq!(kept.keep, owned(&["NEWUSDT"]));
+        assert_eq!(kept.held, owned(&["NEWUSDT"]));
+        assert!(kept
+            .blocked
+            .iter()
+            .any(|(symbol, reason)| symbol.as_str() == "NEWUSDT"
+                && reason.contains("持仓保留；上线未满 30 天")));
+        assert!(kept.delete.is_empty());
+    }
+
+    #[test]
+    fn plan_with_listing_never_adds_new_listing_candidate() {
+        let rows = vec![scanned("NEWUSDT", 5.0), scanned("OLDUSDT", 1.0)];
+        let short: HashSet<String> = ["NEWUSDT".to_string()].into_iter().collect();
+        let plan = plan_with_listing(
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            2,
+            &short,
+            30,
+        );
+        assert_eq!(plan.add, owned(&["OLDUSDT"]));
+        assert!(!plan.add.contains(&"NEWUSDT".to_string()));
     }
 
     fn gates() -> ScanGates {

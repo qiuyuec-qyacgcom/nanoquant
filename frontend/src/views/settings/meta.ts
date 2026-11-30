@@ -473,6 +473,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     enabled: { label: '启用自动换池', widget: 'switch', hint: '开启后按间隔自动扫描并替换标的' },
     interval_hours: { label: '扫描间隔', unit: '小时', min: 1, max: 24, hint: '范围 1–24 小时' },
     market_limit: { label: '扫描数量', unit: '个', min: 50, max: 500, hint: '范围 50–500 个；按 24h 成交额取前 N 个 USDT 永续' },
+    min_listing_days: { label: '最短上线天数', unit: '天', min: 0, max: 365, step: 1, hint: '只挑选合约上线已满该天数的标的；0=不限制，默认 30 天' },
   },
   rl_exec: {
     enabled: { label: '启用 RL 执行', widget: 'switch', hint: '只决定下单方式与限价偏移；关闭时完全走原执行逻辑' },
