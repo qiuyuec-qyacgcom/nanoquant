@@ -488,7 +488,7 @@ pub(crate) fn is_ai_tuning_target(group: &str, key: &str) -> bool {
 pub(crate) fn ai_bounds(group: &str, key: &str) -> Option<(f64, f64)> {
     match (group, key) {
         ("strategy", "atr_pct_min") => Some((0.0, 1.0)),
-        ("strategy", "atr_pct_max") => Some((6.0, 20.0)),
+        ("strategy", "atr_pct_max") => Some((0.1, 20.0)),
         ("strategy", "volume_ratio_min") => Some((0.0, 1.0)),
         ("strategy", "entry_threshold") => Some((0.01, 0.5)),
         _ => None,
@@ -1067,7 +1067,13 @@ mod tests {
         );
         assert_eq!(
             crate::param_registry::ai_bounds("strategy", "atr_pct_max"),
-            Some((6.0, 20.0))
+            Some((0.1, 20.0))
+        );
+        let (live_low, live_high) =
+            crate::param_registry::ai_bounds("strategy", "atr_pct_max").unwrap();
+        assert!(
+            live_low <= 4.0 && live_high >= 4.0,
+            "线上 ATR 上限 4% 必须落在 AI 候选范围内"
         );
         assert_eq!(
             crate::param_registry::ai_bounds("strategy", "volume_ratio_min"),

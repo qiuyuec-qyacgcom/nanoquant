@@ -46,7 +46,7 @@ pub(crate) fn default_genes() -> Vec<Gene> {
         },
         Gene {
             key: "atr_pct_max",
-            min: 6.0,
+            min: 0.1,
             max: 20.0,
             step: 0.1,
             integer: false,
@@ -359,6 +359,18 @@ mod tests {
             );
             assert!(value.is_finite(), "{} 必须有限", gene.key);
         }
+    }
+
+    #[test]
+    fn atr_max_gene_covers_live_four_percent() {
+        let gene = default_genes()
+            .into_iter()
+            .find(|gene| gene.key == "atr_pct_max")
+            .unwrap();
+        assert!(
+            gene.min <= 4.0 && gene.max >= 4.0,
+            "GA 的 ATR 上限基因必须覆盖线上 4%"
+        );
     }
 
     #[test]
