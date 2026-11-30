@@ -462,7 +462,8 @@ pub(crate) fn regime_series(
 
 /// 用本周期 K 线聚合出高周期 K 线，并给出其 regime。
 ///
-/// 高周期非法、不能整除本周期、聚合后不足 30 根或指标不可用时返回 None；
+/// 高周期与本周期相同时直接用原 K 线判定（高周期过滤跟随 K 线周期）；
+/// 更高周期必须能整除本周期。周期非法、聚合后不足 30 根或指标不可用时返回 None；
 /// 调用方按「不可判定即放行」处理，避免把系统整体锁死。
 pub(crate) fn higher_timeframe_regime(
     candles: &[CandleSnapshot],
@@ -473,17 +474,22 @@ pub(crate) fn higher_timeframe_regime(
 ) -> Option<Regime> {
     let higher_ms = crate::history::interval_ms(higher)?;
     let base_ms = crate::history::interval_ms(base)?;
-    if higher_ms <= base_ms || higher_ms % base_ms != 0 {
+    let aggregated;
+    let series: &[CandleSnapshot] = if higher_ms == base_ms {
+        candles
+    } else if higher_ms > base_ms && higher_ms % base_ms == 0 {
+        aggregated = aggregate_candles(candles, higher_ms);
+        &aggregated
+    } else {
+        return None;
+    };
+    if series.len() < MIN_BARS_FOR_REGIME {
         return None;
     }
-    let aggregated = aggregate_candles(candles, higher_ms);
-    if aggregated.len() < MIN_BARS_FOR_REGIME {
-        return None;
-    }
-    let mark = aggregated.last()?.close;
-    let metrics = candle_metrics(&aggregated, atr_period)?;
+    let mark = series.last()?.close;
+    let metrics = candle_metrics(series, atr_period)?;
     crate::trade_policy::regime_for(
-        &aggregated,
+        series,
         mark,
         metrics.atr,
         policy,
@@ -493,7 +499,7 @@ pub(crate) fn higher_timeframe_regime(
 
 /// 高周期过滤结果。
 ///
-/// `Off`：未启用（空字符串或与本周期相同）；`Ready`：已判定；
+/// `Off`：未启用（空字符串）；`Ready`：已判定；
 /// `InsufficientData`：已配置但聚合后 K 线不足或周期不可用，调用方必须显式展示后放行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HtfGate {
@@ -531,7 +537,7 @@ pub(crate) fn higher_timeframe_gate(
     atr_period: usize,
     policy: crate::trade_policy::TradePolicy,
 ) -> HtfGate {
-    if higher.trim().is_empty() || higher == base {
+    if higher.trim().is_empty() {
         return HtfGate::Off;
     }
     match higher_timeframe_regime(candles, higher, base, atr_period, policy) {
@@ -828,9 +834,14 @@ mod tests {
             Some(Regime::Trend),
             "单边上涨聚合后应判为趋势"
         );
+        assert_eq!(
+            higher_timeframe_regime(&candles, "1h", "1h", 14, policy),
+            Some(Regime::Trend),
+            "跟随本周期时直接用原 K 线判定"
+        );
         assert!(
             higher_timeframe_regime(&candles, "1h", "4h", 14, policy).is_none(),
-            "高周期必须大于本周期"
+            "更高周期必须大于本周期"
         );
         assert!(
             higher_timeframe_regime(&candles, "7m", "1h", 14, policy).is_none(),
@@ -860,8 +871,8 @@ mod tests {
         );
         assert_eq!(
             higher_timeframe_gate(&candles, "1h", "1h", 14, policy),
-            HtfGate::Off,
-            "与本周期相同等于关闭"
+            HtfGate::Ready(Regime::Trend),
+            "同周期直接跟随本周期 K 线判定"
         );
         assert_eq!(
             higher_timeframe_gate(&candles, "4h", "1h", 14, policy),

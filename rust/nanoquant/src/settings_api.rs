@@ -503,6 +503,7 @@ fn migrate(name: &str, raw: &Value) -> Value {
             out.remove("leverage_min");
             out.remove("leverage_max");
             out.remove("htf_timeframe");
+            out.remove("higher_timeframe");
             out.remove("mr_window");
             out.remove("mr_z_entry");
             out.remove("mr_min_risk_reward");
@@ -638,18 +639,8 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     let Some(object) = value.as_object() else {
         return Ok(());
     };
-    // 高周期过滤：空字符串表示关闭（默认）；其余只接受 history 支持的周期名，
-    // 避免运行时静默失效。
-    if group == "strategy" {
-        if let Some(candidate) = object.get("higher_timeframe") {
-            let Some(text) = candidate.as_str() else {
-                return Err("higher_timeframe: 必须是周期字符串".to_string());
-            };
-            if !text.trim().is_empty() && crate::history::interval_ms(text).is_none() {
-                return Err(format!("higher_timeframe: 不支持的周期 {text}"));
-            }
-        }
-    }
+    // 高周期过滤固定跟随 strategy.timeframe，不再接受独立周期配置；
+    // 旧库里的 higher_timeframe 由 migrate 清理。
     for (key, candidate) in object {
         let Some(meta) = crate::param_registry::find(group, key) else {
             continue;
@@ -903,21 +894,6 @@ mod tests {
                 "{group}.{key} 上界"
             );
         }
-    }
-
-    #[test]
-    fn strategy_higher_timeframe_must_be_a_supported_interval() {
-        let mut value = defaults_of("strategy");
-        value["higher_timeframe"] = json!("7m");
-        assert!(validate("strategy", &value).is_err(), "非法周期必须拒绝");
-        value["higher_timeframe"] = json!(4);
-        assert!(validate("strategy", &value).is_err(), "非字符串必须拒绝");
-        value["higher_timeframe"] = json!("4h");
-        assert!(validate("strategy", &value).is_ok());
-        value["higher_timeframe"] = json!("");
-        assert!(validate("strategy", &value).is_ok(), "空字符串表示关闭");
-        value["higher_timeframe"] = json!("  ");
-        assert!(validate("strategy", &value).is_ok(), "空白同样视为关闭");
     }
 
     #[test]

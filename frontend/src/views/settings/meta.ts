@@ -152,8 +152,10 @@ export const BASE_META: Record<string, FieldMeta> = {
       ['15m', '15m'],
       ['30m', '30m'],
       ['1h', '1h'],
+      ['4h', '4h'],
+      ['1d', '1d'],
     ],
-    hint: '15–60 分钟短线主周期',
+    hint: '15 分钟–1 天主周期；高周期过滤始终跟随此周期',
   },
   ema_fast: { label: '快线 EMA', hint: '短周期均线，用于判断短期趋势方向' },
   ema_slow: { label: '慢线 EMA', hint: '长周期均线，用于判断中期趋势方向' },
@@ -316,7 +318,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
     valid_bars: { label: '信号有效期', unit: '根 K 线', min: 1, max: 24, step: 1, hint: 'AI 给出的判断有效期（K 线根数）；1 根 = 1 个当前 K 线周期，仅供审计展示，不改变开仓行为' },
     min_entry_rr: { label: '最低开仓盈亏比', unit: 'R', min: 0, max: 10, step: 0.1, hint: 'AI 预期盈亏比低于该值时不开仓' },
-    higher_timeframe: { label: '高周期过滤', hint: '趋势仓只在该周期处于趋势时开仓；留空 = 跟随「策略 → K 线周期」。启用后若聚合 K 线不足（如 15m 基础周期配 4h，需约 480 根原始 K 线），本轮会在特征里标记 insufficient_htf_data 并放行' },
+
   },
   ai: {
     mode: { label: '模型编排', hint: 'single=单模型；多模型编排由供应商列表决定' },

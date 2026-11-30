@@ -3141,14 +3141,9 @@ impl EngineRuntime {
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("");
-        // 留空表示「跟随策略 K 线周期」：直接取基础周期，不再保留空串，
-        // 保证审计特征里的 higher_timeframe 始终有明确周期。
-        let higher_timeframe = strategy
-            .get("higher_timeframe")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(base_timeframe);
+        // 高周期过滤固定跟随策略 K 线周期：不再单独读取 higher_timeframe，
+        // 选 15m/30m/1h/4h/1d 时都用同一周期自身的 regime 判定趋势。
+        let higher_timeframe = base_timeframe;
         let atr_period = crate::ai_analysis::atr_period_of(strategy);
         let filters = crate::live::load_filters(tx, scanned);
         let mut returns = Vec::new();
