@@ -282,20 +282,61 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
     let messages = crate::ai_analysis::decision_messages_for_mode(&context, &cfg.personas);
-    let mut call = ChatCall::new(&messages, "engine_review");
-    call.max_tokens = Some(16000);
-    call.min_max_tokens = true;
-    call.temperature = Some(cfg.temperature);
-    let outcome =
-        ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
-            .await;
+    let build_call = || {
+        let mut call = ChatCall::new(&messages, "engine_review");
+        call.max_tokens = Some(16000);
+        call.min_max_tokens = true;
+        call.temperature = Some(cfg.temperature);
+        call
+    };
+    let outcome = ai_client::chat_with_fallback(
+        state.transport.as_ref(),
+        &state.db,
+        &chain,
+        build_call(),
+        &cfg,
+    )
+    .await;
     if !outcome.ok {
         return Err(format!("AI 复核失败: {}", outcome.error));
     }
+    let mut provider_ms = outcome.latency_ms;
     let parse_started = std::time::Instant::now();
-    let decision = ai_client::parse_decision(&outcome.text, Some(&context))
-        .map_err(|error| format!("AI 复核结果无效: {error}"))?;
-    let parse_ms = parse_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let first = ai_client::parse_decision(&outcome.text, Some(&context));
+    let mut parse_ms = parse_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let (outcome, decision) = match first {
+        Ok(decision) => (outcome, decision),
+        Err(error) => {
+            // 模型偶发返回非 JSON：同一 messages 再请求一次，仍失败才向上报错。
+            tracing::warn!(
+                error = %error,
+                symbol = %proposal.symbol,
+                "AI 复核结果不是有效 JSON，重试一次"
+            );
+            let retry = ai_client::chat_with_fallback(
+                state.transport.as_ref(),
+                &state.db,
+                &chain,
+                build_call(),
+                &cfg,
+            )
+            .await;
+            if !retry.ok {
+                return Err(format!("AI 复核失败: {}", retry.error));
+            }
+            provider_ms = provider_ms.saturating_add(retry.latency_ms);
+            let retry_parse_started = std::time::Instant::now();
+            let decision = ai_client::parse_decision(&retry.text, Some(&context))
+                .map_err(|error| format!("AI 复核结果无效: {error}"))?;
+            parse_ms = parse_ms.saturating_add(
+                retry_parse_started
+                    .elapsed()
+                    .as_millis()
+                    .min(i64::MAX as u128) as i64,
+            );
+            (retry, decision)
+        }
+    };
     let side_lock = profile
         .as_ref()
         .and_then(|profile| profile.get("filters"))
@@ -318,7 +359,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         cfg.scale_on_confidence,
     )?;
     reviewed.latency = AiLatency {
-        provider_ms: Some(outcome.latency_ms),
+        provider_ms: Some(provider_ms),
         parse_ms: Some(parse_ms),
         wall_ms: None,
     };
@@ -1380,6 +1421,80 @@ CREATE TABLE ai_call_logs(id INTEGER PRIMARY KEY, ts INTEGER, provider TEXT, mod
                 fill_default_valid_bars(reviewed_with_new_fields(), &json!({"valid_bars": input}));
             assert_eq!(reviewed.valid_bars, Some(expected), "valid_bars={input}");
         }
+    }
+
+    /// 第一次返回非 JSON、第二次返回有效决策，用于验证解析失败后的单次重试。
+    struct RetryOnceTransport {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::ai_client::AiTransport for RetryOnceTransport {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: &'a Value,
+            _timeout_secs: u64,
+        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                let index = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let content = if index == 0 {
+                    "这不是 JSON，模型只输出了一段解释"
+                } else {
+                    "{\"a\":\"L\",\"c\":0.8,\"l\":0,\"s\":0,\"t\":0,\"r\":[1],\"k\":[9],\"x\":2}"
+                };
+                let body = json!({
+                    "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                })
+                .to_string();
+                Ok(crate::ai_client::HttpReply { status: 200, body })
+            })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _timeout_secs: u64,
+        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
+            Box::pin(async move {
+                Ok(crate::ai_client::HttpReply {
+                    status: 404,
+                    body: "not found".to_string(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn review_retries_once_on_invalid_json() {
+        let path = std::env::temp_dir().join("nq-ai-reviewer-json-retry.db");
+        let db = fixture(&path);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let state = AiState::with_transport(
+            db.clone(),
+            MASTER_KEY.as_bytes().to_vec(),
+            std::sync::Arc::new(RetryOnceTransport {
+                calls: calls.clone(),
+            }),
+        )
+        .with_market(std::sync::Arc::new(StaticMarket));
+        let reviewed = EngineAiReviewer::new(state, None)
+            .review(&proposal("long"))
+            .expect("第二次返回有效 JSON 时应成功");
+        assert_eq!(reviewed.action, ReviewAction::Agree);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首次解析失败后必须只重试一次"
+        );
+        assert!(
+            reviewed.latency.provider_ms.is_some_and(|ms| ms >= 0),
+            "两次 provider_ms 必须累加后落审计"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

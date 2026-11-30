@@ -1523,6 +1523,42 @@ fn numbers_text(numbers: &Map<String, Value>) -> String {
     parts.join("、")
 }
 
+/// 只转义 JSON 字符串内部未转义的控制字符：原始换行/回车/制表写成 `\n` 等，
+/// 其余 C0 控制字符写成 `\u00XX`。字符串外字符与已转义序列保持原样，
+/// 避免把 `\\n` 这类合法转义再处理一次。
+pub fn escape_control_chars_in_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut in_string = false;
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if !in_string {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = false;
+                out.push(ch);
+            }
+            '\\' => {
+                out.push('\\');
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// 从模型输出提取 JSON 对象，允许代码围栏、前后散文与尾逗号。
 pub fn extract_json(text: &str) -> Result<Map<String, Value>, String> {
     if text.trim().is_empty() {
@@ -1536,12 +1572,13 @@ pub fn extract_json(text: &str) -> Result<Map<String, Value>, String> {
             raw = rest[..end].trim().to_string();
         }
     }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+    let cleaned = escape_control_chars_in_strings(&raw);
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&cleaned) {
         return Ok(map);
     }
-    if let (Some(start), Some(end)) = (raw.find('{'), raw.rfind('}')) {
+    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}')) {
         if end > start {
-            let candidate = &raw[start..=end];
+            let candidate = &cleaned[start..=end];
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(candidate) {
                 return Ok(map);
             }
@@ -1957,6 +1994,19 @@ mod tests {
         let prose = "answer: {\"action\":\"hold\"} tail";
         assert_eq!(extract_json(prose).unwrap().get("action").unwrap(), "hold");
         assert!(extract_json("   ").is_err());
+    }
+
+    #[test]
+    fn extract_json_escapes_raw_control_chars() {
+        // 部分模型会把控制字符原样塞进 JSON 字符串，serde 会拒绝；清洗后应能解析。
+        let text = "{\"a\":\"L\u{1}M\u{1f}\",\"c\":0.5}";
+        let data = extract_json(text).unwrap();
+        assert_eq!(
+            data.get("a").and_then(Value::as_str),
+            Some("L\u{1}M\u{1f}"),
+            "清洗只做转义，不能改写字符串内容"
+        );
+        assert_eq!(data.get("c").and_then(Value::as_f64), Some(0.5));
     }
 
     #[test]

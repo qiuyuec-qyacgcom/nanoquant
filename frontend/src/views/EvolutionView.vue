@@ -131,22 +131,30 @@ function openEdit(m: Mantra) {
 
 async function save() {
   try {
-    if (editing.value) await http.patch(`/evolution/mantras/${editing.value.id}`, { ...form })
-    else await http.post('/evolution/mantras', { ...form })
+    if (editing.value) {
+      await http.patch(`/evolution/mantras/${editing.value.id}`, {
+        ...form,
+        expected_version: editing.value.version,
+      })
+    } else {
+      await http.post('/evolution/mantras', { ...form })
+    }
     showForm.value = false
     app.notify('心法已保存', 'ok')
     await load()
   } catch (err: any) {
     app.notify(err.message, 'error')
+    if (err.status === 409 || err.status === 428) await load()
   }
 }
 
 async function toggle(m: Mantra) {
   try {
-    await http.patch(`/evolution/mantras/${m.id}`, { enabled: !m.enabled })
+    await http.patch(`/evolution/mantras/${m.id}`, { enabled: !m.enabled, expected_version: m.version })
     await load()
   } catch (err: any) {
     app.notify(err.message, 'error')
+    if (err.status === 409 || err.status === 428) await load()
   }
 }
 

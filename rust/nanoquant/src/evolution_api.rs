@@ -153,6 +153,8 @@ struct MantraPatch {
     confidence: Option<f64>,
     enabled: Option<bool>,
     tags: Option<Vec<String>>,
+    /// 乐观锁版本：缺失或与当前版本不符都拒绝写入，避免并发编辑互相覆盖。
+    expected_version: Option<i64>,
 }
 
 async fn update_mantra(
@@ -167,6 +169,21 @@ async fn update_mantra(
             json!({ "detail": "心法不存在" }).into(),
         ));
     };
+    match patch.expected_version {
+        None => {
+            return Err((
+                StatusCode::PRECONDITION_REQUIRED,
+                json!({ "detail": "缺少 expected_version", "current_version": row.version }).into(),
+            ));
+        }
+        Some(expected) if expected != row.version => {
+            return Err((
+                StatusCode::CONFLICT,
+                json!({ "detail": "版本冲突", "current_version": row.version }).into(),
+            ));
+        }
+        Some(_) => {}
+    }
     if let Some(title) = patch.title {
         row.title = title;
     }
@@ -187,11 +204,13 @@ async fn update_mantra(
     }
     let now = crate::now();
     let ttl = write_cfg(&conn).ttl_days as i64;
+    let next_version = row.version + 1;
     conn.execute(
-        "UPDATE mantras SET title=?1, rule=?2, category=?3, confidence=?4, enabled=?5, tags=?6, updated_at=?7, expires_at=?8 WHERE id=?9",
-        (&row.title, &row.rule, &row.category, row.confidence, i64::from(row.enabled), &row.tags, now, now + ttl * 86_400, id),
+        "UPDATE mantras SET title=?1, rule=?2, category=?3, confidence=?4, enabled=?5, tags=?6, version=?7, updated_at=?8, expires_at=?9 WHERE id=?10",
+        (&row.title, &row.rule, &row.category, row.confidence, i64::from(row.enabled), &row.tags, next_version, now, now + ttl * 86_400, id),
     )
     .expect("update mantra");
+    row.version = next_version;
     row.updated_at = now;
     row.expires_at = now + ttl * 86_400;
     Ok(json!({ "ok": true, "mantra": serialize(&row, ttl as f64, now) }).into())
@@ -1416,6 +1435,74 @@ mod tests {
             "被替代的应是低置信度的那条: {body}"
         );
         assert_eq!(body["replaced"][0]["kept_id"], 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    async fn patch_mantra(db: Db, id: i64, body: &str) -> (StatusCode, Value) {
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/evolution/mantras/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn mantra_patch_requires_expected_version() {
+        let path = std::env::temp_dir().join("nq-mantras-patch-428.db");
+        let db = fixture(&path);
+        let (status, body) = patch_mantra(db, 1, r#"{"enabled":false}"#).await;
+        assert_eq!(
+            status,
+            StatusCode::PRECONDITION_REQUIRED,
+            "缺少 expected_version 必须要求前置条件: {body}"
+        );
+        assert_eq!(body["detail"], "缺少 expected_version");
+        assert_eq!(body["current_version"], 1, "要告诉调用方当前版本: {body}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn mantra_patch_stale_version_conflicts() {
+        let path = std::env::temp_dir().join("nq-mantras-patch-409.db");
+        let db = fixture(&path);
+        let (status, body) =
+            patch_mantra(db, 1, r#"{"enabled":false,"expected_version":99}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT, "版本过期必须冲突: {body}");
+        assert_eq!(body["detail"], "版本冲突");
+        assert_eq!(body["current_version"], 1, "要告诉调用方当前版本: {body}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn mantra_patch_increments_version() {
+        let path = std::env::temp_dir().join("nq-mantras-patch-version.db");
+        let db = fixture(&path);
+        let (status, body) =
+            patch_mantra(db.clone(), 1, r#"{"enabled":false,"expected_version":1}"#).await;
+        assert_eq!(status, StatusCode::OK, "匹配版本应更新成功: {body}");
+        assert_eq!(body["mantra"]["version"], 2, "返回对象版本必须递增: {body}");
+        let version: i64 = db
+            .lock()
+            .query_row("SELECT version FROM mantras WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 2, "落库版本必须递增，否则下一次比较会误判");
         let _ = std::fs::remove_file(&path);
     }
 
