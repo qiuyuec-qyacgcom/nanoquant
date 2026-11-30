@@ -2268,7 +2268,7 @@ impl EngineRuntime {
         let rows = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT id,symbol,side,qty,entry_price,sl_price,tp_price,peak_price,\
+"SELECT id,symbol,side,qty,entry_price,sl_price,tp_price,peak_price,COALESCE(trough_price,0),\
                      initial_sl_price,signal_score,partial_taken_at,opened_at,leverage,features FROM positions \
                      WHERE mode=?1 AND status='open' ORDER BY opened_at,id",
                 )
@@ -2286,10 +2286,11 @@ impl EngineRuntime {
                         row.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
                         row.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
                         row.get::<_, Option<f64>>(9)?.unwrap_or(0.0),
-                        row.get::<_, Option<i64>>(10)?,
-                        row.get::<_, Option<i64>>(11)?.unwrap_or(0),
-                        row.get::<_, Option<f64>>(12)?.unwrap_or(1.0),
-                        row.get::<_, Option<String>>(13)?,
+                        row.get::<_, Option<f64>>(10)?.unwrap_or(0.0),
+                        row.get::<_, Option<i64>>(11)?,
+                        row.get::<_, Option<i64>>(12)?.unwrap_or(0),
+                        row.get::<_, Option<f64>>(13)?.unwrap_or(1.0),
+                        row.get::<_, Option<String>>(14)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -2307,6 +2308,7 @@ impl EngineRuntime {
             sl,
             tp,
             peak,
+            trough,
             initial_sl,
             signal_score,
             partial,
@@ -2347,9 +2349,18 @@ impl EngineRuntime {
             } else {
                 entry.min(mark)
             };
+            let trough = if trough > 0.0 {
+                if side == "long" {
+                    trough.min(mark)
+                } else {
+                    trough.max(mark)
+                }
+            } else {
+                entry
+            };
             tx.execute(
-                "UPDATE positions SET mark_price=?1, peak_price=?2 WHERE id=?3",
-                (mark, peak, id),
+                "UPDATE positions SET mark_price=?1, peak_price=?2, trough_price=?3 WHERE id=?4",
+                (mark, peak, trough, id),
             )
             .map_err(|error| error.to_string())?;
             // 信号反转要看当轮方向分：开仓时的分数不会随行情翻转。
@@ -4129,7 +4140,7 @@ impl EngineRuntime {
         decision_id: Option<&str>,
         ai_meta: Option<&crate::review::AiEntryMeta>,
     ) -> Result<(), String> {
-        tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_confidence,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_confidence,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
         let position_id = tx.last_insert_rowid();
         // 开仓费单独存一列：部分平仓要按比例分摊，不能从累计 fees 反推。
         // 旧库/测试夹具缺列时忽略，平仓侧会按 0 回退。
@@ -6621,8 +6632,65 @@ mod tests {
         assert!(ts > 0);
         assert_eq!(status, "open", "未触发风控时不得改变持仓状态");
     }
+    #[tokio::test]
+    async fn mark_update_tracks_peak_and_trough() {
+        use crate::providers::{DemoProvider, SnapshotProvider};
+        let db = test_db();
+        db.lock()
+            .execute_batch(
+                "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,sl_price,tp_price,\
+                 peak_price,trough_price,initial_sl_price,signal_score,opened_at,status,mode) \
+                 VALUES('BTCUSDT','long',0.5,100,100,90,120,100,100,90,0,1,'open','demo'); \
+                 INSERT INTO positions(symbol,side,qty,entry_price,mark_price,sl_price,tp_price,\
+                 peak_price,trough_price,initial_sl_price,signal_score,opened_at,status,mode) \
+                 VALUES('BTCUSDT','short',0.5,110,110,120,90,110,110,120,0,1,'open','demo');",
+            )
+            .unwrap();
+        let snapshot = DemoProvider::with_mark_price(105.0)
+            .snapshot()
+            .await
+            .unwrap();
+        let metrics = std::collections::BTreeMap::new();
+        let blocked = std::collections::BTreeSet::new();
+        let now_ms = snapshot.markets[0]
+            .candles
+            .last()
+            .map(|candle| candle.close_time + 1)
+            .unwrap_or_else(crate::now);
+        let conn = db.lock();
+        let tx = conn.unchecked_transaction().unwrap();
+        let (_symbols, positions) = EngineRuntime::managed_positions(
+            &tx,
+            "demo",
+            &serde_json::json!({}),
+            &snapshot,
+            &metrics,
+            &blocked,
+            now_ms,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(positions.len(), 2, "多空两个持仓都应参与标记");
+        let mut stmt = tx
+            .prepare("SELECT side,peak_price,COALESCE(trough_price,0) FROM positions ORDER BY id")
+            .unwrap();
+        let rows: Vec<(String, f64, f64)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows[0].0, "long");
+        assert_eq!(rows[0].1, 105.0, "多头峰值应跟随标记价上移");
+        assert_eq!(rows[0].2, 100.0, "多头谷值不应随标记价上移");
+        assert_eq!(rows[1].0, "short");
+        assert_eq!(rows[1].1, 105.0, "空头峰值应跟随标记价下移");
+        assert_eq!(rows[1].2, 110.0, "空头谷值不应随标记价下移");
+        drop(stmt);
+        tx.rollback().unwrap();
+    }
 
     #[test]
+
     fn entry_position_persists_decision_id() {
         // 开仓落库要把确定性决策 ID 写进 positions，供读模型串联整条链路。
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -10623,8 +10691,13 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(features, trade_features, "成交记录要携带决策时的注入 ID");
-            assert!(trade_features.contains("injected_experience_ids"));
+            let parsed: serde_json::Value = serde_json::from_str(&trade_features).unwrap();
+            assert_eq!(parsed["injected_mantra_ids"], serde_json::json!([1]));
+            assert_eq!(parsed["injected_experience_ids"], serde_json::json!([2]));
+            assert!(
+                features.contains("injected_experience_ids"),
+                "仓位开仓现场快照本身不能被平仓证据覆盖"
+            );
         }
         let mut seen = false;
         for _ in 0..100 {
@@ -11043,7 +11116,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
     fn test_db() -> Db {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); CREATE TABLE cooldowns(symbol TEXT PRIMARY KEY, until_ts INTEGER, reason TEXT, kind TEXT); CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, mark_price REAL, leverage REAL, margin REAL, sl_price REAL, tp_price REAL, peak_price REAL, initial_sl_price REAL, signal_score REAL, opened_at INTEGER, closed_at INTEGER, exit_price REAL, exit_reason TEXT, realized_pnl REAL, fees REAL, status TEXT, mode TEXT, venue_unrealized REAL, venue_ts INTEGER, partial_taken_at INTEGER, features TEXT, trade_id INTEGER DEFAULT 0, invalidation_price REAL); CREATE TABLE orders(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, side TEXT, order_type TEXT, qty REAL, price REAL, status TEXT, purpose TEXT, client_order_id TEXT, exchange_order_id TEXT, reduce_only INTEGER, mode TEXT, latency_ms INTEGER NOT NULL DEFAULT 0); CREATE TABLE engine_events(id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, category TEXT, message TEXT, payload TEXT); CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, exit_price REAL, leverage REAL, notional REAL, pnl REAL, pnl_pct REAL, roi_pct REAL, fees REAL, opened_at INTEGER, closed_at INTEGER, hold_seconds INTEGER, exit_reason TEXT, ai_confidence REAL, ai_reason TEXT, signal_score REAL, slippage_bps REAL, mode TEXT, reviewed INTEGER, review_note TEXT, features TEXT, mantra_ids TEXT); CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER); CREATE TABLE experiences(id INTEGER PRIMARY KEY, symbol TEXT, tags TEXT, scenario TEXT, lesson TEXT, outcome TEXT, source_decision_id INTEGER, source TEXT, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, created_at INTEGER, updated_at INTEGER); CREATE TABLE decision_journal(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, direction TEXT, confidence REAL, entry_price REAL, target_pct REAL, reason TEXT, snapshot TEXT, decision TEXT, signal_id INTEGER, injected_experience_ids TEXT, status TEXT, outcome TEXT, actual_price REAL, actual_pct REAL, labeled_at INTEGER, archived INTEGER, mode TEXT); CREATE TABLE signals(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, direction TEXT, score REAL, features TEXT, ai_action TEXT, ai_confidence REAL, ai_reason TEXT, decision TEXT, reject_reason TEXT, mode TEXT, repeats INTEGER); CREATE TABLE evolution_runs(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, input_count INTEGER, produced INTEGER, replaced INTEGER, ok INTEGER, summary TEXT, raw TEXT); INSERT INTO app_settings VALUES('engine','{\"enabled\":false,\"cycle_interval_sec\":0,\"mode\":\"demo\"}',0); INSERT INTO engine_state VALUES('enabled','false',0); INSERT INTO engine_state VALUES('mode','demo',0);").unwrap();
+        conn.execute_batch("CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); CREATE TABLE cooldowns(symbol TEXT PRIMARY KEY, until_ts INTEGER, reason TEXT, kind TEXT); CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, mark_price REAL, leverage REAL, margin REAL, sl_price REAL, tp_price REAL, peak_price REAL, trough_price REAL, initial_sl_price REAL, signal_score REAL, opened_at INTEGER, closed_at INTEGER, exit_price REAL, exit_reason TEXT, realized_pnl REAL, fees REAL, status TEXT, mode TEXT, venue_unrealized REAL, venue_ts INTEGER, partial_taken_at INTEGER, features TEXT, trade_id INTEGER DEFAULT 0, invalidation_price REAL); CREATE TABLE orders(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, side TEXT, order_type TEXT, qty REAL, price REAL, status TEXT, purpose TEXT, client_order_id TEXT, exchange_order_id TEXT, reduce_only INTEGER, mode TEXT, latency_ms INTEGER NOT NULL DEFAULT 0); CREATE TABLE engine_events(id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, category TEXT, message TEXT, payload TEXT); CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, exit_price REAL, leverage REAL, notional REAL, pnl REAL, pnl_pct REAL, roi_pct REAL, fees REAL, opened_at INTEGER, closed_at INTEGER, hold_seconds INTEGER, exit_reason TEXT, ai_confidence REAL, ai_reason TEXT, signal_score REAL, slippage_bps REAL, mode TEXT, reviewed INTEGER, review_note TEXT, features TEXT, mantra_ids TEXT); CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER); CREATE TABLE experiences(id INTEGER PRIMARY KEY, symbol TEXT, tags TEXT, scenario TEXT, lesson TEXT, outcome TEXT, source_decision_id INTEGER, source TEXT, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, created_at INTEGER, updated_at INTEGER); CREATE TABLE decision_journal(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, direction TEXT, confidence REAL, entry_price REAL, target_pct REAL, reason TEXT, snapshot TEXT, decision TEXT, signal_id INTEGER, injected_experience_ids TEXT, status TEXT, outcome TEXT, actual_price REAL, actual_pct REAL, labeled_at INTEGER, archived INTEGER, mode TEXT); CREATE TABLE signals(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, direction TEXT, score REAL, features TEXT, ai_action TEXT, ai_confidence REAL, ai_reason TEXT, decision TEXT, reject_reason TEXT, mode TEXT, repeats INTEGER); CREATE TABLE evolution_runs(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, input_count INTEGER, produced INTEGER, replaced INTEGER, ok INTEGER, summary TEXT, raw TEXT); INSERT INTO app_settings VALUES('engine','{\"enabled\":false,\"cycle_interval_sec\":0,\"mode\":\"demo\"}',0); INSERT INTO engine_state VALUES('enabled','false',0); INSERT INTO engine_state VALUES('mode','demo',0);").unwrap();
         Db {
             path: String::new(),
             conn: Arc::new(std::sync::Mutex::new(conn)),

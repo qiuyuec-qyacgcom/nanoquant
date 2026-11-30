@@ -81,9 +81,18 @@ fn apply_fill_tx(
     }
     let position = tx
         .query_row(
-            "SELECT id, qty, entry_price, opened_at FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
+            "SELECT id, qty, entry_price, opened_at, COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
             (&fill.symbol, if fill.side == "SELL" { "long" } else { "short" }, mode),
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?, row.get::<_, i64>(3)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, f64>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, f64>(5)?,
+                ))
+            },
         )
         .map_err(|error| error.to_string())?;
     if !position.1.is_finite() || position.1 <= 0.0 || !fill.qty.is_finite() || fill.qty <= 0.0 {
@@ -104,7 +113,12 @@ fn apply_fill_tx(
         return Err("成交盈亏无效".into());
     }
     let position_side = if fill.side == "SELL" { "long" } else { "short" };
-    let features = position_features(tx, position.0);
+    let position_features = position_features(tx, position.0);
+    let features = merge_exit_quality_features(
+        position_features.as_deref(),
+        exit_quality_pcts(position_side, position.2, position.4, position.5),
+        &fill.reason,
+    );
     let trade_id = record_trade(
         tx,
         mode,
@@ -160,6 +174,77 @@ fn apply_fill_tx(
         );
     }
     Ok((true, trade_id))
+}
+
+/// 用持仓峰值/谷值换算 MFE/MAE 百分比。缺峰值或谷值时返回 0，不能用
+/// 开仓价硬凑，否则会把「没有观测」写成「零波动」。
+fn exit_quality_pcts(side: &str, entry: f64, peak: f64, trough: f64) -> (f64, f64) {
+    if entry <= 0.0 || !entry.is_finite() || peak <= 0.0 || trough <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mfe, mae) = if side == "short" {
+        (
+            (entry - trough) / entry * 100.0,
+            (peak - entry) / entry * 100.0,
+        )
+    } else {
+        (
+            (peak - entry) / entry * 100.0,
+            (entry - trough) / entry * 100.0,
+        )
+    };
+    if !mfe.is_finite() || !mae.is_finite() {
+        return (0.0, 0.0);
+    }
+    (mfe.max(0.0), mae.max(0.0))
+}
+
+/// 把成交回报的 reason 归一到离场机制标签。未识别的非空原因原样保留，
+/// 便于后续补映射时仍能看到真实来源。
+fn exit_cause_for_reason(reason: &str) -> String {
+    match reason.trim() {
+        "stop_loss" | "global_stop_loss" | "sl" => "hard_stop".to_string(),
+        "take_profit" | "global_take_profit" | "tp" => "momentum_tp".to_string(),
+        "trailing" | "trailing_stop" => "trailing_stop".to_string(),
+        "invalidation" => "ai_close".to_string(),
+        "partial" | "scale_out" => "scale_out".to_string(),
+        "time" | "time_stop" => "time_stop".to_string(),
+        "breakeven" => "breakeven".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn round_pct(value: f64) -> f64 {
+    (value * 10000.0).round() / 10000.0
+}
+
+/// 把开仓现场快照与离场证据合并成一个 JSON 对象。开仓快照单独克隆进
+/// `entry_snapshot`，这样后续即使其它字段被覆盖，也能追溯决策现场。
+fn merge_exit_quality_features(
+    raw: Option<&str>,
+    (mfe_pct, mae_pct): (f64, f64),
+    reason: &str,
+) -> Option<String> {
+    let original = raw
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let entry_snapshot = original.clone();
+    let mut merged = original;
+    let object = merged.as_object_mut()?;
+    object.insert("mfe_pct".into(), serde_json::json!(round_pct(mfe_pct)));
+    object.insert("mae_pct".into(), serde_json::json!(round_pct(mae_pct)));
+    object.insert(
+        "exit_cause".into(),
+        serde_json::json!(exit_cause_for_reason(reason)),
+    );
+    object.insert(
+        "exit_reason_source".into(),
+        serde_json::json!("fill_reason"),
+    );
+    object.insert("entry_snapshot".into(), entry_snapshot);
+    serde_json::to_string(&merged).ok()
 }
 
 /// 决策时写入的 features（含心法与经验注入 ID）。旧库/测试库可能没有该列。
@@ -900,7 +985,7 @@ mod tests {
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE orders(id INTEGER PRIMARY KEY,ts INTEGER,symbol TEXT,side TEXT,order_type TEXT,qty REAL,price REAL,status TEXT,purpose TEXT,client_order_id TEXT,exchange_order_id TEXT,reduce_only INTEGER,mode TEXT,latency_ms INTEGER NOT NULL); CREATE TABLE positions(id INTEGER PRIMARY KEY,symbol TEXT,side TEXT,qty REAL,entry_price REAL,mark_price REAL,leverage REAL,margin REAL,sl_price REAL,tp_price REAL,peak_price REAL,initial_sl_price REAL,signal_score REAL,opened_at INTEGER,closed_at INTEGER,exit_price REAL,exit_reason TEXT,realized_pnl REAL,fees REAL,status TEXT,mode TEXT,venue_unrealized REAL,venue_ts INTEGER,partial_taken_at INTEGER,ai_confidence REAL DEFAULT 0,ai_reason TEXT DEFAULT ''); INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,status,mode,opened_at) VALUES(1,'BTCUSDT','long',0.25,100000,98500,'open','demo',1);") .unwrap();
+        conn.execute_batch("CREATE TABLE orders(id INTEGER PRIMARY KEY,ts INTEGER,symbol TEXT,side TEXT,order_type TEXT,qty REAL,price REAL,status TEXT,purpose TEXT,client_order_id TEXT,exchange_order_id TEXT,reduce_only INTEGER,mode TEXT,latency_ms INTEGER NOT NULL); CREATE TABLE positions(id INTEGER PRIMARY KEY,symbol TEXT,side TEXT,qty REAL,entry_price REAL,mark_price REAL,leverage REAL,margin REAL,sl_price REAL,tp_price REAL,peak_price REAL,trough_price REAL,initial_sl_price REAL,signal_score REAL,opened_at INTEGER,closed_at INTEGER,exit_price REAL,exit_reason TEXT,realized_pnl REAL,fees REAL,status TEXT,mode TEXT,venue_unrealized REAL,venue_ts INTEGER,partial_taken_at INTEGER,ai_confidence REAL DEFAULT 0,ai_reason TEXT DEFAULT ''); INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,status,mode,opened_at) VALUES(1,'BTCUSDT','long',0.25,100000,98500,'open','demo',1);") .unwrap();
         conn
     }
 
@@ -1184,16 +1269,126 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&trade_features).unwrap();
         assert_eq!(
-            features, trade_features,
+            parsed["injected_mantra_ids"],
+            serde_json::json!([1, 2]),
             "决策时的注入 ID 必须随成交记录落库，复盘时才能回写命中率"
         );
-        assert!(trade_features.contains("injected_experience_ids"));
+        assert_eq!(parsed["injected_experience_ids"], serde_json::json!([7]));
+        assert_eq!(
+            parsed["entry_snapshot"]["ai_review"]["reviewed"],
+            serde_json::json!(true),
+            "开仓 AI 复核结论必须随成交记录落库，复盘时才能追溯: {trade_features}"
+        );
+        assert!(
+            features.contains("injected_experience_ids"),
+            "仓位开仓现场快照本身不能被平仓证据覆盖"
+        );
         assert!(
             trade_features.contains("\"ai_review\"")
                 && trade_features.contains("\"reviewed\":true"),
             "开仓 AI 复核结论必须随成交记录落库，复盘时才能追溯: {trade_features}"
         );
+    }
+
+    fn seed_quality_position(conn: &Connection, side: &str, entry: f64, peak: f64, trough: f64) {
+        conn.execute_batch(&format!(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
+             leverage,margin,sl_price,tp_price,peak_price,trough_price,opened_at,closed_at,exit_price,\
+             exit_reason,realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,\
+             initial_sl_price,partial_taken_at,mode,status,trade_id,features) \
+             VALUES('BTCUSDT','{side}',1,{entry},{entry},0,0,5,20,95,110,{peak},{trough},1,0,0,'',0,0,\
+             0,'',0,0,95,0,'demo','open',0,'{{\"rsi_1h\":55,\"injected_mantra_ids\":[1]}}');"
+        ))
+        .unwrap();
+    }
+
+    fn closed_trade_features(conn: &Connection, price: f64, reason: &str) -> serde_json::Value {
+        let fill = DemoFill {
+            client_order_id: format!("quality-{reason}"),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 1.0,
+            price,
+            reduce_only: true,
+            reason: reason.into(),
+        };
+        let trade_id = apply_demo_fill(conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let raw: String = conn
+            .query_row(
+                "SELECT features FROM trades WHERE id=?1",
+                [trade_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn close_writes_exit_quality_features() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        seed_quality_position(&conn, "long", 100.0, 110.0, 95.0);
+        let features = closed_trade_features(&conn, 105.0, "stop_loss");
+        assert!(
+            (features["mfe_pct"].as_f64().unwrap() - 10.0).abs() < 1e-9,
+            "多头 MFE 应按最高价减开仓价计算: {features}"
+        );
+        assert!(
+            (features["mae_pct"].as_f64().unwrap() - 5.0).abs() < 1e-9,
+            "多头 MAE 应按开仓价减最低价计算: {features}"
+        );
+        assert_eq!(features["exit_cause"].as_str(), Some("hard_stop"));
+        assert_eq!(features["exit_reason_source"].as_str(), Some("fill_reason"));
+        assert_eq!(
+            features["entry_snapshot"]["rsi_1h"].as_f64(),
+            Some(55.0),
+            "开仓现场快照必须随成交归档: {features}"
+        );
+        assert_eq!(features["rsi_1h"].as_f64(), Some(55.0));
+    }
+
+    #[test]
+    fn short_close_swaps_mfe_and_mae_directions() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        seed_quality_position(&conn, "short", 100.0, 108.0, 94.0);
+        let fill = DemoFill {
+            client_order_id: "quality-short".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "BUY".into(),
+            qty: 1.0,
+            price: 96.0,
+            reduce_only: true,
+            reason: "take_profit".into(),
+        };
+        let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
+            .unwrap()
+            .1
+            .expect("平仓应写入成交");
+        let raw: String = conn
+            .query_row(
+                "SELECT features FROM trades WHERE id=?1",
+                [trade_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let features: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            (features["mfe_pct"].as_f64().unwrap() - 6.0).abs() < 1e-9,
+            "空头 MFE 应按开仓价减最低价计算: {features}"
+        );
+        assert!(
+            (features["mae_pct"].as_f64().unwrap() - 8.0).abs() < 1e-9,
+            "空头 MAE 应按最高价减开仓价计算: {features}"
+        );
+        assert_eq!(features["exit_cause"].as_str(), Some("momentum_tp"));
     }
 
     fn production_trades_table(conn: &Connection) {

@@ -145,6 +145,7 @@ pub fn p99_bench(orders: usize) -> Result<Value, String> {
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              symbol TEXT, side TEXT, qty REAL, entry_price REAL, mark_price REAL,
              leverage REAL, margin REAL, sl_price REAL, tp_price REAL, peak_price REAL,
+             trough_price REAL,
              opened_at INTEGER, mode TEXT, status TEXT, entry_slippage_bps REAL
          );",
     )
