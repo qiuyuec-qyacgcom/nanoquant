@@ -15,6 +15,10 @@ use serde_json::{json, Map, Value};
 
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain, AiState};
+use crate::evolution_quality::{
+    analyze_exit_quality, audit_snapshot, derive_evidence_coverage, multi_dimensional_breakdown,
+    render_exit_quality_brief, render_observability_brief, QualityTrade,
+};
 
 use crate::evolution_api::{
     audit, evolution_cfg, lesson_similarity, load_mantras, round_n, sanitize, write_cfg,
@@ -23,6 +27,8 @@ use crate::evolution_api::{
 
 const DETERMINISTIC_PREFIX: &str = "[本地台账推导]";
 pub(crate) const MIN_STRUCTURAL_SAMPLE: i64 = 10;
+/// 样本不足 cohort 评分时使用的固定先验健康分，避免沿用可能被污染的 row.health。
+const PRIOR_HEALTH: f64 = 0.55;
 const REPLACE_SIM: f64 = 0.62;
 const MERGE_WINDOW_SEC: i64 = 6 * 3600;
 const GLOBAL_REVIEW_LAST_KEY: &str = "evolution.global_review_last";
@@ -45,6 +51,11 @@ pub fn routes() -> Router<AiState> {
         .route("/evolution/health-refresh", post(health_refresh))
         .route("/evolution/global-review", post(global_review))
         .route("/evolution/effectiveness", get(effectiveness))
+        .route("/evolution/report", get(report))
+        .route("/evolution/config", get(get_config).put(put_config))
+        .route("/evolution/models", get(models))
+        .route("/evolution/test-model", post(test_model))
+        .route("/evolution/run", post(run))
 }
 
 #[derive(Clone)]
@@ -61,6 +72,7 @@ struct TradeRow {
     roi_pct: f64,
     fees: f64,
     hold_seconds: i64,
+    closed_at: i64,
     exit_reason: String,
     ai_confidence: f64,
     ai_reason: String,
@@ -72,7 +84,26 @@ struct TradeRow {
 const TRADE_COLUMNS: &str =
     "id, symbol, side, leverage, qty, entry_price, exit_price, pnl, pnl_pct, \
      roi_pct, fees, hold_seconds, exit_reason, ai_confidence, ai_reason, signal_score, \
-     features, mantra_ids";
+     features, mantra_ids, closed_at";
+
+impl TradeRow {
+    fn quality(&self) -> QualityTrade {
+        QualityTrade {
+            symbol: self.symbol.clone(),
+            side: self.side.clone(),
+            entry_price: self.entry_price,
+            exit_price: self.exit_price,
+            pnl: self.pnl,
+            hold_seconds: self.hold_seconds,
+            exit_reason: self.exit_reason.clone(),
+            features: self.features.clone(),
+        }
+    }
+}
+
+fn quality_trades(rows: &[TradeRow]) -> Vec<QualityTrade> {
+    rows.iter().map(TradeRow::quality).collect()
+}
 
 fn load_trades(
     conn: &rusqlite::Connection,
@@ -81,6 +112,7 @@ fn load_trades(
     mode: &str,
 ) -> Vec<TradeRow> {
     let mut sql = format!("SELECT {TRADE_COLUMNS} FROM trades");
+
     let mut clauses: Vec<&str> = Vec::new();
     if only_pending {
         clauses.push("reviewed = 0");
@@ -122,6 +154,7 @@ fn load_trades(
                 .get::<_, Option<String>>(17)?
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!([])),
+            closed_at: row.get(18)?,
         })
     };
     let rows = if mode.is_empty() {
@@ -168,6 +201,12 @@ fn batch_stats(rows: &[TradeRow]) -> Value {
     let net: f64 = rows.iter().map(|trade| trade.pnl).sum();
     let fees: f64 = rows.iter().map(|trade| trade.fees).sum();
     let hold: i64 = rows.iter().map(|trade| trade.hold_seconds).sum();
+    let quality_rows = quality_trades(rows);
+    let quality = analyze_exit_quality(&quality_rows);
+    let snapshot_audit = audit_snapshot(&quality_rows);
+    let breakdown = multi_dimensional_breakdown(&quality_rows);
+    let (evidence_coverage_pct, exit_cause_coverage_pct, evidence_gap_reasons) =
+        derive_evidence_coverage(&snapshot_audit);
     let mut by_reason: Map<String, Value> = Map::new();
     for trade in rows {
         let key = if trade.exit_reason.is_empty() {
@@ -192,6 +231,12 @@ fn batch_stats(rows: &[TradeRow]) -> Value {
         "fees": round_n(fees, 6),
         "avg_hold_seconds": hold / total,
         "by_reason": Value::Object(by_reason),
+        "quality": quality,
+        "snapshot_audit": snapshot_audit,
+        "breakdown": breakdown,
+        "evidence_coverage_pct": evidence_coverage_pct,
+        "exit_cause_coverage_pct": exit_cause_coverage_pct,
+        "evidence_gap_reasons": evidence_gap_reasons,
         "min_structural_sample": MIN_STRUCTURAL_SAMPLE,
         "do_not_assert": [
             format!("样本 < {MIN_STRUCTURAL_SAMPLE} 笔时的分组统计只能作为线索，不得直接写成长期规则"),
@@ -242,6 +287,15 @@ fn deterministic_insights(rows: &[TradeRow]) -> Vec<String> {
     lines.push(format!("{DETERMINISTIC_PREFIX} 离场机制分布：{dist}。"));
     let avg_hold = rows.iter().map(|trade| trade.hold_seconds).sum::<i64>() / n;
     lines.push(format!("{DETERMINISTIC_PREFIX} 平均持仓 {avg_hold} 秒。"));
+    let quality_rows = quality_trades(rows);
+    lines.push(format!(
+        "{DETERMINISTIC_PREFIX} {}",
+        render_exit_quality_brief(&analyze_exit_quality(&quality_rows)).replace('\n', " ")
+    ));
+    lines.push(format!(
+        "{DETERMINISTIC_PREFIX} {}",
+        render_observability_brief(&audit_snapshot(&quality_rows))
+    ));
     lines.push(format!(
         "{DETERMINISTIC_PREFIX} 以上仅为台账事实，未作因果归因，不代表可执行策略。"
     ));
@@ -437,9 +491,113 @@ fn purge_superseded(conn: &rusqlite::Connection) -> Vec<String> {
     purged
 }
 
+fn trade_side(trade: &TradeRow) -> String {
+    match trade.side.to_lowercase().as_str() {
+        "多" | "long" | "buy" => "long".to_string(),
+        "空" | "short" | "sell" => "short".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn trade_exit_cause(trade: &TradeRow) -> String {
+    if let Some(cause) = trade.features.get("exit_cause").and_then(Value::as_str) {
+        if !cause.is_empty() {
+            return cause.to_string();
+        }
+    }
+    let reason = trade.exit_reason.to_lowercase();
+    let pairs = [
+        ("止损", "hard_stop"),
+        ("保本", "breakeven"),
+        ("时间", "time_stop"),
+        ("移动止盈", "momentum_tp"),
+        ("分批", "scale_out"),
+        ("止盈", "momentum_tp"),
+        ("ai", "ai_close"),
+    ];
+    pairs
+        .iter()
+        .find(|(word, _)| reason.contains(word))
+        .map(|(_, cause)| cause.to_string())
+        .unwrap_or_default()
+}
+
+fn rule_cohort(rule: &str, symbols: &[String]) -> (Vec<String>, String, Vec<String>) {
+    let insts = symbols
+        .iter()
+        .filter(|symbol| !symbol.is_empty() && rule.to_lowercase().contains(&symbol.to_lowercase()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let long_hit = ["做多", "多头", "追多", "低吸", "买入", "看涨"]
+        .iter()
+        .any(|word| rule.contains(word));
+    let short_hit = ["做空", "空头", "高空", "卖出", "看跌"]
+        .iter()
+        .any(|word| rule.contains(word));
+    let side = if long_hit != short_hit {
+        if long_hit {
+            "long"
+        } else {
+            "short"
+        }
+    } else {
+        ""
+    }
+    .to_string();
+    let causes = [
+        ("硬止损", "hard_stop"),
+        ("保护失效", "protection_fail"),
+        ("时间止损", "time_stop"),
+        ("阶梯锁利", "ratchet_lock"),
+        ("移动止盈", "momentum_tp"),
+        ("分批止盈", "scale_out"),
+        ("保本", "breakeven"),
+        ("主动退出", "ai_close"),
+    ]
+    .iter()
+    .filter(|(word, _)| rule.contains(word))
+    .map(|(_, cause)| cause.to_string())
+    .collect::<Vec<_>>();
+    (insts, side, causes)
+}
+
+fn score_cohort(
+    trades: &[TradeRow],
+    cohort: &(Vec<String>, String, Vec<String>),
+    min_sample: i64,
+) -> Option<(f64, i64, f64, f64)> {
+    let (insts, side, causes) = cohort;
+    let subset: Vec<&TradeRow> = trades
+        .iter()
+        .filter(|trade| {
+            (insts.is_empty() || insts.contains(&trade.symbol))
+                && (side.is_empty() || &trade_side(trade) == side)
+                && (causes.is_empty() || causes.contains(&trade_exit_cause(trade)))
+        })
+        .collect();
+    let sample = subset.len() as i64;
+    if sample < min_sample.max(1) {
+        return None;
+    }
+    let wins = subset.iter().filter(|trade| trade.pnl > 0.0).count() as f64;
+    let win_rate = wins / sample as f64 * 100.0;
+    let total: f64 = subset.iter().map(|trade| trade.pnl).sum();
+    let avg_abs = subset.iter().map(|trade| trade.pnl.abs()).sum::<f64>() / sample as f64;
+    let expectancy = if avg_abs > 0.0 {
+        total / sample as f64 / avg_abs
+    } else {
+        0.0
+    };
+    let raw = (50.0 + (win_rate - 50.0) * 0.5 + expectancy * 30.0).clamp(0.0, 100.0);
+    let confidence = (sample as f64 / (2.0 * min_sample.max(1) as f64)).min(1.0);
+    let health = (50.0 + (raw - 50.0) * confidence) / 100.0;
+    Some((health.clamp(0.0, 1.0), sample, win_rate, expectancy))
+}
+
 fn refresh_health(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
     let trades = load_trades(conn, 2000, false, "");
     let now = crate::now();
+    let symbols: Vec<String> = trades.iter().map(|trade| trade.symbol.clone()).collect();
     let mut updated = 0_i64;
     let mut archived = 0_i64;
     for row in load_mantras(conn) {
@@ -466,17 +624,49 @@ fn refresh_health(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
             }
         }
         let losses = hits - wins;
-        let health = if hits < cfg.min_health_sample {
-            0.55
-        } else {
-            (wins as f64 + 1.0) / (hits as f64 + 2.0)
+        let cohort = rule_cohort(&row.rule, &symbols);
+        let scored = score_cohort(&trades, &cohort, cfg.min_health_sample);
+        let (health, sample, basis, win_rate, expectancy) = match scored {
+            Some((health, sample, win_rate, expectancy)) => (
+                health,
+                sample,
+                format!(
+                    "{}{}{}",
+                    if cohort.0.is_empty() {
+                        "全样本".to_string()
+                    } else {
+                        cohort.0.join("/")
+                    },
+                    if cohort.1.is_empty() {
+                        String::new()
+                    } else {
+                        format!("·{}", cohort.1)
+                    },
+                    if cohort.2.is_empty() {
+                        String::new()
+                    } else {
+                        format!("·{}", cohort.2.join("+"))
+                    }
+                ),
+                win_rate,
+                expectancy,
+            ),
+            None => (
+                PRIOR_HEALTH,
+                0,
+                "evidence_insufficient".to_string(),
+                0.0,
+                0.0,
+            ),
         };
         let mut evidence =
             serde_json::from_str::<Value>(&row.evidence).unwrap_or_else(|_| json!({}));
         evidence["health_basis"] = json!({
-            "sample_size": hits,
-            "basis": "outcome",
-            "win_rate": if hits > 0 { round_n(wins as f64 / hits as f64, 4) } else { 0.0 },
+            "sample_size": sample,
+            "basis": basis,
+            "win_rate": round_n(win_rate, 4),
+            "expectancy_norm": round_n(expectancy, 4),
+            "scored_at": now,
         });
         conn.execute(
             "UPDATE mantras SET hits = ?2, wins = ?3, losses = ?4, health = ?5, updated_at = ?6, \
@@ -493,14 +683,20 @@ fn refresh_health(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
         )
         .ok();
         updated += 1;
-        if cfg.auto_disable_negative
-            && hits >= cfg.min_health_sample
-            && health < cfg.archive_health_threshold
-            && row.enabled
-        {
+        if cfg.auto_disable_negative && health < cfg.archive_health_threshold && row.enabled {
+            let reason = format!(
+                "健康分 {:.2} < {:.2}（样本 {} 笔，依据 {}）：归档为停用存档，可人工复核恢复",
+                health, cfg.archive_health_threshold, sample, basis
+            );
+            evidence["archived_reason"] = json!(reason);
+            evidence["archived_at"] = json!(now);
             conn.execute(
-                "UPDATE mantras SET enabled = 0, updated_at = ?2 WHERE id = ?1",
-                (row.id, now),
+                "UPDATE mantras SET enabled = 0, updated_at = ?2, evidence = ?3 WHERE id = ?1",
+                (
+                    row.id,
+                    now,
+                    serde_json::to_string(&evidence).unwrap_or_else(|_| "{}".to_string()),
+                ),
             )
             .ok();
             archived += 1;
@@ -512,15 +708,20 @@ fn refresh_health(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
         "items": load_mantras(conn)
             .into_iter()
             .filter(|row| row.superseded_by == 0)
-            .map(|row| json!({
-                "id": row.id,
-                "title": row.title,
-                "hits": row.hits,
-                "wins": row.wins,
-                "losses": row.losses,
-                "health": row.health,
-                "enabled": row.enabled,
-            }))
+            .map(|row| {
+                let evidence = serde_json::from_str::<Value>(&row.evidence).unwrap_or_else(|_| json!({}));
+                json!({
+                    "id": row.id,
+                    "title": row.title,
+                    "hits": row.hits,
+                    "wins": row.wins,
+                    "losses": row.losses,
+                    "health": row.health,
+                    "enabled": row.enabled,
+                    "sample_size": evidence.get("health_basis").and_then(|v| v.get("sample_size")).cloned().unwrap_or(json!(0)),
+                    "basis": evidence.get("health_basis").and_then(|v| v.get("basis")).cloned().unwrap_or(json!("")),
+                })
+            })
             .collect::<Vec<_>>(),
     })
 }
@@ -982,6 +1183,13 @@ async fn run_batch(
             .max(MIN_STRUCTURAL_SAMPLE);
         // 复盘的样本必须是待复盘的交易；force 只是绕过样本门槛，不能把已复盘交易重新拉进来。
         let mut rows = load_trades(&conn, size, true, "");
+        let start = evolution_setting(&conn)
+            .get("start_time")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let start_epoch = start_time_epoch(&conn, &start);
+        rows.retain(|trade| start_epoch <= 0 || trade.closed_at >= start_epoch);
         if let Some(id) = focus {
             if !rows.iter().any(|trade| trade.id == id) {
                 if let Some(trade) = load_trades(&conn, 5000, true, "")
@@ -1011,6 +1219,7 @@ async fn run_batch(
         return Ok(json!({
             "ok": true,
             "skipped": true,
+            "used_ai": false,
             "change_status": "NO_CHANGE",
             "reason": note,
             "pending": rows.len(),
@@ -1204,6 +1413,18 @@ async fn run_batch(
             &note,
             &raw,
         );
+        let report = build_report(
+            &conn,
+            "batch_review",
+            &stats,
+            &rows,
+            &change_status,
+            &insights,
+            &diagnosis,
+            &applied,
+            &ai_error,
+        );
+        persist_report(&conn, &report);
     }
     Ok(json!({
         "ok": true,
@@ -1252,7 +1473,14 @@ async fn global_review_inner(
 ) -> Result<Value, (StatusCode, Value)> {
     let (stats, rows, existing) = {
         let conn = state.db.lock();
-        let rows = load_trades(&conn, 60, false, "");
+        let mut rows = load_trades(&conn, 60, false, "");
+        let start = evolution_setting(&conn)
+            .get("start_time")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let start_epoch = start_time_epoch(&conn, &start);
+        rows.retain(|trade| start_epoch <= 0 || trade.closed_at >= start_epoch);
         let stats = batch_stats(&rows);
         let existing: Vec<Value> = load_mantras(&conn)
             .into_iter()
@@ -1393,6 +1621,17 @@ async fn global_review_inner(
         } else {
             diagnosis.join("; ")
         };
+        let report = build_report(
+            &conn,
+            "global_review",
+            &stats,
+            &rows,
+            &change_status,
+            &[],
+            &diagnosis,
+            &applied,
+            &ai_error,
+        );
         insert_run(
             &conn,
             "global_review",
@@ -1412,6 +1651,7 @@ async fn global_review_inner(
                 "health": health,
             }),
         );
+        persist_report(&conn, &report);
         // 全局复盘已经把样本消化掉了，待复盘状态必须清掉；否则面板会一直显示
         // 「待复盘」，而且同一批交易还会被下一次批量复盘重复消费。
         // 只更新 pending，避免覆盖逐笔复盘写下的 review_note。
@@ -1535,6 +1775,345 @@ async fn effectiveness(
     .into()
 }
 
+#[derive(Deserialize, Default)]
+struct RunQuery {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    force: bool,
+}
+
+fn evolution_setting(conn: &rusqlite::Connection) -> Value {
+    let raw = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'evolution'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+        .unwrap_or_else(|| json!({}));
+    json!({
+        "model_id": raw.get("model_id").and_then(Value::as_str).unwrap_or("auto"),
+        "reasoning_effort": raw.get("reasoning_effort").and_then(Value::as_str).unwrap_or("high"),
+        "thinking_timeout": raw.get("thinking_timeout").and_then(Value::as_f64).unwrap_or(300.0).clamp(60.0, 600.0),
+        "analysis_depth": raw.get("analysis_depth").and_then(Value::as_str).unwrap_or("deep"),
+        "start_time": raw.get("start_time").and_then(Value::as_str).unwrap_or("2026-09-01 00:00:00"),
+    })
+}
+
+fn save_evolution_setting(conn: &rusqlite::Connection, patch: &Value) -> Value {
+    let mut current = evolution_setting(conn);
+    let Some(object) = current.as_object_mut() else {
+        return current;
+    };
+    if let Some(model_id) = patch.get("model_id").and_then(Value::as_str) {
+        object.insert(
+            "model_id".to_string(),
+            json!(if model_id.trim().is_empty() {
+                "auto".to_string()
+            } else {
+                model_id.trim().to_string()
+            }),
+        );
+    }
+    if let Some(effort) = patch.get("reasoning_effort").and_then(Value::as_str) {
+        if ["low", "medium", "high", "max"].contains(&effort) {
+            object.insert("reasoning_effort".to_string(), json!(effort));
+        }
+    }
+    if let Some(timeout) = patch.get("thinking_timeout").and_then(Value::as_f64) {
+        object.insert(
+            "thinking_timeout".to_string(),
+            json!(timeout.clamp(60.0, 600.0)),
+        );
+    }
+    if let Some(depth) = patch.get("analysis_depth").and_then(Value::as_str) {
+        if ["standard", "deep"].contains(&depth) {
+            object.insert("analysis_depth".to_string(), json!(depth));
+        }
+    }
+    if let Some(start) = patch.get("start_time").and_then(Value::as_str) {
+        if !start.trim().is_empty() {
+            object.insert("start_time".to_string(), json!(start.trim()));
+        }
+    }
+    let now = crate::now();
+    conn.execute(
+        "INSERT INTO app_settings(key,value,updated_at) VALUES('evolution',?1,?2) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (
+            serde_json::to_string(&current).unwrap_or_else(|_| "{}".to_string()),
+            now,
+        ),
+    )
+    .ok();
+    current
+}
+
+fn available_models(conn: &rusqlite::Connection) -> Vec<Value> {
+    let Ok(mut statement) =
+        conn.prepare("SELECT id, name, model, enabled, api_key_enc FROM ai_providers ORDER BY id")
+    else {
+        return Vec::new();
+    };
+    let rows = statement.query_map([], |row| {
+        Ok(json!({
+            "id": row.get::<_, i64>(0)?,
+            "name": row.get::<_, String>(1).unwrap_or_default(),
+            "model": row.get::<_, String>(2).unwrap_or_default(),
+            "enabled": row.get::<_, i64>(3).unwrap_or(0) != 0,
+            "has_key": !row.get::<_, String>(4).unwrap_or_default().is_empty(),
+        }))
+    });
+    match rows {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn effective_model_id(cfg: &Value, models: &[Value]) -> String {
+    let model_id = cfg
+        .get("model_id")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    if model_id != "auto" && !model_id.is_empty() {
+        return model_id.to_string();
+    }
+    models
+        .iter()
+        .find(|model| {
+            model
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .and_then(|model| model.get("model").and_then(Value::as_str))
+        .filter(|model| !model.is_empty())
+        .unwrap_or("auto")
+        .to_string()
+}
+
+fn start_time_epoch(conn: &rusqlite::Connection, value: &str) -> i64 {
+    if value.trim().is_empty() {
+        return 0;
+    }
+    conn.query_row(
+        "SELECT CAST(strftime('%s', ?1) AS INTEGER)",
+        [value.trim()],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+fn build_report(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    stats: &Value,
+    rows: &[TradeRow],
+    change_status: &str,
+    insights: &[String],
+    diagnosis: &[String],
+    applied: &[Value],
+    ai_error: &str,
+) -> Value {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for trade in rows {
+        trade.id.hash(&mut hasher);
+        trade.closed_at.hash(&mut hasher);
+        trade.pnl.to_bits().hash(&mut hasher);
+    }
+    let ledger_revision = format!("{:016x}", hasher.finish());
+    let total = rows.len() as i64;
+    let wins = rows.iter().filter(|trade| trade.pnl > 0.0).count() as f64;
+    let gross_win: f64 = rows
+        .iter()
+        .filter(|trade| trade.pnl > 0.0)
+        .map(|trade| trade.pnl)
+        .sum();
+    let gross_loss: f64 = rows
+        .iter()
+        .filter(|trade| trade.pnl <= 0.0)
+        .map(|trade| trade.pnl.abs())
+        .sum();
+    let profit_factor = if gross_loss > 0.0 {
+        (gross_win / gross_loss * 100.0).round() / 100.0
+    } else if gross_win > 0.0 {
+        99.0
+    } else {
+        0.0
+    };
+    let core_lessons: Vec<String> = load_mantras(conn)
+        .into_iter()
+        .filter(|row| row.enabled && row.superseded_by == 0)
+        .map(|row| format!("【{}】{}", row.title, row.rule))
+        .collect();
+    json!({
+        "timestamp": crate::now(),
+        "kind": kind,
+        "ledger_revision": ledger_revision,
+        "total_trades": total,
+        "win_rate": if total > 0 { (wins / total as f64 * 1000.0).round() / 10.0 } else { 0.0 },
+        "profit_factor": profit_factor,
+        "mode": "NanoQuant Native Heuristic Memory",
+        "change_status": change_status,
+        "retired_lessons": [],
+        "retired_count": 0,
+        "memory_preserved": false,
+        "insights": insights,
+        "diagnosis_insights": insights,
+        "actions_taken": applied,
+        "core_lessons": core_lessons,
+        "snapshot_audit": stats.get("snapshot_audit").cloned().unwrap_or(Value::Null),
+        "quality": stats.get("quality").cloned().unwrap_or(Value::Null),
+        "breakdown": stats.get("breakdown").cloned().unwrap_or(Value::Null),
+        "evidence_coverage_pct": stats.get("evidence_coverage_pct").cloned().unwrap_or(json!(0.0)),
+        "exit_cause_coverage_pct": stats.get("exit_cause_coverage_pct").cloned().unwrap_or(json!(0.0)),
+        "evidence_gap_reasons": stats.get("evidence_gap_reasons").cloned().unwrap_or(json!([])),
+        "llm_error": ai_error,
+        "diagnosis": diagnosis,
+        "stats": stats,
+    })
+}
+
+fn persist_report(conn: &rusqlite::Connection, report: &Value) {
+    let now = crate::now();
+    let _ = conn.execute(
+        "INSERT INTO engine_state(key,value,updated_at) VALUES('evolution.last_report',?1,?2) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (
+            serde_json::to_string(report).unwrap_or_else(|_| "{}".to_string()),
+            now,
+        ),
+    );
+}
+
+async fn report(State(state): State<AiState>) -> Json<Value> {
+    let conn = state.db.lock();
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='evolution.last_report'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    drop(conn);
+    let parsed = raw
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<Value>(value).ok());
+    json!({
+        "ok": true,
+        "report": parsed,
+        "message": if parsed.is_some() { "" } else { "暂无复盘报告，请先执行批量或全局复盘" },
+    })
+    .into()
+}
+
+async fn get_config(State(state): State<AiState>) -> Json<Value> {
+    let conn = state.db.lock();
+    let cfg = evolution_setting(&conn);
+    let models = available_models(&conn);
+    let active_trades_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM trades WHERE closed_at > 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    drop(conn);
+    json!({
+        "ok": true,
+        "evolution_start_time": cfg.get("start_time").cloned().unwrap_or(json!("2026-09-01 00:00:00")),
+        "active_trades_count": active_trades_count,
+        "model_id": cfg.get("model_id").cloned().unwrap_or(json!("auto")),
+        "effective_model_id": effective_model_id(&cfg, &models),
+        "reasoning_effort": cfg.get("reasoning_effort").cloned().unwrap_or(json!("high")),
+        "thinking_timeout": cfg.get("thinking_timeout").cloned().unwrap_or(json!(300.0)),
+        "analysis_depth": cfg.get("analysis_depth").cloned().unwrap_or(json!("deep")),
+        "available_models": models,
+        "note": "早于此时间的历史人工合约订单将被自动过滤，仅复盘此时间之后的量化实盘单。",
+    })
+    .into()
+}
+
+async fn put_config(State(state): State<AiState>, Json(body): Json<Value>) -> Json<Value> {
+    let conn = state.db.lock();
+    let cfg = save_evolution_setting(&conn, &body);
+    let models = available_models(&conn);
+    drop(conn);
+    json!({
+        "ok": true,
+        "evolution_start_time": cfg.get("start_time").cloned().unwrap_or(json!("2026-09-01 00:00:00")),
+        "model_id": cfg.get("model_id").cloned().unwrap_or(json!("auto")),
+        "effective_model_id": effective_model_id(&cfg, &models),
+        "reasoning_effort": cfg.get("reasoning_effort").cloned().unwrap_or(json!("high")),
+        "thinking_timeout": cfg.get("thinking_timeout").cloned().unwrap_or(json!(300.0)),
+        "analysis_depth": cfg.get("analysis_depth").cloned().unwrap_or(json!("deep")),
+        "available_models": models,
+        "effect": "自进化配置已保存，下次复盘生效",
+    })
+    .into()
+}
+
+async fn models(State(state): State<AiState>) -> Json<Value> {
+    let conn = state.db.lock();
+    let models = available_models(&conn);
+    drop(conn);
+    json!({ "ok": true, "models": models }).into()
+}
+
+async fn test_model(State(state): State<AiState>, Json(body): Json<Value>) -> Json<Value> {
+    let started = std::time::Instant::now();
+    let messages = vec![
+        ChatMessage::new(
+            "system",
+            "You are a quantitative trading evolution probe. Respond strictly with {\"status\":\"ok\"}.",
+        ),
+        ChatMessage::new("user", "Ping: verify reasoning and connection."),
+    ];
+    let outcome = call_ai(&state, &messages, "evolution_test").await;
+    match outcome {
+        Ok(Some(value)) => json!({
+            "ok": true,
+            "model": body.get("model_id").and_then(Value::as_str).unwrap_or("auto"),
+            "latency_ms": started.elapsed().as_millis() as i64,
+            "message": value,
+        }),
+        Ok(None) => json!({
+            "ok": false,
+            "model": body.get("model_id").and_then(Value::as_str).unwrap_or("auto"),
+            "latency_ms": started.elapsed().as_millis() as i64,
+            "message": "没有可用的 AI provider（请先在 AI 设置中配置并启用）",
+        }),
+        Err(error) => json!({
+            "ok": false,
+            "model": body.get("model_id").and_then(Value::as_str).unwrap_or("auto"),
+            "latency_ms": started.elapsed().as_millis() as i64,
+            "message": error,
+        }),
+    }
+    .into()
+}
+
+async fn run(
+    State(state): State<AiState>,
+    Query(query): Query<RunQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if query.kind == "global" {
+        let cfg = {
+            let conn = state.db.lock();
+            evolution_cfg(&conn)
+        };
+        global_review_inner(&state, &cfg)
+            .await
+            .map(Json)
+            .map_err(|(status, body)| (status, Json(body)))
+    } else {
+        run_batch(state, query.force, None, None).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,7 +2199,7 @@ mod tests {
              features TEXT, mantra_ids TEXT); \
              CREATE TABLE evolution_runs(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, input_count INTEGER, \
              produced INTEGER, replaced INTEGER, ok INTEGER, summary TEXT, raw TEXT); \
-             INSERT INTO app_settings VALUES('evolution','{{\"enabled\":true,\"min_lesson_sample\":2,\"batch_review_size\":5,\"min_health_sample\":10,\"min_confidence\":0.5,\"guard_strict\":true,\"max_active_mantras\":40,\"ttl_days\":7,\"max_rule_chars\":420}}',0); \
+             INSERT INTO app_settings VALUES('evolution','{{\"enabled\":true,\"start_time\":\"\",\"min_lesson_sample\":2,\"batch_review_size\":5,\"min_health_sample\":10,\"min_confidence\":0.5,\"guard_strict\":true,\"max_active_mantras\":40,\"ttl_days\":7,\"max_rule_chars\":420}}',0); \
              INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"monthly_budget_usd\":3,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO engine_state VALUES('mode','demo',0); \
              INSERT INTO mantras VALUES(1,'追高','当突破前高时追多','[]','entry','manual',0.8,0.7,0,0,0,1,1,1,0,'{{}}',100,100,0); \
@@ -2126,7 +2705,7 @@ mod tests {
         let conn = db.lock();
         conn.execute(
             "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-            [r#"{"min_health_sample":1,"archive_health_threshold":0.6}"#],
+            [r#"{"min_health_sample":10,"archive_health_threshold":0.6}"#],
         )
         .unwrap();
         let cfg = evolution_cfg(&conn);
@@ -2146,7 +2725,7 @@ mod tests {
             .unwrap();
         conn.execute(
             "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-            [r#"{"min_health_sample":1,"archive_health_threshold":0.4}"#],
+            [r#"{"min_health_sample":10,"archive_health_threshold":0.4}"#],
         )
         .unwrap();
         let cfg = evolution_cfg(&conn);
@@ -2224,7 +2803,7 @@ mod tests {
         db.lock()
             .execute(
                 "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-                [r#"{"enabled":true,"min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5}"#],
+                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5}"#],
             )
             .unwrap();
         let state = AiState::with_transport(
@@ -2269,7 +2848,7 @@ mod tests {
         db.lock()
             .execute(
                 "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-                [r#"{"enabled":true,"min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5,"global_review_every_trades":5}"#],
+                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5,"global_review_every_trades":5}"#],
             )
             .unwrap();
         let state = AiState::with_transport(

@@ -45,6 +45,7 @@ mod events;
 mod evidence;
 mod evidence_task;
 mod evolution_api;
+mod evolution_quality;
 mod evolution_review;
 mod exchange_time;
 mod exec_client;

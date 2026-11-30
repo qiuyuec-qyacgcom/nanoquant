@@ -5,6 +5,7 @@ import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
 import type { Mantra, Trade } from '../types'
 import { CATEGORY_LABELS, EXIT_LABELS, timeStr, usdt } from '../utils/format'
+import { resolveEvolutionStatus } from '../utils/evolutionStatus'
 
 const app = useAppStore()
 const mantras = ref<Mantra[]>([])
@@ -13,6 +14,19 @@ const injection = ref<any>(null)
 const runs = ref<any[]>([])
 const trades = ref<Trade[]>([])
 const effect = ref<any>(null)
+const report = ref<any>(null)
+const evoConfig = ref<any>({
+  model_id: 'auto',
+  effective_model_id: 'auto',
+  reasoning_effort: 'high',
+  thinking_timeout: 300,
+  analysis_depth: 'deep',
+  evolution_start_time: '2026-09-01 00:00:00',
+  available_models: [],
+})
+const configBusy = ref(false)
+const testModelText = ref('')
+const reportStatus = computed(() => resolveEvolutionStatus(report.value?.change_status, report.value?.llm_error))
 const category = ref('')
 const busy = ref(false)
 const showForm = ref(false)
@@ -43,12 +57,14 @@ async function dedupe() {
 }
 
 async function load() {
-  const [m, inj, r, t, e] = await Promise.allSettled([
+  const [m, inj, r, t, e, rep, cfg] = await Promise.allSettled([
     http.get('/evolution/mantras?limit=300'),
     http.get('/evolution/injection'),
     http.get('/evolution/runs?limit=20'),
     http.get('/engine/trades?limit=12'),
     http.get('/evolution/effectiveness?limit=500'),
+    http.get('/evolution/report'),
+    http.get('/evolution/config'),
   ])
   if (m.status === 'fulfilled') {
     mantras.value = m.value.items
@@ -58,6 +74,47 @@ async function load() {
   if (r.status === 'fulfilled') runs.value = r.value.items
   if (t.status === 'fulfilled') trades.value = t.value.items
   if (e.status === 'fulfilled') effect.value = e.value
+  if (rep.status === 'fulfilled') report.value = rep.value.report
+  if (cfg.status === 'fulfilled') evoConfig.value = { ...evoConfig.value, ...cfg.value }
+}
+
+async function saveEvolutionConfig() {
+  configBusy.value = true
+  testModelText.value = ''
+  try {
+    const res = await http.put('/evolution/config', {
+      model_id: evoConfig.value.model_id,
+      reasoning_effort: evoConfig.value.reasoning_effort,
+      thinking_timeout: Number(evoConfig.value.thinking_timeout) || 300,
+      analysis_depth: evoConfig.value.analysis_depth,
+      start_time: evoConfig.value.evolution_start_time,
+    })
+    evoConfig.value = { ...evoConfig.value, ...res }
+    app.notify(res.effect || '自进化配置已保存', 'ok')
+  } catch (err: any) {
+    app.notify(err.message, 'error')
+  } finally {
+    configBusy.value = false
+  }
+}
+
+async function testEvolutionModel() {
+  configBusy.value = true
+  testModelText.value = '测试中…'
+  try {
+    const res = await http.post('/evolution/test-model', {
+      model_id: evoConfig.value.model_id,
+      reasoning_effort: evoConfig.value.reasoning_effort,
+      thinking_timeout: Math.min(Number(evoConfig.value.thinking_timeout) || 60, 120),
+    })
+    testModelText.value = res.ok ? `连接正常 · ${res.latency_ms}ms` : String(res.message || '连接失败').slice(0, 120)
+    app.notify(res.ok ? '模型连接正常' : '模型连接失败', res.ok ? 'ok' : 'error')
+  } catch (err: any) {
+    testModelText.value = err.message
+    app.notify(err.message, 'error')
+  } finally {
+    configBusy.value = false
+  }
 }
 
 function openCreate() {
@@ -186,6 +243,108 @@ onMounted(load)
         <div class="kpi-value" style="font-size: 13px; display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px">
           <span v-for="(v, k) in stats?.by_category || {}" :key="k" class="tag tag-dim">{{ CATEGORY_LABELS[String(k)] || k }} {{ v }}</span>
           <span v-if="!Object.keys(stats?.by_category || {}).length" class="muted">暂无</span>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="report" class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">自进化复盘报告</span>
+        <div class="right">
+          <span class="tag" :class="reportStatus.adminBadgeClass">{{ reportStatus.key || 'EMPTY' }}</span>
+          <span class="tag tag-dim">{{ report.kind === 'global_review' ? '全局复盘' : '批量复盘' }}</span>
+          <span class="muted">{{ timeStr(report.timestamp) }}</span>
+        </div>
+      </div>
+      <div class="panel-body stack" style="gap: 10px">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">平仓样本</div>
+            <div class="kpi-value">{{ report.total_trades ?? 0 }}</div>
+            <div class="kpi-foot">胜率 {{ report.win_rate ?? 0 }}% · 盈亏比 {{ report.profit_factor ?? 0 }}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">开仓证据覆盖</div>
+            <div class="kpi-value">{{ report.evidence_coverage_pct ?? 0 }}%</div>
+            <div class="kpi-foot">梯队因子可观测占比</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">离场机制确认</div>
+            <div class="kpi-value">{{ report.exit_cause_coverage_pct ?? 0 }}%</div>
+            <div class="kpi-foot">机制确认 / 全部平仓</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">心法规模</div>
+            <div class="kpi-value">{{ report.core_lessons?.length ?? 0 }}</div>
+            <div class="kpi-foot">本轮动作 {{ report.actions_taken?.length ?? 0 }} 条</div>
+          </div>
+        </div>
+        <div v-if="report.llm_error" class="hint" style="color: var(--down)">LLM 失败：{{ report.llm_error }}</div>
+        <div v-if="report.evidence_gap_reasons?.length" class="hint">
+          <div class="label">证据缺口</div>
+          <div v-for="gap in report.evidence_gap_reasons" :key="gap">• {{ gap }}</div>
+        </div>
+        <div v-if="report.insights?.length" class="stack" style="gap: 4px">
+          <div class="label">诊断洞察</div>
+          <div v-for="item in report.insights" :key="item" class="note" style="margin: 0">{{ item }}</div>
+        </div>
+        <div v-if="report.actions_taken?.length" class="stack" style="gap: 4px">
+          <div class="label">行动项</div>
+          <div v-for="(item, index) in report.actions_taken" :key="index" class="note" style="margin: 0">
+            {{ item.title || item.action || item }}
+          </div>
+        </div>
+        <div v-if="report.quality && report.quality.evidence_rows" class="hint">
+          离场质量：样本 {{ report.quality.evidence_rows }} 行 · R 口径 {{ report.quality.r_rows }} 行
+          <span v-if="report.quality.overall"> · 平均兑现率 {{ report.quality.overall.avg_efficiency_pct ?? '--' }}%</span>
+          <span v-if="report.quality.insufficient?.length"> · {{ report.quality.insufficient.join('；') }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">自进化模型与时间窗</span>
+        <div class="right"><span class="tag tag-dim">{{ evoConfig.effective_model_id || 'auto' }}</span></div>
+      </div>
+      <div class="panel-body grid g2" style="gap: 12px">
+        <div class="field">
+          <span class="label">模型</span>
+          <select v-model="evoConfig.model_id" class="select">
+            <option value="auto">auto（跟随交易主脑）</option>
+            <option v-for="model in evoConfig.available_models || []" :key="model.id" :value="model.model">
+              {{ model.name || model.model }} · {{ model.model }}
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="label">推理档位</span>
+          <select v-model="evoConfig.reasoning_effort" class="select">
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="max">max</option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="label">思考超时（秒）</span>
+          <input v-model.number="evoConfig.thinking_timeout" type="number" min="60" max="600" class="input mono" />
+        </div>
+        <div class="field">
+          <span class="label">分析深度</span>
+          <select v-model="evoConfig.analysis_depth" class="select">
+            <option value="standard">standard</option>
+            <option value="deep">deep</option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="label">复盘开始时间</span>
+          <input v-model="evoConfig.evolution_start_time" class="input mono" placeholder="2026-09-01 00:00:00" />
+        </div>
+        <div class="field" style="display: flex; align-items: flex-end; gap: 6px">
+          <button class="btn btn-sm btn-primary" :disabled="configBusy" @click="saveEvolutionConfig">保存配置</button>
+          <button class="btn btn-sm" :disabled="configBusy" @click="testEvolutionModel">测试模型</button>
+          <span class="muted" style="font-size: 11px">{{ testModelText }}</span>
         </div>
       </div>
     </div>

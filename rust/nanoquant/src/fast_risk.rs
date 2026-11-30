@@ -21,9 +21,21 @@ pub(crate) fn apply_position_mark(
     direction: f64,
 ) -> rusqlite::Result<usize> {
     conn.execute(
-        "UPDATE positions SET mark_price=?1, venue_unrealized=?2, venue_ts=?3 \
+        "UPDATE positions SET mark_price=?1, venue_unrealized=?2, venue_ts=?3, \
+         peak_price = CASE WHEN side='long' \
+           THEN MAX(COALESCE(NULLIF(peak_price,0),?5),?1) \
+           ELSE MIN(COALESCE(NULLIF(peak_price,0),?5),?1) END, \
+         trough_price = CASE WHEN side='long' \
+           THEN MIN(COALESCE(NULLIF(trough_price,0),?5),?1) \
+           ELSE MAX(COALESCE(NULLIF(trough_price,0),?5),?1) END \
          WHERE id=?4 AND status='open'",
-        (mark, (mark - entry) * qty * direction, crate::now(), id),
+        (
+            mark,
+            (mark - entry) * qty * direction,
+            crate::now(),
+            id,
+            entry,
+        ),
     )
 }
 
@@ -409,6 +421,47 @@ mod tests {
                 15.0
             )),
             None
+        );
+    }
+
+    #[test]
+    fn fast_mark_tracks_peak_and_trough() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE positions(id INTEGER PRIMARY KEY, side TEXT, entry_price REAL, \
+             mark_price REAL, peak_price REAL, trough_price REAL, venue_unrealized REAL, \
+             venue_ts INTEGER, status TEXT); \
+             INSERT INTO positions(id,side,entry_price,peak_price,trough_price,status) \
+             VALUES(1,'long',100,0,0,'open'); \
+             INSERT INTO positions(id,side,entry_price,peak_price,trough_price,status) \
+             VALUES(2,'short',100,0,0,'open');",
+        )
+        .unwrap();
+
+        apply_position_mark(&conn, 1, 110.0, 100.0, 1.0, 1.0).unwrap();
+        apply_position_mark(&conn, 1, 90.0, 100.0, 1.0, 1.0).unwrap();
+        let long: (f64, f64, f64) = conn
+            .query_row(
+                "SELECT mark_price, peak_price, trough_price FROM positions WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(long, (90.0, 110.0, 90.0), "多单上涨刷新峰值、下跌刷新谷值");
+
+        apply_position_mark(&conn, 2, 90.0, 100.0, 1.0, -1.0).unwrap();
+        apply_position_mark(&conn, 2, 110.0, 100.0, 1.0, -1.0).unwrap();
+        let short: (f64, f64, f64) = conn
+            .query_row(
+                "SELECT mark_price, peak_price, trough_price FROM positions WHERE id=2",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            short,
+            (110.0, 90.0, 110.0),
+            "空单低点刷新峰值、高点刷新谷值"
         );
     }
 
