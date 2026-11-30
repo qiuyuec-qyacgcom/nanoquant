@@ -240,6 +240,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
         "strategy",
         &[
             "timeframe",
+            "higher_timeframe",
             "valid_bars",
             "entry_threshold",
             "min_entry_rr",
@@ -697,6 +698,7 @@ mod tests {
         }
         for key in [
             "timeframe",
+            "higher_timeframe",
             "valid_bars",
             "min_entry_rr",
             "max_spread_bps",
