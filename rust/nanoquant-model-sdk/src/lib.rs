@@ -55,8 +55,7 @@ pub struct Bar {
     pub close: f64,
     /// 基础资产成交量（例如 BTC 数量）。
     pub volume: f64,
-    /// 计价资产成交额，USDT。
-    pub quote_volume: f64,
+
 }
 
 impl Bar {
@@ -74,7 +73,7 @@ impl Bar {
             ("low", self.low),
             ("close", self.close),
             ("volume", self.volume),
-            ("quote_volume", self.quote_volume),
+
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(ModelError::invalid_frame(format!(
@@ -566,7 +565,7 @@ mod tests {
             low: close - 1.0,
             close,
             volume: 10.0,
-            quote_volume: 1_000.0,
+
         }
     }
 

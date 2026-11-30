@@ -13,7 +13,7 @@
 //!
 //! 测试不碰真实网络：消息解析与新鲜度判定都是纯函数，直接喂 JSON 断言。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
@@ -187,9 +187,16 @@ pub fn stream_name(symbol: &str) -> String {
     format!("{}@bookTicker", symbol.to_lowercase())
 }
 
-/// 合并流地址：`/stream?streams=btcusdt@bookTicker/ethusdt@bookTicker`。
+pub fn agg_trade_stream_name(symbol: &str) -> String {
+    format!("{}@aggTrade", symbol.to_lowercase())
+}
+
+/// 合并流地址：每个标的同时订阅 `bookTicker` 与 `aggTrade`。
 pub fn combined_url(env: &str, symbols: &[String]) -> String {
-    let streams: Vec<String> = symbols.iter().map(|symbol| stream_name(symbol)).collect();
+    let streams: Vec<String> = symbols
+        .iter()
+        .flat_map(|symbol| [stream_name(symbol), agg_trade_stream_name(symbol)])
+        .collect();
     format!("{}?streams={}", stream_url(env), streams.join("/"))
 }
 
@@ -233,6 +240,170 @@ pub fn parse_book_ticker(raw: &str) -> Option<BookTicker> {
             ask_qty,
             ts,
         },
+    })
+}
+
+/// 主动成交流水（aggTrade）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AggTrade {
+    pub symbol: String,
+    /// 交易所成交时间，UTC 毫秒。
+    pub ts: i64,
+    pub price: f64,
+    pub qty: f64,
+    /// true = 买方是 maker，即该笔为主动卖出。
+    pub buyer_is_maker: bool,
+}
+
+/// 订单流统计窗口。`cvd_usd` 为进程内累计，`taker_delta` 只看最近窗口。
+#[derive(Debug, Clone)]
+pub struct FlowWindow {
+    window_ms: i64,
+    trades: VecDeque<(i64, f64)>,
+    cvd_usd: f64,
+}
+
+impl FlowWindow {
+    pub fn new(window_ms: i64) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            trades: VecDeque::new(),
+            cvd_usd: 0.0,
+        }
+    }
+
+    /// 记录一笔主动成交；非法价格/数量返回 false。
+    pub fn record(&mut self, ts: i64, price: f64, qty: f64, buyer_is_maker: bool) -> bool {
+        let usd = price * qty;
+        if !price.is_finite() || !qty.is_finite() || price <= 0.0 || qty <= 0.0 || !usd.is_finite()
+        {
+            return false;
+        }
+        let signed = if buyer_is_maker { -usd } else { usd };
+        self.cvd_usd += signed;
+        self.trades.push_back((ts, signed));
+        self.prune(ts);
+        true
+    }
+
+    /// 最近 `window_ms` 内主动买卖差占总量比例，`[-1,1]`；无成交返回 None。
+    pub fn taker_delta(&self, now_ms: i64) -> Option<f64> {
+        let start = now_ms.saturating_sub(self.window_ms);
+        let mut signed = 0.0;
+        let mut gross = 0.0;
+        for (ts, amount) in &self.trades {
+            if *ts >= start {
+                signed += amount;
+                gross += amount.abs();
+            }
+        }
+        if !gross.is_finite() || gross <= 0.0 {
+            return None;
+        }
+        Some((signed / gross).clamp(-1.0, 1.0))
+    }
+
+    pub fn cvd_usd(&self) -> f64 {
+        self.cvd_usd
+    }
+
+    fn prune(&mut self, now_ms: i64) {
+        let cutoff = now_ms.saturating_sub(self.window_ms.saturating_mul(2));
+        while self
+            .trades
+            .front()
+            .map_or(false, |(ts, _)| *ts < cutoff)
+        {
+            self.trades.pop_front();
+        }
+        while self.trades.len() > 50_000 {
+            self.trades.pop_front();
+        }
+    }
+}
+
+/// 订单流窗口固定 5 分钟。
+const FLOW_WINDOW_MS: i64 = 300_000;
+
+fn flow_map() -> &'static RwLock<HashMap<String, FlowWindow>> {
+    static FLOWS: OnceLock<RwLock<HashMap<String, FlowWindow>>> = OnceLock::new();
+    FLOWS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 记录一笔 aggTrade；进程重启后 CVD 归零。
+pub fn record_agg_trade(trade: &AggTrade) {
+    if let Ok(mut map) = flow_map().write() {
+        map.entry(trade.symbol.clone())
+            .or_insert_with(|| FlowWindow::new(FLOW_WINDOW_MS))
+            .record(trade.ts, trade.price, trade.qty, trade.buyer_is_maker);
+    }
+}
+
+/// 最近 5 分钟主动买卖差占总量比例 `[-1,1]`；无成交返回 None。
+pub fn taker_delta(symbol: &str) -> Option<f64> {
+    let map = flow_map().read().ok()?;
+    map.get(&symbol.to_uppercase())?
+        .taker_delta(crate::now_millis())
+}
+
+/// 进程内累计 CVD（USD）；无成交返回 None。
+pub fn cvd_usd(symbol: &str) -> Option<f64> {
+    let map = flow_map().read().ok()?;
+    map.get(&symbol.to_uppercase()).map(FlowWindow::cvd_usd)
+}
+
+/// 买一/卖一量不平衡 `[-1,1]`；无本地盘口或双边量都为 0 返回 None。
+pub fn imbalance(symbol: &str) -> Option<f64> {
+    let books = book_map().read().ok()?;
+    let book = books.get(&symbol.to_uppercase())?;
+    imbalance_of(book.bid_qty, book.ask_qty)
+}
+
+pub fn imbalance_of(bid_qty: f64, ask_qty: f64) -> Option<f64> {
+    let total = bid_qty + ask_qty;
+    if !bid_qty.is_finite() || !ask_qty.is_finite() || bid_qty < 0.0 || ask_qty < 0.0
+        || !total.is_finite()
+        || total <= 0.0
+    {
+        return None;
+    }
+    Some(((bid_qty - ask_qty) / total).clamp(-1.0, 1.0))
+}
+
+/// 解析币安 `aggTrade` 推送，兼容原始流与组合流（包在 `data` 里）。
+pub fn parse_agg_trade(raw: &str) -> Option<AggTrade> {
+    let message: Value = serde_json::from_str(raw).ok()?;
+    let data = match message.get("data") {
+        Some(inner) if inner.is_object() => inner,
+        _ => &message,
+    };
+    if data.get("e")?.as_str()? != "aggTrade" {
+        return None;
+    }
+    let symbol = data.get("s")?.as_str()?.to_uppercase();
+    let number = |key: &str| {
+        data.get(key).and_then(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
+        })
+    };
+    let price = number("p")?;
+    let qty = number("q")?;
+    if !price.is_finite() || !qty.is_finite() || price <= 0.0 || qty <= 0.0 {
+        return None;
+    }
+    let ts = data
+        .get("T")
+        .and_then(Value::as_i64)
+        .filter(|time| *time > 0)
+        .unwrap_or_else(crate::now_millis);
+    Some(AggTrade {
+        symbol,
+        ts,
+        price,
+        qty,
+        buyer_is_maker: data.get("m")?.as_bool()?,
     })
 }
 
@@ -371,11 +542,17 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
                         if let Some(ticker) = parse_book_ticker(&text) {
                             store(&ticker);
                         }
+                        if let Some(trade) = parse_agg_trade(&text) {
+                            record_agg_trade(&trade);
+                        }
                     }
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(data))) => {
                         if let Ok(text) = String::from_utf8(data.to_vec()) {
                             if let Some(ticker) = parse_book_ticker(&text) {
                                 store(&ticker);
+                            }
+                            if let Some(trade) = parse_agg_trade(&text) {
+                                record_agg_trade(&trade);
                             }
                         }
                     }
@@ -657,11 +834,47 @@ mod tests {
         let symbols = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
         assert_eq!(
             combined_url("live", &symbols),
-            "wss://fstream.binance.com/stream?streams=btcusdt@bookTicker/ethusdt@bookTicker"
+            "wss://fstream.binance.com/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade/ethusdt@bookTicker/ethusdt@aggTrade"
         );
         assert_eq!(
             combined_url("demo", &symbols),
-            "wss://stream.binancefuture.com/stream?streams=btcusdt@bookTicker/ethusdt@bookTicker"
+            "wss://stream.binancefuture.com/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade/ethusdt@bookTicker/ethusdt@aggTrade"
         );
+    }
+
+    #[test]
+    fn parse_agg_trade_reads_combined_message() {
+        let raw = r#"{"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","s":"BTCUSDT","p":"100.5","q":"2","T":1700000000000,"m":false}}"#;
+        let trade = parse_agg_trade(raw).expect("aggTrade");
+        assert_eq!(trade.symbol, "BTCUSDT");
+        assert_eq!(trade.price, 100.5);
+        assert_eq!(trade.qty, 2.0);
+        assert!(!trade.buyer_is_maker);
+        assert!(parse_agg_trade(r#"{"e":"bookTicker","s":"BTCUSDT"}"#).is_none());
+        assert!(parse_agg_trade(r#"{"e":"aggTrade","s":"BTCUSDT","p":"0","q":"1","m":true}"#).is_none());
+    }
+
+    #[test]
+    fn flow_window_tracks_taker_delta_and_cvd() {
+        let mut flow = FlowWindow::new(300_000);
+        assert_eq!(flow.taker_delta(1_000), None);
+        assert!(flow.record(1_000, 100.0, 2.0, false));
+        assert!(flow.record(1_100, 100.0, 1.0, true));
+        assert!((flow.cvd_usd() - 100.0).abs() < 1e-9);
+        let delta = flow.taker_delta(1_200).expect("delta");
+        assert!((delta - (100.0 / 300.0)).abs() < 1e-9);
+        assert_eq!(flow.taker_delta(400_000), None, "窗口外成交不算 delta");
+        assert!(
+            (flow.cvd_usd() - 100.0).abs() < 1e-9,
+            "CVD 是累计值，不随窗口回撤"
+        );
+        assert!(!flow.record(1_200, f64::NAN, 1.0, false));
+    }
+
+    #[test]
+    fn imbalance_rejects_empty_or_invalid_book() {
+        assert_eq!(imbalance_of(0.0, 0.0), None);
+        assert_eq!(imbalance_of(f64::NAN, 1.0), None);
+        assert_eq!(imbalance_of(3.0, 1.0), Some(0.5));
     }
 }

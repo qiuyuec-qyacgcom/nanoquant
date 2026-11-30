@@ -330,6 +330,8 @@ struct Config {
     interval_hours: i64,
     market_limit: usize,
     min_listing_days: i64,
+    /// universe 快照的盘口 ±1% 最低深度（USD）；0=关闭。
+    min_depth_usd: f64,
     target: usize,
     concurrency: usize,
     kline_limit: usize,
@@ -435,6 +437,11 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .as_i64()
             .unwrap_or(30)
             .clamp(0, 365),
+        // 0=关闭深度过滤；默认 5 万美元，避免把只有薄盘口的标当成可交易。
+        min_depth_usd: scan["min_depth_usd"]
+            .as_f64()
+            .unwrap_or(50_000.0)
+            .clamp(0.0, 1.0e9),
         target,
         concurrency: engine["scan_concurrency"]
             .as_i64()
@@ -557,6 +564,9 @@ const RETRY_BACKOFF_SECS: i64 = 900;
 /// `run` 因手动 API 正在扫描而拒绝执行时的错误文案，属于正常并发而非故障。
 /// 手动 API 需要按文案把它映射成 409，因此对外可见。
 pub(crate) const BUSY_ERROR: &str = "自动换池正在执行";
+
+/// universe 快照深度采集并发度：与 K 线扫描分开，避免把单轮拉长。
+const DEPTH_CONCURRENCY: usize = 8;
 
 /// 独立后台换池循环：与交易引擎解耦，仅共享 SQLite 锁。
 ///
@@ -909,11 +919,48 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         cfg.min_listing_days,
     );
 
+    let now = crate::now();
     if !apply {
         return Ok(plan_result(&plan, scanned.len(), false));
     }
 
-    let now = crate::now();
+    // 深度只在真正落库的轮次采集：dry-run 不写快照，省掉上百次 REST 请求。
+    let mut depth_map: HashMap<String, Option<f64>> = HashMap::with_capacity(ranked.len());
+    if cfg.min_depth_usd > 0.0 {
+        let mut queue = ranked.iter().map(|ticker| ticker.symbol.clone());
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            while tasks.len() < DEPTH_CONCURRENCY {
+                let Some(symbol) = queue.next() else { break };
+                let provider = provider.clone();
+                tasks.spawn(async move {
+                    let depth = provider.depth_usd(&symbol, 100.0).await.ok();
+                    (symbol, depth)
+                });
+            }
+            let Some(joined) = tasks.join_next().await else {
+                break;
+            };
+            if let Ok((symbol, depth)) = joined {
+                depth_map.insert(symbol, depth);
+            }
+        }
+    }
+    let universe_policy = crate::signal_model::policy::UniversePolicy {
+        min_listing_days: cfg.min_listing_days,
+        min_quote_volume_24h: cfg.gates.min_24h_quote_volume,
+        max_spread_bps: cfg.gates.spread_bps_max,
+        min_depth_usd: cfg.min_depth_usd,
+    };
+    let universe_rows = crate::signal_model::universe::build_rows(
+        &contracts,
+        &ticker_map,
+        &book_map,
+        &depth_map,
+        &universe_policy,
+        now,
+    );
+
     let result = {
         // 锁只覆盖同步落库段，不跨 await，避免 future 失去 Send。
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
@@ -944,6 +991,12 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 .map_or(0, Vec::len);
             map.insert("blocked_count".into(), json!(blocked_count));
         }
+        // 同一轮落 universe 快照：与换池结果同事务，池与快照不会错位。
+        crate::signal_model::universe::persist(&tx, now, &mode, &universe_rows)?;
+        let prune_before = now.saturating_sub(
+            crate::signal_model::universe::RETENTION_DAYS.saturating_mul(86_400),
+        );
+        crate::signal_model::universe::prune(&tx, prune_before)?;
         upsert_state(&tx, "symbol_scan.last_run_ts", &now.to_string())?;
         upsert_state(&tx, "symbol_scan.last_result", &payload)?;
         tx.execute(

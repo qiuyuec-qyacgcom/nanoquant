@@ -147,9 +147,15 @@ describe('参数配置目录', () => {
     ])
   })
 
-  it('自动换池分组覆盖四个字段', () => {
+  it('自动换池分组覆盖五个字段', () => {
     const keys = [...explicitKeys('symbol_scan')].sort()
-    expect(keys).toEqual(['enabled', 'interval_hours', 'market_limit', 'min_listing_days'])
+    expect(keys).toEqual([
+      'enabled',
+      'interval_hours',
+      'market_limit',
+      'min_depth_usd',
+      'min_listing_days',
+    ])
   })
 
   it('风控不再提供默认杠杆，只保留上下限', () => {

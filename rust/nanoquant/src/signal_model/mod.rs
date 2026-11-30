@@ -3,4 +3,7 @@
 //! 主进程侧的模型进程管理、版本注册、构建与回滚都挂在这个模块下；
 //! 模型可复用的公共契约在独立 crate `nanoquant-model-sdk`。
 
+pub mod feature_store;
+pub mod features;
 pub mod policy;
+pub mod universe;

@@ -569,6 +569,43 @@ impl BinanceProvider {
         parse_book_tops(&value)
     }
 
+    /// 盘口 ±`band_bps` 范围内的名义深度合计（USD），供 universe 流动性闸门使用。
+    /// 缺失或异常返回错误，由调用方记录为缺失，不得填 0 冒充有效深度。
+    pub async fn depth_usd(&self, symbol: &str, band_bps: f64) -> Result<f64, ProviderError> {
+        let value = self
+            .get_json(
+                "/fapi/v1/depth",
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), "100".to_string()),
+                ],
+                false,
+            )
+            .await?;
+        parse_depth_usd(&value, band_bps)
+    }
+
+    /// 最近 `limit` 期资金费率的当前分位（[0,1]），1 表示历史极高水平。
+    pub async fn funding_percentile(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> Result<f64, ProviderError> {
+        let limit = limit.clamp(1, 1_000);
+        let value = self
+            .get_json(
+                "/fapi/v1/fundingRate",
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), limit.to_string()),
+                ],
+                false,
+            )
+            .await?;
+        parse_funding_percentile(&value)
+            .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
+    }
+
     /// 指定标的的已收盘 K 线，周期沿用 provider 的 timeframe。
     /// 只返回已收盘 K 线，条数可能少于 limit（未收盘的最新一根会被剔除）。
     pub async fn klines(
@@ -1101,6 +1138,93 @@ pub fn parse_tickers_24h(value: &Value) -> Result<Vec<ExchangeTicker>, ProviderE
     Ok(tickers)
 }
 
+/// 当前资金费率在最近历史中的分位（含自身）；少于 2 期视为缺失。
+pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
+    let rows = value.as_array()?;
+    let rates: Vec<f64> = rows
+        .iter()
+        .filter_map(|row| {
+            row["fundingRate"]
+                .as_str()
+                .and_then(|text| text.parse::<f64>().ok())
+                .or_else(|| row["fundingRate"].as_f64())
+                .filter(|rate| rate.is_finite())
+        })
+        .collect();
+    if rates.len() < 2 {
+        return None;
+    }
+    let current = *rates.last()?;
+    let at_or_below = rates.iter().filter(|rate| **rate <= current).count();
+    Some(at_or_below as f64 / rates.len() as f64)
+}
+
+/// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_bps` 范围内的名义深度。
+/// 只统计有效价位；空盘口或没有落在带宽内的档位视为缺失。
+pub fn parse_depth_usd(value: &Value, band_bps: f64) -> Result<f64, ProviderError> {
+    if !band_bps.is_finite() || band_bps <= 0.0 {
+        return Err(ProviderError::InvalidData("深度带宽必须为正".into()));
+    }
+    let bids = value["bids"]
+        .as_array()
+        .ok_or_else(|| ProviderError::InvalidData("盘口买盘不是数组".into()))?;
+    let asks = value["asks"]
+        .as_array()
+        .ok_or_else(|| ProviderError::InvalidData("盘口卖盘不是数组".into()))?;
+    let best_bid = bids
+        .first()
+        .and_then(depth_level)
+        .map(|(price, _)| price)
+        .ok_or_else(|| ProviderError::InvalidData("盘口缺少有效买一".into()))?;
+    let best_ask = asks
+        .first()
+        .and_then(depth_level)
+        .map(|(price, _)| price)
+        .ok_or_else(|| ProviderError::InvalidData("盘口缺少有效卖一".into()))?;
+    if best_bid <= 0.0 || best_ask <= 0.0 || best_ask < best_bid {
+        return Err(ProviderError::InvalidData("盘口买卖价无效".into()));
+    }
+    let mid = (best_bid + best_ask) / 2.0;
+    let band = mid * band_bps / 10_000.0;
+    let mut depth = 0.0;
+    for (rows, is_bid) in [(bids, true), (asks, false)] {
+        for row in rows {
+            let Some((price, qty)) = depth_level(row) else {
+                continue;
+            };
+            if price <= 0.0 || qty <= 0.0 {
+                continue;
+            }
+            let within = if is_bid {
+                price <= mid && price >= mid - band
+            } else {
+                price >= mid && price <= mid + band
+            };
+            if within {
+                depth += price * qty;
+            }
+        }
+    }
+    if !depth.is_finite() || depth <= 0.0 {
+        return Err(ProviderError::InvalidData("盘口深度为空".into()));
+    }
+    Ok(depth)
+}
+
+fn depth_level(row: &Value) -> Option<(f64, f64)> {
+    let price = level_number(row.get(0)?)?;
+    let qty = level_number(row.get(1)?)?;
+    Some((price, qty))
+}
+
+fn level_number(value: &Value) -> Option<f64> {
+    value
+        .as_str()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .or_else(|| value.as_f64())
+        .filter(|value| value.is_finite())
+}
+
 pub fn parse_book_tops(value: &Value) -> Result<Vec<BookTop>, ProviderError> {
     let rows = value
         .as_array()
@@ -1270,6 +1394,32 @@ mod tests {
         let provider = DemoProvider::with_mark_price(f64::NAN);
         let error = provider.snapshot().await.unwrap_err();
         assert!(matches!(error, ProviderError::InvalidData(_)));
+    }
+
+    #[test]
+    fn depth_parser_counts_only_levels_inside_the_band() {
+        let value = serde_json::json!({
+            "bids": [["100.0","2.0"],["99.5","3.0"],["90.0","100.0"]],
+            "asks": [["100.2","1.0"],["101.0","2.0"],["120.0","100.0"]],
+            "lastUpdateId": 1
+        });
+        let depth = parse_depth_usd(&value, 100.0).unwrap();
+        assert!((depth - 800.7).abs() < 1e-6, "{depth}");
+        assert!(parse_depth_usd(&serde_json::json!({"bids": [], "asks": []}), 100.0).is_err());
+        assert!(parse_depth_usd(&value, 0.0).is_err());
+    }
+
+    #[test]
+    fn funding_percentile_tracks_extremes() {
+        let value = serde_json::json!([
+            {"fundingRate":"0.0001"},
+            {"fundingRate":"0.0002"},
+            {"fundingRate":"0.0001"}
+        ]);
+        let percentile = parse_funding_percentile(&value).unwrap();
+        assert!((percentile - 2.0 / 3.0).abs() < 1e-9);
+        assert!(parse_funding_percentile(&serde_json::json!([])).is_none());
+        assert!(parse_funding_percentile(&serde_json::json!([{"fundingRate":"0.0002"}])).is_none());
     }
 
     #[test]

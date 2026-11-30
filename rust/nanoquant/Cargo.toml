@@ -11,6 +11,7 @@ name = "nanoquant"
 path = "src/main.rs"
 
 [dependencies]
+nanoquant-model-sdk = { path = "../nanoquant-model-sdk" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "io-util", "sync"] }
 axum = { version = "0.8", features = ["json", "macros", "ws"] }
 serde = { version = "1", features = ["derive"] }

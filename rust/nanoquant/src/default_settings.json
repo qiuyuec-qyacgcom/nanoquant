@@ -135,7 +135,8 @@
     "enabled": true,
     "interval_hours": 3,
     "market_limit": 300,
-    "min_listing_days": 30
+    "min_listing_days": 30,
+    "min_depth_usd": 50000
   },
   "ai": {
     "enabled": true,

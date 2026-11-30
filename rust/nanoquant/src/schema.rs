@@ -134,6 +134,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
 
         ensure_parameter_changes(conn)?;
         ensure_ai_tuning(conn)?;
+        ensure_signal_model(conn)?;
         ensure_position_entry_fee(conn)?;
         ensure_ai_metadata(conn)?;
         ensure_mr_metadata(conn)?;
@@ -192,6 +193,33 @@ pub(crate) fn ensure_ai_tuning(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("建索引 ai_tuning 关联列失败: {e}"))?;
     Ok(())
+}
+
+/// NQ-QXQY 数据面：全市场 universe 快照。旧库没有这张表，
+/// 由这里保证幂等创建，避免升级后扫描写快照失败。
+pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS universe_snapshots(\
+         id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, symbol TEXT NOT NULL, \
+         trading INTEGER NOT NULL, listing_age_days INTEGER, quote_volume_24h REAL, \
+         spread_bps REAL, depth_usd REAL, admitted INTEGER NOT NULL, \
+         reject_reasons TEXT NOT NULL DEFAULT '[]', UNIQUE(as_of, mode, symbol)); \
+         CREATE INDEX IF NOT EXISTS ix_universe_snapshots_symbol_ts ON universe_snapshots(symbol, as_of); \
+         CREATE INDEX IF NOT EXISTS ix_universe_snapshots_ts ON universe_snapshots(as_of); \
+         CREATE TABLE IF NOT EXISTS feature_frames(\
+         id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, frame_hash TEXT NOT NULL, \
+         market TEXT NOT NULL, symbol_count INTEGER NOT NULL, \
+         dropped_future_bars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, \
+         UNIQUE(as_of, mode)); \
+         CREATE INDEX IF NOT EXISTS ix_feature_frames_as_of ON feature_frames(as_of); \
+         CREATE TABLE IF NOT EXISTS feature_snapshots(\
+         id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, symbol TEXT NOT NULL, \
+         candles_1h INTEGER NOT NULL, candles_4h INTEGER NOT NULL, candles_1d INTEGER NOT NULL, \
+         features TEXT NOT NULL, frame_hash TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         UNIQUE(as_of, mode, symbol)); \
+         CREATE INDEX IF NOT EXISTS ix_feature_snapshots_symbol_ts ON feature_snapshots(symbol, as_of);",
+    )
+    .map_err(|e| format!("建表 universe_snapshots/feature_snapshots 失败: {e}"))
 }
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
@@ -406,7 +434,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.created_tables.len(), 24);
-        assert_eq!(table_count(&conn), 27);
+        assert_eq!(table_count(&conn), 30);
     }
 
     #[test]
@@ -417,7 +445,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 27);
+        assert_eq!(table_count(&conn), 30);
     }
 
     #[test]
