@@ -908,8 +908,9 @@ fn review_messages(stats: &Value, trades: &[Value], existing: &[String]) -> Vec<
              \"category\":\"risk\",\"confidence\":0.7,\"evidence\":\"3 笔止损记录\"}]}。\
              lessons.rule 必须是字符串；禁止输出数组、空字符串或 title=null；每条规则必须含当/若/如果/一旦。\
              规则必须含触发条件（当/若/如果/一旦）。没有明确逐笔证据或规则无法验证时必须返回 NO_CHANGE 且 lessons 为空；\
-             不要仅因样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。\
-             不得给出杠杆建议。",
+不要仅因样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。\
+              输出预算有限：diagnosis 最多 6 条、每条不超过 120 字；lessons 最多 3 条、rule 不超过 300 字。\
+              不得给出杠杆建议。",
         ),
         ChatMessage::new(
             "user",
@@ -932,7 +933,8 @@ fn global_messages(stats: &Value, trades: &[Value], existing: &[Value]) -> Vec<C
              \"category\":\"entry|exit|risk|timing|position|market\",\"confidence\":0.0,\
              \"evidence\":\"...\",\"replaces\":\"\"}],\"retire\":[{\"title\":\"...\",\"reason\":\"...\"}]}。\
              规则必须含触发条件；没有明确逐笔证据或规则无法验证时返回 NO_CHANGE；\
-             不要仅因分组样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。",
+             不要仅因分组样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。\
+             输出预算有限：diagnosis 最多 6 条、每条不超过 120 字；lessons 最多 3 条、retire 最多 3 条、rule 不超过 300 字。",
         ),
         ChatMessage::new(
             "user",
@@ -957,7 +959,9 @@ async fn call_ai(
     }
     let mut call = ChatCall::new(messages, purpose);
     call.temperature = Some(0.3);
+    // 8000 只是预算下限：供应商配置更大时按供应商上限请求，避免复盘 JSON 被思考耗尽后截断。
     call.max_tokens = Some(8000);
+    call.min_max_tokens = true;
     let outcome =
         ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
             .await;
@@ -2315,6 +2319,78 @@ mod tests {
             status: 200,
             body: json!({"choices":[{"message":{"content":inner},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}).to_string(),
         }
+    }
+
+    struct CaptureTransport {
+        bodies: Mutex<Vec<Value>>,
+        status: u16,
+        body: String,
+    }
+
+    impl AiTransport for CaptureTransport {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            body: &'a Value,
+            _timeout_secs: u64,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            self.bodies.lock().unwrap().push(body.clone());
+            let status = self.status;
+            let text = self.body.clone();
+            Box::pin(async move { Ok(HttpReply { status, body: text }) })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _timeout_secs: u64,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            Box::pin(async move {
+                Ok(HttpReply {
+                    status: 404,
+                    body: "not found".to_string(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn review_budget_uses_provider_ceiling_as_floor() {
+        let path = std::env::temp_dir().join("nq-evo-review-budget.db");
+        let db = fixture(&path, true);
+        let reply = ai_lesson_reply();
+        let capture = Arc::new(CaptureTransport {
+            bodies: Mutex::new(Vec::new()),
+            status: reply.status,
+            body: reply.body,
+        });
+        let transport: Arc<dyn AiTransport> = capture.clone();
+        let state = AiState::with_transport(db.clone(), MASTER_KEY.as_bytes().to_vec(), transport)
+            .with_market(Arc::new(UnavailableMarket));
+        let messages = review_messages(&json!({"sample_size": 0}), &[], &[]);
+
+        assert!(call_ai(&state, &messages, "review")
+            .await
+            .unwrap()
+            .is_some());
+        // fixture 的供应商上限是 1024：显式 8000 必须作为下限生效。
+        assert_eq!(capture.bodies.lock().unwrap()[0]["max_tokens"], json!(8000));
+
+        db.lock()
+            .execute("UPDATE ai_providers SET max_tokens = 32000", [])
+            .unwrap();
+        assert!(call_ai(&state, &messages, "review")
+            .await
+            .unwrap()
+            .is_some());
+        // 供应商上限更大时，请求预算必须跟随供应商，而不是继续卡在 8000。
+        assert_eq!(
+            capture.bodies.lock().unwrap()[1]["max_tokens"],
+            json!(32000)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     fn app(db: Db, transport: Arc<dyn AiTransport>) -> Router {

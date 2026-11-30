@@ -437,8 +437,13 @@ pub fn output_problem(text: &str, finish: &str, max_tokens: i64) -> String {
                 "输出被 max_tokens={max_tokens} 截断 (finish_reason=length)；该探针预算偏小，推理模型光思考就会耗尽——请升级到最新版（诊断探针已放宽到 4096），或改用非推理模型/关闭思考"
             );
         }
+        if max_tokens < 3000 {
+            return format!(
+                "输出被 max_tokens={max_tokens} 截断 (finish_reason=length)；请把供应商 max_tokens 提到 3000+，或改用非推理模型/关闭思考"
+            );
+        }
         return format!(
-            "输出被 max_tokens={max_tokens} 截断 (finish_reason=length)；请把供应商 max_tokens 提到 3000+，或改用非推理模型/关闭思考"
+            "输出被 max_tokens={max_tokens} 截断 (finish_reason=length)；预算已较大仍被截断，通常是输出要求过多或推理模型思考耗尽——请减少输出条数、关闭思考，或改用非推理模型"
         );
     }
     if text.trim().is_empty() {
@@ -1942,7 +1947,8 @@ mod tests {
     fn output_problem_attributes_truncation_and_thinking_only_output() {
         assert!(output_problem("正文", "stop", 1000).is_empty());
         assert!(output_problem("", "length", 128).contains("截断"));
-        assert!(output_problem("", "length", 4096).contains("3000+"));
+        assert!(output_problem("", "length", 1024).contains("3000+"));
+        assert!(output_problem("", "length", 4096).contains("预算已较大"));
         assert!(output_problem("", "stop", 4096).contains("thinking"));
     }
 
@@ -2168,6 +2174,18 @@ mod tests {
         assert!(outcome.error.contains("截断"), "{}", outcome.error);
         assert_eq!(outcome.finish_reason, "length");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn truncation_hint_scales_with_budget() {
+        assert!(output_problem("", "length", 400).contains("探针预算偏小"));
+        assert!(output_problem("", "length", 1024).contains("提到 3000+"));
+        let large = output_problem("", "length", 8000);
+        assert!(large.contains("预算已较大"), "{large}");
+        assert!(
+            !large.contains("提到 3000+"),
+            "预算已 8000 时不得再建议提到 3000+"
+        );
     }
 
     #[tokio::test]
