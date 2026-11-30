@@ -225,7 +225,7 @@ nanoquant/
 ├── frontend/              # Vue 3 + TypeScript；site/ 公开站，views/ 后台
 ├── scripts/               # install / start / stop / update / setup_core
 ├── deploy/                # systemd unit 模板与部署说明
-├── docs/                  # RUNBOOK / MAINNET_DRILL / EXEC_PROTOCOL / 设计稿 / 归档
+├── docs/                  # RUNBOOK / MAINNET_DRILL / EXEC_PROTOCOL / STRATEGY / RESEARCH / 历史归档
 ├── .github/workflows/     # Rust、前端、Playwright、零解释器门禁
 ├── Dockerfile
 └── docker-compose.yml

@@ -2,7 +2,7 @@
 //!
 //! 这是 Rust 主进程。当前阶段只提供与前端对齐的
 //! 探活契约（`/api/v1/health`）和静态前端托管；交易、鉴权、行情等域按
-//! `docs/superpowers/plans/2026-11-18-rust-rewrite.md` 逐个迁入。
+//! 交易、鉴权、行情等域按域逐步迁入。
 
 #![allow(
     clippy::too_many_arguments,
