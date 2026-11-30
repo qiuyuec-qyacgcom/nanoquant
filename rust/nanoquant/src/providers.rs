@@ -606,6 +606,37 @@ impl BinanceProvider {
             .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
     }
 
+    /// 指定周期与标的的已收盘 K 线，供 NQ-QXQY 多周期特征使用。
+    pub async fn klines_with_interval(
+        &self,
+        symbol: &str,
+        interval: &str,
+        limit: usize,
+    ) -> Result<Vec<CandleSnapshot>, ProviderError> {
+        if !matches!(interval, "1h" | "4h" | "1d") {
+            return Err(ProviderError::InvalidData(format!(
+                "不支持的多周期 K 线: {interval}"
+            )));
+        }
+        if !(1..=1500).contains(&limit) {
+            return Err(ProviderError::InvalidData(
+                "K 线条数必须在 1..=1500 之间".into(),
+            ));
+        }
+        let value = self
+            .get_json(
+                "/fapi/v1/klines",
+                &[
+                    ("symbol".into(), symbol.to_string()),
+                    ("interval".into(), interval.to_string()),
+                    ("limit".into(), limit.to_string()),
+                ],
+                false,
+            )
+            .await?;
+        parse_closed_candles(&value, crate::now_millis())
+    }
+
     /// 指定标的的已收盘 K 线，周期沿用 provider 的 timeframe。
     /// 只返回已收盘 K 线，条数可能少于 limit（未收盘的最新一根会被剔除）。
     pub async fn klines(
