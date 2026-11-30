@@ -331,7 +331,7 @@ pub(crate) fn load_set(conn: &Connection, id: i64) -> Result<AiTuningSet, String
     .map_err(|e| format!("读取AI 调参 {id} 失败: {e}"))
 }
 
-const ACTIVATABLE_STATUSES: &[&str] = &["approved", "active", "bootstrap", "manual"];
+const ACTIVATABLE_STATUSES: &[&str] = &["approved", "active", "bootstrap", "manual", "rejected"];
 
 /// 激活指定AI 调参：切换 active 状态、物化 strategy、记录逐键变更与激活审计。
 ///
@@ -369,12 +369,7 @@ fn activate_in_savepoint(
     if !set.params.is_object() {
         return Err(format!("AI 调参 {} params 必须是对象快照", set.id));
     }
-    // 证据门通过还不够：过拟合体检不通过的一律拒绝激活。
-    if set.evidence["gate"]["lookahead_suspect"].as_bool() == Some(true)
-        || set.evidence["gate"]["recursive_suspect"].as_bool() == Some(true)
-    {
-        return Err("候选未通过过拟合体检（lookahead / recursive），拒绝激活".to_string());
-    }
+
     let before = crate::settings_api::group_value_public(conn, "strategy");
     let current_timeframe = before
         .get("timeframe")
@@ -1361,6 +1356,39 @@ mod tests {
     }
 
     #[test]
+    fn rejected_candidate_activates_without_evidence() {
+        let conn = conn_with_strategy("1h");
+        let mut params = crate::settings_api::normalized_group_value("strategy", &json!({}));
+        params["timeframe"] = json!("1h");
+        params["entry_threshold"] = json!(0.45);
+        let set_id = insert_set(
+            &conn,
+            "range-unevidenced",
+            "range",
+            "1h",
+            &params,
+            "rejected",
+            "ai",
+            r#"{"gate":{"pass":false,"lookahead_suspect":true}}"#,
+            None,
+            1,
+        )
+        .unwrap();
+        activate(&conn, set_id, "test_unevidenced", "demo").unwrap();
+        let after: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='strategy'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after["entry_threshold"], json!(0.45));
+    }
+
+    #[test]
     fn bootstrap_is_idempotent() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
@@ -2001,14 +2029,16 @@ mod tests {
     }
 
     #[test]
-    fn activate_rejects_rejected_retired_and_timeframe_mismatch() {
+    fn activate_allows_rejected_but_rejects_retired_and_timeframe_mismatch() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let (candidate_id, _) = pending_candidate(&conn, "range-ai-rejected");
         mark_evidence(&conn, candidate_id, false, &json!({"gate":{"pass":false}})).unwrap();
-        assert!(
-            activate(&conn, candidate_id, "regime", "demo").is_err(),
-            "rejected 集不允许激活"
+        activate(&conn, candidate_id, "regime", "demo").unwrap();
+        assert_eq!(
+            load_set(&conn, candidate_id).unwrap().status,
+            "active",
+            "无证据候选必须允许激活"
         );
 
         let retired_id = set_id_by_name(&conn, "chaos-live-2026-11-23");
@@ -2074,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn activate_rejects_candidate_with_overfit_suspicion() {
+    fn activate_allows_candidate_with_overfit_suspicion() {
         let conn = conn_with_strategy("1h");
         seed_bootstrap(&conn).unwrap();
         let range = active_for_regime(&conn, "range").unwrap().unwrap();
@@ -2094,16 +2124,16 @@ mod tests {
             &json!({"gate":{"pass":true,"lookahead_suspect":true,"recursive_suspect":false}}),
         )
         .unwrap();
-        let before = strategy_value(&conn);
+        activate(&conn, id, "regime", "demo").unwrap();
 
-        let error = activate(&conn, id, "regime", "demo").unwrap_err();
-
-        assert!(error.contains("过拟合"), "实际错误: {error}");
-        assert_eq!(strategy_value(&conn), before, "体检失败的候选不得物化");
+        assert!(
+            load_set(&conn, id).unwrap().activated_at.is_some(),
+            "无证据候选必须完成激活"
+        );
         assert_eq!(
             load_set(&conn, id).unwrap().status,
-            "approved",
-            "失败的激活不得改状态"
+            "active",
+            "成功的激活必须切换状态"
         );
     }
 

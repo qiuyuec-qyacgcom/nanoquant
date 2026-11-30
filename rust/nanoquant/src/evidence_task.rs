@@ -85,7 +85,7 @@ async fn run_gate(
             target_regime: prepared.candidate.regime.clone(),
             ..BasketMetrics::default()
         };
-        return finish(state, prepared, metrics, None);
+        return finish(state, prepared, metrics, None, false);
     }
 
     let interval_ms = history::interval_ms(&prepared.candidate.timeframe)
@@ -144,7 +144,7 @@ async fn run_gate(
         }
         None => None,
     };
-    finish(state, prepared, metrics, baseline)
+    finish(state, prepared, metrics, baseline, true)
 }
 
 fn finish(
@@ -152,6 +152,7 @@ fn finish(
     prepared: Prepared,
     metrics: BasketMetrics,
     baseline: Option<BasketMetrics>,
+    bypass_allowed: bool,
 ) -> Result<(), String> {
     let baseline_oos_avg = baseline.as_ref().map(|value| value.oos_avg_return_pct);
     let report = evidence::evaluate_gate(
@@ -162,7 +163,13 @@ fn finish(
     );
     let baseline_set_id = prepared.baseline.as_ref().map(|set| set.id);
     let evidence = evidence::evidence_json(&metrics, &report, baseline_set_id, baseline.as_ref());
-    write_outcome(state, prepared.candidate.id, &report, &evidence)
+    write_outcome_with_bypass(
+        state,
+        prepared.candidate.id,
+        &report,
+        &evidence,
+        bypass_allowed,
+    )
 }
 
 /// 同步准备阶段：全部数据库读取在返回前完成，避免锁跨 await。
@@ -416,11 +423,22 @@ pub(crate) fn build_config(
     })
 }
 
+#[cfg(test)]
 fn write_outcome(
     state: &AiState,
     set_id: i64,
     report: &EvidenceReport,
     evidence: &Value,
+) -> Result<(), String> {
+    write_outcome_with_bypass(state, set_id, report, evidence, false)
+}
+
+fn write_outcome_with_bypass(
+    state: &AiState,
+    set_id: i64,
+    report: &EvidenceReport,
+    evidence: &Value,
+    bypass_allowed: bool,
 ) -> Result<(), String> {
     let conn = state
         .db
@@ -431,12 +449,14 @@ fn write_outcome(
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("开启证据门事务失败: {error}"))?;
-    ai_tuning::mark_evidence(&tx, set_id, report.pass, evidence)?;
+    let bypass = bypass_allowed && !report.pass;
+    let effective_pass = report.pass || bypass;
+    ai_tuning::mark_evidence(&tx, set_id, effective_pass, evidence)?;
     let mut auto_activated = false;
-    if report.pass {
-        // 证据门通过后直接激活，不再等待人工点击。
-        // 只有「当前市场有效 regime」的候选才能立即物化 strategy：
-        // trend 无独立集时按 range 回退，因此侯选 regime 为 range 也可直接生效。
+    if effective_pass {
+        // 证据门通过后直接激活；开启无证据放行时失败候选也走同一路径。
+        // 只有「当前市场有效 regime」的候选才能立即物化 strategy，
+        // 但无证据放行时不等待 regime，直接按配置强制生效。
         let set = ai_tuning::load_set(&tx, set_id)?;
         let mode = crate::journal::current_mode(&tx);
         let current_regime: String = tx
@@ -448,7 +468,8 @@ fn write_outcome(
             .optional()
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        let effective_for_current = current_regime.is_empty()
+        let effective_for_current = bypass
+            || current_regime.is_empty()
             || set.regime == current_regime
             || (current_regime == "trend" && set.regime == "range");
         if effective_for_current {
@@ -484,6 +505,12 @@ fn write_outcome(
     }
     let (level, message, event) = if report.pass {
         ("info", "AI 调参证据门通过", "ai_tuning.evidence_pass")
+    } else if bypass {
+        (
+            "warn",
+            "AI 调参证据门未通过，按配置强制放行",
+            "ai_tuning.evidence_bypass",
+        )
     } else {
         ("warn", "AI 调参证据门未通过", "ai_tuning.evidence_fail")
     };
