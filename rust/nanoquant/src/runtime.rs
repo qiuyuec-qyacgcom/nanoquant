@@ -283,6 +283,7 @@ impl EntryDraft {
             row.queue_ms = meta.latency.queue_ms();
             row.wall_ms = meta.latency.wall_ms;
             row.prompt_profile = meta.prompt_profile.clone();
+            row.provider = meta.provider.clone();
         }
         if !self.quant_passed
             && self.preview_side.as_deref() == Some(direction)
@@ -2937,17 +2938,29 @@ impl EngineRuntime {
             .positions
             .iter()
             .filter(|position| position.qty > 0.0)
-            .map(|position| crate::reconcile::VenuePosition {
-                symbol: position.symbol.clone(),
-                side: position.side.clone(),
-                qty: position.qty,
-                mark_price: snapshot
-                    .markets
-                    .iter()
-                    .find(|market| market.symbol == position.symbol)
-                    .map_or(position.entry_price, |market| market.mark_price),
-                sl_price: 0.0,
-                tp_price: 0.0,
+            .map(|position| {
+                // 从未结订单里找该标的的保护腿：STOP 记止损，TAKE_PROFIT 记止盈。
+                // 都没找到说明交易所没返回保护信息，此时不能判裸仓。
+                let stop = snapshot.open_orders.iter().find(|order| {
+                    order.symbol == position.symbol && order.order_type.contains("STOP")
+                });
+                let take_profit = snapshot.open_orders.iter().find(|order| {
+                    order.symbol == position.symbol && order.order_type.contains("TAKE_PROFIT")
+                });
+                let protection_known = stop.is_some() || take_profit.is_some();
+                crate::reconcile::VenuePosition {
+                    symbol: position.symbol.clone(),
+                    side: position.side.clone(),
+                    qty: position.qty,
+                    mark_price: snapshot
+                        .markets
+                        .iter()
+                        .find(|market| market.symbol == position.symbol)
+                        .map_or(position.entry_price, |market| market.mark_price),
+                    sl_price: stop.map_or(0.0, |order| order.stop_price),
+                    tp_price: take_profit.map_or(0.0, |order| order.stop_price),
+                    protection_known,
+                }
             })
             .collect();
         let exit_prices: Vec<(String, f64)> = snapshot

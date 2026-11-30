@@ -32,6 +32,15 @@ pub struct VenuePosition {
     pub mark_price: f64,
     pub sl_price: f64,
     pub tp_price: f64,
+    /// 是否读取到了交易所侧的保护单信息。未知时不能据此判裸仓。
+    pub protection_known: bool,
+}
+
+impl VenuePosition {
+    /// 只有确认读到保护单信息、且止损止盈都缺失，才算裸仓。
+    fn is_naked(&self) -> bool {
+        self.protection_known && self.sl_price <= 0.0 && self.tp_price <= 0.0
+    }
 }
 
 pub struct LocalPosition {
@@ -63,7 +72,7 @@ pub fn reconcile(
                 symbol: vp.symbol.clone(),
                 side: vp.side.clone(),
                 qty: vp.qty,
-                naked: vp.sl_price <= 0.0 && vp.tp_price <= 0.0,
+                naked: vp.is_naked(),
             }),
             Some(_) => actions.push(ReconcileAction::Update {
                 symbol: vp.symbol.clone(),
@@ -160,7 +169,8 @@ pub fn position_status_reports(
                 local_qty,
                 qty_diff,
                 reconciled: qty_diff.abs() < 1e-9,
-                naked: venue.sl_price <= 0.0 && venue.tp_price <= 0.0,
+                // 保护信息未知时（例如交易所未返回条件单）不判裸仓，避免误报。
+                naked: venue.is_naked(),
             }
         })
         .collect()
@@ -190,6 +200,7 @@ mod tests {
             mark_price: 100.0,
             sl_price: sl,
             tp_price: 0.0,
+            protection_known: true,
         }
     }
 
@@ -213,6 +224,25 @@ mod tests {
         assert!(!reports[0].reconciled, "数量不一致必须标为未对账");
         assert!((reports[0].qty_diff - 0.5).abs() < 1e-9);
         assert!(!reports[0].naked, "带止损的仓位不是裸仓");
+    }
+
+    #[test]
+    fn unknown_protection_is_not_naked() {
+        let mut position = venue("ETHUSDT", 2.0, 0.0);
+        position.protection_known = false;
+        let reports = position_status_reports(&[position], &[]);
+        assert_eq!(reports.len(), 1);
+        assert!(
+            !reports[0].naked,
+            "保护信息未知时（交易所未返回条件单）不得判裸仓"
+        );
+    }
+
+    #[test]
+    fn known_missing_protection_is_naked() {
+        let reports = position_status_reports(&[venue("ETHUSDT", 2.0, 0.0)], &[]);
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].naked, "已知无止损止盈的保护单缺失必须判裸仓");
     }
 
     #[test]

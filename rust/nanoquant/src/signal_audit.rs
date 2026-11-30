@@ -54,6 +54,8 @@ pub struct AuditSignal {
     pub wall_ms: Option<i64>,
     /// 本次复核使用的提示词档位：full / slim。
     pub prompt_profile: Option<String>,
+    /// 实际执行复核的供应商；fail-open 未复核时为空。
+    pub provider: Option<String>,
     /// 区间与策略上下文：旧数据/未判定时为 unknown。
     pub regime: String,
     pub sub_regime: String,
@@ -86,6 +88,7 @@ impl AuditSignal {
             queue_ms: None,
             wall_ms: None,
             prompt_profile: None,
+            provider: None,
             regime: "unknown".to_string(),
             sub_regime: "unknown".to_string(),
             strategy_type: "unknown".to_string(),
@@ -205,6 +208,16 @@ impl AuditSignal {
             {
                 if let Some(trace) = trace.as_object_mut() {
                     trace.insert("skip".into(), json!(true));
+                }
+            }
+            // fail-open 是「开仓 + 降 scale」而不是拒单，gate 通常为 none；
+            // 只在命中时写入，避免污染正常开仓行。
+            let fail_open = self.ai_reason.contains("fail-open")
+                || self.reject_reason.contains("fail-open")
+                || (self.scale.unwrap_or(1.0) < 1.0 && self.provider.is_none());
+            if fail_open {
+                if let Some(trace) = trace.as_object_mut() {
+                    trace.insert("fail_open".into(), json!(true));
                 }
             }
             object.insert("filter_trace".into(), trace);
@@ -581,6 +594,8 @@ struct SignalMetricRow {
     ai_action: String,
     gate: Option<String>,
     skip: bool,
+    /// filter_trace 显式标记的 fail-open（开仓 + 降 scale，非拒单）。
+    fail_open: bool,
     scale: Option<f64>,
     /// 整次复核总耗时（毫秒），来自 features.ai_latency.wall_ms。
     wall_ms: Option<f64>,
@@ -648,7 +663,9 @@ pub fn half_ai_stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) -
         if let Some(slot) = gates.get_mut(gate_key) {
             *slot += 1;
         }
-        if gate_key == "ai_fail_open" {
+        // fail-open 的 gate 通常是 none，不能只靠 gate 计数；
+        // 已按 ai_fail_open 闸门计过数的行不再重复累加。
+        if gate_key == "ai_fail_open" || row.fail_open {
             ai_fail_open += 1;
         }
         if row.skip {
@@ -823,6 +840,7 @@ fn json_extract_rows(conn: &Connection, mode: &str, since: i64) -> Option<Vec<Si
             "SELECT decision, ai_action, \
              json_extract(features, '$.filter_trace.gate'), \
              json_extract(features, '$.filter_trace.skip'), \
+             json_extract(features, '$.filter_trace.fail_open'), \
              json_extract(features, '$.ai_scale'), \
              json_extract(features, '$.ai_latency.wall_ms'), \
              json_extract(features, '$.ai_latency.queue_ms'), \
@@ -841,12 +859,16 @@ fn json_extract_rows(conn: &Connection, mode: &str, since: i64) -> Option<Vec<Si
                     .get::<_, Option<i64>>(3)?
                     .map(|flag| flag != 0)
                     .unwrap_or(false),
-                scale: r.get(4)?,
-                wall_ms: r.get(5)?,
-                queue_ms: r.get(6)?,
-                prompt_profile: r.get(7)?,
+                fail_open: r
+                    .get::<_, Option<i64>>(4)?
+                    .map(|flag| flag != 0)
+                    .unwrap_or(false),
+                scale: r.get(5)?,
+                wall_ms: r.get(6)?,
+                queue_ms: r.get(7)?,
+                prompt_profile: r.get(8)?,
                 has_insight: r
-                    .get::<_, Option<i64>>(8)?
+                    .get::<_, Option<i64>>(9)?
                     .map(|flag| flag != 0)
                     .unwrap_or(false),
             })
@@ -883,6 +905,7 @@ fn features_rows(conn: &Connection, mode: &str, since: i64) -> Vec<SignalMetricR
                 ai_action,
                 gate: trace["gate"].as_str().map(str::to_string),
                 skip: trace["skip"].as_bool().unwrap_or(false),
+                fail_open: trace["fail_open"].as_bool().unwrap_or(false),
                 scale: value["ai_scale"].as_f64(),
                 wall_ms: value["ai_latency"]["wall_ms"].as_f64(),
                 queue_ms: value["ai_latency"]["queue_ms"].as_f64(),
@@ -1063,6 +1086,53 @@ mod tests {
         assert_eq!(value["ai_latency_p99_ms"], 0.0);
         assert_eq!(value["ai_latency_max_ms"], 0.0);
         assert_eq!(value["ai_latency_by_provider"], json!({}));
+    }
+
+    #[test]
+    fn half_ai_stats_counts_fail_open_from_trace() {
+        let conn = table();
+        let now = 320_000;
+        // 真实 fail-open：gate 为 none，靠 filter_trace.fail_open 计入。
+        insert_signal(
+            &conn,
+            now - 10,
+            "opened",
+            "open_long",
+            r#"{"ai_scale":0.5,"filter_trace":{"gate":"none","decision":"opened","fail_open":true}}"#,
+        );
+        // 旧格式：gate 已是 ai_fail_open。
+        insert_signal(
+            &conn,
+            now - 20,
+            "rejected",
+            "reject",
+            r#"{"filter_trace":{"gate":"ai_fail_open"}}"#,
+        );
+        // gate 与 trace 同时命中同一条，不能重复计数。
+        insert_signal(
+            &conn,
+            now - 30,
+            "rejected",
+            "reject",
+            r#"{"filter_trace":{"gate":"ai_fail_open","fail_open":true}}"#,
+        );
+        // 正常满仓开仓不误计。
+        insert_signal(
+            &conn,
+            now - 40,
+            "opened",
+            "open_long",
+            r#"{"ai_scale":1.0,"filter_trace":{"gate":"none","decision":"opened"}}"#,
+        );
+
+        let value = half_ai_stats(&conn, "demo", now, 86_400);
+        assert_eq!(value["signals_total"], 4);
+        assert_eq!(
+            value["ai_fail_open"], 3,
+            "trace 标记 + gate 标记都要计入，且同一行不重复"
+        );
+        assert_eq!(value["gates"]["ai_fail_open"], 2);
+        assert_eq!(value["gates"]["none"], 2, "正常开仓仍归 none");
     }
 
     #[test]
@@ -1632,6 +1702,44 @@ mod tests {
             .with_reject_reason("AI 复核失败，按 fail-open 降仓: timeout");
         let features = row.features_with_meta();
         assert_eq!(features["filter_trace"]["gate"], "ai_fail_open");
+    }
+
+    #[test]
+    fn filter_trace_marks_fail_open_scaled_open() {
+        let mut row = AuditSignal::new("BTCUSDT")
+            .with_ai("open_long", 0.6, "AI 复核失败，按 fail-open 降仓: timeout")
+            .with_decision("opened");
+        row.scale = Some(0.5);
+        let features = row.features_with_meta();
+        assert_eq!(
+            features["filter_trace"]["gate"], "none",
+            "fail-open 是开仓 + 降 scale，不是拒单"
+        );
+        assert_eq!(features["filter_trace"]["fail_open"], true);
+    }
+
+    #[test]
+    fn filter_trace_marks_fail_open_by_unreviewed_scale() {
+        let mut row = AuditSignal::new("BTCUSDT").with_decision("opened");
+        row.scale = Some(0.5);
+        assert!(row.provider.is_none(), "fail-open 没有实际复核供应商");
+        let features = row.features_with_meta();
+        assert_eq!(
+            features["filter_trace"]["fail_open"], true,
+            "无供应商的降 scale 开仓必须按 fail-open 记录"
+        );
+    }
+
+    #[test]
+    fn filter_trace_high_score_skip_is_not_fail_open() {
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.0, "ai_skip=high_score");
+        row.scale = Some(1.0);
+        let features = row.features_with_meta();
+        assert_eq!(features["filter_trace"]["skip"], true);
+        assert!(
+            features["filter_trace"].get("fail_open").is_none(),
+            "满仓高分跳过不是 fail-open: {features}"
+        );
     }
 
     #[test]
