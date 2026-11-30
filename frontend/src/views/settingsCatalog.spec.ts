@@ -214,6 +214,22 @@ describe('参数配置目录', () => {
     ])
   })
 
+  it('自进化配置字段具备中文标签', () => {
+    const evolution = GROUP_META.evolution
+    expect(evolution, '自进化配置必须有显示元数据').toBeTruthy()
+    const labels: Record<string, string> = {
+      model_id: '自进化模型',
+      reasoning_effort: '推理强度',
+      thinking_timeout: '思考超时',
+      analysis_depth: '分析深度',
+      start_time: '复盘开始时间',
+    }
+    for (const [key, label] of Object.entries(labels)) {
+      expect(evolution[key]?.label, key).toBe(label)
+      expect(evolution[key]?.hint, key).toBeTruthy()
+    }
+  })
+
   it('所有显式参数都有显示标签', () => {
     for (const group of groupIds) {
       for (const key of explicitKeys(group)) {

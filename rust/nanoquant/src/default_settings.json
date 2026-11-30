@@ -250,7 +250,12 @@
     "batch_review_size": 5,
     "min_health_sample": 10,
     "archive_health_threshold": 0.45,
-    "max_active_mantras": 40
+    "max_active_mantras": 40,
+    "model_id": "auto",
+    "reasoning_effort": "high",
+    "thinking_timeout": 300,
+    "analysis_depth": "deep",
+    "start_time": "2026-09-01 00:00:00"
   },
   "backup": {
     "retention": 10,

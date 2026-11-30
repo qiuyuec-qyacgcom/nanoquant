@@ -201,6 +201,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("evolution", "min_health_sample", 1.0, 1000.0, 1.0),
     ("evolution", "archive_health_threshold", 0.0, 1.0, 0.01),
     ("evolution", "max_active_mantras", 1.0, 1000.0, 1.0),
+    // 自进化思考超时：单位秒，默认 300；读写侧同样夹在 60–600。
+    ("evolution", "thinking_timeout", 60.0, 600.0, 10.0),
     ("backup", "retention", 1.0, 200.0, 1.0),
     ("system", "event_retention_days", 1.0, 3650.0, 1.0),
     ("system", "signal_retention_days", 1.0, 3650.0, 1.0),
@@ -385,6 +387,16 @@ const VISIBLE: &[(&str, &[&str])] = &[
     (
         "backup",
         &["retention", "encrypt", "auto_daily", "include_logs"],
+    ),
+    (
+        "evolution",
+        &[
+            "model_id",
+            "reasoning_effort",
+            "thinking_timeout",
+            "analysis_depth",
+            "start_time",
+        ],
     ),
 ];
 
@@ -1062,6 +1074,35 @@ mod tests {
         assert_eq!(find("ai", "circuit_breaker_sec").unwrap().min, Some(10.0));
         assert_eq!(find("ai", "circuit_breaker_sec").unwrap().max, Some(600.0));
         assert!(!is_ai_writable("ai", "provider_order_mode"));
+    }
+
+    #[test]
+    fn evolution_config_fields_are_registered() {
+        let d = defaults();
+        assert_eq!(d["evolution"]["model_id"], json!("auto"));
+        assert_eq!(d["evolution"]["reasoning_effort"], json!("high"));
+        assert_eq!(d["evolution"]["thinking_timeout"], json!(300));
+        assert_eq!(d["evolution"]["analysis_depth"], json!("deep"));
+        assert_eq!(d["evolution"]["start_time"], json!("2026-09-01 00:00:00"));
+        for (key, kind) in [
+            ("model_id", "string"),
+            ("reasoning_effort", "string"),
+            ("thinking_timeout", "number"),
+            ("analysis_depth", "string"),
+            ("start_time", "string"),
+        ] {
+            let meta = find("evolution", key).unwrap_or_else(|| panic!("evolution.{key} 未注册"));
+            assert_eq!(meta.kind, kind, "evolution.{key}");
+            assert!(
+                is_visible("evolution", key),
+                "evolution.{key} 应在参数页可见"
+            );
+        }
+        let meta = find("evolution", "thinking_timeout").unwrap();
+        assert_eq!(meta.min, Some(60.0));
+        assert_eq!(meta.max, Some(600.0));
+        assert_eq!(meta.step, Some(10.0));
+        assert!(!meta.ai_writable, "自进化配置由人工维护");
     }
 
     #[test]

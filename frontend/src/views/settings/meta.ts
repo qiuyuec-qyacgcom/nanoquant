@@ -438,6 +438,11 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   },
   evolution: {
     min_confidence: { label: '心法最低置信度', hint: '低于该值的复盘结论不进入心法库' },
+    model_id: { label: '自进化模型', hint: 'auto=跟随供应商链，也可指定某个已启用的模型' },
+    reasoning_effort: { label: '推理强度', hint: 'low / medium / high / max；越高思考越深、耗时越长' },
+    thinking_timeout: { label: '思考超时', unit: '秒', min: 60, max: 600, step: 10, hint: '单次自进化复盘思考的最长等待；范围 60–600 秒' },
+    analysis_depth: { label: '分析深度', hint: 'standard=常规复盘，deep=更深层的证据与离场归因分析' },
+    start_time: { label: '复盘开始时间', hint: '早于此时间的历史人工订单将被过滤，仅复盘之后的量化实盘单' },
   },
   journal: {
     enabled: { label: '启用决策经验闭环', hint: '关闭后不再记录决策、不打标、不归档、不注入' },
