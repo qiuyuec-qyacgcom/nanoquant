@@ -5069,6 +5069,110 @@ impl EngineRuntime {
         ))
     }
 
+    /// 设置杠杆并校验交易所回执；目标超出该标的上限时返回可降档错误。
+    async fn try_set_leverage(
+        &self,
+        gate: &mut crate::submit::BanGate,
+        creds: &LiveCreds,
+        gateway: &dyn crate::live::Gateway,
+        symbol: &str,
+        leverage: i64,
+    ) -> Result<(), LeverageError> {
+        let params = [
+            ("symbol".to_string(), symbol.to_string()),
+            ("leverage".to_string(), leverage.to_string()),
+        ];
+        let request = self
+            .build_live(gate, creds, "POST", "/fapi/v1/leverage", &params)
+            .await
+            .map_err(|error| LeverageError::other(format!("杠杆设置被拦截：{error}")))?;
+        let response = gateway.send(&request).await;
+        if response.transport_failed {
+            return Err(LeverageError::other("杠杆设置传输失败".to_string()));
+        }
+        let body: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+        if body["code"].as_i64() == Some(-1003) {
+            gate.observe(body["msg"].as_str().unwrap_or(""), crate::now_millis());
+        }
+        if !(200..300).contains(&response.status)
+            || body["symbol"].as_str() != Some(symbol)
+            || body["leverage"].as_i64() != Some(leverage)
+        {
+            if let Some(detail) = leverage_limit_rejection(&body) {
+                return Err(LeverageError::limit(detail));
+            }
+            return Err(LeverageError::other(format!(
+                "HTTP {}: {}",
+                response.status,
+                truncate_body(&response.body)
+            )));
+        }
+        Ok(())
+    }
+
+    /// 查询该标的交易所杠杆档位第一档上限；查询失败返回 None。
+    async fn leverage_cap(
+        &self,
+        gate: &mut crate::submit::BanGate,
+        creds: &LiveCreds,
+        gateway: &dyn crate::live::Gateway,
+        symbol: &str,
+    ) -> Option<i64> {
+        let params = [("symbol".to_string(), symbol.to_string())];
+        let request = self
+            .build_live(gate, creds, "GET", "/fapi/v1/leverageBracket", &params)
+            .await
+            .ok()?;
+        let response = gateway.send(&request).await;
+        if response.transport_failed || !(200..300).contains(&response.status) {
+            return None;
+        }
+        let body: Value = serde_json::from_str(&response.body).ok()?;
+        body.as_array()?
+            .iter()
+            .find(|row| row["symbol"].as_str() == Some(symbol))?
+            .get("brackets")?
+            .as_array()?
+            .iter()
+            .find(|row| row["bracket"].as_i64() == Some(1))?
+            .get("initialLeverage")?
+            .as_i64()
+            .filter(|value| *value > 0)
+    }
+
+    /// 设置杠杆；超限时查询交易所上限并逐档下调，返回实际生效杠杆。
+    async fn ensure_leverage(
+        &self,
+        gate: &mut crate::submit::BanGate,
+        creds: &LiveCreds,
+        gateway: &dyn crate::live::Gateway,
+        symbol: &str,
+        target: i64,
+    ) -> Result<i64, String> {
+        match self
+            .try_set_leverage(gate, creds, gateway, symbol, target)
+            .await
+        {
+            Ok(()) => Ok(target),
+            Err(error) if error.limit => {
+                let cap = self.leverage_cap(gate, creds, gateway, symbol).await;
+                let candidates = leverage_fallback_candidates(target, cap);
+                let mut last = error.detail;
+                for candidate in candidates {
+                    match self
+                        .try_set_leverage(gate, creds, gateway, symbol, candidate)
+                        .await
+                    {
+                        Ok(()) => return Ok(candidate),
+                        Err(error) => last = error.detail,
+                    }
+                }
+                Err(format!("目标 {target}x 超出交易所上限，降档均失败：{last}"))
+            }
+            Err(error) => Err(error.detail),
+        }
+    }
+
     /// 限频/RTT 超阈值时只暂停新开仓，不阻塞平仓。
     fn entry_pause_active(&self) -> bool {
         let Ok(conn) = self.db.conn.lock() else {
@@ -5126,7 +5230,7 @@ impl EngineRuntime {
         };
         let mut gate = self.ban_gate();
         let mut failures = Vec::new();
-        for (index, plan) in plans.into_iter().enumerate() {
+        for (index, mut plan) in plans.into_iter().enumerate() {
             let t_total = Instant::now();
             let t_plan = Instant::now();
             // 限频或 RTT 超阈值只暂停开仓，平仓照常走完。
@@ -5135,7 +5239,7 @@ impl EngineRuntime {
                 continue;
             }
             let filter = filters.get(&plan.symbol).copied().unwrap_or_default();
-            let qty = match crate::live::admit_qty(plan.qty, plan.mark_price, &filter, buffer) {
+            let mut qty = match crate::live::admit_qty(plan.qty, plan.mark_price, &filter, buffer) {
                 Ok(qty) => qty,
                 Err(error) => {
                     failures.push(format!("{} {error}", plan.symbol));
@@ -5153,46 +5257,71 @@ impl EngineRuntime {
                     continue;
                 }
             }
-            if let Some(entry) = &plan.entry {
-                let leverage = entry.leverage as i64;
-                if !self.leverage_cached(&plan.symbol, leverage) {
-                    let params = [
-                        ("symbol".into(), plan.symbol.clone()),
-                        ("leverage".into(), leverage.to_string()),
-                    ];
-                    let request = match self
-                        .build_live(&mut gate, creds, "POST", "/fapi/v1/leverage", &params)
+            if let Some(target) = plan.entry.as_ref().map(|entry| entry.leverage as i64) {
+                if !self.leverage_cached(&plan.symbol, target) {
+                    match self
+                        .ensure_leverage(&mut gate, creds, gateway, &plan.symbol, target)
                         .await
                     {
-                        Ok(request) => request,
+                        Ok(actual) => {
+                            if actual != target {
+                                let scaled = scale_qty_for_leverage(qty, target, actual);
+                                match crate::live::admit_qty(
+                                    scaled,
+                                    plan.mark_price,
+                                    &filter,
+                                    buffer,
+                                ) {
+                                    Ok(scaled) => {
+                                        qty = scaled;
+                                        plan.qty = scaled;
+                                        if let Some(entry) = plan.entry.as_mut() {
+                                            entry.leverage = actual as f64;
+                                        }
+                                        self.events.record(
+                                            "warn",
+                                            "execution",
+                                            &format!(
+                                                "{} 杠杆 {target}x 超出交易所上限，已降至 {actual}x 并缩量 {:.0}%",
+                                                plan.symbol,
+                                                (1.0 - actual as f64 / target as f64) * 100.0
+                                            ),
+                                            serde_json::json!({
+                                                "symbol": plan.symbol.clone(),
+                                                "target": target,
+                                                "actual": actual,
+                                                "qty": qty,
+                                            }),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        failures.push(format!(
+                                            "{} 降档后数量不足：{error}",
+                                            plan.symbol
+                                        ));
+                                        self.report_segments(&[
+                                            ("total", elapsed_ms(t_total)),
+                                            ("plan", elapsed_ms(t_plan)),
+                                        ]);
+                                        continue;
+                                    }
+                                }
+                            }
+                            self.mark_leverage(&plan.symbol, actual);
+                        }
                         Err(error) => {
-                            failures.push(format!("{} 杠杆设置被拦截：{error}", plan.symbol));
+                            self.forget_leverage(&plan.symbol);
+                            failures.push(format!(
+                                "{} 无法确认交易所杠杆，跳过开仓：{error}",
+                                plan.symbol
+                            ));
                             self.report_segments(&[
                                 ("total", elapsed_ms(t_total)),
                                 ("plan", elapsed_ms(t_plan)),
                             ]);
                             continue;
                         }
-                    };
-                    let response = gateway.send(&request).await;
-                    let body = serde_json::from_str::<Value>(&response.body).unwrap_or(Value::Null);
-                    if body["code"].as_i64() == Some(-1003) {
-                        gate.observe(body["msg"].as_str().unwrap_or(""), crate::now_millis());
                     }
-                    if response.transport_failed
-                        || !(200..300).contains(&response.status)
-                        || body["symbol"].as_str() != Some(plan.symbol.as_str())
-                        || body["leverage"].as_i64() != Some(leverage)
-                    {
-                        self.forget_leverage(&plan.symbol);
-                        failures.push(format!("{} 无法确认交易所杠杆，跳过开仓", plan.symbol));
-                        self.report_segments(&[
-                            ("total", elapsed_ms(t_total)),
-                            ("plan", elapsed_ms(t_plan)),
-                        ]);
-                        continue;
-                    }
-                    self.mark_leverage(&plan.symbol, leverage);
                 }
             }
             let client_order_id = crate::live::client_order_id("nq", &plan.purpose, index);
@@ -6247,6 +6376,67 @@ fn run_blocking_review<T>(task: impl FnOnce() -> T) -> T {
     } else {
         task()
     }
+}
+
+/// 交易所拒绝杠杆设置时，判断是否属于「目标超出该标的允许范围」。
+struct LeverageError {
+    limit: bool,
+    detail: String,
+}
+
+impl LeverageError {
+    fn limit(detail: String) -> Self {
+        Self {
+            limit: true,
+            detail,
+        }
+    }
+
+    fn other(detail: String) -> Self {
+        Self {
+            limit: false,
+            detail,
+        }
+    }
+}
+
+/// 只把明确的杠杆/名义价值超限归为可降档错误；限频、鉴权、网络错误不降档。
+fn leverage_limit_rejection(body: &Value) -> Option<String> {
+    let code = body["code"].as_i64().unwrap_or(0);
+    let msg = body["msg"].as_str().unwrap_or("").to_string();
+    let lower = msg.to_lowercase();
+    let limit = matches!(code, -2027 | -4028)
+        || lower.contains("leverage")
+        || lower.contains("max open position");
+    limit.then(|| {
+        if msg.is_empty() {
+            format!("code {code}")
+        } else {
+            format!("code {code}: {msg}")
+        }
+    })
+}
+
+/// 降档顺序：优先交易所返回的真实上限，再按常见档位从高到低。
+fn leverage_fallback_candidates(target: i64, cap: Option<i64>) -> Vec<i64> {
+    let mut levels = Vec::new();
+    if let Some(cap) = cap.filter(|value| *value > 0 && *value < target) {
+        levels.push(cap);
+    }
+    for level in [10, 5, 3, 1] {
+        if level < target && !levels.contains(&level) && cap.is_none_or(|value| level <= value) {
+            levels.push(level);
+        }
+    }
+    levels
+}
+
+/// 降杠杆后保持保证金不变：数量按新/旧杠杆比例缩小。
+fn scale_qty_for_leverage(qty: f64, target: i64, actual: i64) -> f64 {
+    if target <= 0 || actual <= 0 || actual >= target {
+        return qty;
+    }
+    qty * actual as f64 / target as f64
 }
 
 fn truncate_body(body: &str) -> String {
@@ -8123,6 +8313,118 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
             .unwrap();
         assert_eq!(orders, 0);
+    }
+
+    #[test]
+    fn leverage_limit_rejection_only_matches_limit_errors() {
+        assert!(leverage_limit_rejection(
+            &serde_json::json!({"code": -4028, "msg": "Leverage 12 is not valid for KITEUSDT"})
+        )
+        .is_some());
+        assert!(leverage_limit_rejection(
+            &serde_json::json!({"code": -2027, "msg": "Exceeded max position"})
+        )
+        .is_some());
+        assert!(leverage_limit_rejection(
+            &serde_json::json!({"code": -1003, "msg": "Too many requests"})
+        )
+        .is_none());
+        assert!(leverage_limit_rejection(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn leverage_fallback_prefers_exchange_cap_then_common_levels() {
+        assert_eq!(
+            leverage_fallback_candidates(12, Some(10)),
+            vec![10, 5, 3, 1]
+        );
+        assert_eq!(leverage_fallback_candidates(4, Some(2)), vec![2, 1]);
+        assert_eq!(leverage_fallback_candidates(12, None), vec![10, 5, 3, 1]);
+        assert!(leverage_fallback_candidates(1, None).is_empty());
+    }
+
+    #[test]
+    fn leverage_downgrade_scales_qty_to_keep_margin() {
+        assert!((scale_qty_for_leverage(3.0, 12, 10) - 2.5).abs() < 1e-12);
+        assert_eq!(scale_qty_for_leverage(3.0, 10, 10), 3.0);
+        assert_eq!(
+            scale_qty_for_leverage(3.0, 5, 10),
+            3.0,
+            "交易所实际杠杆更高时不放大"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_leverage_over_limit_downgrades_and_scales_qty() {
+        let (db, snapshot) = entry_fixture().await;
+        let runtime = test_runtime_with_events(&db);
+        let plans = runtime.persist_snapshot("live", &snapshot).unwrap();
+        assert_eq!(plans.len(), 1);
+        let target = plans[0].entry.as_ref().unwrap().leverage as i64;
+        assert!(target > 2, "fixture 杠杆必须高于 2x，实际 {target}x");
+        let original_qty = plans[0].qty;
+        let scaled = scale_qty_for_leverage(original_qty, target, 2);
+        let scaled = (scaled * 1000.0).floor() / 1000.0;
+        let limit_body = Box::leak(
+            format!(r#"{{"code":-4028,"msg":"Leverage {target} is not valid for BTCUSDT"}}"#)
+                .into_boxed_str(),
+        );
+        let filled_body = Box::leak(
+            format!(
+                r#"{{"orderId":66,"status":"FILLED","executedQty":"{scaled}","avgPrice":"99.5"}}"#
+            )
+            .into_boxed_str(),
+        );
+        let gateway = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (400, limit_body),
+            (
+                200,
+                r#"[{"symbol":"BTCUSDT","brackets":[{"bracket":1,"initialLeverage":2}]}]"#,
+            ),
+            (200, r#"{"symbol":"BTCUSDT","leverage":2}"#),
+            (200, filled_body),
+            (200, r#"{"algoId":101}"#),
+            (200, r#"{"algoId":102}"#),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &gateway, plans)
+            .await
+            .unwrap();
+        assert!(
+            failures.is_empty(),
+            "降档成功不应记为执行失败: {failures:?}"
+        );
+        let urls = gateway.sent_urls();
+        assert!(
+            urls.iter()
+                .any(|url| url.contains("/fapi/v1/leverageBracket")),
+            "超限后必须查询交易所真实杠杆上限: {urls:?}"
+        );
+        let conn = db.lock();
+        let (qty, leverage): (f64, f64) = conn
+            .query_row(
+                "SELECT qty, leverage FROM positions WHERE mode='live' AND status='open'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(
+            (qty - scaled).abs() < 1e-9,
+            "仓位必须按 2/{target} 缩量: qty={qty}, expected={scaled}"
+        );
+        assert!(
+            (leverage - 2.0).abs() < 1e-9,
+            "仓位杠杆必须是降档后的 2x: {leverage}"
+        );
+        let events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM engine_events WHERE message LIKE '%已降至 2x%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(events > 0, "降档必须写事件");
     }
 
     fn seed_limit_entry_order(db: &Db, ts: i64, status: &str) {
