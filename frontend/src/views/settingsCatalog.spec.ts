@@ -64,23 +64,15 @@ describe('参数配置目录', () => {
   })
 
   it('策略分组展示当前唯一信号模型', () => {
-    const model = SETTINGS_SECTIONS.strategy.find((section) => section.title === '信号模型 · NQ-Fusion')
+    const model = SETTINGS_SECTIONS.strategy.find((section) => section.title === '信号模型 · NQ-QXQY')
     expect(model, '策略页必须能直接看到当前信号模型，便于排查').toBeTruthy()
-    expect(model?.hint).toContain('唯一信号模型')
+    expect(model?.hint).toContain('统一信号层')
     expect(model?.fields).toEqual([])
   })
 
-  it('策略分组展示均值回归参数', () => {
-    const section = SETTINGS_SECTIONS.strategy.find((s) => s.title === '均值回归 · 震荡市')
-    expect(section, '震荡市均值回归参数必须可配置').toBeTruthy()
-    expect(section?.fields).toEqual([
-      'mr_enabled',
-      'mr_rsi_high',
-      'mr_rsi_low',
-      'mr_band_k',
-      'mr_sl_pct',
-      'mr_tp_pct',
-    ])
+  it('策略分组不再展示均值回归参数', () => {
+    const section = SETTINGS_SECTIONS.strategy.find((s) => s.title.includes('均值回归'))
+    expect(section).toBeUndefined()
   })
 
   it('保留实盘常用参数', () => {
@@ -131,16 +123,10 @@ describe('参数配置目录', () => {
     }
   })
 
-  it('AI 调参分组覆盖全部九键', () => {
+  it('AI 调参分组只保留 regime 与回滚键', () => {
     const keys = [...explicitKeys('ai_tuning')].sort()
     expect(keys).toEqual([
       'enabled',
-      'ga_enabled',
-      'ga_generations',
-      'ga_mutation_rate',
-      'ga_population',
-      'ga_seed',
-
       'no_candidate_rollback_sec',
       'regime_confirm_sec',
       'regime_cooldown_sec',

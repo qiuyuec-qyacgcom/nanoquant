@@ -340,6 +340,169 @@ pub async fn contract_check(binary: &Path, model_version: &str) -> Result<(), St
     Ok(())
 }
 
+/// 版本号 patch + 1；非 semver 输入回退到 1.0.1。
+pub fn next_patch_version(version: &str) -> String {
+    let mut parts: Vec<u32> = version
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0))
+        .collect();
+    while parts.len() < 3 {
+        parts.push(0);
+    }
+    parts[2] = parts[2].saturating_add(1);
+    format!("{}.{}.{}", parts[0], parts[1], parts[2])
+}
+
+fn append_dir<W: std::io::Write>(
+    builder: &mut tar::Builder<W>,
+    root: &Path,
+    dir: &Path,
+    manifest_text: &str,
+    model_version: &str,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|error| format!("读取模板目录 {} 失败: {error}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("读取模板目录项失败: {error}"))?;
+        let path = entry.path();
+        if path.file_name().and_then(|name| name.to_str()) == Some("target") {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|error| format!("模板路径越界: {error}"))?;
+        if path.is_dir() {
+            append_dir(builder, root, &path, manifest_text, model_version)?;
+            continue;
+        }
+        let data = if relative == Path::new("manifest.json") {
+            manifest_text.as_bytes().to_vec()
+        } else if relative == Path::new("src/lib.rs") {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| format!("读取模板源码失败: {error}"))?;
+            text.replace(
+                "pub const MODEL_VERSION: &str = \"nq-qxqy-1.0.0\";",
+                &format!("pub const MODEL_VERSION: &str = \"nq-qxqy-{model_version}\";"),
+            )
+            .into_bytes()
+        } else {
+            std::fs::read(&path).map_err(|error| format!("读取模板文件失败: {error}"))?
+        };
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, relative, data.as_slice())
+            .map_err(|error| format!("写入源码包失败: {error}"))?;
+    }
+    Ok(())
+}
+
+fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Result<Vec<u8>, String> {
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        append_dir(&mut builder, dir, dir, manifest_text, model_version)?;
+        builder
+            .finish()
+            .map_err(|error| format!("完成源码包失败: {error}"))?;
+    }
+    use std::io::Write;
+    let mut encoder =
+        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(&tar_bytes)
+        .map_err(|error| format!("压缩源码包失败: {error}"))?;
+    encoder
+        .finish()
+        .map_err(|error| format!("完成压缩源码包失败: {error}"))
+}
+
+/// 基于当前 active 版本生成下一个 patch 版本：复制模板源码、改写版本号与 manifest，
+/// 构建并跑契约测试，通过后自动激活。失败只记录 failed，不改变 active。
+pub async fn generate_and_activate(
+    db: Db,
+    models_root: PathBuf,
+    trigger: String,
+) -> Result<BuildOutcome, String> {
+    let active = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        registry::active(&conn, "nq-qxqy")?
+            .map(|(version, _)| version)
+            .ok_or_else(|| "没有 active 模型版本，无法生成新版本".to_string())?
+    };
+    let next_version = next_patch_version(&active.version);
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
+    let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
+        .map_err(|error| format!("active manifest 非法: {error}"))?;
+    manifest.version = next_version.clone();
+    let manifest_text = serde_json::to_string_pretty(&manifest)
+        .map_err(|error| format!("序列化生成 manifest 失败: {error}"))?;
+    let source_bytes = package_source(&template, &manifest_text, &next_version)?;
+    let version_dir = models_root.join("nq-qxqy").join(&next_version);
+    std::fs::create_dir_all(&version_dir)
+        .map_err(|error| format!("创建生成版本目录失败: {error}"))?;
+    let source_path = version_dir.join("source.tar.gz");
+    std::fs::write(&source_path, &source_bytes)
+        .map_err(|error| format!("写入生成源码包失败: {error}"))?;
+    let binary_path = version_dir.join(if cfg!(windows) {
+        "nq-signal-model.exe"
+    } else {
+        "nq-signal-model"
+    });
+    let source_sha256 = {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(&source_bytes))
+    };
+    let id = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        registry::register_candidate(
+            &conn,
+            "nq-qxqy",
+            &next_version,
+            &source_sha256,
+            &source_path.to_string_lossy(),
+            &binary_path.to_string_lossy(),
+            &manifest_text,
+            &trigger,
+        )?
+    };
+    let build_db = db.clone();
+    let build_root = models_root.clone();
+    let outcome = tokio::task::spawn_blocking(move || build_version(&build_db, &build_root, id))
+        .await
+        .map_err(|error| format!("生成版本构建任务异常: {error}"))??;
+    if !outcome.success {
+        return Ok(outcome);
+    }
+    let version = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        registry::get(&conn, id)?
+            .ok_or_else(|| format!("生成版本 {id} 不存在"))?
+    };
+    let full_version = format!("{}-{}", version.model_name, version.version);
+    contract_check(Path::new(&version.binary_path), &full_version).await?;
+    {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        registry::activate(&conn, "nq-qxqy", id, &trigger)?;
+        let _ = conn.execute(
+            "INSERT INTO engine_events(ts, level, category, message, payload) \
+             VALUES(?1, 'info', 'signal_model', '模型自动生成并激活', ?2)",
+            rusqlite::params![
+                crate::now(),
+                serde_json::json!({
+                    "id": id,
+                    "version": version.version,
+                    "trigger": trigger,
+                })
+                .to_string()
+            ],
+        );
+    }
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +532,90 @@ mod tests {
         assert!(safe_archive_path(Path::new("src/lib.rs")));
         assert!(!safe_archive_path(Path::new("../evil")));
         assert!(!safe_archive_path(Path::new("/etc/passwd")));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要先构建 data/models/nq-qxqy/1.0.0/nq-signal-model"]
+    async fn contract_check_accepts_built_binary() {
+        let name = if cfg!(windows) {
+            "nq-signal-model.exe"
+        } else {
+            "nq-signal-model"
+        };
+        let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/models/nq-qxqy/1.0.0")
+            .join(name);
+        contract_check(&binary, "nq-qxqy-1.0.0").await.unwrap();
+    }
+
+    #[test]
+    fn next_patch_version_bumps_only_patch() {
+        assert_eq!(next_patch_version("1.0.0"), "1.0.1");
+        assert_eq!(next_patch_version("2.3.9"), "2.3.10");
+        assert_eq!(next_patch_version("bad"), "0.0.1");
+    }
+
+    #[tokio::test]
+    #[ignore = "端到端构建演练，耗时较长；需本机 Rust 工具链"]
+    async fn build_contract_activate_roundtrip() {
+        use std::sync::{Arc, Mutex};
+
+        let root = std::env::temp_dir().join(format!("nq-forge-drill-{}", std::process::id()));
+        let source_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
+        let version_dir = root.join("nq-qxqy").join("1.0.0");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let manifest_text = std::fs::read_to_string(source_dir.join("manifest.json")).unwrap();
+        let source = version_dir.join("source.tar.gz");
+        std::fs::write(
+            &source,
+            package_source(&source_dir, &manifest_text, "1.0.0").unwrap(),
+        )
+        .unwrap();
+        let binary = version_dir.join(if cfg!(windows) {
+            "nq-signal-model.exe"
+        } else {
+            "nq-signal-model"
+        });
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE engine_events(ts INTEGER, level TEXT, category TEXT, message TEXT, payload TEXT);",
+        )
+        .unwrap();
+        let db = Db {
+            path: ":memory:".into(),
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        let id = {
+            let conn = db.conn.lock().unwrap();
+            registry::register_candidate(
+                &conn,
+                "nq-qxqy",
+                "1.0.0",
+                "drill",
+                &source.to_string_lossy(),
+                &binary.to_string_lossy(),
+                &manifest_text,
+                "drill",
+            )
+            .unwrap()
+        };
+        let outcome = build_version(&db, &root, id).unwrap();
+        assert!(outcome.success, "构建失败:\n{}", outcome.log);
+        let version = {
+            let conn = db.conn.lock().unwrap();
+            registry::get(&conn, id).unwrap().unwrap()
+        };
+        contract_check(Path::new(&version.binary_path), "nq-qxqy-1.0.0")
+            .await
+            .unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            registry::activate(&conn, "nq-qxqy", id, "drill").unwrap();
+            assert!(registry::active(&conn, "nq-qxqy").unwrap().is_some());
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

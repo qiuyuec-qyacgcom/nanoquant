@@ -4,6 +4,8 @@
 //! 模型可复用的公共契约在独立 crate `nanoquant-model-sdk`。
 
 pub mod adapter;
+pub mod backtest;
+pub mod builtin;
 pub mod client;
 pub mod feature_store;
 pub mod features;

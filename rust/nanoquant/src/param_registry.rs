@@ -126,18 +126,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "partial_tp_ratio", 0.0, 1.0, 0.01),
     ("strategy", "max_spread_bps", 0.0, 1000.0, 0.5),
     ("strategy", "funding_veto_bps", 0.0, 50.0, 0.5),
-    ("strategy", "mr_rsi_high", 50.0, 90.0, 1.0),
-    ("strategy", "mr_rsi_low", 10.0, 50.0, 1.0),
-    ("strategy", "mr_band_k", 1.0, 4.0, 0.1),
-    ("strategy", "mr_sl_pct", 5.0, 50.0, 1.0),
-    ("strategy", "mr_tp_pct", 5.0, 100.0, 1.0),
-    ("strategy", "mr_volume_max", 0.1, 3.0, 0.05),
-    ("strategy", "mr_boundary_band", 0.05, 0.5, 0.01),
-    ("strategy", "mr_cost_buffer", 1.0, 3.0, 0.05),
-    ("risk", "mr_leverage", 5.0, 16.0, 1.0),
-    ("risk", "mr_margin_pct", 1.0, 20.0, 0.5),
-    ("risk", "mr_max_positions", 0.0, 10.0, 1.0),
-    ("risk", "mr_max_same_direction", 0.0, 10.0, 1.0),
+
     // v2 开仓盈亏比门槛：默认 0.8，低于此值的信号不开仓；1 步 = 0.1 R。
     ("strategy", "min_entry_rr", 0.0, 10.0, 0.1),
     // v2 信号有效期：AI 未给出有效期时使用的 K 线根数，默认 6；整数语义。
@@ -151,11 +140,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ),
     ("ai_tuning", "regime_confirm_sec", 60.0, 86400.0, 60.0),
     ("ai_tuning", "regime_cooldown_sec", 0.0, 86400.0, 60.0),
-    // GA 离线参数搜索：生成候选后自动激活。
-    ("ai_tuning", "ga_population", 10.0, 100.0, 1.0),
-    ("ai_tuning", "ga_generations", 5.0, 100.0, 1.0),
-    ("ai_tuning", "ga_mutation_rate", 0.0, 1.0, 0.01),
-    ("ai_tuning", "ga_seed", 0.0, 1000000.0, 1.0),
+
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
     ("rl_exec", "epsilon", 0.0, 0.5, 0.01),
     ("rl_exec", "max_wait_ms", 0.0, 10000.0, 500.0),
@@ -255,15 +240,6 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "partial_tp_ratio",
             "max_spread_bps",
             "funding_veto_bps",
-            "mr_enabled",
-            "mr_rsi_high",
-            "mr_rsi_low",
-            "mr_band_k",
-            "mr_sl_pct",
-            "mr_tp_pct",
-            "mr_volume_max",
-            "mr_boundary_band",
-            "mr_cost_buffer",
             "roi_table",
         ],
     ),
@@ -274,11 +250,6 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "no_candidate_rollback_sec",
             "regime_confirm_sec",
             "regime_cooldown_sec",
-            "ga_enabled",
-            "ga_population",
-            "ga_generations",
-            "ga_mutation_rate",
-            "ga_seed",
         ],
     ),
     (
@@ -344,10 +315,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "fee_rate_taker",
             "fee_rate_maker",
             "max_order_rtt_ms",
-            "mr_leverage",
-            "mr_margin_pct",
-            "mr_max_positions",
-            "mr_max_same_direction",
+
         ],
     ),
     (
@@ -675,11 +643,7 @@ mod tests {
             "partial_tp_at_r",
             "partial_tp_ratio",
             "funding_veto_bps",
-            "mr_rsi_high",
-            "mr_rsi_low",
-            "mr_band_k",
-            "mr_sl_pct",
-            "mr_tp_pct",
+
         ] {
             assert_eq!(strategy["meta"][key]["ai_tuning"], json!(true), "{key}");
             assert_eq!(

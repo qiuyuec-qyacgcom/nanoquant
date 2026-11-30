@@ -1,0 +1,88 @@
+//! 内置模型 bootstrap：部署后首次启动自动注册并激活 `data/models/nq-qxqy/1.0.0`。
+//!
+//! `scripts/update.sh` 会把 v1 源包、manifest 与可执行文件放到该目录；
+//! 这里只做注册与激活，不参与构建。模型缺失时保持无 active，runtime 按 fail-closed 处理。
+
+use std::path::Path;
+
+use nanoquant_model_sdk::ModelManifest;
+use rusqlite::params;
+
+use crate::db::Db;
+use crate::signal_model::registry;
+
+pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
+    let version_dir = data_dir.join("models").join("nq-qxqy").join("1.0.0");
+    let manifest_path = version_dir.join("manifest.json");
+    let binary = version_dir.join(if cfg!(windows) {
+        "nq-signal-model.exe"
+    } else {
+        "nq-signal-model"
+    });
+    if !manifest_path.is_file() || !binary.is_file() {
+        return Ok(());
+    }
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("读取内置模型 manifest 失败: {error}"))?;
+    let manifest: ModelManifest = serde_json::from_str(&manifest_text)
+        .map_err(|error| format!("内置模型 manifest 非法: {error}"))?;
+    manifest
+        .validate()
+        .map_err(|error| format!("内置模型 manifest 校验失败: {error}"))?;
+    let source = version_dir.join("source.tar.gz");
+    let source_sha256 = if source.is_file() {
+        use sha2::Digest;
+        let bytes = std::fs::read(&source).map_err(|error| format!("读取源码包失败: {error}"))?;
+        hex::encode(sha2::Sha256::digest(&bytes))
+    } else {
+        "builtin".to_string()
+    };
+    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    if registry::active(&conn, "nq-qxqy")?.is_some() {
+        return Ok(());
+    }
+    let id = registry::register_candidate(
+        &conn,
+        "nq-qxqy",
+        &manifest.version,
+        &source_sha256,
+        &source.to_string_lossy(),
+        &binary.to_string_lossy(),
+        &manifest_text,
+        "builtin",
+    )?;
+    registry::activate(&conn, "nq-qxqy", id, "builtin")?;
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts, level, category, message, payload) \
+         VALUES(?1, 'info', 'signal_model', '内置模型已自动激活', ?2)",
+        params![
+            crate::now(),
+            serde_json::json!({
+                "id": id,
+                "version": manifest.version,
+                "source_sha256": source_sha256,
+            })
+            .to_string()
+        ],
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_builtin_files_is_a_noop() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        let db = Db {
+            path: ":memory:".into(),
+            conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        };
+        let dir = std::env::temp_dir().join(format!("nq-builtin-empty-{}", std::process::id()));
+        ensure_builtin_active(&db, &dir).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert!(registry::active(&conn, "nq-qxqy").unwrap().is_none());
+    }
+}

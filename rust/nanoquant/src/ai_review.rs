@@ -273,11 +273,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
                 "upper": proposal.upper_distance,
             },
             "breakout_risk": proposal.breakout_risk,
-            "review_focus": if proposal.strategy_type == "mean_reversion" {
-                "这是逆势均值回归：只判断真突破、事件、流动性与边界失效风险；不要复述趋势，不得修改止损止盈。"
-            } else {
-                "这是趋势/量化信号：判断事件与尾部风险，不得修改止损止盈。"
-            },
+            "review_focus": "这是 NQ-QXQY 量化模型信号：只判断事件、流动性与尾部风险，不要复述方向，不得修改止损止盈。",
         },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);

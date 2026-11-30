@@ -3393,7 +3393,8 @@ impl EngineRuntime {
                     }
                     continue;
                 }
-                // 旧库/测试夹具没有模型状态时保留旧内核；生产每轮都会写入状态。
+                // 测试夹具可以没有模型状态；生产每轮都会写状态，缺失时必须 fail-closed。
+                #[cfg(test)]
                 None => crate::quant::evaluate_entry(&crate::quant::EntrySignalInput {
                     candles: &market.candles,
                     mark_price: price,
@@ -3411,6 +3412,22 @@ impl EngineRuntime {
                     spread_bps: market.spread_bps,
                     higher_regime,
                 }),
+                #[cfg(not(test))]
+                None => {
+                    let row = crate::signal_audit::AuditSignal::new(symbol)
+                        .with_direction("flat")
+                        .with_score(0.0)
+                        .with_stage("model")
+                        .with_features(serde_json::json!({"model_available": false}))
+                        .with_decision("flat")
+                        .with_reject_reason("模型不可用，fail-closed 不开仓");
+                    if let Err(error) =
+                        crate::signal_audit::record(tx, mode, crate::now(), &[row])
+                    {
+                        tracing::warn!(%error, "模型不可用信号审计写入失败，不影响本轮周期");
+                    }
+                    continue;
+                }
             };
             // 严格执行：量化没有方向就不开仓，也不再交给 AI 补方向。
             // 仍写一条 flat 审计，保留预览方向/评分，便于解释“扫描过但没开仓”。
@@ -6335,6 +6352,117 @@ impl EngineRuntime {
         );
     }
 
+    /// 周期尾检查模型迭代触发条件；同一版本同一触发只生成一次。
+    async fn maybe_generate_model(&self, mode: &str) {
+        let (input, version_id, version_label) = {
+            let Ok(conn) = self.db.conn.lock() else {
+                return;
+            };
+            let Ok(Some((active, _))) =
+                crate::signal_model::registry::active(&conn, MODEL_NAME)
+            else {
+                return;
+            };
+            let activated_at = active.activated_at.unwrap_or(active.created_at);
+            let trades: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM positions WHERE status='closed' AND closed_at>=?1",
+                    [activated_at],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let equity = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key=?1",
+                    [format!("snapshot.{mode}")],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|value| value["account"]["equity"].as_f64())
+                .unwrap_or(0.0);
+            let peak: f64 = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='equity_peak'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(0.0);
+            let drawdown_pct = if peak > 0.0 && equity > 0.0 {
+                ((peak - equity) / peak * 100.0).max(0.0)
+            } else {
+                0.0
+            };
+            let version_age_days = crate::now().saturating_sub(activated_at) / 86_400;
+            let input = crate::signal_model::policy::TriggerInput {
+                trades_since_activation: trades,
+                drawdown_pct,
+                regime_switched: false,
+                rolling_sharpe_7d: None,
+                version_age_days,
+                manual: false,
+            };
+            (input, active.id, active.version)
+        };
+        let Some(trigger) = crate::signal_model::policy::generation_trigger(&input) else {
+            return;
+        };
+        let key = format!("{:?}:{version_id}", trigger);
+        {
+            let Ok(conn) = self.db.conn.lock() else {
+                return;
+            };
+            let last: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='model_generate.last_key'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if last.as_deref() == Some(key.as_str()) {
+                return;
+            }
+            let _ = upsert_state(&conn, "model_generate.last_key", &key);
+            let _ = conn.execute(
+                "INSERT INTO engine_events(ts,level,category,message,payload) \
+                 VALUES(?1,'info','signal_model','模型自动生成触发',?2)",
+                rusqlite::params![
+                    crate::now(),
+                    json!({
+                        "trigger": format!("{:?}", trigger),
+                        "version_id": version_id,
+                        "version": version_label,
+                        "trades_since_activation": input.trades_since_activation,
+                        "drawdown_pct": input.drawdown_pct,
+                        "version_age_days": input.version_age_days,
+                        "mode": mode,
+                    })
+                    .to_string()
+                ],
+            );
+        }
+        let db = self.db.clone();
+        let models_root = Path::new(&self.db.path)
+            .parent()
+            .map(|parent| parent.join("models"))
+            .unwrap_or_else(|| PathBuf::from("models"));
+        tokio::spawn(async move {
+            if let Err(error) = crate::signal_model::forge::generate_and_activate(
+                db,
+                models_root,
+                format!("{:?}", trigger),
+            )
+            .await
+            {
+                tracing::warn!(%error, "模型自动生成失败");
+            }
+        });
+    }
+
     async fn sync_exchange(&self) -> Result<(String, Vec<LivePlan>), String> {
         let engine = self
             .db
@@ -6646,6 +6774,9 @@ impl EngineRuntime {
                                 failures.push(format!("读取熔断平仓标记失败: {error}"));
                             }
                         }
+                    }
+                    if outcome.is_ok() {
+                        self.maybe_generate_model(&mode).await;
                     }
                     outcome
                 }

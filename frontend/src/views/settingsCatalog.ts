@@ -55,13 +55,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
-      title: '均值回归 · 震荡市',
-      hint: '只在 regime=range 启用：RSI 超买/超卖与布林带越界同向共振，且量能收敛才开仓；止损止盈使用独立的保证金阈值，不继承趋势仓全局值。',
-      fields: ['mr_enabled', 'mr_rsi_high', 'mr_rsi_low', 'mr_band_k', 'mr_sl_pct', 'mr_tp_pct'],
-    },
-    {
-      title: '信号模型 · NQ-Fusion',
-      hint: '当前唯一信号模型（fusion）。按趋势/震荡/高波动状态加权相对强弱、波动突破、资金费率与 OI/订单流；至少两个因子同向且置信度达标才开仓。',
+      title: '信号模型 · NQ-QXQY',
+      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 信号模型」上传、构建、激活与回滚。',
       fields: [],
     },
   ],
@@ -75,11 +70,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ai_tuning: [
     { title: '启用', fields: ['enabled'] },
     { title: 'regime 与回滚', fields: ['regime_confirm_sec', 'regime_cooldown_sec', 'no_candidate_rollback_sec'] },
-    {
-      title: 'GA 离线搜索',
-      hint: '生成候选参数集后自动激活；关闭时不影响手动触发',
-      fields: ['ga_enabled', 'ga_population', 'ga_generations', 'ga_mutation_rate', 'ga_seed'],
-    },
+
   ],
   rl_exec: [
     {

@@ -770,6 +770,13 @@ impl<'a> Sim<'a> {
 
 pub const CANCELLED: &str = "回测已取消";
 
+/// NQ-QXQY 模型回放适配器：直接调用模型 lib，与线上进程共用同一 `evaluate_frame`。
+pub fn replay_model_frame(
+    frame: &nanoquant_model_sdk::FeatureFrame,
+) -> Result<nanoquant_model_sdk::SignalBatch, String> {
+    crate::signal_model::backtest::evaluate_frame(frame)
+}
+
 pub fn run_with_cancel(
     bars: &[HistoryBar],
     config: &EngineConfig,

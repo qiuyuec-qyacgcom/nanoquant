@@ -313,6 +313,9 @@ async fn main() {
         if let Err(error) = crate::tuning::migrate_legacy_interval(db) {
             tracing::warn!(%error, "AI 调参间隔迁移失败");
         }
+        if let Err(error) = crate::signal_model::builtin::ensure_builtin_active(db, &data_dir) {
+            tracing::warn!(%error, "内置信号模型自动激活失败");
+        }
     }
     let master_key = state
         .auth

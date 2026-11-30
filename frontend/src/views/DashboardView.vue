@@ -20,6 +20,8 @@ const visibleAppEvents = computed(() => visibleEvents(app.events))
 const equity = ref<EquityPoint[]>([])
 const trades = ref<any[]>([])
 const signals = ref<any[]>([])
+const modelStatus = ref<any>(null)
+const modelStats = ref<any[]>([])
 const usage = ref<any>(null)
 const stages = ref<any>(null)
 const halfAiRaw = ref<any>(null)
@@ -346,7 +348,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs, av, evs, evr] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs, av, evs, evr, ms, mstat] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -359,6 +361,8 @@ async function load() {
     http.get('/engine/ai-value'),
     http.get('/evolution/stats'),
     http.get('/evolution/report'),
+    http.get('/signal-model/status'),
+    http.get('/signal-model/stats'),
   ])
   if (eq.status === 'fulfilled') equity.value = eq.value.items
   if (tr.status === 'fulfilled') trades.value = tr.value.items
@@ -371,6 +375,8 @@ async function load() {
   if (av.status === 'fulfilled') aiValueRaw.value = av.value
   if (evs.status === 'fulfilled') evoStats.value = evs.value
   if (evr.status === 'fulfilled') evoReport.value = evr.value.report
+  if (ms.status === 'fulfilled') modelStatus.value = ms.value
+  if (mstat.status === 'fulfilled') modelStats.value = mstat.value.versions || []
   initialLoading.value = false
 }
 
@@ -456,6 +462,11 @@ useSilentRefresh(load, 3000)
         <div class="kpi-label">AI 用量 (30 天)</div>
         <div class="kpi-value">{{ usage?.total_30d?.calls ?? 0 }} <span class="muted" style="font-size: 14px">次</span></div>
         <div class="kpi-foot">花费 ${{ (usage?.total_30d?.cost_usd || 0).toFixed(4) }} / 预算 ${{ usage?.budget?.monthly_usd ?? 0 }}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">信号模型</div>
+        <div class="kpi-value mono">{{ modelStatus?.active?.version || '未激活' }}</div>
+        <div class="kpi-foot">{{ modelStatus?.active ? 'active · ' + (modelStatus.active.model_name || 'nq-qxqy') : '等待构建/激活' }} · {{ modelStats.length }} 个版本有平仓记录</div>
       </div>
     </div>
 

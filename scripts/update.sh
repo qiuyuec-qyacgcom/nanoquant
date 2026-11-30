@@ -92,6 +92,20 @@ if [ "$NO_BACKUP" -eq 0 ] && [ -x "$BIN" ]; then
 fi
 
 [ -f "$ROOT/scripts/install.sh" ] || { echo "缺少 scripts/install.sh" >&2; exit 1; }
+# NQ-QXQY v1 模型：构建到 data/models 下，服务重启时由 builtin bootstrap 自动注册并激活。
+MODEL_SRC="$ROOT/rust/models/nq-qxqy/1.0.0"
+DATA_DIR="${NANOQUANT_DATA_DIR:-$ROOT/data}"
+MODEL_DIR="$DATA_DIR/models/nq-qxqy/1.0.0"
+if [ -f "$MODEL_SRC/Cargo.toml" ]; then
+  echo "[INFO] 构建 NQ-QXQY v1 模型"
+  export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
+  mkdir -p "$MODEL_DIR"
+  cargo build --release --manifest-path "$MODEL_SRC/Cargo.toml" --target-dir "$MODEL_SRC/target"
+  cp "$MODEL_SRC/target/release/nq-signal-model" "$MODEL_DIR/nq-signal-model"
+  cp "$MODEL_SRC/manifest.json" "$MODEL_DIR/manifest.json"
+  tar -czf "$MODEL_DIR/source.tar.gz" -C "$MODEL_SRC" Cargo.toml manifest.json src
+  chmod +x "$MODEL_DIR/nq-signal-model"
+fi
 args=(--force-frontend)
 if [ "$NO_FRONTEND" -eq 1 ]; then
   args=(--no-frontend)
