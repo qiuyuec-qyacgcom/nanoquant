@@ -653,7 +653,7 @@ async fn journal_archive(State(db): State<Db>) -> Json<Value> {
     json!({ "ok": true, "archived": created, "merged": merged, "pruned": pruned }).into()
 }
 
-fn experience_capacity(conn: &Connection) -> usize {
+pub(crate) fn experience_capacity(conn: &Connection) -> usize {
     conn.query_row(
         "SELECT value FROM app_settings WHERE key = 'journal'",
         [],

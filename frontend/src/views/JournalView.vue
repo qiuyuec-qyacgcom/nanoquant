@@ -50,17 +50,23 @@ const STATUS_LABEL: Record<string, string> = { pending: '待平仓', labeled: '�
 
 async function load() {
   const qs = filterStatus.value ? `&status=${filterStatus.value}` : ''
-  const [j, e] = await Promise.allSettled([
+  const [j, e, js, es] = await Promise.allSettled([
     http.get(`/journal?limit=200${qs}`),
     http.get('/journal/experiences?limit=300'),
+    http.get('/journal/stats'),
+    http.get('/journal/experiences/stats'),
   ])
   if (j.status === 'fulfilled') {
     journal.value = j.value.items
-    journalStats.value = j.value.stats
   }
   if (e.status === 'fulfilled') {
     experiences.value = e.value.items
-    expStats.value = e.value.stats
+  }
+  if (js.status === 'fulfilled') {
+    journalStats.value = js.value
+  }
+  if (es.status === 'fulfilled') {
+    expStats.value = es.value
   }
 }
 

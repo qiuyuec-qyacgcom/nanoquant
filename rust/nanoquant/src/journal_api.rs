@@ -181,6 +181,12 @@ async fn experience_stats(State(db): State<Db>) -> Json<Value> {
     let Ok(conn) = db.read() else {
         return json!({
             "total": 0,
+            "enabled": 0,
+            "disabled": 0,
+            "max": 200,
+            "wins": 0,
+            "losses": 0,
+            "retrieve_top_k": 5,
             "by_outcome": {},
             "by_symbol": {},
             "avg_hit_rate": 0.0,
@@ -201,8 +207,15 @@ async fn experience_stats(State(db): State<Db>) -> Json<Value> {
     } else {
         rows.iter().map(hit_rate).sum::<f64>() / rows.len() as f64
     };
+    let enabled = rows.iter().filter(|r| r.enabled).count();
     json!({
         "total": rows.len(),
+        "enabled": enabled,
+        "disabled": rows.len() - enabled,
+        "max": crate::journal::experience_capacity(&conn),
+        "wins": rows.iter().map(|r| r.wins).sum::<i64>(),
+        "losses": rows.iter().map(|r| r.losses).sum::<i64>(),
+        "retrieve_top_k": journal_cfg(&conn).retrieve_top_k,
         "by_outcome": by_outcome,
         "by_symbol": by_symbol,
         "avg_hit_rate": round_n(avg, 3),
@@ -429,6 +442,57 @@ mod tests {
         .unwrap();
         drop(conn);
         Db::open(path.to_str().unwrap()).unwrap()
+    }
+
+    async fn get_json(app: axum::Router, uri: &str) -> Value {
+        let response = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn experience_stats_exposes_dashboard_card_fields() {
+        let path = std::env::temp_dir().join("nq-journal-exp-card.db");
+        let db = fixture(&path);
+        db.lock()
+            .execute(
+                "INSERT INTO experiences VALUES(3,'SOLUSDT','[]','{}','停用经验','loss',0,'manual',0,1,3,0,300,300)",
+                [],
+            )
+            .unwrap();
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let body = get_json(app, "/api/v1/journal/experiences/stats").await;
+        assert_eq!(body["total"], 3);
+        assert_eq!(body["enabled"], 2, "两条启用、一条停用");
+        assert_eq!(body["disabled"], 1);
+        assert_eq!(body["wins"], 3, "2 + 0 + 1");
+        assert_eq!(body["losses"], 4, "0 + 1 + 3");
+        assert_eq!(body["max"], 200, "未配置 max_experiences 时默认 200");
+        assert_eq!(body["retrieve_top_k"], 5);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn experience_stats_defaults_on_empty_library() {
+        let path = std::env::temp_dir().join("nq-journal-exp-empty.db");
+        let db = fixture(&path);
+        db.lock().execute("DELETE FROM experiences", []).unwrap();
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let body = get_json(app, "/api/v1/journal/experiences/stats").await;
+        assert_eq!(body["total"], 0);
+        assert_eq!(body["enabled"], 0);
+        assert_eq!(body["disabled"], 0);
+        assert_eq!(body["wins"], 0);
+        assert_eq!(body["losses"], 0);
+        assert_eq!(body["max"], 200);
+        assert_eq!(body["retrieve_top_k"], 5);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
