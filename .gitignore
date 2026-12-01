@@ -53,3 +53,7 @@ CODEBUDDY.md
 .screenshots/
 .ci/
 .worktrees/
+# 本地保留的工程/历史文档（仅本地，不入库）
+docs/archive/
+docs/BACKTEST.md
+NQ_QXQY_TASKS.md

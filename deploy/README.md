@@ -162,7 +162,6 @@ EXEC_SECRET='<密钥>' nanoquant ops verify-exec-core --target unix:/run/nanoqua
 3. 未连接时自检直接失败，且主服务启动时交易引擎不会启动——这是默认内核的强依赖语义。
 4. 换 Secret 后点「清零」，清掉探活计数并转发内核 `metrics_reset`。
 
-> 历史迁移说明见 [`docs/archive/history/INDEX.md`](../docs/archive/history/INDEX.md)。
 
 ## 监控（可选）
 

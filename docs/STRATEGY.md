@@ -1,8 +1,7 @@
 # 策略主线
 
 > **唯一权威**：系统在跑什么策略、每一层怎么设计、参数怎么调、有哪些陷阱。
-> 历史验证与证伪过程见 [EVIDENCE.md](./EVIDENCE.md)；下单/风控执行细节见
-> [EXEC_PROTOCOL.md](./EXEC_PROTOCOL.md)、[SIGNAL_EVENTS.md](./SIGNAL_EVENTS.md)。
+> 下单/风控执行细节见 [EXEC_PROTOCOL.md](./EXEC_PROTOCOL.md)。
 > **出事时看 [RUNBOOK.md](./RUNBOOK.md)**（紧急全平 / 补挂保护单 / 重置基准 / 凭证丢失）。
 >
 > 本文件合并自：`STRATEGY_GLOBAL` / `STRATEGY_AOYING_MIRROR`（旧文件已删除，git 历史可查）。
@@ -34,7 +33,7 @@
 
 **短线赚钱的不是「预测更准」，而是「低杠杆 + 拿得住 + 只在少数确定性机会出手」。**
 
-五条证据链（详见 EVIDENCE.md）：
+五条证据链：
 
 1. 本系统多轮回测：5m/15m 高频趋势跟随样本外全负，止损率 66%；
 2. 熬鹰 111 笔真实持仓：3x 杠杆胜率 82%、PF 6.79；5x+ 高杠杆回撤 62.9%；
@@ -66,7 +65,7 @@
 ```
 
 **必须记住的一条**：`score_signal` 的**方向**判定只是**候选来源**，不是决策权。
-`mode=meanrev/trend` 的收益在 walk-forward 里是负的（见 EVIDENCE.md），它的职责
+`mode=meanrev/trend` 的收益在 walk-forward 里是负的，它的职责
 止步于"我认为这里可能有机会"；**方向、仓位、止损最终由 AI 在风控铁律内裁决**。
 
 历史上这里踩过一次很贵的坑：旧代码在 `_scan` 里写的是
@@ -111,7 +110,7 @@ if sig.direction == "flat":
 | 盈亏比 | 回归目标回中轨，R:R 底线比趋势模式低 | `mr_min_risk_reward`（默认 0.8） |
 
 **为什么用 meanrev 不用 trend**：趋势因子在 5m/15m 的 IC 稳定为负（-0.04~-0.07），
-即「价格越强未来越跌」，趋势跟随在结构上是做反了（详见 EVIDENCE.md 三、四节）。
+即「价格越强未来越跌」，趋势跟随在结构上是做反了。
 
 ---
 
@@ -143,7 +142,7 @@ if sig.direction == "flat":
 | 时间止损 | 拿得住，但趋势衰减要释放资金 | `max_hold_minutes`、`max_hold_minutes_chop` |
 
 **历史教训**：模拟盘 24 笔 `trailing_stop` 全亏，根因是 `trailing_pct=0.8%` 小于 ATR
-止损距离、且从开仓即 arm。修复即 `trailing_arm_r`（详见 EVIDENCE.md 七节）。
+止损距离、且从开仓即 arm。修复即 `trailing_arm_r`。
 
 ---
 
@@ -168,7 +167,7 @@ if sig.direction == "flat":
 | `market`（taker） | 0.05% | **需要快速成交**：山寨暴涨暴跌、追行情、快速翻倍 |
 | `limit_post_only`（maker） | 0.02% | 低频、不急于成交、省成本（如 4h 波段） |
 
-费率每降 1bp，期望改善约 0.04R（见 EVIDENCE.md 五节）。但**快速行情里 maker 单会挂不上**，
+费率每降 1bp，期望改善约 0.04R。但**快速行情里 maker 单会挂不上**，
 错过一次行情的代价远大于省下的 0.03%。市价单有 `max_slippage_pct` + 盘口二次确认兜底。
 
 ---
@@ -241,7 +240,7 @@ if sig.direction == "flat":
 代价是砍掉 20x 的 +120 万暴利（总盈亏 216 万 → 117 万）。
 
 > 定位：本质是「跟随 + 风控对冲」，不创造 alpha。熬鹰已减少公开喊单，历史业绩不代表未来。
-> 详细分析见 EVIDENCE.md 八节。
+
 
 ---
 

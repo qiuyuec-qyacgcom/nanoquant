@@ -64,7 +64,7 @@
 
 后台按 5 个工作区组织，工作区内用页签切换；旧地址（如 `/admin/dashboard`、`/admin/strategy`）会自动重定向到对应工作区并保留 `query/hash`。
 
-当前前后台与登录页统一为 H · Modular Studio，字体使用开源 Inter + JetBrains Mono（本地打包）；历史视觉概念稿已归档到 `docs/archive/design/`。
+当前前后台与登录页统一为 H · Modular Studio，字体使用开源 Inter + JetBrains Mono（本地打包）。
 
 ---
 
@@ -384,7 +384,7 @@ A：常见于测试网无成交合约或小价格币精度问题；前端会按�
 A：必须同时迁移 `data/` 与 `data/.master_key`，并让 `NANOQUANT_HOME` 指向新目录。
 
 更多运维细节：`docs/RUNBOOK.md`；主网演练：`docs/MAINNET_DRILL.md`；
-执行内核协议：`docs/EXEC_PROTOCOL.md`；历史迁移记录：`docs/archive/history/INDEX.md`。
+执行内核协议：`docs/EXEC_PROTOCOL.md`。
 
 ---
 
