@@ -159,7 +159,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("evolution", "scheduler_interval_min", 5.0, 1440.0, 5.0),
     ("evolution", "max_rule_chars", 10.0, 10000.0, 10.0),
     ("evolution", "min_lesson_sample", 1.0, 1000.0, 1.0),
-    ("evolution", "batch_review_size", 1.0, 100.0, 1.0),
+
     ("evolution", "min_health_sample", 1.0, 1000.0, 1.0),
     ("evolution", "archive_health_threshold", 0.0, 1.0, 0.01),
     ("evolution", "max_active_mantras", 1.0, 1000.0, 1.0),

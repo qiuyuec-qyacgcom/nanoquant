@@ -380,6 +380,64 @@ pub fn set_metrics(
     Ok(())
 }
 
+/// 删除非 active/previous 的版本，并清理版本目录；active 与回滚目标禁止删除。
+pub fn delete(
+    conn: &Connection,
+    model_name: &str,
+    version_id: i64,
+    models_root: &std::path::Path,
+) -> Result<(), String> {
+    let version = get(conn, version_id)?
+        .ok_or_else(|| format!("版本 {version_id} 不存在"))?;
+    if version.model_name != model_name {
+        return Err(format!("版本 {version_id} 不属于 {model_name}"));
+    }
+    let (active_id, previous_id) = active(conn, model_name)?
+        .map(|(current, previous)| (Some(current.id), previous))
+        .unwrap_or((None, None));
+    if active_id == Some(version_id) || previous_id == Some(version_id) {
+        return Err("active 或上一版本不能删除".to_string());
+    }
+    if !matches!(
+        version.status.as_str(),
+        STATUS_CANDIDATE | STATUS_FAILED | STATUS_RETIRED
+    ) {
+        return Err(format!(
+            "版本 {version_id} 状态为 {}，不能删除",
+            version.status
+        ));
+    }
+    if version.version.is_empty()
+        || version.version.contains('/')
+        || version.version.contains('\\')
+        || version.version.contains("..")
+    {
+        return Err("版本号包含路径字符，拒绝删除".to_string());
+    }
+    let base = models_root.join(model_name);
+    let dir = base.join(&version.version);
+    if dir != base && dir.starts_with(&base) && dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|error| format!("删除版本目录失败: {error}"))?;
+    }
+    conn.execute(
+        "DELETE FROM model_versions WHERE id=?1 AND model_name=?2",
+        params![version_id, model_name],
+    )
+    .map_err(|error| format!("删除版本记录失败: {error}"))?;
+    write_event(
+        conn,
+        "info",
+        "模型版本已删除",
+        serde_json::json!({
+            "model_name": model_name,
+            "version_id": version_id,
+            "version": version.version,
+        }),
+    );
+    Ok(())
+}
+
 fn write_event(conn: &Connection, level: &str, message: &str, payload: serde_json::Value) {
     let _ = conn.execute(
         "INSERT INTO engine_events(ts, level, category, message, payload) \
@@ -481,5 +539,20 @@ mod tests {
             rollback(&conn, "nq-qxqy", "no-op", "manual").unwrap_err(),
             "没有上一版本可回滚"
         );
+    }
+
+    #[test]
+    fn delete_protects_active_and_previous_but_removes_candidate() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        let second = register(&conn, "1.0.1");
+        let third = register(&conn, "1.0.2");
+        activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        activate(&conn, "nq-qxqy", second, "manual").unwrap();
+        let root = std::env::temp_dir().join("nq-model-delete-test");
+        assert!(delete(&conn, "nq-qxqy", second, &root).is_err());
+        assert!(delete(&conn, "nq-qxqy", first, &root).is_err());
+        delete(&conn, "nq-qxqy", third, &root).unwrap();
+        assert!(get(&conn, third).unwrap().is_none());
     }
 }

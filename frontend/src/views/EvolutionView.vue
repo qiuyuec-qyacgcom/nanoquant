@@ -256,7 +256,7 @@ onMounted(load)
       <div class="kpi">
         <div class="kpi-label">注入上限</div>
         <div class="kpi-value">{{ stats?.max_injected ?? 8 }}</div>
-        <div class="kpi-foot">实际注入 {{ injection?.report?.injected ?? injection?.count ?? 0 }} 条 · 自动复盘满 {{ stats?.auto_review_size ?? 10 }} 笔触发（结构门槛 {{ stats?.min_structural_sample ?? 10 }} 笔）</div>
+        <div class="kpi-foot">实际注入 {{ injection?.report?.injected ?? injection?.count ?? 0 }} 条 · 自动复盘取最新 {{ stats?.auto_review_size ?? 10 }} 条（结构门槛 {{ stats?.min_structural_sample ?? 10 }} 笔）</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">分类分布</div>

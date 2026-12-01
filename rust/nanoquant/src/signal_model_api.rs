@@ -10,7 +10,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -52,6 +52,7 @@ pub fn routes(state: SignalModelState) -> Router {
         .route("/signal-model/versions/{id}/activate", post(activate))
         .route("/signal-model/versions/{id}/rollback", post(rollback))
         .route("/signal-model/versions/{id}/export", get(export))
+        .route("/signal-model/versions/{id}", delete(delete_version))
         .route("/signal-model/versions/{id}/build", post(build))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 4096))
         .with_state(state)
@@ -464,6 +465,15 @@ async fn rollback(
         "previous_version_id": activation.previous_version_id,
         "retired_version_id": activation.retired_version_id,
     })))
+}
+
+async fn delete_version(
+    State(state): State<SignalModelState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = state.db.lock();
+    registry::delete(&conn, DEFAULT_MODEL, id, &state.models_root).map_err(bad_request)?;
+    Ok(Json(json!({"ok": true, "id": id})))
 }
 
 async fn build(

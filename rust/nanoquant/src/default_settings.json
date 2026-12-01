@@ -217,7 +217,7 @@
     "auto_disable_negative": true,
     "max_rule_chars": 420,
     "min_lesson_sample": 2,
-    "batch_review_size": 5,
+
     "min_health_sample": 10,
     "archive_health_threshold": 0.45,
     "max_active_mantras": 40,

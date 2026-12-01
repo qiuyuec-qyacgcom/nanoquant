@@ -11547,7 +11547,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .unwrap();
             conn.execute(
                 "INSERT INTO app_settings VALUES('evolution',\
-                 '{\"enabled\":true,\"review_on_close\":true,\"batch_review_size\":5}',0)",
+                 '{\"enabled\":true,\"review_on_close\":true}',0)",
                 [],
             )
             .unwrap();

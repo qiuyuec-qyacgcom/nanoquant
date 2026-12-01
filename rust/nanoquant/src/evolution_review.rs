@@ -28,6 +28,8 @@ use crate::evolution_api::{
 
 const DETERMINISTIC_PREFIX: &str = "[本地台账推导]";
 pub(crate) const MIN_STRUCTURAL_SAMPLE: i64 = 10;
+/// 单次复盘固定只取最新 10 条待复盘交易。
+pub(crate) const BATCH_REVIEW_LIMIT: i64 = 10;
 /// 样本不足 cohort 评分时使用的固定先验健康分，避免沿用可能被污染的 row.health。
 const PRIOR_HEALTH: f64 = 0.55;
 const REPLACE_SIM: f64 = 0.62;
@@ -1024,9 +1026,8 @@ pub(crate) async fn review_trade_inner(
             .unwrap_or(0);
         (evolution_cfg(&conn), pending, injected, trade.pnl)
     };
-    // 自动复盘必须等够结构性样本：batch_review_size 配成 5 时，若按 5 笔就消费，
-    // 会永远到不了 10 笔，AI 复盘一次也跑不起来。force 仍可手动提前消费。
-    let required = cfg.batch_review_size.max(MIN_STRUCTURAL_SAMPLE);
+    // 自动复盘固定等满 10 笔未复盘交易，再一次性复盘最新 10 条。
+    let required = BATCH_REVIEW_LIMIT;
     if !force && pending < required {
         return Ok(json!({
             "ok": true,
@@ -1250,14 +1251,10 @@ async fn run_batch(
             ));
         }
         cleanup_invalid_mantras(&conn);
-        let size = cfg
-            .min_lesson_sample
-            .max(
-                limit
-                    .filter(|value| *value > 0)
-                    .unwrap_or(cfg.batch_review_size),
-            )
-            .max(MIN_STRUCTURAL_SAMPLE);
+        let size = limit
+            .filter(|value| *value > 0)
+            .unwrap_or(BATCH_REVIEW_LIMIT)
+            .clamp(1, BATCH_REVIEW_LIMIT);
         // 复盘的样本必须是待复盘的交易；force 只是绕过样本门槛，不能把已复盘交易重新拉进来。
         let mut rows = load_trades(&conn, size, true, "");
         let start = evolution_setting(&conn)
@@ -1273,17 +1270,19 @@ async fn run_batch(
                     .into_iter()
                     .find(|trade| trade.id == id)
                 {
-                    rows.push(trade);
+                    // 手动复盘一条不在最新 10 条内的交易时，只复盘这一条。
+                    rows = vec![trade];
                 }
             }
         }
         (cfg, rows)
     };
-    if (rows.len() as i64) < cfg.min_lesson_sample {
+    let sample_required = cfg.min_lesson_sample.clamp(1, BATCH_REVIEW_LIMIT);
+    if (rows.len() as i64) < sample_required {
         let note = format!(
             "样本不足（{}/{}），已标记复盘但未形成规则",
             rows.len(),
-            cfg.min_lesson_sample
+            sample_required
         );
         if let Ok(conn) = state.db.conn.lock() {
             for trade in &rows {
@@ -2274,7 +2273,7 @@ mod tests {
              features TEXT, mantra_ids TEXT); \
              CREATE TABLE evolution_runs(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, input_count INTEGER, \
              produced INTEGER, replaced INTEGER, ok INTEGER, summary TEXT, raw TEXT); \
-             INSERT INTO app_settings VALUES('evolution','{{\"enabled\":true,\"start_time\":\"\",\"min_lesson_sample\":2,\"batch_review_size\":5,\"min_health_sample\":10,\"min_confidence\":0.5,\"guard_strict\":true,\"max_active_mantras\":40,\"ttl_days\":7,\"max_rule_chars\":420}}',0); \
+             INSERT INTO app_settings VALUES('evolution','{{\"enabled\":true,\"start_time\":\"\",\"min_lesson_sample\":2,\"min_health_sample\":10,\"min_confidence\":0.5,\"guard_strict\":true,\"max_active_mantras\":40,\"ttl_days\":7,\"max_rule_chars\":420}}',0); \
              INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"monthly_budget_usd\":3,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO engine_state VALUES('mode','demo',0); \
              INSERT INTO mantras VALUES(1,'追高','当突破前高时追多','[]','entry','manual',0.8,0.7,0,0,0,1,1,1,0,'{{}}',100,100,0); \
@@ -2982,7 +2981,7 @@ mod tests {
         db.lock()
             .execute(
                 "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5}"#],
+                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"min_health_sample":10,"min_confidence":0.5}"#],
             )
             .unwrap();
         let state = AiState::with_transport(
@@ -3027,7 +3026,7 @@ mod tests {
         db.lock()
             .execute(
                 "UPDATE app_settings SET value = ?1 WHERE key = 'evolution'",
-                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"batch_review_size":5,"min_health_sample":10,"min_confidence":0.5,"global_review_every_trades":5}"#],
+                [r#"{"enabled":true,"start_time":"","min_lesson_sample":2,"min_health_sample":10,"min_confidence":0.5,"global_review_every_trades":5}"#],
             )
             .unwrap();
         let state = AiState::with_transport(

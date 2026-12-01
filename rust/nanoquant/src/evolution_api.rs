@@ -731,7 +731,7 @@ pub(crate) struct EvolutionCfg {
     pub(crate) max_injected: i64,
     pub(crate) min_confidence: f64,
     pub(crate) min_lesson_sample: i64,
-    pub(crate) batch_review_size: i64,
+
     pub(crate) min_health_sample: i64,
     pub(crate) enabled: bool,
     pub(crate) review_on_close: bool,
@@ -759,7 +759,7 @@ pub(crate) fn evolution_cfg(conn: &rusqlite::Connection) -> EvolutionCfg {
         max_injected: int("max_injected", 8),
         min_confidence: num("min_confidence", 0.5),
         min_lesson_sample: int("min_lesson_sample", 2),
-        batch_review_size: int("batch_review_size", 5),
+
         min_health_sample: int("min_health_sample", 10),
         enabled: raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
         review_on_close: raw
@@ -1095,10 +1095,7 @@ fn mantra_stats(conn: &rusqlite::Connection, cfg: &EvolutionCfg) -> Value {
         "ttl_days": cfg.ttl_days as i64,
         "max_injected": cfg.max_injected,
         "min_lesson_sample": cfg.min_lesson_sample,
-        "batch_review_size": cfg.batch_review_size,
-        "auto_review_size": cfg
-            .batch_review_size
-            .max(crate::evolution_review::MIN_STRUCTURAL_SAMPLE),
+        "auto_review_size": crate::evolution_review::BATCH_REVIEW_LIMIT,
         "min_structural_sample": crate::evolution_review::MIN_STRUCTURAL_SAMPLE,
         "min_health_sample": cfg.min_health_sample,
     })

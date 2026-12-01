@@ -164,6 +164,20 @@ async function exportSource(row: VersionRow) {
   }
 }
 
+async function deleteModel(row: VersionRow) {
+  if (!confirm(`确认删除模型 ${row.version}？源码与二进制将一并删除，不可恢复。`)) return
+  busy.value = `delete-${row.id}`
+  try {
+    await http.del(`/signal-model/versions/${row.id}`)
+    notice.value = `已删除 ${row.version}`
+    await load(true)
+  } catch (err: any) {
+    error.value = err?.message || '删除失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function uploadSource() {
   const file = fileInput.value?.files?.[0]
   if (!file) {
@@ -347,6 +361,14 @@ useSilentRefresh(() => load(true), 30_000)
                     回滚
                   </button>
                   <button class="btn" :disabled="!!busy" @click="exportSource(row)">导出</button>
+                  <button
+                    v-if="!row.is_active && !row.is_previous"
+                    class="btn"
+                    :disabled="!!busy"
+                    @click="deleteModel(row)"
+                  >
+                    {{ busy === `delete-${row.id}` ? '删除中…' : '删除' }}
+                  </button>
                 </div>
                 <div v-if="row.rollback_reason" class="hint" style="font-size: 10px; margin-top: 4px">
                   {{ row.rollback_reason }}
