@@ -47,6 +47,7 @@ pub fn routes(state: SignalModelState) -> Router {
         .route("/signal-model/versions", get(list_versions))
         .route("/signal-model/status", get(status))
         .route("/signal-model/stats", get(model_stats))
+        .route("/signal-model/universe-backfill", post(universe_backfill))
         .route("/signal-model/upload", post(upload))
         .route("/signal-model/versions/{id}/activate", post(activate))
         .route("/signal-model/versions/{id}/rollback", post(rollback))
@@ -133,6 +134,39 @@ async fn list_versions(
         "versions": items,
         "active_version_id": active_id,
         "previous_version_id": previous,
+    })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BackfillQuery {
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    step_days: Option<i64>,
+}
+
+/// 从现有 universe 快照的上市天数反推近似历史（只覆盖当前仍存在的标的）。
+async fn universe_backfill(
+    State(state): State<SignalModelState>,
+    Query(query): Query<BackfillQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let days = query.days.unwrap_or(365).clamp(1, 3_650);
+    let step_days = query.step_days.unwrap_or(30).clamp(1, 365);
+    let conn = state.db.lock();
+    crate::schema::ensure_signal_model(&conn).map_err(internal)?;
+    let written = crate::signal_model::universe::backfill_from_snapshots(
+        &conn,
+        days,
+        step_days,
+        30,
+        crate::now(),
+    )
+    .map_err(internal)?;
+    Ok(Json(json!({
+        "days": days,
+        "step_days": step_days,
+        "written": written,
+        "note": "只覆盖当前快照中仍存在的标的，退市标的无法恢复",
     })))
 }
 

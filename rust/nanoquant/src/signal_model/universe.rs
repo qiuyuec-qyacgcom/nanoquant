@@ -147,6 +147,79 @@ pub fn prune(conn: &Connection, before_sec: i64) -> Result<usize, String> {
     .map_err(|error| format!("清理过期 universe 快照失败: {error}"))
 }
 
+/// 从现有快照反推 onboardDate，生成近似历史 universe（mode=backfill）。
+///
+/// 只覆盖当前仍在快照中的标的；退市标的不在快照中，无法恢复，结果应视为近似。
+pub fn backfill_from_snapshots(
+    conn: &Connection,
+    days: i64,
+    step_days: i64,
+    min_listing_days: i64,
+    now_sec: i64,
+) -> Result<usize, String> {
+    if days <= 0 || step_days <= 0 {
+        return Err("backfill days/step_days 必须为正".into());
+    }
+    let mut symbols: Vec<(String, i64)> = Vec::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT u.symbol, u.as_of, u.listing_age_days FROM universe_snapshots u \
+             JOIN (SELECT symbol, MIN(as_of) AS first FROM universe_snapshots GROUP BY symbol) f \
+             ON u.symbol=f.symbol AND u.as_of=f.first WHERE u.listing_age_days >= 0",
+        )
+        .map_err(|error| format!("准备 universe 回填查询失败: {error}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|error| format!("查询 universe 回填源失败: {error}"))?;
+    for row in rows.flatten() {
+        let (symbol, first_as_of, age) = row;
+        symbols.push((
+            symbol,
+            first_as_of.saturating_sub(age.saturating_mul(86_400)),
+        ));
+    }
+    if symbols.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启 universe 回填事务失败: {error}"))?;
+    let mut written = 0;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT OR IGNORE INTO universe_snapshots(\
+                 as_of, mode, symbol, trading, listing_age_days, quote_volume_24h, spread_bps, \
+                 depth_usd, admitted, reject_reasons) \
+                 VALUES(?1, 'backfill', ?2, 1, ?3, NULL, NULL, NULL, 1, '[]')",
+            )
+            .map_err(|error| format!("准备 universe 回填写入失败: {error}"))?;
+        let start = now_sec.saturating_sub(days.saturating_mul(86_400));
+        let mut as_of = start;
+        while as_of <= now_sec {
+            for (symbol, onboard) in &symbols {
+                let age = as_of.saturating_sub(*onboard).div_euclid(86_400);
+                if age >= min_listing_days {
+                    insert
+                        .execute(params![as_of, symbol, age])
+                        .map_err(|error| format!("写入 universe 回填失败: {error}"))?;
+                    written += 1;
+                }
+            }
+            as_of = as_of.saturating_add(step_days.saturating_mul(86_400));
+        }
+    }
+    tx.commit()
+        .map_err(|error| format!("提交 universe 回填失败: {error}"))?;
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -270,5 +343,38 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(prune(&conn, AS_OF + 1).unwrap(), 1);
+    }
+
+    #[test]
+    fn backfill_generates_approximate_history_from_onboarding_age() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        for (symbol, age) in [("OLDUSDT", 100_i64), ("NEWUSDT", 5)] {
+            conn.execute(
+                "INSERT INTO universe_snapshots(as_of, mode, symbol, trading, listing_age_days, \
+                 quote_volume_24h, spread_bps, depth_usd, admitted, reject_reasons) \
+                 VALUES(?1, 'live', ?2, 1, ?3, NULL, NULL, NULL, 1, '[]')",
+                params![AS_OF - 10 * 86_400, symbol, age],
+            )
+            .unwrap();
+        }
+        let written = backfill_from_snapshots(&conn, 60, 30, 30, AS_OF).unwrap();
+        assert_eq!(written, 3);
+        let old_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM universe_snapshots WHERE mode='backfill' AND symbol='OLDUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let new_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM universe_snapshots WHERE mode='backfill' AND symbol='NEWUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_rows, 3);
+        assert_eq!(new_rows, 0);
     }
 }
