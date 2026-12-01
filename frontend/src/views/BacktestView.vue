@@ -1,0 +1,206 @@
+<script setup lang="ts">
+/**
+ * NQ-BT 回测页面：NQ-QXQY 信号同源、历史数据点时切片、成本/强平/组合风控。
+ * 运行是同步的（模型按 bar 评估），按钮期间禁用；结果同时落库可供历史查看与导出。
+ */
+import { onMounted, ref } from 'vue'
+import { http } from '../api/client'
+import { timeStr } from '../utils/format'
+
+function dateDaysAgo(days: number) {
+  const date = new Date()
+  date.setDate(date.getDate() - days)
+  return date.toISOString().slice(0, 10)
+}
+
+const symbols = ref('BTCUSDT,ETHUSDT')
+const startDate = ref(dateDaysAgo(30))
+const endDate = ref(dateDaysAgo(0))
+const timeframe = ref('1h')
+const equity = ref(10_000)
+const marginPct = ref(20)
+const leverage = ref(3)
+const maxPositions = ref(3)
+const maxSame = ref(2)
+const maxHoldBars = ref(0)
+const stopPct = ref(0)
+const tpPct = ref(0)
+const takerBps = ref(5)
+const slippageBps = ref(1)
+const spreadBps = ref(2)
+const running = ref(false)
+const error = ref('')
+const result = ref<any>(null)
+const runs = ref<any[]>([])
+
+function ms(date: string) {
+  return new Date(`${date}T00:00:00Z`).getTime()
+}
+
+async function runBacktest() {
+  const list = symbols.value.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+  if (!list.length) { error.value = '请填写至少一个标的'; return }
+  if (ms(endDate.value) <= ms(startDate.value)) { error.value = '结束日期必须晚于开始日期'; return }
+  running.value = true
+  result.value = null
+  error.value = ''
+  try {
+    const res = await http.post<any>('/backtest/run', {
+      symbols: list,
+      start_ts: ms(startDate.value),
+      end_ts: ms(endDate.value) + 86_400_000 - 1,
+      timeframe: timeframe.value,
+      initial_equity: equity.value,
+      margin_pct: marginPct.value,
+      leverage: leverage.value,
+      max_positions: maxPositions.value,
+      max_same_direction: maxSame.value,
+      max_hold_bars: maxHoldBars.value,
+      global_stop_pct: stopPct.value,
+      global_take_profit_pct: tpPct.value,
+      costs: {
+        taker_bps: takerBps.value,
+        maker_bps: 2,
+        slippage_bps: slippageBps.value,
+        spread_bps: spreadBps.value,
+        funding_default_bps_8h: 1,
+        maintenance_margin_rate: 0.005,
+      },
+      model_version: 'nq-qxqy-1.0.0',
+      trials: 1,
+    }, 600_000)
+    result.value = res.result
+    await loadRuns()
+  } catch (err: any) {
+    error.value = err?.message || '回测失败'
+  } finally {
+    running.value = false
+  }
+}
+
+async function loadRuns() {
+  try {
+    const res = await http.get<{ runs: any[] }>('/backtest/runs?limit=20')
+    runs.value = res.runs || []
+  } catch { /* 历史列表失败不影响主结果 */ }
+}
+
+function exportCsv(id: string) {
+  window.open(`/api/v1/backtest/runs/${id}/export`, '_blank')
+}
+
+onMounted(loadRuns)
+</script>
+
+<template>
+  <div class="stack" style="gap: 12px">
+    <div class="panel">
+      <div class="panel-body" style="padding: 16px 20px">
+        <div class="row" style="gap: 10px; flex-wrap: wrap">
+          <span class="panel-title" style="font-size: 14px">NQ-BT 回测</span>
+          <span class="tag tag-dim">NQ-QXQY 同源</span>
+          <span class="tag tag-ai">点时切片</span>
+          <span class="tag tag-warn">成本/资金费/强平</span>
+          <div class="spacer" />
+          <span class="muted" style="font-size: 11px">同步执行 · 结果落库可导出</span>
+        </div>
+        <div class="hint" style="margin-top: 8px">
+          信号只在收盘后生成、下一根开盘成交；模型不可用时回测失败，不回退旧策略。
+          缺少 4h/1d/盘口/OI 时按缺失处理，不填 0。
+        </div>
+        <div v-if="error" class="hint" style="margin-top: 6px; color: var(--warn)">{{ error }}</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd"><span class="panel-title">参数</span></div>
+      <div class="panel-body" style="padding: 14px 20px">
+        <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end">
+          <label class="field" style="min-width: 220px"><span>标的（逗号分隔）</span><input v-model="symbols" class="input mono" /></label>
+          <label class="field"><span>开始日期</span><input v-model="startDate" type="date" class="input" /></label>
+          <label class="field"><span>结束日期</span><input v-model="endDate" type="date" class="input" /></label>
+          <label class="field"><span>周期</span>
+            <select v-model="timeframe" class="input">
+              <option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option>
+              <option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
+            </select>
+          </label>
+          <label class="field"><span>初始权益</span><input v-model.number="equity" type="number" class="input mono" /></label>
+          <label class="field"><span>单仓保证金 %</span><input v-model.number="marginPct" type="number" class="input mono" /></label>
+          <label class="field"><span>杠杆</span><input v-model.number="leverage" type="number" class="input mono" /></label>
+          <label class="field"><span>最大仓位数</span><input v-model.number="maxPositions" type="number" class="input mono" /></label>
+          <label class="field"><span>同向上限</span><input v-model.number="maxSame" type="number" class="input mono" /></label>
+          <label class="field"><span>最长持仓 bar（0=关）</span><input v-model.number="maxHoldBars" type="number" class="input mono" /></label>
+          <label class="field"><span>强制止损 %（0=模型）</span><input v-model.number="stopPct" type="number" class="input mono" /></label>
+          <label class="field"><span>固定止盈 %（0=关）</span><input v-model.number="tpPct" type="number" class="input mono" /></label>
+          <label class="field"><span>taker bps</span><input v-model.number="takerBps" type="number" class="input mono" /></label>
+          <label class="field"><span>滑点 bps</span><input v-model.number="slippageBps" type="number" class="input mono" /></label>
+          <label class="field"><span>点差 bps</span><input v-model.number="spreadBps" type="number" class="input mono" /></label>
+          <button class="btn btn-primary" :disabled="running" @click="runBacktest">
+            {{ running ? '回测中…' : '运行回测' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="running" class="empty" style="padding: 40px">模型逐 bar 评估中，请稍候…</div>
+
+    <template v-if="result">
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">最终权益</div><div class="kpi-value mono">{{ result.final_equity?.toFixed?.(2) ?? '—' }}</div></div>
+        <div class="kpi"><div class="kpi-label">总收益</div><div class="kpi-value mono" :class="(result.metrics?.total_return_pct || 0) >= 0 ? 'up' : 'down'">{{ (result.metrics?.total_return_pct || 0).toFixed?.(2) }}%</div></div>
+        <div class="kpi"><div class="kpi-label">Sharpe</div><div class="kpi-value mono">{{ (result.metrics?.sharpe || 0).toFixed?.(2) }}</div></div>
+        <div class="kpi"><div class="kpi-label">最大回撤</div><div class="kpi-value mono down">{{ (result.metrics?.max_drawdown_pct || 0).toFixed?.(2) }}%</div></div>
+        <div class="kpi"><div class="kpi-label">成交 / 胜率</div><div class="kpi-value mono">{{ result.metrics?.trades ?? 0 }} / {{ ((result.metrics?.win_rate || 0) * 100).toFixed?.(1) }}%</div></div>
+        <div class="kpi"><div class="kpi-label">Deflated Sharpe</div><div class="kpi-value mono">{{ (result.metrics?.deflated_sharpe || 0).toFixed?.(3) }}</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">交易明细</span><span class="muted" style="font-size: 11px">{{ result.trades?.length || 0 }} 笔</span></div>
+        <div class="panel-body" style="padding: 0">
+          <table class="table">
+            <thead><tr><th>标的</th><th>方向</th><th>开仓</th><th>平仓</th><th>入场价</th><th>出场价</th><th>PnL</th><th>保证金收益率</th><th>退出原因</th><th>模型</th></tr></thead>
+            <tbody>
+              <tr v-for="(trade, index) in (result.trades || [])" :key="index">
+                <td class="mono">{{ trade.symbol }}</td>
+                <td><span class="tag" :class="trade.side === 'long' ? 'tag-long' : 'tag-short'">{{ trade.side }}</span></td>
+                <td class="muted">{{ timeStr(trade.entry_ts, false) }}</td>
+                <td class="muted">{{ timeStr(trade.exit_ts, false) }}</td>
+                <td class="mono">{{ trade.entry?.toFixed?.(4) }}</td>
+                <td class="mono">{{ trade.exit?.toFixed?.(4) }}</td>
+                <td class="mono" :class="trade.pnl >= 0 ? 'up' : 'down'">{{ trade.pnl?.toFixed?.(4) }}</td>
+                <td class="mono" :class="trade.pnl_pct >= 0 ? 'up' : 'down'">{{ trade.pnl_pct?.toFixed?.(2) }}%</td>
+                <td class="muted">{{ trade.exit_reason }}</td>
+                <td class="mono muted" style="font-size: 10px">{{ trade.model_version }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="hint">
+        数据哈希 {{ result.data_hash?.slice?.(0, 16) }}… · 区间 {{ timeStr(result.start_ts, false) }} → {{ timeStr(result.end_ts, false) }} · 模型 {{ result.model_version }}
+        <span v-if="result.warnings?.length"> · 警告 {{ result.warnings.length }} 条</span>
+      </div>
+    </template>
+
+    <div class="panel">
+      <div class="panel-hd"><span class="panel-title">历史回测</span><span class="muted" style="font-size: 11px">最近 20 次</span></div>
+      <div class="panel-body" style="padding: 0">
+        <table class="table">
+          <thead><tr><th>ID</th><th>状态</th><th>时间</th><th>收益%</th><th>成交</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="item in runs" :key="item.id">
+              <td class="mono" style="font-size: 11px">{{ item.id }}</td>
+              <td><span class="tag" :class="item.status === 'finished' ? 'tag-long' : item.status === 'failed' ? 'tag-warn' : 'tag-dim'">{{ item.status }}</span></td>
+              <td class="muted">{{ timeStr(item.created_at, false) }}</td>
+              <td class="mono">{{ item.metrics?.total_return_pct?.toFixed?.(2) ?? '—' }}</td>
+              <td class="mono">{{ item.metrics?.trades ?? '—' }}</td>
+              <td><button class="btn" :disabled="item.status !== 'finished'" @click="exportCsv(item.id)">导出 CSV</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!runs.length" class="empty" style="padding: 24px">暂无历史回测</div>
+      </div>
+    </div>
+  </div>
+</template>

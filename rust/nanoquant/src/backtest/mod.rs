@@ -1,0 +1,162 @@
+//! NQ-BT：与 NQ-QXQY 同源的事件驱动回测核心。
+//!
+//! 设计规格见 `docs/BACKTEST.md`。模块只做纯计算：
+//! 数据切片、撮合、组合风控、指标；API/存储由上层接线。
+
+pub mod api;
+pub mod costs;
+pub mod data;
+pub mod engine;
+pub mod metrics;
+pub mod store;
+pub mod strategy;
+
+use serde::{Deserialize, Serialize};
+
+pub use data::{Bar, Dataset, DatasetMeta, FundingPoint, QualityIssue};
+
+/// 方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Long,
+    Short,
+}
+
+impl Side {
+    pub const fn sign(self) -> f64 {
+        match self {
+            Self::Long => 1.0,
+            Self::Short => -1.0,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Short => "short",
+        }
+    }
+}
+
+/// 执行时点。`NextOpen` 为默认；`CheatOnOpen` 仅用于研究并会在结果中标注。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    NextOpen,
+    CheatOnOpen,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Execution {
+    pub mode: ExecutionMode,
+    /// 成交延迟 bar 数：0=下一根开盘，1=再延后一根。
+    pub latency_bars: usize,
+}
+
+impl Default for Execution {
+    fn default() -> Self {
+        Self {
+            mode: ExecutionMode::NextOpen,
+            latency_bars: 0,
+        }
+    }
+}
+
+/// 回测运行参数。所有金额单位为 USDT，百分比用百分数（例如 20.0 = 20%）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunConfig {
+    pub symbols: Vec<String>,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub timeframe: String,
+    pub initial_equity: f64,
+    /// 单仓保证金占当前权益的百分比。
+    pub margin_pct: f64,
+    pub leverage: f64,
+    pub max_positions: usize,
+    pub max_same_direction: usize,
+    /// 0 = 不启用超时退出。
+    pub max_hold_bars: usize,
+    /// 0 = 使用模型止损距离；>0 强制使用全局止损百分比。
+    pub global_stop_pct: f64,
+    /// 0 = 不启用固定止盈（由模型止损/超时管理）。
+    pub global_take_profit_pct: f64,
+    pub costs: costs::Costs,
+    pub execution: Execution,
+    pub model_version: String,
+    /// 前视偏置体检：信号数据回退的 bar 数。
+    pub signal_shift_bars: usize,
+    /// 参数/策略/模型试验次数，用于 Deflated Sharpe。
+    pub trials: usize,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            symbols: Vec::new(),
+            start_ts: 0,
+            end_ts: i64::MAX,
+            timeframe: "1h".into(),
+            initial_equity: 10_000.0,
+            margin_pct: 20.0,
+            leverage: 3.0,
+            max_positions: 3,
+            max_same_direction: 2,
+            max_hold_bars: 0,
+            global_stop_pct: 0.0,
+            global_take_profit_pct: 0.0,
+            costs: costs::Costs::default(),
+            execution: Execution::default(),
+            model_version: "nq-qxqy-1.0.0".into(),
+            signal_shift_bars: 0,
+            trials: 1,
+        }
+    }
+}
+
+/// 单笔成交记录。`pnl_pct` 以保证金为分母，`roi_pct` 以名义额为分母。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Trade {
+    pub symbol: String,
+    pub side: Side,
+    pub entry_ts: i64,
+    pub exit_ts: i64,
+    pub entry: f64,
+    pub exit: f64,
+    pub qty: f64,
+    pub notional: f64,
+    pub leverage: f64,
+    pub margin: f64,
+    pub pnl: f64,
+    pub pnl_pct: f64,
+    pub roi_pct: f64,
+    pub fees: f64,
+    pub funding: f64,
+    pub bars: usize,
+    pub exit_reason: String,
+    pub stop_pct: f64,
+    pub tp_pct: f64,
+    pub model_version: String,
+    pub confidence: f64,
+    pub expert_votes: Vec<(String, f64)>,
+    pub mfe_pct: f64,
+    pub mae_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunResult {
+    pub data_hash: String,
+    pub model_version: String,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub initial_equity: f64,
+    pub final_equity: f64,
+    pub metrics: serde_json::Value,
+    pub equity_curve: Vec<(i64, f64)>,
+    pub trades: Vec<Trade>,
+    pub warnings: Vec<String>,
+}
+
+/// 事件驱动引擎入口。
+pub use engine::run;

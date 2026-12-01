@@ -1,0 +1,299 @@
+//! 回测数据集：多标的、多周期、资金费与历史 universe。
+//! 所有时间 UTC 毫秒；所有查询都只允许 `close_time <= as_of`。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{backtest::RunConfig, now};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bar {
+    pub open_time: i64,
+    pub close_time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FundingPoint {
+    pub ts: i64,
+    pub rate: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DatasetMeta {
+    pub exchange: String,
+    pub timeframe: String,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QualityIssue {
+    pub symbol: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Dataset {
+    pub meta: DatasetMeta,
+    pub bars: BTreeMap<String, Vec<Bar>>,
+    /// 可选 4 小时线；缺省时由上层显式聚合或留空。
+    pub bars_4h: BTreeMap<String, Vec<Bar>>,
+    /// 可选日线。
+    pub bars_1d: BTreeMap<String, Vec<Bar>>,
+    pub funding: BTreeMap<String, Vec<FundingPoint>>,
+    /// as_of -> 可交易 universe；缺省时使用配置 symbols（会标注幸存者风险）。
+    pub universe: BTreeMap<i64, Vec<String>>,
+}
+
+impl Dataset {
+    pub fn new(meta: DatasetMeta, bars: BTreeMap<String, Vec<Bar>>) -> Self {
+        Self {
+            meta,
+            bars,
+            bars_4h: BTreeMap::new(),
+            bars_1d: BTreeMap::new(),
+            funding: BTreeMap::new(),
+            universe: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_periods(mut self, bars_4h: BTreeMap<String, Vec<Bar>>, bars_1d: BTreeMap<String, Vec<Bar>>) -> Self {
+        self.bars_4h = bars_4h;
+        self.bars_1d = bars_1d;
+        self
+    }
+
+    pub fn with_funding(mut self, funding: BTreeMap<String, Vec<FundingPoint>>) -> Self {
+        self.funding = funding;
+        self
+    }
+
+    pub fn with_universe(mut self, universe: BTreeMap<i64, Vec<String>>) -> Self {
+        self.universe = universe;
+        self
+    }
+
+    /// 稳定哈希：同数据必须得到同一个回测结果。
+    pub fn hash(&self) -> String {
+        use sha2::Digest;
+        let payload = serde_json::to_vec(self).unwrap_or_default();
+        hex::encode(sha2::Sha256::digest(&payload))
+    }
+
+    /// 运行前质量闸门。返回非致命警告；结构错误直接拒绝。
+    pub fn validate(&self, config: &RunConfig) -> Result<Vec<QualityIssue>, String> {
+        if config.symbols.is_empty() {
+            return Err("回测标的为空".into());
+        }
+        if config.initial_equity <= 0.0 || !config.initial_equity.is_finite() {
+            return Err("初始权益必须为正".into());
+        }
+        if config.leverage <= 0.0 || config.margin_pct <= 0.0 {
+            return Err("杠杆与保证金比例必须为正".into());
+        }
+        let mut issues = Vec::new();
+        for symbol in &config.symbols {
+            let bars = self.bars.get(symbol).ok_or_else(|| format!("缺少 {symbol} 的 K 线"))?;
+            if bars.is_empty() {
+                return Err(format!("{symbol} 没有可用 K 线"));
+            }
+            for index in 0..bars.len() {
+                let bar = &bars[index];
+                if bar.close_time <= bar.open_time || bar.open <= 0.0 || bar.close <= 0.0
+                    || bar.high < bar.low
+                    || !(bar.open.is_finite() && bar.high.is_finite() && bar.low.is_finite() && bar.close.is_finite())
+                    || !bar.volume.is_finite()
+                    || bar.volume < 0.0
+                {
+                    return Err(format!("{symbol} 第 {index} 根 K 线非法"));
+                }
+                if index > 0 && bar.close_time <= bars[index - 1].close_time {
+                    return Err(format!("{symbol} K 线时间未严格递增"));
+                }
+                if index > 0 {
+                    let gap = bar.close_time - bars[index - 1].close_time;
+                    let expected = bars[index].close_time - bars[index].open_time;
+                    if gap > expected.saturating_mul(3) {
+                        issues.push(QualityIssue {
+                            symbol: symbol.clone(),
+                            kind: "gap".into(),
+                            detail: format!("相邻 K 线间隔 {gap} ms，超过周期 3 倍"),
+                        });
+                    }
+                }
+            }
+            if self.universe.is_empty() {
+                issues.push(QualityIssue {
+                    symbol: symbol.clone(),
+                    kind: "survivorship".into(),
+                    detail: "缺少历史 universe，使用当前给定标的，存在幸存者偏差风险".into(),
+                });
+            }
+        }
+        Ok(issues)
+    }
+
+    /// 只返回 `close_time <= as_of` 的尾部窗口。
+    pub fn window(&self, symbol: &str, as_of: i64, lookback: usize) -> Option<&[Bar]> {
+        let bars = self.bars.get(symbol)?;
+        let end = bars.partition_point(|bar| bar.close_time <= as_of);
+        if end == 0 {
+            return None;
+        }
+        Some(&bars[end.saturating_sub(lookback.max(1))..end])
+    }
+
+    pub fn window_4h(&self, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+        window_or_empty(&self.bars_4h, symbol, as_of, lookback)
+    }
+
+    pub fn window_1d(&self, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+        window_or_empty(&self.bars_1d, symbol, as_of, lookback)
+    }
+
+    pub fn bar_at(&self, symbol: &str, close_time: i64) -> Option<&Bar> {
+        self.bars
+            .get(symbol)?
+            .iter()
+            .find(|bar| bar.close_time == close_time)
+    }
+
+    pub fn universe_at(&self, as_of: i64) -> Vec<String> {
+        self.universe
+            .range(..=as_of)
+            .next_back()
+            .map(|(_, symbols)| symbols.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn funding_rate_at(&self, symbol: &str, as_of: i64) -> Option<f64> {
+        self.funding
+            .get(symbol)?
+            .iter()
+            .rev()
+            .find(|point| point.ts <= as_of)
+            .map(|point| point.rate)
+    }
+
+    /// 合并后的时间轴（范围内所有 close_time）。
+    pub fn timeline(&self, start_ts: i64, end_ts: i64) -> Vec<i64> {
+        let mut all = BTreeMap::new();
+        for bars in self.bars.values() {
+            for bar in bars {
+                if bar.close_time >= start_ts && bar.close_time <= end_ts {
+                    all.insert(bar.close_time, true);
+                }
+            }
+        }
+        all.keys().copied().collect()
+    }
+
+    /// 历史 universe（缺失时退化为配置标的，并保留警告）。
+    pub fn symbols_at(&self, as_of: i64, config: &RunConfig) -> Vec<String> {
+        let historical = self.universe_at(as_of);
+        if historical.is_empty() {
+            config.symbols.clone()
+        } else {
+            historical
+                .into_iter()
+                .filter(|symbol| config.symbols.contains(symbol))
+                .collect()
+        }
+    }
+
+    pub fn build_meta(exchange: &str, timeframe: &str, start_ts: i64, end_ts: i64, source: &str) -> DatasetMeta {
+        DatasetMeta {
+            exchange: exchange.into(),
+            timeframe: timeframe.into(),
+            start_ts,
+            end_ts,
+            source: source.into(),
+        }
+    }
+
+    pub fn now_ts() -> i64 {
+        now()
+    }
+}
+
+fn window_or_empty(map: &BTreeMap<String, Vec<Bar>>, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+    let Some(bars) = map.get(symbol) else {
+        return Vec::new();
+    };
+    let end = bars.partition_point(|bar| bar.close_time <= as_of);
+    if end == 0 {
+        return Vec::new();
+    }
+    bars[end.saturating_sub(lookback.max(1))..end].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(close_time: i64, close: f64) -> Bar {
+        Bar {
+            open_time: close_time - 3_600_000,
+            close_time,
+            open: close,
+            high: close + 1.0,
+            low: close - 1.0,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    fn dataset() -> Dataset {
+        let mut bars = BTreeMap::new();
+        bars.insert(
+            "BTCUSDT".to_string(),
+            vec![bar(1_000, 100.0), bar(2_000, 101.0), bar(3_000, 102.0)],
+        );
+        Dataset::new(
+            Dataset::build_meta("binance", "1m", 0, 10_000, "test"),
+            bars,
+        )
+    }
+
+    #[test]
+    fn window_never_includes_future_bars() {
+        let data = dataset();
+        let window = data.window("BTCUSDT", 2_000, 10).unwrap();
+        assert_eq!(window.len(), 2);
+        assert!(window.iter().all(|bar| bar.close_time <= 2_000));
+        assert_eq!(window.last().unwrap().close, 101.0);
+    }
+
+    #[test]
+    fn timeline_is_sorted_and_bounded() {
+        let data = dataset();
+        assert_eq!(data.timeline(2_000, 3_000), vec![2_000, 3_000]);
+    }
+
+    #[test]
+    fn validation_rejects_unsorted_bars() {
+        let mut bars = BTreeMap::new();
+        bars.insert("BTCUSDT".to_string(), vec![bar(2_000, 100.0), bar(1_000, 101.0)]);
+        let data = Dataset::new(Dataset::build_meta("binance", "1m", 0, 10_000, "test"), bars);
+        let config = RunConfig {
+            symbols: vec!["BTCUSDT".into()],
+            ..RunConfig::default()
+        };
+        assert!(data.validate(&config).is_err());
+    }
+
+    #[test]
+    fn hash_is_stable() {
+        let a = dataset();
+        let b = dataset();
+        assert_eq!(a.hash(), b.hash());
+    }
+}

@@ -1,0 +1,344 @@
+//! 回测 HTTP API：运行、历史、导出、数据集摘要。
+//!
+//! 认证由外层 `require_token` 统一处理；这里只做参数校验、数据加载与异步执行。
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::backtest::costs::Costs;
+use crate::backtest::data::{Bar, Dataset, FundingPoint};
+use crate::backtest::{Execution, RunConfig, RunResult};
+use crate::db::Db;
+
+type ApiError = (StatusCode, Json<Value>);
+
+fn bad(message: impl std::fmt::Display) -> ApiError {
+    (StatusCode::BAD_REQUEST, Json(json!({"detail": message.to_string()})))
+}
+
+fn internal(message: impl std::fmt::Display) -> ApiError {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail": message.to_string()})))
+}
+
+pub fn routes() -> Router<Db> {
+    Router::new()
+        .route("/backtest/run", post(run))
+        .route("/backtest/runs", get(list))
+        .route("/backtest/runs/{id}", get(get_one))
+        .route("/backtest/runs/{id}/export", get(export))
+        .route("/backtest/runs/{id}/cancel", post(cancel))
+        .route("/backtest/datasets", get(datasets))
+}
+
+#[derive(Debug, Deserialize)]
+struct RunRequest {
+    #[serde(default)]
+    symbols: Vec<String>,
+    start_ts: i64,
+    end_ts: i64,
+    #[serde(default = "default_timeframe")]
+    timeframe: String,
+    #[serde(default = "default_equity")]
+    initial_equity: f64,
+    #[serde(default = "default_margin")]
+    margin_pct: f64,
+    #[serde(default = "default_leverage")]
+    leverage: f64,
+    #[serde(default = "default_positions")]
+    max_positions: usize,
+    #[serde(default = "default_same")]
+    max_same_direction: usize,
+    #[serde(default)]
+    max_hold_bars: usize,
+    #[serde(default)]
+    global_stop_pct: f64,
+    #[serde(default)]
+    global_take_profit_pct: f64,
+    #[serde(default)]
+    costs: Option<Costs>,
+    #[serde(default)]
+    execution: Option<Execution>,
+    #[serde(default = "default_model_version")]
+    model_version: String,
+    #[serde(default)]
+    signal_shift_bars: usize,
+    #[serde(default = "default_trials")]
+    trials: usize,
+}
+
+fn default_timeframe() -> String { "1h".into() }
+fn default_equity() -> f64 { 10_000.0 }
+fn default_margin() -> f64 { 20.0 }
+fn default_leverage() -> f64 { 3.0 }
+fn default_positions() -> usize { 3 }
+fn default_same() -> usize { 2 }
+fn default_model_version() -> String { "nq-qxqy-1.0.0".into() }
+fn default_trials() -> usize { 1 }
+
+fn allowed_timeframes() -> &'static [&'static str] {
+    &["5m", "15m", "30m", "1h", "4h", "1d"]
+}
+
+fn load_dataset(
+    conn: &rusqlite::Connection,
+    symbols: &[String],
+    timeframe: &str,
+    start_ts: i64,
+    end_ts: i64,
+) -> Result<Dataset, String> {
+    let step = crate::history::interval_ms(timeframe)
+        .ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
+    let mut bars = BTreeMap::new();
+    let mut bars_4h = BTreeMap::new();
+    let mut bars_1d = BTreeMap::new();
+    let mut funding = BTreeMap::new();
+    for symbol in symbols {
+        let candles = crate::market_store::load_candles(conn, symbol, timeframe, 5_000)?;
+        let converted: Vec<Bar> = candles
+            .into_iter()
+            .filter(|candle| candle.close_time <= end_ts)
+            .map(|candle| Bar {
+                open_time: candle.close_time - step + 1,
+                close_time: candle.close_time,
+                open: candle.open,
+                high: candle.high,
+                low: candle.low,
+                close: candle.close,
+                volume: candle.volume,
+            })
+            .collect();
+        if converted.is_empty() {
+            return Err(format!("{symbol} 在所选区间没有 {timeframe} K 线"));
+        }
+        bars.insert(symbol.clone(), converted);
+        for (target, map) in [("4h", &mut bars_4h), ("1d", &mut bars_1d)] {
+            if target == timeframe {
+                continue;
+            }
+            if let Ok(candles) = crate::market_store::load_candles(conn, symbol, target, 1_000) {
+                let period = crate::history::interval_ms(target).unwrap_or(step);
+                let converted: Vec<Bar> = candles
+                    .into_iter()
+                    .filter(|candle| candle.close_time <= end_ts)
+                    .map(|candle| Bar {
+                        open_time: candle.close_time - period + 1,
+                        close_time: candle.close_time,
+                        open: candle.open,
+                        high: candle.high,
+                        low: candle.low,
+                        close: candle.close,
+                        volume: candle.volume,
+                    })
+                    .collect();
+                if !converted.is_empty() {
+                    map.insert(symbol.clone(), converted);
+                }
+            }
+        }
+        let points: Vec<FundingPoint> =
+            crate::market_store::load_funding_points(conn, symbol, start_ts, end_ts)
+                .into_iter()
+                .map(|point| FundingPoint {
+                    ts: point.ts,
+                    rate: point.rate,
+                })
+                .collect();
+        if !points.is_empty() {
+            funding.insert(symbol.clone(), points);
+        }
+    }
+    let meta = Dataset::build_meta("binance", timeframe, start_ts, end_ts, "market_candles");
+    Ok(Dataset::new(meta, bars)
+        .with_periods(bars_4h, bars_1d)
+        .with_funding(funding))
+}
+
+async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Json<Value>, ApiError> {
+    if request.end_ts <= request.start_ts {
+        return Err(bad("end_ts 必须大于 start_ts"));
+    }
+    if !allowed_timeframes().contains(&request.timeframe.as_str()) {
+        return Err(bad(format!("不支持的周期: {}", request.timeframe)));
+    }
+    if request.model_version != "nq-qxqy-1.0.0" {
+        return Err(bad(format!(
+            "当前只支持内置模型 nq-qxqy-1.0.0，收到 {}",
+            request.model_version
+        )));
+    }
+    let symbols = if request.symbols.is_empty() {
+        let conn = db.lock();
+        let mut stmt = conn
+            .prepare("SELECT symbol FROM trading_symbols WHERE enabled=1 ORDER BY sort_order LIMIT 30")
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(internal)?;
+        let values: Vec<String> = rows.filter_map(Result::ok).collect();
+        if values.is_empty() {
+            return Err(bad("未提供 symbols，且默认标的池为空"));
+        }
+        values
+    } else {
+        request.symbols.clone()
+    };
+    let config = RunConfig {
+        symbols: symbols.clone(),
+        start_ts: request.start_ts,
+        end_ts: request.end_ts,
+        timeframe: request.timeframe.clone(),
+        initial_equity: request.initial_equity,
+        margin_pct: request.margin_pct,
+        leverage: request.leverage,
+        max_positions: request.max_positions,
+        max_same_direction: request.max_same_direction,
+        max_hold_bars: request.max_hold_bars,
+        global_stop_pct: request.global_stop_pct,
+        global_take_profit_pct: request.global_take_profit_pct,
+        costs: request.costs.clone().unwrap_or_default(),
+        execution: request.execution.clone().unwrap_or_default(),
+        model_version: request.model_version.clone(),
+        signal_shift_bars: request.signal_shift_bars,
+        trials: request.trials.max(1),
+    };
+    let dataset = {
+        let conn = db.lock();
+        load_dataset(&conn, &symbols, &config.timeframe, config.start_ts, config.end_ts)
+            .map_err(bad)?
+    };
+    let data_hash = dataset.hash();
+    let run_id = format!("bt-{}-{}", crate::now_millis(), &data_hash[..8]);
+    let config_json = serde_json::to_string(&config).map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::insert_running(
+            &conn,
+            &run_id,
+            &config_json,
+            &data_hash,
+            &config.model_version,
+        )
+        .map_err(internal)?;
+    }
+
+    let dataset_for_run = dataset.clone();
+    let config_for_run = config.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::backtest::run(&dataset_for_run, &config_for_run)
+    })
+    .await
+    .map_err(|error| internal(format!("回测任务异常: {error}")))?;
+    let result: RunResult = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let conn = db.lock();
+            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
+            return Err(bad(error));
+        }
+    };
+    let result_json = serde_json::to_string(&result).map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
+    }
+    Ok(Json(json!({"run_id": run_id, "result": result})))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ListQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list(State(db): State<Db>, Query(query): Query<ListQuery>) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let runs = crate::backtest::store::list(&conn, query.limit.unwrap_or(30)).map_err(internal)?;
+    Ok(Json(json!({"runs": runs})))
+}
+
+async fn get_one(State(db): State<Db>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let run = crate::backtest::store::get(&conn, &id).map_err(internal)?;
+    run.map(Json)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"detail": format!("回测 {id} 不存在")}))))
+}
+
+async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let conn = db.lock();
+    let run = crate::backtest::store::get(&conn, &id).map_err(internal)?;
+    let run = run.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"detail": "回测不存在"}))))?;
+    let trades = run["result"]["trades"].as_array().cloned().unwrap_or_default();
+    let mut csv = String::from("symbol,side,entry_ts,exit_ts,entry,exit,qty,pnl,pnl_pct,roi_pct,fees,funding,bars,exit_reason,model_version,confidence\n");
+    for trade in trades {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            trade["symbol"].as_str().unwrap_or(""),
+            trade["side"].as_str().unwrap_or(""),
+            trade["entry_ts"].as_i64().unwrap_or(0),
+            trade["exit_ts"].as_i64().unwrap_or(0),
+            trade["entry"].as_f64().unwrap_or(0.0),
+            trade["exit"].as_f64().unwrap_or(0.0),
+            trade["qty"].as_f64().unwrap_or(0.0),
+            trade["pnl"].as_f64().unwrap_or(0.0),
+            trade["pnl_pct"].as_f64().unwrap_or(0.0),
+            trade["roi_pct"].as_f64().unwrap_or(0.0),
+            trade["fees"].as_f64().unwrap_or(0.0),
+            trade["funding"].as_f64().unwrap_or(0.0),
+            trade["bars"].as_u64().unwrap_or(0),
+            trade["exit_reason"].as_str().unwrap_or(""),
+            trade["model_version"].as_str().unwrap_or(""),
+            trade["confidence"].as_f64().unwrap_or(0.0),
+        ));
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"backtest-{id}.csv\""),
+        )
+        .body(Body::from(csv))
+        .map_err(|error| internal(error.to_string()))
+}
+
+async fn cancel(State(_db): State<Db>, Path(_id): Path<String>) -> Result<Json<Value>, ApiError> {
+    Err((
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({"detail": "回测为同步执行，取消需下一阶段接入运行句柄"})),
+    ))
+}
+
+async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT interval, COUNT(DISTINCT symbol), MIN(close_time), MAX(close_time), COUNT(*) \
+             FROM market_candles GROUP BY interval ORDER BY interval",
+        )
+        .map_err(internal)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(json!({
+                "timeframe": row.get::<_, String>(0)?,
+                "symbols": row.get::<_, i64>(1)?,
+                "start_ts": row.get::<_, i64>(2)?,
+                "end_ts": row.get::<_, i64>(3)?,
+                "bars": row.get::<_, i64>(4)?,
+            }))
+        })
+        .map_err(internal)?;
+    let items: Vec<Value> = rows.filter_map(Result::ok).collect();
+    Ok(Json(json!({"datasets": items, "model_versions": ["nq-qxqy-1.0.0"]})))
+}
+
+/// 让 clippy 知道时间单位常量被有意保留给后续 walk-forward。
+const _: Duration = Duration::from_secs(1);
