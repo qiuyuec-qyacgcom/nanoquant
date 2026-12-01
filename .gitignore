@@ -17,6 +17,9 @@ node_modules_broken_*/
 rust/**/target/
 rust/**/target-*/
 
+# 执行内核安装到仓库根的运行二进制（setup_core.sh，不入库）
+/exec-core
+
 # 系统
 .DS_Store
 Thumbs.db
