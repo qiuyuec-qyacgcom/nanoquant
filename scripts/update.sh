@@ -107,6 +107,15 @@ if [ -f "$MODEL_SRC/Cargo.toml" ]; then
   tar -czf "$MODEL_DIR/source.tar.gz" -C "$MODEL_SRC" Cargo.toml manifest.json src
   chmod +x "$MODEL_DIR/nq-signal-model"
 fi
+# 1.1.0 模型源码在仓库内以压缩包保存；主服务回测依赖解压后的路径，构建前先展开。
+MODEL11_ARCHIVE="$ROOT/rust/models/nq-qxqy/1.1.0.tar.gz"
+MODEL11_SRC="$ROOT/rust/models/nq-qxqy/1.1.0"
+if [ -f "$MODEL11_ARCHIVE" ] && { [ ! -f "$MODEL11_SRC/Cargo.toml" ] || [ "$MODEL11_ARCHIVE" -nt "$MODEL11_SRC/Cargo.toml" ]; }; then
+  echo "[INFO] 解压内置 1.1.0 模型源码包"
+  rm -rf "$MODEL11_SRC"
+  mkdir -p "$MODEL11_SRC"
+  tar -xzf "$MODEL11_ARCHIVE" -C "$MODEL11_SRC"
+fi
 args=(--force-frontend)
 if [ "$NO_FRONTEND" -eq 1 ]; then
   args=(--no-frontend)
