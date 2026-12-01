@@ -21,6 +21,7 @@ static CLOCKS: LazyLock<Mutex<HashMap<String, ClockState>>> =
 
 static CLIENT: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .user_agent(crate::USER_AGENT)
         .timeout(Duration::from_secs(5))
         .build()
 });

@@ -14,6 +14,9 @@
     clippy::borrow_deref_ref
 )]
 
+/// 交易所请求统一 User-Agent；Cloudflare/WAF 对无 UA 的自动化请求可能返回 418。
+pub(crate) const USER_AGENT: &str = concat!("NanoQuant/", env!("CARGO_PKG_VERSION"));
+
 mod ai;
 
 #[cfg(test)]

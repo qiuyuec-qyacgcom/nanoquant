@@ -169,6 +169,7 @@ fn shared_http_client() -> reqwest::Client {
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
+                .user_agent(crate::USER_AGENT)
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_millis(800))
                 .tcp_keepalive(Duration::from_secs(30))

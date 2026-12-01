@@ -257,6 +257,7 @@ impl Transport {
 
     fn build(shared: bool) -> Self {
         let mut builder = reqwest::Client::builder()
+            .user_agent(crate::USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             // 下单写请求不能无限等：5 秒仍未回包就按「结果未知」走查询消解。
             .timeout(std::time::Duration::from_secs(5))
