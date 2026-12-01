@@ -193,13 +193,13 @@ jobs:
             > "diststage/$STAGE/BUILD_INFO.txt"
           tar -C diststage -czf "$STAGE.tar.gz" "$STAGE"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nanoquant-release-${{ github.sha }}
           path: nanoquant-*.tar.gz
           retention-days: 14
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cargo-timings-${{ github.sha }}
           path: rust/nanoquant/target/cargo-timings/*.html
