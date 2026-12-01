@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::backtest::data::Dataset;
+use crate::backtest::grid::GridSpec;
 use crate::backtest::{metrics, run_with_cancel, RunConfig, RunResult, Trade};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +26,9 @@ pub struct WalkForwardConfig {
     pub embargo_bars: usize,
     #[serde(default)]
     pub max_folds: Option<usize>,
+    /// 训练段外层参数选择；为空时使用固定配置（仅预热）。
+    #[serde(default)]
+    pub select: Option<GridSpec>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +39,8 @@ pub struct WalkForwardFold {
     pub test_end: i64,
     pub trades: usize,
     pub metrics: Value,
+    /// 训练段选出的参数；固定配置时为空。
+    pub selected: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +68,7 @@ pub fn run(
     let mut all_trades: Vec<Trade> = Vec::new();
     let mut running_equity = base.initial_equity;
     let mut last_test_end = None;
+    let mut trials_total = base.trials.max(1);
 
     while cursor <= base.end_ts {
         if cancel.load(Ordering::Relaxed) {
@@ -81,6 +88,36 @@ pub fn run(
         fold_config.start_ts = test_start;
         fold_config.end_ts = test_end;
         fold_config.initial_equity = running_equity;
+        let mut selected = None;
+        if let Some(spec) = &wf.select {
+            let mut train_config = base.clone();
+            train_config.start_ts = train_start;
+            train_config.end_ts = train_end;
+            train_config.initial_equity = running_equity;
+            let entries =
+                crate::backtest::grid::run(dataset, &train_config, spec, cancel, 64)
+                    .map_err(|error| format!("第 {} 折训练段选参失败: {error}", folds.len() + 1))?;
+            trials_total += entries.len();
+            if let Some(best) = entries.first() {
+                let params = &best.params;
+                if let Some(value) = params["margin_pct"].as_f64() {
+                    fold_config.margin_pct = value;
+                }
+                if let Some(value) = params["leverage"].as_f64() {
+                    fold_config.leverage = value;
+                }
+                if let Some(value) = params["stop_pct"].as_f64() {
+                    fold_config.global_stop_pct = value;
+                }
+                if let Some(value) = params["take_profit_pct"].as_f64() {
+                    fold_config.global_take_profit_pct = value;
+                }
+                if let Some(value) = params["slippage_bps"].as_f64() {
+                    fold_config.costs.slippage_bps = value;
+                }
+                selected = Some(params.clone());
+            }
+        }
         let result = run_with_cancel(dataset, &fold_config, cancel)
             .map_err(|error| format!("第 {} 折失败: {error}", folds.len() + 1))?;
         for point in &result.equity_curve {
@@ -96,6 +133,7 @@ pub fn run(
             test_end,
             trades: result.trades.len(),
             metrics: result.metrics.clone(),
+            selected,
         });
         cursor += step as i64 * interval;
     }
@@ -147,6 +185,7 @@ mod tests {
             step_bars: None,
             embargo_bars: 0,
             max_folds: None,
+            select: None,
         };
         assert!(run(&dataset, &config, &wf, &AtomicBool::new(false)).is_err());
     }

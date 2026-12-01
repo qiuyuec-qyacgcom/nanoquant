@@ -158,14 +158,28 @@ pub(crate) fn load_dataset(
                 }
             }
         }
-        let points: Vec<FundingPoint> =
-            crate::market_store::load_funding_points(conn, symbol, start_ts, end_ts)
+        let mut points: Vec<FundingPoint> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ts, rate FROM funding_history WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts",
+        ) {
+            if let Ok(rows) = stmt.query_map((symbol.as_str(), start_ts, end_ts), |row| {
+                Ok(FundingPoint {
+                    ts: row.get(0)?,
+                    rate: row.get(1)?,
+                })
+            }) {
+                points = rows.filter_map(Result::ok).collect();
+            }
+        }
+        if points.is_empty() {
+            points = crate::market_store::load_funding_points(conn, symbol, start_ts, end_ts)
                 .into_iter()
                 .map(|point| FundingPoint {
                     ts: point.ts,
                     rate: point.rate,
                 })
                 .collect();
+        }
         if !points.is_empty() {
             funding.insert(symbol.clone(), points);
         }
@@ -389,6 +403,9 @@ struct WalkForwardRequest {
     embargo_bars: usize,
     #[serde(default)]
     max_folds: Option<usize>,
+    /// 训练段外层风控/成本参数选择（Walk-forward B）。
+    #[serde(default)]
+    select: Option<GridSpec>,
 }
 
 async fn walkforward(
@@ -402,6 +419,7 @@ async fn walkforward(
         step_bars: request.step_bars,
         embargo_bars: request.embargo_bars,
         max_folds: request.max_folds,
+        select: request.select,
     };
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.base.client_run_id.as_deref(), "wf", &data_hash)?;

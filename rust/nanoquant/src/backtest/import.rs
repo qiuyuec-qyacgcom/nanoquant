@@ -138,6 +138,111 @@ pub fn import_klines(
     Ok(written)
 }
 
+/// 创建独立历史表：funding/OI 不再依赖实时 market_metrics 的 NOT NULL 列。
+pub fn ensure_metrics_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS funding_history(\
+         symbol TEXT NOT NULL, ts INTEGER NOT NULL, rate REAL NOT NULL, PRIMARY KEY(symbol, ts)); \
+         CREATE TABLE IF NOT EXISTS open_interest_history(\
+         symbol TEXT NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL, change_pct REAL NOT NULL, \
+         PRIMARY KEY(symbol, ts));",
+    )
+    .map_err(|error| format!("建表 funding_history/open_interest_history 失败: {error}"))
+}
+
+/// 只解析 K 线数量，供 `--dry-run` 使用。
+pub fn count_klines(path: &Path) -> Result<usize, String> {
+    Ok(parse_klines_csv(&read_text(path)?)?.len())
+}
+
+/// 导入 Binance Data Vision `metrics` / `fundingRate` 归档。
+/// `kind` 为 `funding` 或 `oi`；表头按常见列名自动识别。
+pub fn import_metrics(
+    conn: &Connection,
+    symbol: &str,
+    kind: &str,
+    path: &Path,
+) -> Result<usize, String> {
+    ensure_metrics_tables(conn)?;
+    let text = read_text(path)?;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return Err("metrics CSV 为空".into());
+    };
+    let header: Vec<String> = first
+        .split(',')
+        .map(|field| field.trim().trim_matches('"').to_lowercase())
+        .collect();
+    let find = |names: &[&str]| -> Option<usize> {
+        header.iter().position(|field| names.contains(&field.as_str()))
+    };
+    let ts_index = find(&["calc_time", "calctime", "create_time", "timestamp", "time"]).unwrap_or(0);
+    let value_names: &[&str] = if kind == "funding" {
+        &["funding_rate", "fundingrate", "last_funding_rate"]
+    } else {
+        &["sum_open_interest", "open_interest", "openinterest"]
+    };
+    let value_index = find(value_names).unwrap_or(1);
+    let change_index = find(&["open_interest_change_pct", "sum_open_interest_change", "change_pct"]);
+    let rows: Vec<&str> = if header.iter().any(|field| field.parse::<i64>().is_ok()) {
+        // 没有表头：第一行就是数据。
+        std::iter::once(first).chain(lines).collect()
+    } else {
+        lines.collect()
+    };
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启 metrics 导入事务失败: {error}"))?;
+    let mut written = 0;
+    {
+        let mut funding = tx
+            .prepare(
+                "INSERT OR REPLACE INTO funding_history(symbol, ts, rate) VALUES(?1, ?2, ?3)",
+            )
+            .map_err(|error| format!("准备 funding 导入失败: {error}"))?;
+        let mut oi = tx
+            .prepare(
+                "INSERT OR REPLACE INTO open_interest_history(symbol, ts, value, change_pct) \
+                 VALUES(?1, ?2, ?3, ?4)",
+            )
+            .map_err(|error| format!("准备 OI 导入失败: {error}"))?;
+        for line in rows {
+            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+            if fields.len() <= ts_index || fields.len() <= value_index {
+                continue;
+            }
+            let (Ok(mut ts), Ok(value)) = (
+                fields[ts_index].parse::<i64>(),
+                fields[value_index].parse::<f64>(),
+            ) else {
+                continue;
+            };
+            if !value.is_finite() {
+                continue;
+            }
+            if ts.abs() < 1_000_000_000_000 {
+                ts *= 1_000;
+            }
+            if kind == "funding" {
+                funding
+                    .execute(rusqlite::params![symbol, ts, value])
+                    .map_err(|error| format!("写入 funding 失败: {error}"))?;
+            } else {
+                let change = change_index
+                    .filter(|index| fields.len() > *index)
+                    .and_then(|index| fields[index].parse::<f64>().ok())
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                oi.execute(rusqlite::params![symbol, ts, value, change])
+                    .map_err(|error| format!("写入 OI 失败: {error}"))?;
+            }
+            written += 1;
+        }
+    }
+    tx.commit().map_err(|error| format!("提交 metrics 导入失败: {error}"))?;
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
