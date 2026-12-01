@@ -32,15 +32,27 @@ const running = ref(false)
 const error = ref('')
 const result = ref<any>(null)
 const runs = ref<any[]>([])
-const mode = ref<'single' | 'walkforward'>('single')
+const mode = ref<'single' | 'walkforward' | 'grid'>('single')
 const trainBars = ref(240)
 const testBars = ref(120)
 const embargoBars = ref(12)
 const currentRunId = ref('')
 const folds = ref<any[]>([])
+const gridMargins = ref('10,20,30')
+const gridLeverages = ref('2,3,5')
+const gridSlippages = ref('0,1,2')
+const gridEntries = ref<any[]>([])
 
 function ms(date: string) {
   return new Date(`${date}T00:00:00Z`).getTime()
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function toNumbers(value: string): number[] {
+  return value.split(',').map((item) => Number(item.trim())).filter((item) => Number.isFinite(item) && item >= 0)
 }
 
 async function runBacktest() {
@@ -85,16 +97,46 @@ async function runBacktest() {
     payload.test_bars = testBars.value
     payload.embargo_bars = embargoBars.value
   }
-  const endpoint = mode.value === 'walkforward' ? '/backtest/walkforward' : '/backtest/run'
-  try {
-    const res = await http.post<any>(endpoint, payload, 1_800_000)
-    if (mode.value === 'walkforward') {
-      result.value = res.result?.result ?? null
-      folds.value = res.result?.folds ?? []
-    } else {
-      result.value = res.result
+  if (mode.value === 'grid') {
+    payload.grid = {
+      margin_pct: toNumbers(gridMargins.value),
+      leverage: toNumbers(gridLeverages.value),
+      slippage_bps: toNumbers(gridSlippages.value),
     }
-    await loadRuns()
+  }
+  const endpoint = mode.value === 'walkforward'
+    ? '/backtest/walkforward'
+    : mode.value === 'grid'
+      ? '/backtest/grid'
+      : '/backtest/run'
+  try {
+    const started = await http.post<any>(endpoint, payload, 30_000)
+    const runId = started.run_id || clientRunId
+    currentRunId.value = runId
+    for (let attempt = 0; attempt < 1_800 && running.value; attempt += 1) {
+      await sleep(1_000)
+      const run = await http.get<any>(`/backtest/runs/${encodeURIComponent(runId)}`)
+      if (run.status === 'finished') {
+        const payloadResult = run.result
+        if (mode.value === 'grid') {
+          gridEntries.value = payloadResult || []
+        } else if (mode.value === 'walkforward') {
+          result.value = payloadResult?.result ?? null
+          folds.value = payloadResult?.folds ?? []
+        } else {
+          result.value = payloadResult
+        }
+        await loadRuns()
+        return
+      }
+      if (run.status === 'failed') {
+        error.value = run.error || '回测失败'
+        return
+      }
+    }
+    if (running.value) {
+      error.value = '回测等待超时，可到历史记录查看或重新运行'
+    }
   } catch (err: any) {
     error.value = err?.message || '回测失败'
   } finally {
@@ -175,12 +217,18 @@ onMounted(loadRuns)
             <select v-model="mode" class="input">
               <option value="single">单次</option>
               <option value="walkforward">Walk-forward</option>
+              <option value="grid">参数/成本扫描</option>
             </select>
           </label>
           <template v-if="mode === 'walkforward'">
             <label class="field"><span>训练/预热 bars</span><input v-model.number="trainBars" type="number" class="input mono" /></label>
             <label class="field"><span>样本外 bars</span><input v-model.number="testBars" type="number" class="input mono" /></label>
             <label class="field"><span>隔离 bars</span><input v-model.number="embargoBars" type="number" class="input mono" /></label>
+          </template>
+          <template v-if="mode === 'grid'">
+            <label class="field"><span>保证金 % 列表</span><input v-model="gridMargins" class="input mono" /></label>
+            <label class="field"><span>杠杆列表</span><input v-model="gridLeverages" class="input mono" /></label>
+            <label class="field"><span>滑点 bps 列表</span><input v-model="gridSlippages" class="input mono" /></label>
           </template>
           <button class="btn btn-primary" :disabled="running" @click="runBacktest">
             {{ running ? '回测中…' : mode === 'walkforward' ? '运行 Walk-forward' : '运行回测' }}
@@ -247,6 +295,28 @@ onMounted(loadRuns)
       <div class="hint">
         数据哈希 {{ result.data_hash?.slice?.(0, 16) }}… · 区间 {{ timeStr(result.start_ts, false) }} → {{ timeStr(result.end_ts, false) }} · 模型 {{ result.model_version }}
         <span v-if="result.warnings?.length"> · 警告 {{ result.warnings.length }} 条</span>
+      </div>
+    </template>
+
+    <template v-if="gridEntries.length">
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">参数/成本扫描结果</span><span class="muted" style="font-size: 11px">{{ gridEntries.length }} 组 · 按总收益排序</span></div>
+        <div class="panel-body" style="padding: 0">
+          <table class="table">
+            <thead><tr><th>保证金%</th><th>杠杆</th><th>滑点 bps</th><th>收益%</th><th>回撤%</th><th>成交</th><th>Sharpe</th></tr></thead>
+            <tbody>
+              <tr v-for="(entry, index) in gridEntries" :key="index">
+                <td class="mono">{{ entry.params?.margin_pct }}</td>
+                <td class="mono">{{ entry.params?.leverage }}</td>
+                <td class="mono">{{ entry.params?.slippage_bps }}</td>
+                <td class="mono" :class="(entry.metrics?.total_return_pct || 0) >= 0 ? 'up' : 'down'">{{ entry.metrics?.total_return_pct?.toFixed?.(2) }}%</td>
+                <td class="mono down">{{ entry.metrics?.max_drawdown_pct?.toFixed?.(2) }}%</td>
+                <td class="mono">{{ entry.metrics?.trades ?? 0 }}</td>
+                <td class="mono">{{ entry.metrics?.sharpe?.toFixed?.(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </template>
 

@@ -18,10 +18,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::backtest::costs::Costs;
-use crate::backtest::data::{Bar, Dataset, FundingPoint};
+use crate::backtest::data::{Bar, Dataset, FundingPoint, OiPoint};
 use crate::backtest::grid::GridSpec;
 use crate::backtest::walkforward::WalkForwardConfig;
-use crate::backtest::{Execution, RunConfig, RunResult};
+use crate::backtest::{Execution, RunConfig};
 use crate::db::Db;
 
 type ApiError = (StatusCode, Json<Value>);
@@ -165,10 +165,47 @@ pub(crate) fn load_dataset(
             funding.insert(symbol.clone(), points);
         }
     }
+    let mut open_interest: BTreeMap<String, Vec<OiPoint>> = BTreeMap::new();
+    for symbol in symbols {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ts, open_interest, open_interest_change_pct FROM market_metrics \
+             WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts",
+        ) {
+            if let Ok(rows) = stmt.query_map((symbol.as_str(), start_ts, end_ts), |row| {
+                Ok(OiPoint {
+                    ts: row.get(0)?,
+                    value: row.get(1)?,
+                    change_pct: row.get(2)?,
+                })
+            }) {
+                let points: Vec<OiPoint> = rows
+                    .filter_map(Result::ok)
+                    .filter(|point| point.value.is_finite() && point.value > 0.0)
+                    .collect();
+                if !points.is_empty() {
+                    open_interest.insert(symbol.clone(), points);
+                }
+            }
+        }
+    }
+    let mut universe: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT as_of, symbol FROM universe_snapshots WHERE admitted=1 ORDER BY as_of, symbol",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (as_of, symbol) in rows.flatten() {
+                universe.entry(as_of).or_default().push(symbol);
+            }
+        }
+    }
     let meta = Dataset::build_meta("binance", timeframe, start_ts, end_ts, "market_candles");
     Ok(Dataset::new(meta, bars)
         .with_periods(bars_4h, bars_1d)
-        .with_funding(funding))
+        .with_funding(funding)
+        .with_open_interest(open_interest)
+        .with_universe(universe))
 }
 
 fn valid_run_id(id: &str) -> bool {
@@ -271,7 +308,43 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
     Ok((dataset, config))
 }
 
-async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Json<Value>, ApiError> {
+fn spawn_backtest<T, F>(db: Db, run_id: String, cancel: Arc<AtomicBool>, work: F)
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+{
+    tokio::spawn(async move {
+        let outcome = tokio::task::spawn_blocking(move || work(&cancel)).await;
+        unregister_cancel(&run_id);
+        let conn = db.lock();
+        match outcome {
+            Ok(Ok(value)) => match serde_json::to_string(&value) {
+                Ok(json) => {
+                    let _ = crate::backtest::store::finish(&conn, &run_id, &json);
+                }
+                Err(error) => {
+                    let _ = crate::backtest::store::fail(
+                        &conn,
+                        &run_id,
+                        &format!("回测结果序列化失败: {error}"),
+                    );
+                }
+            },
+            Ok(Err(error)) => {
+                let _ = crate::backtest::store::fail(&conn, &run_id, &error);
+            }
+            Err(error) => {
+                let _ = crate::backtest::store::fail(
+                    &conn,
+                    &run_id,
+                    &format!("回测后台任务异常: {error}"),
+                );
+            }
+        }
+    });
+}
+
+async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (dataset, config) = prepare(&db, &request)?;
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.client_run_id.as_deref(), "bt", &data_hash)?;
@@ -288,28 +361,13 @@ async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Js
         .map_err(internal)?;
     }
     let cancel = register_cancel(&run_id);
-    let dataset_for_run = dataset.clone();
-    let config_for_run = config.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        crate::backtest::run_with_cancel(&dataset_for_run, &config_for_run, &cancel)
-    })
-    .await
-    .map_err(|error| internal(format!("回测任务异常: {error}")))?;
-    unregister_cancel(&run_id);
-    let result: RunResult = match result {
-        Ok(value) => value,
-        Err(error) => {
-            let conn = db.lock();
-            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
-            return Err(bad(error));
-        }
-    };
-    let result_json = serde_json::to_string(&result).map_err(internal)?;
-    {
-        let conn = db.lock();
-        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
-    }
-    Ok(Json(json!({"run_id": run_id, "result": result})))
+    spawn_backtest(db.clone(), run_id.clone(), cancel, move |cancel| {
+        crate::backtest::run_with_cancel(&dataset, &config, cancel)
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"run_id": run_id, "status": "running"})),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,7 +387,7 @@ struct WalkForwardRequest {
 async fn walkforward(
     State(db): State<Db>,
     Json(request): Json<WalkForwardRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (dataset, config) = prepare(&db, &request.base)?;
     let wf = WalkForwardConfig {
         train_bars: request.train_bars,
@@ -354,29 +412,13 @@ async fn walkforward(
         .map_err(internal)?;
     }
     let cancel = register_cancel(&run_id);
-    let dataset_for_run = dataset.clone();
-    let config_for_run = config.clone();
-    let wf_for_run = wf.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        crate::backtest::walkforward::run(&dataset_for_run, &config_for_run, &wf_for_run, &cancel)
-    })
-    .await
-    .map_err(|error| internal(format!("walk-forward 任务异常: {error}")))?;
-    unregister_cancel(&run_id);
-    let result = match result {
-        Ok(value) => value,
-        Err(error) => {
-            let conn = db.lock();
-            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
-            return Err(bad(error));
-        }
-    };
-    let result_json = serde_json::to_string(&result).map_err(internal)?;
-    {
-        let conn = db.lock();
-        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
-    }
-    Ok(Json(json!({"run_id": run_id, "result": result})))
+    spawn_backtest(db.clone(), run_id.clone(), cancel, move |cancel| {
+        crate::backtest::walkforward::run(&dataset, &config, &wf, cancel)
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"run_id": run_id, "status": "running"})),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -393,11 +435,13 @@ fn default_max_combos() -> usize {
     64
 }
 
-async fn grid(State(db): State<Db>, Json(request): Json<GridRequest>) -> Result<Json<Value>, ApiError> {
+async fn grid(State(db): State<Db>, Json(request): Json<GridRequest>) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (dataset, config) = prepare(&db, &request.base)?;
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.base.client_run_id.as_deref(), "grid", &data_hash)?;
-    let config_json = serde_json::to_string(&json!({"run": config, "grid": request.grid}))
+    let grid_spec = request.grid;
+    let max_combos = request.max_combos;
+    let config_json = serde_json::to_string(&json!({"run": config, "grid": &grid_spec}))
         .map_err(internal)?;
     {
         let conn = db.lock();
@@ -411,36 +455,13 @@ async fn grid(State(db): State<Db>, Json(request): Json<GridRequest>) -> Result<
         .map_err(internal)?;
     }
     let cancel = register_cancel(&run_id);
-    let dataset_for_run = dataset.clone();
-    let config_for_run = config.clone();
-    let grid_for_run = request.grid.clone();
-    let max_combos = request.max_combos;
-    let result = tokio::task::spawn_blocking(move || {
-        crate::backtest::grid::run(
-            &dataset_for_run,
-            &config_for_run,
-            &grid_for_run,
-            &cancel,
-            max_combos,
-        )
-    })
-    .await
-    .map_err(|error| internal(format!("参数扫描任务异常: {error}")))?;
-    unregister_cancel(&run_id);
-    let entries = match result {
-        Ok(value) => value,
-        Err(error) => {
-            let conn = db.lock();
-            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
-            return Err(bad(error));
-        }
-    };
-    let result_json = serde_json::to_string(&entries).map_err(internal)?;
-    {
-        let conn = db.lock();
-        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
-    }
-    Ok(Json(json!({"run_id": run_id, "entries": entries})))
+    spawn_backtest(db.clone(), run_id.clone(), cancel, move |cancel| {
+        crate::backtest::grid::run(&dataset, &config, &grid_spec, cancel, max_combos)
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"run_id": run_id, "status": "running"})),
+    ))
 }
 
 #[derive(Debug, Deserialize, Default)]

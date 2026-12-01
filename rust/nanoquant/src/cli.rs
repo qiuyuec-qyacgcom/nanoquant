@@ -26,6 +26,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "backtest",
         "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json）",
     ),
+    (
+        "import-klines",
+        "导入 Binance K 线 CSV/GZip/Zip 到本地行情库（--symbols/--interval/--file）",
+    ),
     ("cleanup-history", "清理历史事件/信号（默认 dry-run）"),
     (
         "config-audit",
@@ -440,6 +444,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "config-cleanup" => config_cleanup_command(&options),
         "archive-replay" => archive_replay(&options),
         "backtest" => backtest_command(&options),
+        "import-klines" => import_klines_command(&options),
         "backup-create" => backup_create(&options),
         "backup-drill" => backup_drill(&options),
 
@@ -1535,6 +1540,45 @@ fn json_to_sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
+fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let file = options
+        .file
+        .as_deref()
+        .ok_or_else(|| (2, "缺少 --file".to_string()))?;
+    let interval = options
+        .interval
+        .clone()
+        .unwrap_or_else(|| "1h".to_string());
+    let symbol = options
+        .symbols
+        .clone()
+        .unwrap_or_default()
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    if symbol.is_empty() {
+        return Err((2, "缺少 --symbols".to_string()));
+    }
+    let path = std::path::Path::new(file);
+    if !path.is_file() {
+        return Err((2, format!("文件不存在: {file}")));
+    }
+    let conn = db.lock();
+    let imported = crate::backtest::import::import_klines(&conn, &symbol, &interval, path)
+        .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        serde_json::json!({
+            "symbol": symbol,
+            "interval": interval,
+            "imported": imported,
+        }),
+    ))
+}
+
 fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let interval = options
@@ -2019,7 +2063,7 @@ mod tests {
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 22);
+        assert_eq!(text.len(), 23);
         for name in [
             "preflight",
             "reconcile",
@@ -2028,6 +2072,7 @@ mod tests {
             "backup-drill",
             "archive-replay",
             "backtest",
+            "import-klines",
             "cleanup-history",
             "config-audit",
             "config-cleanup",

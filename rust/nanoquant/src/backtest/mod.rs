@@ -8,6 +8,7 @@ pub mod costs;
 pub mod data;
 pub mod engine;
 pub mod grid;
+pub mod import;
 pub mod metrics;
 pub mod store;
 pub mod strategy;

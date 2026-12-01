@@ -26,6 +26,7 @@ fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"
 hex = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 crc32fast = "1"
 base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }

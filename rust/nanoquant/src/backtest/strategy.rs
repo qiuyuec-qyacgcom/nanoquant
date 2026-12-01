@@ -82,6 +82,10 @@ pub fn signals_at(
         }
         let bars_4h = dataset.window_4h(symbol, as_of, FOUR_HOUR_LOOKBACK);
         let bars_1d = dataset.window_1d(symbol, as_of, DAY_LOOKBACK);
+        let oi = dataset
+            .open_interest
+            .get(symbol)
+            .and_then(|points| points.iter().rev().find(|point| point.ts <= as_of));
         symbols.push(SymbolFeatures {
             symbol: symbol.clone(),
             candles_1h: window.iter().map(sdk_bar).collect(),
@@ -89,8 +93,12 @@ pub fn signals_at(
             candles_1d: bars_1d.iter().map(sdk_bar).collect(),
             funding_rate: dataset.funding_rate_at(symbol, as_of),
             funding_percentile: None,
-            open_interest: None,
-            oi_change_pct: None,
+            open_interest: oi
+                .map(|point| point.value)
+                .filter(|value| value.is_finite() && *value > 0.0),
+            oi_change_pct: oi
+                .map(|point| point.change_pct)
+                .filter(|value| value.is_finite()),
             book_imbalance: None,
             taker_buy_sell_delta: None,
             spread_bps: Some(config.costs.spread_bps),

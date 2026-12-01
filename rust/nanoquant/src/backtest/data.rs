@@ -25,6 +25,13 @@ pub struct FundingPoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OiPoint {
+    pub ts: i64,
+    pub value: f64,
+    pub change_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DatasetMeta {
     pub exchange: String,
     pub timeframe: String,
@@ -49,6 +56,8 @@ pub struct Dataset {
     /// 可选日线。
     pub bars_1d: BTreeMap<String, Vec<Bar>>,
     pub funding: BTreeMap<String, Vec<FundingPoint>>,
+    /// 历史持仓量快照；缺失时模型特征保持 None。
+    pub open_interest: BTreeMap<String, Vec<OiPoint>>,
     /// as_of -> 可交易 universe；缺省时使用配置 symbols（会标注幸存者风险）。
     pub universe: BTreeMap<i64, Vec<String>>,
 }
@@ -61,6 +70,7 @@ impl Dataset {
             bars_4h: BTreeMap::new(),
             bars_1d: BTreeMap::new(),
             funding: BTreeMap::new(),
+            open_interest: BTreeMap::new(),
             universe: BTreeMap::new(),
         }
     }
@@ -73,6 +83,11 @@ impl Dataset {
 
     pub fn with_funding(mut self, funding: BTreeMap<String, Vec<FundingPoint>>) -> Self {
         self.funding = funding;
+        self
+    }
+
+    pub fn with_open_interest(mut self, open_interest: BTreeMap<String, Vec<OiPoint>>) -> Self {
+        self.open_interest = open_interest;
         self
     }
 
