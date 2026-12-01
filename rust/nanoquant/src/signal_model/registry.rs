@@ -62,7 +62,7 @@ const VERSION_COLUMNS: &str =
     "id, model_name, version, source_sha256, source_path, binary_path, manifest_json, status, \
      created_at, activated_at, retired_at, rollback_reason, build_log, trigger, metrics_json";
 
-/// 登记候选版本；同 `(model_name, version)` 已存在时直接返回已有 id，不覆盖历史。
+/// 登记候选版本；同名 candidate/failed 允许覆盖源码并重置为 candidate，active/retired 不覆盖。
 pub fn register_candidate(
     conn: &Connection,
     model_name: &str,
@@ -73,15 +73,32 @@ pub fn register_candidate(
     manifest_json: &str,
     trigger: &str,
 ) -> Result<i64, String> {
-    if let Some(id) = conn
+    if let Some((id, status)) = conn
         .query_row(
-            "SELECT id FROM model_versions WHERE model_name=?1 AND version=?2",
+            "SELECT id, status FROM model_versions WHERE model_name=?1 AND version=?2",
             params![model_name, version],
-            |row| row.get::<_, i64>(0),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
         .map_err(|error| format!("查询模型版本失败: {error}"))?
     {
+        if status == STATUS_CANDIDATE || status == STATUS_FAILED {
+            conn.execute(
+                "UPDATE model_versions SET source_sha256=?1, source_path=?2, binary_path=?3, \
+                 manifest_json=?4, status=?5, build_log='', trigger=?6, metrics_json='{}' \
+                 WHERE id=?7",
+                params![
+                    source_sha256,
+                    source_path,
+                    binary_path,
+                    manifest_json,
+                    STATUS_CANDIDATE,
+                    trigger,
+                    id
+                ],
+            )
+            .map_err(|error| format!("更新候选版本失败: {error}"))?;
+        }
         return Ok(id);
     }
     conn.execute(

@@ -142,6 +142,39 @@ fn rewrite_sdk_dependency(cargo_toml: &str) -> String {
     output
 }
 
+/// Web 服务的 systemd PATH 通常不含 rustup/cargo；显式解析 cargo 并补进子进程 PATH。
+fn find_cargo_bin() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("CARGO_HOME") {
+        candidates.push(PathBuf::from(home).join("bin").join(name));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".cargo/bin").join(name));
+    }
+    candidates.push(PathBuf::from("/usr/local/cargo/bin").join(name));
+    candidates.push(PathBuf::from("/usr/local/bin").join(name));
+    candidates.push(PathBuf::from("/usr/bin").join(name));
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// 把 cargo 所在目录放到 PATH 最前，保证 cargo 能找到同目录的 rustc。
+fn prepend_path(dir: &Path) -> std::ffi::OsString {
+    let mut paths = vec![dir.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
+}
+
 /// 同步执行解压与 cargo build；调用方应放在 blocking 线程里。
 pub fn build_version(
     db: &Db,
@@ -154,9 +187,9 @@ pub fn build_version(
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("版本 {version_id} 不存在"))?
     };
-    if version.status != registry::STATUS_CANDIDATE {
+    if version.status != registry::STATUS_CANDIDATE && version.status != registry::STATUS_FAILED {
         return Err(format!(
-            "版本 {version_id} 状态为 {}，只允许构建 candidate",
+            "版本 {version_id} 状态为 {}，只允许构建 candidate 或 failed",
             version.status
         ));
     }
@@ -239,7 +272,12 @@ pub fn build_version(
     copy_dir(&sdk_source, &sdk_target)?;
 
     let target_dir = version_dir.join("target");
-    let output = Command::new("cargo")
+    let cargo = find_cargo_bin();
+    let mut command = Command::new(cargo.as_deref().unwrap_or_else(|| Path::new("cargo")));
+    if let Some(dir) = cargo.as_deref().and_then(|path| path.parent()) {
+        command.env("PATH", prepend_path(dir));
+    }
+    let output = command
         .arg("build")
         .arg("--release")
         .arg("--manifest-path")
@@ -559,6 +597,13 @@ mod tests {
             .join("../../data/models/nq-qxqy/1.0.0")
             .join(name);
         contract_check(&binary, "nq-qxqy-1.0.0").await.unwrap();
+    }
+
+    #[test]
+    fn cargo_binary_is_resolvable_for_background_builds() {
+        let cargo = find_cargo_bin().expect("后台构建必须能解析 cargo");
+        assert!(cargo.is_file());
+        assert!(!prepend_path(cargo.parent().unwrap()).is_empty());
     }
 
     #[test]
