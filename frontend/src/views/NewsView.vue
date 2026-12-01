@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 1ms.news 资讯终端：REST 查询 + SSE 实时由后端维护，这里只做筛选、事件详情与 Key 管理。
+ * 1ms.news 资讯终端：REST 查询 + SSE 实时由后端维护，这里只做事件详情、分页与 Key 管理。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client'
@@ -13,6 +13,10 @@ import type {
   NewsStatus,
 } from '../types'
 
+const HOURS = 24
+const LIST_LIMIT = 200
+const PAGE_SIZE = 20
+
 const items = ref<NewsItem[]>([])
 const overview = ref<NewsOverview | null>(null)
 const status = ref<NewsStatus | null>(null)
@@ -23,16 +27,21 @@ const error = ref('')
 const notice = ref('')
 const busy = ref('')
 const keyInput = ref('')
-const sentiment = ref('')
-const symbol = ref('')
-const source = ref('')
-const hours = ref(24)
+const page = ref(1)
 let timer: number | null = null
 
 const keyConfigured = computed(() => !!status.value?.configured)
 const up = computed(() => overview.value?.sentiment.up ?? 0)
 const down = computed(() => overview.value?.sentiment.down ?? 0)
 const neutral = computed(() => overview.value?.sentiment.neutral ?? 0)
+const pageCount = computed(() => Math.max(1, Math.ceil(items.value.length / PAGE_SIZE)))
+const pagedItems = computed(() =>
+  items.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE),
+)
+
+function goPage(next: number) {
+  page.value = Math.min(Math.max(1, next), pageCount.value)
+}
 
 function sentimentLabel(value: string): string {
   if (value === 'up') return '利好'
@@ -47,11 +56,7 @@ function sentimentClass(value: string): string {
 }
 
 function queryString(): string {
-  const params = new URLSearchParams({ limit: '100', hours: String(hours.value) })
-  if (sentiment.value) params.set('sentiment', sentiment.value)
-  if (symbol.value.trim()) params.set('symbol', symbol.value.trim().toUpperCase())
-  if (source.value) params.set('source', source.value)
-  return params.toString()
+  return new URLSearchParams({ limit: String(LIST_LIMIT), hours: String(HOURS) }).toString()
 }
 
 async function load() {
@@ -59,27 +64,15 @@ async function load() {
     error.value = ''
     const [list, ov, st] = await Promise.all([
       api<{ items: NewsItem[] }>(`/news?${queryString()}`),
-      api<NewsOverview>(`/news/overview?hours=${hours.value}`),
+      api<NewsOverview>(`/news/overview?hours=${HOURS}`),
       api<NewsStatus>('/news/diagnostics'),
     ])
     items.value = list.items
     overview.value = ov
     status.value = st
+    page.value = Math.min(page.value, pageCount.value)
   } catch (err: any) {
     error.value = err?.message || '加载资讯失败'
-  }
-}
-
-async function refresh() {
-  busy.value = 'refresh'
-  try {
-    const result = await api<{ ok: boolean; inserted: number }>('/news/refresh', { method: 'POST' })
-    notice.value = result.ok ? `已同步 ${result.inserted} 条` : '资讯未启用'
-    await load()
-  } catch (err: any) {
-    error.value = err?.message || '刷新失败'
-  } finally {
-    busy.value = ''
   }
 }
 
@@ -176,44 +169,12 @@ onBeforeUnmount(() => {
   <div class="stack" style="gap: 14px">
     <div class="panel">
       <div class="panel-hd">
-        <span class="panel-title">1ms.news 资讯</span>
+        <span class="panel-title">1ms.news API Key</span>
         <div class="spacer" />
-        <span class="tag tag-dim">REST + SSE</span>
         <span v-if="status" class="tag" :class="keyConfigured ? 'tag-long' : 'tag-dim'">
           {{ keyConfigured ? `Key ${status.prefix}` : '匿名限速' }}
         </span>
-        <span v-if="status" class="tag tag-dim">{{ status.mode.toUpperCase() }}</span>
       </div>
-      <div class="panel-body" style="padding: 14px 20px">
-        <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: center">
-          <select v-model="sentiment" class="input" style="width: 110px">
-            <option value="">全部情绪</option>
-            <option value="up">利好</option>
-            <option value="down">利空</option>
-            <option value="neutral">中性</option>
-          </select>
-          <select v-model.number="hours" class="input" style="width: 110px">
-            <option :value="1">1 小时</option>
-            <option :value="6">6 小时</option>
-            <option :value="24">24 小时</option>
-            <option :value="72">72 小时</option>
-            <option :value="168">7 天</option>
-          </select>
-          <input v-model="symbol" class="input mono" placeholder="BTCUSDT" style="width: 130px" />
-          <input v-model="source" class="input mono" placeholder="来源 id" style="width: 150px" />
-          <button class="btn" :disabled="!!busy" @click="load">筛选</button>
-          <button class="btn" :disabled="busy === 'refresh'" @click="refresh">立即同步</button>
-          <span v-if="notice" class="muted" style="font-size: 11px">{{ notice }}</span>
-        </div>
-        <div v-if="error" class="hint" style="margin-top: 8px; color: var(--warn)">{{ error }}</div>
-        <div v-if="status?.last_error" class="hint" style="margin-top: 6px; color: var(--warn)">
-          最近同步错误：{{ status.last_error }}
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-hd"><span class="panel-title">1ms.news API Key</span></div>
       <div class="panel-body" style="padding: 14px 20px">
         <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
           <input v-model="keyInput" type="password" class="input mono" placeholder="1ms_live_..." style="width: 260px" />
@@ -224,6 +185,8 @@ onBeforeUnmount(() => {
             免费申请、无需登录；不填则匿名限速。Key 加密保存，只显示前缀。
           </span>
         </div>
+        <div v-if="notice" class="hint" style="margin-top: 8px">{{ notice }}</div>
+        <div v-if="error" class="hint" style="margin-top: 6px; color: var(--warn)">{{ error }}</div>
       </div>
     </div>
 
@@ -249,8 +212,9 @@ onBeforeUnmount(() => {
     <div class="panel">
       <div class="panel-hd">
         <span class="panel-title">最新资讯</span>
+        <span class="tag tag-dim">REST + SSE</span>
         <div class="spacer" />
-        <span class="muted" style="font-size: 11px">共 {{ items.length }} 条</span>
+        <span class="muted" style="font-size: 11px">共 {{ items.length }} 条 · 每页 {{ PAGE_SIZE }} 条</span>
       </div>
       <div class="panel-body" style="padding: 0">
         <table class="table">
@@ -264,7 +228,7 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in items" :key="item.id">
+            <tr v-for="item in pagedItems" :key="item.id">
               <td class="muted mono" style="font-size: 11px">{{ item.time || new Date(item.ts).toLocaleString() }}</td>
               <td><span :class="sentimentClass(item.sentiment)">{{ sentimentLabel(item.sentiment) }}</span></td>
               <td>
@@ -283,9 +247,15 @@ onBeforeUnmount(() => {
               <td class="mono" style="font-size: 11px">{{ item.symbols.join(', ') || '—' }}</td>
               <td class="muted" style="font-size: 11px">{{ item.source?.name || item.source?.id || '—' }}</td>
             </tr>
-            <tr v-if="!items.length"><td colspan="5" class="muted" style="text-align: center">暂无资讯，点击「立即同步」</td></tr>
+            <tr v-if="!pagedItems.length"><td colspan="5" class="muted" style="text-align: center">暂无资讯，后台会按 1ms.news 自动同步</td></tr>
           </tbody>
         </table>
+        <div class="row" style="gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--line)">
+          <span class="muted" style="font-size: 11px">第 {{ page }} / {{ pageCount }} 页</span>
+          <div class="spacer" />
+          <button class="btn" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+          <button class="btn" :disabled="page >= pageCount" @click="goPage(page + 1)">下一页</button>
+        </div>
       </div>
     </div>
 
