@@ -285,7 +285,9 @@ pub fn run_with_cancel(
         }
 
         // 3. 收盘后用模型生成信号，下一根开盘执行。
-        if index + 1 + config.execution.latency_bars < timeline.len() {
+        if index + 1 + config.execution.latency_bars < timeline.len()
+            && (config.decision_interval <= 1 || index % config.decision_interval == 0)
+        {
             let signal_index = index.saturating_sub(config.signal_shift_bars);
             let signal_as_of = timeline[signal_index];
             match crate::backtest::strategy::signals_at(dataset, config, signal_as_of) {

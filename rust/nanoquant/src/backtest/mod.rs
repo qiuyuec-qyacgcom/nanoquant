@@ -87,6 +87,10 @@ pub struct RunConfig {
     pub costs: costs::Costs,
     pub execution: Execution,
     pub model_version: String,
+    /// 允许历史 universe 未覆盖回测起点时继续（近似模式，结果会带幸存者偏差）。
+    pub allow_partial_universe: bool,
+    /// 决策周期 bar 数：5m 回测可设 12，只在每小时收盘后调模型。
+    pub decision_interval: usize,
     /// 前视偏置体检：信号数据回退的 bar 数。
     pub signal_shift_bars: usize,
     /// 参数/策略/模型试验次数，用于 Deflated Sharpe。
@@ -111,6 +115,8 @@ impl Default for RunConfig {
             costs: costs::Costs::default(),
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
+            allow_partial_universe: true,
+            decision_interval: 1,
             signal_shift_bars: 0,
             trials: 1,
         }

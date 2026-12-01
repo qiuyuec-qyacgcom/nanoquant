@@ -79,6 +79,10 @@ struct RunRequest {
     #[serde(default = "default_model_version")]
     model_version: String,
     #[serde(default)]
+    allow_partial_universe: bool,
+    #[serde(default = "default_decision_interval")]
+    decision_interval: usize,
+    #[serde(default)]
     signal_shift_bars: usize,
     #[serde(default = "default_trials")]
     trials: usize,
@@ -91,6 +95,7 @@ fn default_leverage() -> f64 { 3.0 }
 fn default_positions() -> usize { 3 }
 fn default_same() -> usize { 2 }
 fn default_model_version() -> String { "nq-qxqy-1.0.0".into() }
+fn default_decision_interval() -> usize { 1 }
 fn default_trials() -> usize { 1 }
 
 fn allowed_timeframes() -> &'static [&'static str] {
@@ -280,6 +285,8 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         costs: request.costs.clone().unwrap_or_default(),
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),
+        allow_partial_universe: request.allow_partial_universe,
+        decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,
         trials: request.trials.max(1),
     }

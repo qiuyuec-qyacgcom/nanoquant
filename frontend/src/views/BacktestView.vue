@@ -28,6 +28,8 @@ const tpPct = ref(0)
 const takerBps = ref(5)
 const slippageBps = ref(1)
 const spreadBps = ref(2)
+const allowPartialUniverse = ref(false)
+const decisionInterval = ref(1)
 const running = ref(false)
 const error = ref('')
 const result = ref<any>(null)
@@ -90,6 +92,8 @@ async function runBacktest() {
       maintenance_margin_rate: 0.005,
     },
     model_version: 'nq-qxqy-1.0.0',
+    allow_partial_universe: allowPartialUniverse.value,
+    decision_interval: decisionInterval.value,
     trials: 1,
   }
   if (mode.value === 'walkforward') {
@@ -200,6 +204,13 @@ onMounted(loadRuns)
             <select v-model="timeframe" class="input">
               <option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option>
               <option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
+            </select>
+          </label>
+          <label class="field"><span>决策周期 / bar</span><input v-model.number="decisionInterval" type="number" min="1" class="input mono" /></label>
+          <label class="field" style="min-width: 180px"><span>历史 universe</span>
+            <select v-model="allowPartialUniverse" class="input">
+              <option :value="false">严格（覆盖不足拒绝）</option>
+              <option :value="true">允许（标记幸存者偏差）</option>
             </select>
           </label>
           <label class="field"><span>初始权益</span><input v-model.number="equity" type="number" class="input mono" /></label>

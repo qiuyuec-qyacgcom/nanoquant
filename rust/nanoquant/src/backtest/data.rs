@@ -153,6 +153,19 @@ impl Dataset {
                 });
             }
         }
+        if !config.allow_partial_universe {
+            let covered = self
+                .universe
+                .keys()
+                .next()
+                .is_some_and(|first| *first <= config.start_ts);
+            if !covered {
+                return Err(
+                    "缺少覆盖回测起点的历史 universe；如接受近似，请显式允许 allow_partial_universe"
+                        .into(),
+                );
+            }
+        }
         Ok(issues)
     }
 
