@@ -3,7 +3,7 @@
  * 信号审计: 每轮扫描的量化信号 → 最终裁决 (可解释的拒绝原因).
  * ---------------------------------------------------------------
  * 定位: 替代「实盘矩阵」的可解释性面板。超短线最关键的是"为什么没开仓"，
- * 这里把五因子评分、AI 复核与每一刀的拒绝原因摊开看。
+ * 这里把 NQ-QXQY 模型阶段、风控闸门、AI 复核与每一刀的拒绝原因摊开看。
  */
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
@@ -16,7 +16,7 @@ interface SignalRow {
   symbol: string
   direction: string
   score: number
-  features: Record<string, number | string> | null
+  features: Record<string, any> | null
   ai_action: string
   ai_confidence: number
   ai_reason: string
@@ -27,6 +27,7 @@ interface SignalRow {
 
 const items = ref<SignalRow[]>([])
 const summary = ref<any>(null)
+const model = ref<{ id?: number; version?: string } | null>(null)
 const loading = ref(false)
 const symbolFilter = ref('')
 const decisionFilter = ref('')
@@ -40,18 +41,30 @@ const DECISION_LABELS: Record<string, { text: string; cls: string }> = {
 }
 
 function decisionLabel(row: SignalRow): { text: string; cls: string } {
+  if (row.features?.model_available === false) return { text: '模型未激活', cls: 'tag-warn' }
   if (isGate(row)) return { text: '初筛拒', cls: 'tag-warn' }
   return DECISION_LABELS[row.decision] || { text: row.decision, cls: 'tag-dim' }
 }
 
 function featureLine(row: SignalRow): string {
   const f = row.features || {}
+  if (f.model_available === false) return String(f.model_reason || '模型不可用')
+  const trace = (f.filter_trace || {}) as Record<string, any>
+  const insight = (f.insight || {}) as Record<string, any>
   const rsi = f.rsi != null ? `RSI ${Number(f.rsi).toFixed(1)}` : ''
   const atr = f.atr_pct != null ? `ATR ${Number(f.atr_pct).toFixed(2)}%` : ''
   const vol = f.vol_ratio != null ? `量比 ${Number(f.vol_ratio).toFixed(2)}` : ''
   const ret = f.ret_5 != null ? `5m ${pct(Number(f.ret_5))}` : ''
-  return [rsi, atr, vol, ret].filter(Boolean).join(' · ') || '--'
+  const regime = f.regime && f.regime !== 'unknown' ? `regime ${f.regime}` : ''
+  const strategy = f.strategy_type && f.strategy_type !== 'unknown' ? `策略 ${f.strategy_type}` : ''
+  const confidence = insight.confidence ? `模型置信 ${Number(insight.confidence).toFixed(2)}` : ''
+  const stage = trace.stage ? `阶段 ${trace.stage}` : ''
+  return [rsi, atr, vol, ret, regime, strategy, confidence, stage].filter(Boolean).join(' · ') || '--'
 }
+
+const modelMissing = computed(
+  () => items.value.filter((row) => row.features?.model_available === false).length
+)
 
 const topReasons = computed(() => summary.value?.top_reasons || [])
 const maxReason = computed(() =>
@@ -72,9 +85,15 @@ async function load() {
   if (decisionFilter.value) params.set('decision', decisionFilter.value)
   if (directionFilter.value) params.set('direction', directionFilter.value)
   try {
-    const res = await http.get(`/engine/signals?${params.toString()}`)
+    const [res, modelStatus] = await Promise.all([
+      http.get<{ items: SignalRow[]; summary: any }>(`/engine/signals?${params.toString()}`),
+      http
+        .get<{ active: { id?: number; version?: string } | null }>('/signal-model/status')
+        .catch(() => null),
+    ])
     items.value = res.items || []
     summary.value = res.summary || null
+    model.value = modelStatus?.active ?? null
   } catch (err: any) {
     items.value = []
   } finally {
@@ -91,16 +110,17 @@ onMounted(load)
       <div class="panel-body" style="padding: 16px 20px">
         <div class="row" style="gap: 10px; flex-wrap: wrap">
           <span class="panel-title" style="font-size: 14px">信号审计</span>
-          <span class="tag tag-dim">五因子评分</span>
+          <span class="tag tag-dim">NQ-QXQY 模型</span>
           <span class="tag tag-dim">AI 复核</span>
           <span class="tag tag-dim">拒绝原因可解释</span>
+          <span v-if="model" class="tag tag-long">模型 {{ model.version }}</span>
+          <span v-else class="tag tag-warn">模型未激活</span>
           <div class="spacer" />
           <span class="muted" style="font-size: 11px">每轮扫描 · 周期见总览，仅当前交易环境</span>
         </div>
         <div class="hint" style="margin-top: 8px">
-          引擎每一轮对标的池逐标的计算五因子得分，过闸门、过 AI 复核后才可能开仓。
-          任何一步不通过都会写入「拒绝原因」，本页按时间倒序摊开。
-          初筛行只保留量化预评分方向，评分是预评分，AI 列显示「未进入」；量化未达入场门槛但仍进入 AI 复核的行同样保留预评分，方向标「(预)」。
+          引擎每一轮对标的池逐标的跑 NQ-QXQY 模型、风控闸门与 AI 复核，才可能开仓。
+          任何一步不通过都会写入「拒绝原因」，本页按时间倒序摊开；历史 legacy 信号仍保留，模型缺失行会标为「模型未激活」。
         </div>
       </div>
     </div>
@@ -110,6 +130,11 @@ onMounted(load)
         <div class="kpi-label">扫描信号</div>
         <div class="kpi-value">{{ summary?.scans ?? summary?.total ?? '--' }}</div>
         <div class="kpi-foot">合并后 {{ summary?.total ?? 0 }} 行 · 相同信号合并计 repeats</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">模型状态</div>
+        <div class="kpi-value" :class="model ? 'up' : 'down'">{{ model ? model.version || '已激活' : '未激活' }}</div>
+        <div class="kpi-foot">最近 200 条中 {{ modelMissing }} 条模型缺失</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">已开仓</div>

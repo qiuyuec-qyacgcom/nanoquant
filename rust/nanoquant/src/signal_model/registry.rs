@@ -11,6 +11,9 @@ pub const STATUS_ACTIVE: &str = "active";
 pub const STATUS_RETIRED: &str = "retired";
 pub const STATUS_FAILED: &str = "failed";
 
+/// 内置基底版本：install.sh 会安装该版本目录，删除会连带清掉二进制与 manifest。
+pub const BUILTIN_VERSION: &str = "1.0.0";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelVersion {
     pub id: i64,
@@ -392,6 +395,11 @@ pub fn delete(
     if version.model_name != model_name {
         return Err(format!("版本 {version_id} 不属于 {model_name}"));
     }
+    if version.version == BUILTIN_VERSION {
+        return Err(format!(
+            "内置基底 {BUILTIN_VERSION} 不允许删除；目录丢失请重新运行 scripts/install.sh"
+        ));
+    }
     let (active_id, previous_id) = active(conn, model_name)?
         .map(|(current, previous)| (Some(current.id), previous))
         .unwrap_or((None, None));
@@ -554,5 +562,14 @@ mod tests {
         assert!(delete(&conn, "nq-qxqy", first, &root).is_err());
         delete(&conn, "nq-qxqy", third, &root).unwrap();
         assert!(get(&conn, third).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_refuses_builtin_base_version() {
+        let conn = setup();
+        let builtin = register(&conn, "1.0.0");
+        let root = std::env::temp_dir().join("nq-model-delete-builtin-test");
+        assert!(delete(&conn, "nq-qxqy", builtin, &root).is_err());
+        assert!(get(&conn, builtin).unwrap().is_some());
     }
 }

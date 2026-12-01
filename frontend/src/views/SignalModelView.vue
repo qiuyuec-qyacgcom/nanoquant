@@ -280,7 +280,10 @@ useSilentRefresh(() => load(true), 30_000)
     </div>
 
     <div v-if="loading" class="empty" style="padding: 40px">加载中…</div>
-    <div v-else-if="!versions.length" class="empty" style="padding: 40px">暂无模型版本</div>
+    <div v-else-if="!versions.length" class="empty" style="padding: 32px; line-height: 1.9">
+      暂无模型版本。VPS 更新后请先运行 <code>sudo bash scripts/install.sh</code> 重建内置 1.0.0；
+      或上传 source.tar.gz 后点「构建」再「激活」。
+    </div>
 
     <div v-else class="panel">
       <div class="panel-hd">
@@ -362,7 +365,7 @@ useSilentRefresh(() => load(true), 30_000)
                   </button>
                   <button class="btn" :disabled="!!busy" @click="exportSource(row)">导出</button>
                   <button
-                    v-if="!row.is_active && !row.is_previous"
+                    v-if="!row.is_active && !row.is_previous && row.version !== '1.0.0'"
                     class="btn"
                     :disabled="!!busy"
                     @click="deleteModel(row)"

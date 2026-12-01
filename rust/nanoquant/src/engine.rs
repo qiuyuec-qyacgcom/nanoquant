@@ -1333,6 +1333,39 @@ fn evaluate_admission(db: &Db) -> Value {
         "#/strategy?group=data",
         "配置当前环境密钥",
     )];
+    let model_step = match crate::signal_model::registry::active(
+        &conn,
+        crate::signal_model::MODEL_NAME,
+    ) {
+        Ok(Some((version, _))) => step(
+            "model",
+            "信号模型",
+            true,
+            format!("已激活 {} {}", version.model_name, version.version),
+            "fail",
+            "#/admin/ai/signal-model",
+            "管理模型版本",
+        ),
+        Ok(None) => step(
+            "model",
+            "信号模型",
+            false,
+            "没有 active 模型版本，引擎会 fail-closed 不开新仓".into(),
+            "fail",
+            "#/admin/ai/signal-model",
+            "上传并激活模型",
+        ),
+        Err(error) => step(
+            "model",
+            "信号模型",
+            false,
+            format!("模型状态读取失败: {error}"),
+            "fail",
+            "#/admin/ai/signal-model",
+            "检查模型目录",
+        ),
+    };
+    steps.push(model_step);
     let ai_enabled = ai["enabled"].as_bool().unwrap_or(false);
     let models: i64 = conn
         .query_row(
@@ -2987,6 +3020,16 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
              tick_sz TEXT, min_sz TEXT, min_notional REAL); \
              CREATE TABLE positions(symbol TEXT, side TEXT, status TEXT, mode TEXT); \
              CREATE TABLE ai_providers(id INTEGER PRIMARY KEY, enabled INTEGER); \
+             CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, version TEXT NOT NULL, \
+             source_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \
+             manifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \
+             activated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \
+             build_log TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, \
+             metrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)); \
+             CREATE TABLE model_active(model_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
+             previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
+             INSERT INTO model_versions VALUES(1,'nq-qxqy','1.0.0','test','source','binary','{}','active',0,0,NULL,NULL,'','builtin','{}'); \
+             INSERT INTO model_active VALUES('nq-qxqy',1,NULL,0); \
              INSERT INTO engine_state VALUES('enabled','true',0),('mode','demo',0); \
              INSERT INTO app_settings VALUES('engine','{\"enabled\":true,\"mode\":\"demo\",\"trading_windows\":[\"00:00-24:00\"],\"timezone_offset\":8}',0); \
              INSERT INTO app_settings VALUES('risk','{\"margin_pct\":50,\"min_leverage\":10,\"max_leverage\":20,\"min_equity_usdt\":0.5,\"min_notional_buffer\":1.05,\"consecutive_loss_limit\":4}',0); \
@@ -3022,6 +3065,42 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
         assert!(steps
             .iter()
             .any(|step| step["key"] == "symbols" && step["ok"] == true));
+    }
+
+    #[tokio::test]
+    async fn admission_blocks_when_signal_model_is_not_active() {
+        let db = control_db("nq-admission-no-model.db");
+        {
+            let conn = db.lock();
+            conn.execute("DELETE FROM model_active", []).unwrap();
+        }
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let (status, body) = get(app, "/api/v1/engine/admission").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["can_open"], false, "{body}");
+        assert!(
+            body["blocking"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|key| key == "model"),
+            "模型未激活必须阻塞开仓: {body}"
+        );
+        let model_step = body["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["key"] == "model")
+            .expect("准入检查必须有信号模型项")
+            .clone();
+        assert_eq!(model_step["ok"], json!(false), "{model_step}");
+        assert!(
+            model_step["detail"]
+                .as_str()
+                .unwrap()
+                .contains("没有 active 模型版本"),
+            "{model_step}"
+        );
     }
 
     #[tokio::test]

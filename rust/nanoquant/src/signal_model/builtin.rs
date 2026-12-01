@@ -12,7 +12,10 @@ use crate::db::Db;
 use crate::signal_model::registry;
 
 pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
-    let version_dir = data_dir.join("models").join("nq-qxqy").join("1.0.0");
+    let version_dir = data_dir
+        .join("models")
+        .join(crate::signal_model::MODEL_NAME)
+        .join(registry::BUILTIN_VERSION);
     let manifest_path = version_dir.join("manifest.json");
     let binary = version_dir.join(if cfg!(windows) {
         "nq-signal-model.exe"
@@ -20,6 +23,25 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         "nq-signal-model"
     });
     if !manifest_path.is_file() || !binary.is_file() {
+        tracing::warn!(
+            manifest = %manifest_path.display(),
+            binary = %binary.display(),
+            "内置信号模型文件缺失；引擎会 fail-closed，需重新运行 scripts/install.sh"
+        );
+        if let Ok(conn) = db.conn.lock() {
+            let _ = conn.execute(
+                "INSERT INTO engine_events(ts, level, category, message, payload) \
+                 VALUES(?1, 'warn', 'signal_model', '内置模型文件缺失', ?2)",
+                params![
+                    crate::now(),
+                    serde_json::json!({
+                        "manifest": manifest_path.display().to_string(),
+                        "binary": binary.display().to_string(),
+                    })
+                    .to_string()
+                ],
+            );
+        }
         return Ok(());
     }
     let manifest_text = std::fs::read_to_string(&manifest_path)
@@ -38,12 +60,12 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         "builtin".to_string()
     };
     let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    if registry::active(&conn, "nq-qxqy")?.is_some() {
+    if registry::active(&conn, crate::signal_model::MODEL_NAME)?.is_some() {
         return Ok(());
     }
     let id = registry::register_candidate(
         &conn,
-        "nq-qxqy",
+        crate::signal_model::MODEL_NAME,
         &manifest.version,
         &source_sha256,
         &source.to_string_lossy(),
@@ -51,7 +73,7 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         &manifest_text,
         "builtin",
     )?;
-    registry::activate(&conn, "nq-qxqy", id, "builtin")?;
+    registry::activate(&conn, crate::signal_model::MODEL_NAME, id, "builtin")?;
     let _ = conn.execute(
         "INSERT INTO engine_events(ts, level, category, message, payload) \
          VALUES(?1, 'info', 'signal_model', '内置模型已自动激活', ?2)",
