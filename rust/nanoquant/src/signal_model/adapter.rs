@@ -8,7 +8,7 @@ use nanoquant_model_sdk::MarketContext;
 
 use crate::providers::{CandleSnapshot, MarketSnapshot};
 use crate::signal_model::feature_store::{self, FrameBuild, SymbolInput};
-use crate::signal_model::features::cross_section_rank;
+use crate::signal_model::features::{cross_section_rank, cross_section_zscore};
 
 /// 需要从数据库或扫描快照单独取的特征。
 #[derive(Debug, Clone, Default)]
@@ -82,36 +82,22 @@ pub fn build_frame(
         }
     }
     let ranks = cross_section_rank(&returns);
+    let zscores = cross_section_zscore(&returns);
     let spreads: Vec<f64> = markets.iter().map(|market| market.spread_bps).collect();
     let btc_return = returns.get("BTCUSDT").copied();
 
     let mut inputs = Vec::with_capacity(markets.len());
     for market in markets {
         let mut input = SymbolInput::new(&market.symbol);
+        feature_store::apply_market_snapshot(&mut input, market, timeframe);
         input.candles_1h = candles_for(market, timeframe, "1h", candles_1h).to_vec();
         input.candles_4h = candles_for(market, timeframe, "4h", candles_4h).to_vec();
         input.candles_1d = candles_for(market, timeframe, "1d", candles_1d).to_vec();
-        if market.funding_rate.is_finite() {
-            input.funding_rate = Some(market.funding_rate);
-        }
-        if market.open_interest.is_finite() && market.open_interest > 0.0 {
-            input.open_interest = Some(market.open_interest);
-        }
-        if market.open_interest_change_pct.is_finite() {
-            input.oi_change_pct = Some(market.open_interest_change_pct);
-        }
-        if market.spread_bps.is_finite() && market.spread_bps >= 0.0 {
-            input.spread_bps = Some(market.spread_bps);
-        }
-        if market.quote_volume.is_finite() && market.quote_volume >= 0.0 {
-            input.quote_volume_24h = Some(market.quote_volume);
-        }
-        input.book_imbalance = crate::book_stream::imbalance(&market.symbol);
-        input.taker_buy_sell_delta = crate::book_stream::taker_delta(&market.symbol);
         input.depth_usd = extras.depth_usd.get(&market.symbol).copied();
         input.listing_age_days = extras.listing_age_days.get(&market.symbol).copied();
         input.funding_percentile = extras.funding_percentile.get(&market.symbol).copied();
         input.cross_section_rank = ranks.get(&market.symbol).copied();
+        input.cross_section_zscore = zscores.get(&market.symbol).copied();
         inputs.push(input);
     }
 

@@ -88,6 +88,7 @@ pub fn signals_at(
         }
     }
     let ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
+    let zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
     let btc_return = dataset
         .window("BTCUSDT", as_of, 60)
         .and_then(|window| return_since(window, 24));
@@ -121,11 +122,13 @@ pub fn signals_at(
                 .filter(|value| value.is_finite()),
             book_imbalance: None,
             taker_buy_sell_delta: None,
+            cvd_usd: None,
             spread_bps: Some(config.costs.spread_bps),
             depth_usd: None,
             quote_volume_24h: quote_volume_24h(window),
             listing_age_days: None,
             cross_section_rank: ranks.get(symbol).copied(),
+            cross_section_zscore: zscores.get(symbol).copied(),
         });
     }
     if symbols.is_empty() {

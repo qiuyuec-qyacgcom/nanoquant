@@ -1,0 +1,15 @@
+{
+  "model_name": "nq-qxqy",
+  "version": "1.1.0",
+  "sdk_version": "1.1.0",
+  "description": "NQ-全新全异 v1.1：CVD 与截面 z-score 专家增强 + 状态闸门 + 元组合器",
+  "entrypoint": "nq-signal-model",
+  "dependencies": ["nanoquant-model-sdk", "serde", "serde_json"],
+  "parameters": {
+    "entry_threshold": 0.45,
+    "min_confidence": 0.4,
+    "base_horizon_bars": 8,
+    "max_hold_minutes": 480,
+    "stop_atr_multiple": 1.2
+  }
+}

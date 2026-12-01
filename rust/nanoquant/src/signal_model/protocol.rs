@@ -79,7 +79,7 @@ pub fn timeout_error(message: impl Into<String>) -> ModelError {
 }
 
 #[cfg(test)]
-#[cfg(test)]
+
 pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
     FeatureFrame {
         as_of,
@@ -95,11 +95,13 @@ pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
             oi_change_pct: None,
             book_imbalance: None,
             taker_buy_sell_delta: None,
+            cvd_usd: None,
             spread_bps: None,
             depth_usd: None,
             quote_volume_24h: None,
             listing_age_days: None,
             cross_section_rank: None,
+            cross_section_zscore: None,
         }],
         market: nanoquant_model_sdk::MarketContext {
             regime: "unknown".into(),
@@ -111,6 +113,7 @@ pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use nanoquant_model_sdk::{Action, Signal};
 

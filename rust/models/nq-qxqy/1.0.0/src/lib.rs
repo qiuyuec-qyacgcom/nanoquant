@@ -93,11 +93,13 @@ mod tests {
             oi_change_pct: None,
             book_imbalance: None,
             taker_buy_sell_delta: None,
+            cvd_usd: None,
             spread_bps: Some(2.0),
             depth_usd: Some(500_000.0),
             quote_volume_24h: Some(100_000_000.0),
             listing_age_days: Some(365),
             cross_section_rank: Some(0.8),
+            cross_section_zscore: Some(0.6),
         }
     }
 

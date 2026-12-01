@@ -106,7 +106,6 @@ struct Options {
     symbols: Option<String>,
     bars: Option<i64>,
 
-    train_bars: Option<i64>,
     symbol: Option<String>,
     orders: Option<i64>,
     delay_ms: Option<i64>,
@@ -153,7 +152,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut symbols = None;
     let mut bars = None;
 
-    let mut train_bars = None;
+
     let mut symbol = None;
     let mut orders = None;
     let mut delay_ms = None;
@@ -288,10 +287,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 bars = argv.get(index).and_then(|value| value.parse().ok());
             }
 
-            "--train-bars" => {
-                index += 1;
-                train_bars = argv.get(index).and_then(|value| value.parse().ok());
-            }
+
             "--orders" => {
                 index += 1;
                 orders = argv.get(index).and_then(|value| value.parse().ok());
@@ -376,7 +372,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
         symbols,
         bars,
 
-        train_bars,
         symbol,
         orders,
         delay_ms,

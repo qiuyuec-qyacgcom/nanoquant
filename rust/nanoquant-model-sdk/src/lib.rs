@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub mod protocol;
 
 /// SDK 契约版本。主服务与模型 manifest 必须声明同一版本。
-pub const SDK_VERSION: &str = "1.0.0";
+pub const SDK_VERSION: &str = "1.1.0";
 
 /// 交易方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -121,6 +121,8 @@ pub struct SymbolFeatures {
     pub book_imbalance: Option<f64>,
     /// 滚动窗口主动买卖差占总量比例，`[-1,1]`；正值表示主动买盘占优。
     pub taker_buy_sell_delta: Option<f64>,
+    /// 进程内累计主动买卖差（USD）；缺失表示本地订单流未接入。
+    pub cvd_usd: Option<f64>,
     /// 最优买卖点差，bp。
     pub spread_bps: Option<f64>,
     /// 盘口 ±1% 范围内买卖名义深度合计，USD。
@@ -131,6 +133,8 @@ pub struct SymbolFeatures {
     pub listing_age_days: Option<i64>,
     /// 全市场截面强弱排名，`[0,1]`；1 = 最强，0.5 = 中位。
     pub cross_section_rank: Option<f64>,
+    /// 全市场截面 24h 收益 z-score；样本不足或标准差近零时为 None。
+    pub cross_section_zscore: Option<f64>,
 }
 
 impl SymbolFeatures {
@@ -179,6 +183,7 @@ impl SymbolFeatures {
             self.cross_section_rank,
             Some((0.0, 1.0)),
         )?;
+        check_optional_range(&self.symbol, "cross_section_zscore", self.cross_section_zscore, None)?;
         if let Some(days) = self.listing_age_days {
             if days < 0 {
                 return Err(ModelError::invalid_frame(format!(
@@ -586,11 +591,13 @@ mod tests {
                 oi_change_pct: None,
                 book_imbalance: Some(0.1),
                 taker_buy_sell_delta: Some(0.2),
+                cvd_usd: Some(12_345.0),
                 spread_bps: Some(1.5),
                 depth_usd: Some(50_000.0),
                 quote_volume_24h: Some(1e9),
                 listing_age_days: Some(365),
                 cross_section_rank: Some(0.9),
+                cross_section_zscore: Some(1.4),
             }],
             market: MarketContext {
                 regime: "trend_up".into(),

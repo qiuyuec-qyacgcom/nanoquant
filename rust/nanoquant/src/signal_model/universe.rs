@@ -10,8 +10,6 @@ use serde_json::Value;
 
 use crate::signal_model::policy::{admit, RejectReason, UniverseCandidate, UniversePolicy};
 
-/// 快照保留天数；后台每 3 小时一轮，30 天足够复盘与审计。
-pub const RETENTION_DAYS: i64 = 30;
 
 /// 一条 universe 快照记录。
 #[derive(Debug, Clone, PartialEq)]

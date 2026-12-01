@@ -456,6 +456,9 @@ pub(crate) struct EngineRuntime {
     model_client: tokio::sync::Mutex<Option<crate::signal_model::client::ModelClient>>,
     /// 模型连续请求失败计数；达到 3 次触发自动回滚。
     model_failures: AtomicU32,
+    /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
+    funding_percentile_cache:
+        std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
 }
 
 #[derive(Clone)]
@@ -1564,6 +1567,7 @@ impl EngineRuntime {
             exec_client: None,
             model_client: tokio::sync::Mutex::new(None),
             model_failures: AtomicU32::new(0),
+            funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -5727,6 +5731,7 @@ fn managed_positions(
         .map_err(|error| error.to_string())
     }
 
+    #[cfg(test)]
     async fn refresh_snapshot(
         &self,
         mode: &str,
@@ -5834,7 +5839,9 @@ fn managed_positions(
         } else {
             Self::fetch_candles(provider, &symbols, "1d", 120).await
         };
-        let extras = self.load_universe_extras(mode);
+        let extras = self
+            .load_universe_extras(mode, provider, &snapshot.markets)
+            .await;
         let as_of = crate::now_millis();
         let build = match crate::signal_model::adapter::build_frame(
             as_of,
@@ -5857,6 +5864,13 @@ fn managed_positions(
                 "模型特征帧丢弃了未来 bar"
             );
         }
+        let decision_ms = snapshot
+            .markets
+            .iter()
+            .filter_map(|market| market.candles.last().map(|candle| candle.close_time))
+            .max()
+            .unwrap_or(0);
+        self.persist_feature_frame(mode, &build, decision_ms);
         let mut guard = self.model_client.lock().await;
         let restart = guard
             .as_ref()
@@ -5871,13 +5885,47 @@ fn managed_positions(
                 crate::signal_model::client::DEFAULT_TIMEOUT,
             ) {
                 Ok(client) => *guard = Some(client),
-                Err(error) => return model_unavailable(format!("启动模型进程失败: {error}")),
+                Err(error) => {
+                    let state = model_unavailable(format!("启动模型进程失败: {error}"));
+                    drop(guard);
+                    self.record_model_metrics(version.id, 0, &state, None);
+                    return state;
+                }
             }
         }
         let Some(client) = guard.as_mut() else {
-            return model_unavailable("模型客户端不可用");
+            let state = model_unavailable("模型客户端不可用");
+            drop(guard);
+            self.record_model_metrics(version.id, 0, &state, None);
+            return state;
         };
-        match client.evaluate(&build.frame).await {
+        let started = Instant::now();
+        let model_pid = client.pid();
+        let mut retried = false;
+        let evaluated = loop {
+            if !client.is_alive() {
+                tracing::warn!(version = %full_version, "模型进程已退出，尝试重启");
+                if let Err(error) = client.restart().await {
+                    break Err(error);
+                }
+            }
+            match client.evaluate(&build.frame).await {
+                Ok(batch) => break Ok(batch),
+                Err(error) => {
+                    if !retried && !client.is_alive() {
+                        retried = true;
+                        if let Err(restart_error) = client.restart().await {
+                            break Err(restart_error);
+                        }
+                        continue;
+                    }
+                    break Err(error);
+                }
+            }
+        };
+        let latency_ms = started.elapsed().as_millis() as u64;
+        drop(guard);
+        let state = match evaluated {
             Ok(batch) => {
                 self.model_failures.store(0, Ordering::Relaxed);
                 ModelSignalState {
@@ -5893,7 +5941,9 @@ fn managed_positions(
                 self.record_model_failure(mode, failures, &error);
                 model_unavailable(format!("模型请求失败: {error}"))
             }
-        }
+        };
+        self.record_model_metrics(version.id, latency_ms, &state, model_pid);
+        state
     }
 
     /// 并发拉取多周期 K 线；单个标的失败只跳过该周期，不拖垮整轮。
@@ -5928,48 +5978,195 @@ fn managed_positions(
         map
     }
 
-    /// 从最近一轮 universe 快照补上市天数与 ±1% 深度；表不存在时返回空。
-    fn load_universe_extras(&self, mode: &str) -> crate::signal_model::adapter::SymbolExtras {
+    /// 从最近一轮 universe 快照补上市天数与 ±1% 深度，并补齐资金费历史分位。
+    async fn load_universe_extras(
+        &self,
+        mode: &str,
+        provider: &crate::providers::BinanceProvider,
+        markets: &[crate::providers::MarketSnapshot],
+    ) -> crate::signal_model::adapter::SymbolExtras {
         let mut extras = crate::signal_model::adapter::SymbolExtras::default();
-        let Ok(conn) = self.db.conn.lock() else {
-            return extras;
-        };
-        let as_of: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1",
-                [mode],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        let Some(as_of) = as_of else {
-            return extras;
-        };
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
-             WHERE mode=?1 AND as_of=?2 AND admitted=1",
-        ) else {
-            return extras;
-        };
-        let Ok(rows) = stmt.query_map((mode, as_of), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<f64>>(2)?,
-            ))
-        }) else {
-            return extras;
-        };
-        for (symbol, age, depth) in rows.flatten() {
-            if let Some(age) = age {
-                extras.listing_age_days.insert(symbol.clone(), age);
+        let mut pending = Vec::new();
+        {
+            let Ok(conn) = self.db.conn.lock() else {
+                return extras;
+            };
+            let as_of: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1",
+                    [mode],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(as_of) = as_of {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
+                     WHERE mode=?1 AND as_of=?2 AND admitted=1",
+                ) {
+                    if let Ok(rows) = stmt.query_map((mode, as_of), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<i64>>(1)?,
+                            row.get::<_, Option<f64>>(2)?,
+                        ))
+                    }) {
+                        for (symbol, age, depth) in rows.flatten() {
+                            if let Some(age) = age {
+                                extras.listing_age_days.insert(symbol.clone(), age);
+                            }
+                            if let Some(depth) = depth {
+                                extras.depth_usd.insert(symbol, depth);
+                            }
+                        }
+                    }
+                }
             }
-            if let Some(depth) = depth {
-                extras.depth_usd.insert(symbol, depth);
+            let now = crate::now();
+            let mut cache = self.funding_percentile_cache.lock().ok();
+            for market in markets {
+                if let Some(cached) = cache
+                    .as_ref()
+                    .and_then(|cache| cache.get(&market.symbol))
+                    .copied()
+                {
+                    if now - cached.0 < 1_800 {
+                        extras
+                            .funding_percentile
+                            .insert(market.symbol.clone(), cached.1);
+                        continue;
+                    }
+                }
+                if let Some(percentile) =
+                    funding_percentile_from_history(&conn, &market.symbol, market.funding_rate)
+                {
+                    extras
+                        .funding_percentile
+                        .insert(market.symbol.clone(), percentile);
+                    if let Some(cache) = cache.as_mut() {
+                        cache.insert(market.symbol.clone(), (now, percentile));
+                    }
+                } else if market.funding_rate.is_finite() {
+                    pending.push(market.symbol.clone());
+                }
+            }
+        }
+        // REST 兜底每轮最多补 10 个，失败不阻塞本轮模型评估。
+        for symbol in pending.into_iter().take(10) {
+            match provider.funding_percentile(&symbol, 100).await {
+                Ok(percentile) if percentile.is_finite() => {
+                    extras.funding_percentile.insert(symbol.clone(), percentile);
+                    if let Ok(mut cache) = self.funding_percentile_cache.lock() {
+                        cache.insert(symbol, (crate::now(), percentile));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%symbol, ?error, "资金费分位 REST 兜底失败"),
             }
         }
         extras
+    }
+
+    /// 每根决策 bar 只落一帧特征；失败只告警，不影响模型信号。
+    fn persist_feature_frame(
+        &self,
+        mode: &str,
+        build: &crate::signal_model::feature_store::FrameBuild,
+        decision_ms: i64,
+    ) {
+        if decision_ms <= 0 {
+            return;
+        }
+        let Ok(conn) = self.db.conn.lock() else {
+            return;
+        };
+        let now = crate::now();
+        let prune_key = "feature_store.prune_day";
+        let today = now.div_euclid(86_400);
+        let prune_day = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                [prune_key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.parse::<i64>().ok());
+        if prune_day != Some(today) {
+            let before = now - crate::signal_model::feature_store::RETENTION_DAYS * 86_400;
+            match crate::signal_model::feature_store::prune(&conn, before) {
+                Ok(removed) => {
+                    tracing::info!(removed, "清理过期特征帧");
+                    let _ = upsert_state(&conn, prune_key, &today.to_string());
+                }
+                Err(error) => tracing::debug!(%error, "清理过期特征帧失败"),
+            }
+        }
+        let key = format!("feature_store.last_as_of.{mode}");
+        let last = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                [&key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.parse::<i64>().ok());
+        if last.unwrap_or(0) >= decision_ms {
+            return;
+        }
+        let mut frame = build.frame.clone();
+        frame.as_of = decision_ms;
+        match crate::signal_model::feature_store::persist(
+            &conn,
+            now,
+            &frame,
+            build.dropped_future_bars,
+        ) {
+            Ok(hash) => {
+                let _ = upsert_state(&conn, &key, &decision_ms.to_string());
+                tracing::debug!(%hash, "特征帧落库");
+            }
+            Err(error) => tracing::warn!(%error, "特征帧落库失败"),
+        }
+    }
+
+    /// 把本轮模型评估结果写回 active 版本的 metrics_json，供模型页与回放归因。
+    fn record_model_metrics(
+        &self,
+        version_id: i64,
+        latency_ms: u64,
+        state: &ModelSignalState,
+        model_pid: Option<u32>,
+    ) {
+        let Ok(conn) = self.db.conn.lock() else {
+            return;
+        };
+        let previous: Value = conn
+            .query_row(
+                "SELECT metrics_json FROM model_versions WHERE id=?1",
+                [version_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| json!({}));
+        let metrics = json!({
+            "last_evaluate_at": crate::now(),
+            "last_latency_ms": latency_ms,
+            "last_signal_count": state.signals.len(),
+            "last_available": state.available,
+            "last_reason": state.reason,
+            "model_pid": model_pid,
+            "lifetime_evaluations": previous["lifetime_evaluations"].as_u64().unwrap_or(0) + 1,
+            "lifetime_failures": previous["lifetime_failures"].as_u64().unwrap_or(0) + u64::from(!state.available),
+        });
+        if let Err(error) = crate::signal_model::registry::set_metrics(&conn, version_id, &metrics) {
+            tracing::debug!(%error, "模型指标写入失败");
+        }
     }
 
     fn store_model_signals(&self, mode: &str, state: &ModelSignalState) -> Result<(), String> {
@@ -6732,6 +6929,45 @@ fn truncate_body(body: &str) -> String {
 }
 
 /// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。
+/// 当前资金费率在最近样本中的分位 `[0,1]`；样本不足 30 期视为无法判定。
+fn funding_percentile_of(rates: &[f64], current: f64) -> Option<f64> {
+    if !current.is_finite() {
+        return None;
+    }
+    let valid: Vec<f64> = rates
+        .iter()
+        .copied()
+        .filter(|rate| rate.is_finite())
+        .collect();
+    if valid.len() < 30 {
+        return None;
+    }
+    let below = valid.iter().filter(|rate| **rate <= current).count();
+    Some(below as f64 / valid.len() as f64)
+}
+
+/// 从本地 `funding_history` 读取最近 100 期并计算当前费率分位；表缺失或不足时返回 None。
+fn funding_percentile_from_history(
+    conn: &rusqlite::Connection,
+    symbol: &str,
+    current: f64,
+) -> Option<f64> {
+    let mut stmt = conn
+        .prepare("SELECT rate FROM funding_history WHERE symbol=?1 ORDER BY ts DESC LIMIT 100")
+        .ok()?;
+    let rates: Vec<f64> = stmt
+        .query_map([symbol], |row| row.get::<_, f64>(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
+    let current = if current.is_finite() {
+        current
+    } else {
+        *rates.first()?
+    };
+    funding_percentile_of(&rates, current)
+}
+
 fn record_regimes(
     conn: &rusqlite::Connection,
     mode: &str,
@@ -11454,6 +11690,102 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             reason.as_deref().unwrap_or("").contains("同向敞口"),
             "同向名义额超过权益 200% 必须被挡下: {reason:?}"
         );
+    }
+
+    #[test]
+    fn funding_percentile_uses_rank_of_current_rate() {
+        let rates: Vec<f64> = (0..100).map(|index| index as f64 * 1e-5).collect();
+        assert_eq!(funding_percentile_of(&rates, 0.0), Some(0.01));
+        assert_eq!(funding_percentile_of(&rates, 0.00099), Some(1.0));
+        assert_eq!(
+            funding_percentile_of(&rates[..29], 0.001),
+            None,
+            "样本不足 30 期不得给分位"
+        );
+        assert_eq!(funding_percentile_of(&rates, f64::NAN), None);
+    }
+
+    fn feature_build() -> crate::signal_model::feature_store::FrameBuild {
+        use crate::signal_model::feature_store::SymbolInput;
+        let mut input = SymbolInput::new("BTCUSDT");
+        input.spread_bps = Some(2.0);
+        crate::signal_model::feature_store::build_frame(
+            1_000_000,
+            "replay",
+            vec![input],
+            nanoquant_model_sdk::MarketContext {
+                regime: "unknown".into(),
+                regime_confidence: 0.0,
+                btc_return_24h: None,
+                universe_size: 1,
+                median_spread_bps: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn feature_frames_are_persisted_once_per_decision_bar() {
+        let db = test_db();
+        crate::schema::ensure_signal_model(&db.lock()).unwrap();
+        let runtime = test_runtime(&db);
+        let build = feature_build();
+        runtime.persist_feature_frame("demo", &build, 1_800_000_000_000);
+        runtime.persist_feature_frame("demo", &build, 1_800_000_000_000);
+        let frames: i64 = db
+            .lock()
+            .query_row("SELECT COUNT(*) FROM feature_frames", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(frames, 1, "同一根决策 bar 只能落一帧");
+        runtime.persist_feature_frame("demo", &build, 1_800_000_900_000);
+        let frames: i64 = db
+            .lock()
+            .query_row("SELECT COUNT(*) FROM feature_frames", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(frames, 2);
+    }
+
+    #[test]
+    fn model_metrics_accumulate_lifetime_counts() {
+        let db = test_db();
+        crate::schema::ensure_signal_model(&db.lock()).unwrap();
+        let id = {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO model_versions(model_name,version,source_sha256,source_path,\
+                 binary_path,manifest_json,status,created_at,build_log,trigger,metrics_json) \
+                 VALUES('nq-qxqy','1.0.0','sha','/tmp','/tmp/bin','{}','active',0,'','test','{}')",
+                [],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let runtime = test_runtime(&db);
+        let state = ModelSignalState {
+            as_of: 0,
+            model_version: "nq-qxqy-1.0.0".into(),
+            available: true,
+            reason: String::new(),
+            signals: Vec::new(),
+        };
+        runtime.record_model_metrics(id, 12, &state, None);
+        let failed = ModelSignalState {
+            available: false,
+            reason: "boom".into(),
+            ..state
+        };
+        runtime.record_model_metrics(id, 30, &failed, None);
+        let raw: String = db
+            .lock()
+            .query_row("SELECT metrics_json FROM model_versions WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let metrics: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(metrics["lifetime_evaluations"], 2);
+        assert_eq!(metrics["lifetime_failures"], 1);
+        assert_eq!(metrics["last_available"], false);
+        assert_eq!(metrics["last_latency_ms"], 30);
     }
 
     fn test_db() -> Db {

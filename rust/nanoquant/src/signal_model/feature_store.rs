@@ -30,11 +30,13 @@ pub struct SymbolInput {
     pub oi_change_pct: Option<f64>,
     pub book_imbalance: Option<f64>,
     pub taker_buy_sell_delta: Option<f64>,
+    pub cvd_usd: Option<f64>,
     pub spread_bps: Option<f64>,
     pub depth_usd: Option<f64>,
     pub quote_volume_24h: Option<f64>,
     pub listing_age_days: Option<i64>,
     pub cross_section_rank: Option<f64>,
+    pub cross_section_zscore: Option<f64>,
 }
 
 impl SymbolInput {
@@ -50,11 +52,13 @@ impl SymbolInput {
             oi_change_pct: None,
             book_imbalance: None,
             taker_buy_sell_delta: None,
+            cvd_usd: None,
             spread_bps: None,
             depth_usd: None,
             quote_volume_24h: None,
             listing_age_days: None,
             cross_section_rank: None,
+            cross_section_zscore: None,
         }
     }
 }
@@ -115,6 +119,9 @@ pub fn apply_market_snapshot(
     if input.taker_buy_sell_delta.is_none() {
         input.taker_buy_sell_delta = crate::book_stream::taker_delta(&input.symbol);
     }
+    if input.cvd_usd.is_none() {
+        input.cvd_usd = crate::book_stream::cvd_usd(&input.symbol);
+    }
 }
 
 /// 构建一帧特征。任何晚于 `as_of_ms` 的 bar 都会被丢弃并计数。
@@ -144,11 +151,13 @@ pub fn build_frame(
             oi_change_pct: input.oi_change_pct,
             book_imbalance: input.book_imbalance,
             taker_buy_sell_delta: input.taker_buy_sell_delta,
+            cvd_usd: input.cvd_usd,
             spread_bps: input.spread_bps,
             depth_usd: input.depth_usd,
             quote_volume_24h: input.quote_volume_24h,
             listing_age_days: input.listing_age_days,
             cross_section_rank: input.cross_section_rank,
+            cross_section_zscore: input.cross_section_zscore,
         });
     }
     let frame = FeatureFrame {
@@ -186,11 +195,13 @@ fn summary(symbol: &SymbolFeatures) -> serde_json::Value {
         "oi_change_pct": symbol.oi_change_pct,
         "book_imbalance": symbol.book_imbalance,
         "taker_buy_sell_delta": symbol.taker_buy_sell_delta,
+        "cvd_usd": symbol.cvd_usd,
         "spread_bps": symbol.spread_bps,
         "depth_usd": symbol.depth_usd,
         "quote_volume_24h": symbol.quote_volume_24h,
         "listing_age_days": symbol.listing_age_days,
         "cross_section_rank": symbol.cross_section_rank,
+        "cross_section_zscore": symbol.cross_section_zscore,
     })
 }
 

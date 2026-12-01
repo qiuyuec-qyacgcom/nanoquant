@@ -45,11 +45,13 @@ pub fn contract_frame(as_of: i64) -> FeatureFrame {
             oi_change_pct: None,
             book_imbalance: None,
             taker_buy_sell_delta: None,
+            cvd_usd: None,
             spread_bps: None,
             depth_usd: None,
             quote_volume_24h: None,
             listing_age_days: None,
             cross_section_rank: None,
+            cross_section_zscore: None,
         }],
         market: MarketContext {
             regime: "unknown".into(),

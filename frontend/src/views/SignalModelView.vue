@@ -8,6 +8,16 @@ import { getToken, http } from '../api/client'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { timeStr } from '../utils/format'
 
+interface ModelMetrics {
+  last_evaluate_at?: number
+  last_latency_ms?: number
+  last_signal_count?: number
+  last_available?: boolean
+  last_reason?: string
+  lifetime_evaluations?: number
+  lifetime_failures?: number
+}
+
 interface VersionRow {
   id: number
   model_name: string
@@ -23,6 +33,7 @@ interface VersionRow {
   trigger: string
   is_active: boolean
   is_previous: boolean
+  metrics?: ModelMetrics | null
 }
 
 interface Status {
@@ -270,6 +281,7 @@ useSilentRefresh(() => load(true), 30_000)
               <th style="width: 120px">SHA256</th>
               <th style="width: 100px">触发</th>
               <th style="width: 150px">时间</th>
+              <th style="width: 150px">运行指标</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -286,6 +298,22 @@ useSilentRefresh(() => load(true), 30_000)
                 <div>创建 {{ timeStr(row.created_at, false) }}</div>
                 <div v-if="row.activated_at">激活 {{ timeStr(row.activated_at, false) }}</div>
                 <div v-if="row.retired_at">退役 {{ timeStr(row.retired_at, false) }}</div>
+              </td>
+              <td class="muted" style="font-size: 11px">
+                <template v-if="row.metrics">
+                  <div>
+                    评估 {{ row.metrics.lifetime_evaluations ?? 0 }} / 失败
+                    {{ row.metrics.lifetime_failures ?? 0 }}
+                  </div>
+                  <div>
+                    延迟 {{ row.metrics.last_latency_ms ?? 0 }}ms · 信号
+                    {{ row.metrics.last_signal_count ?? 0 }}
+                  </div>
+                  <div v-if="row.metrics.last_available === false" style="color: var(--warn)">
+                    最近失败：{{ row.metrics.last_reason || '未知原因' }}
+                  </div>
+                </template>
+                <span v-else>—</span>
               </td>
               <td>
                 <div class="row" style="gap: 6px; flex-wrap: wrap">
