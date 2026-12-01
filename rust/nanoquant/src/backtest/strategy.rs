@@ -2,6 +2,7 @@
 //! 并只保留方向信号。模型契约失败时整轮回测失败，不回退旧策略。
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 
 use nanoquant_model_sdk::{
     Action, Bar as SdkBar, FeatureFrame, MarketContext, Signal, SymbolFeatures,
@@ -49,12 +50,31 @@ fn return_since(bars: &[Bar], lookback: usize) -> Option<f64> {
     Some((current / base - 1.0) * 100.0)
 }
 
+/// 进程内信号缓存：同一数据哈希 + as_of + 模型 + 点差 + 标的只评估一次。
+fn signal_cache() -> &'static Mutex<BTreeMap<String, BTreeMap<String, Signal>>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, BTreeMap<String, Signal>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 /// 生成 `as_of` 的所有方向信号。
 pub fn signals_at(
     dataset: &Dataset,
     config: &RunConfig,
     as_of: i64,
 ) -> Result<BTreeMap<String, Signal>, String> {
+    let cache_key = format!(
+        "{}|{}|{}|{:.6}|{}",
+        dataset.hash(),
+        as_of,
+        config.model_version,
+        config.costs.spread_bps,
+        config.symbols.join(",")
+    );
+    if let Ok(cache) = signal_cache().lock() {
+        if let Some(cached) = cache.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
     let symbols_at = dataset.symbols_at(as_of, config);
     if symbols_at.is_empty() {
         return Ok(BTreeMap::new());
@@ -134,6 +154,12 @@ pub fn signals_at(
         if matches!(signal.action, Action::Long | Action::Short) {
             signals.insert(signal.symbol.clone(), signal);
         }
+    }
+    if let Ok(mut cache) = signal_cache().lock() {
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(cache_key, signals.clone());
     }
     Ok(signals)
 }

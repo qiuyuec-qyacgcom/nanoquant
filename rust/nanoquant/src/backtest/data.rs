@@ -2,6 +2,7 @@
 //! 所有时间 UTC 毫秒；所有查询都只允许 `close_time <= as_of`。
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,9 @@ pub struct Dataset {
     pub open_interest: BTreeMap<String, Vec<OiPoint>>,
     /// as_of -> 可交易 universe；缺省时使用配置 symbols（会标注幸存者风险）。
     pub universe: BTreeMap<i64, Vec<String>>,
+    /// 数据哈希缓存；信号缓存依赖它，避免每帧重新序列化整个 Dataset。
+    #[serde(skip)]
+    hash_cache: OnceLock<String>,
 }
 
 impl Dataset {
@@ -72,6 +76,7 @@ impl Dataset {
             funding: BTreeMap::new(),
             open_interest: BTreeMap::new(),
             universe: BTreeMap::new(),
+            hash_cache: OnceLock::new(),
         }
     }
 
@@ -98,9 +103,14 @@ impl Dataset {
 
     /// 稳定哈希：同数据必须得到同一个回测结果。
     pub fn hash(&self) -> String {
+        if let Some(cached) = self.hash_cache.get() {
+            return cached.clone();
+        }
         use sha2::Digest;
         let payload = serde_json::to_vec(self).unwrap_or_default();
-        hex::encode(sha2::Sha256::digest(&payload))
+        let hash = hex::encode(sha2::Sha256::digest(&payload));
+        let _ = self.hash_cache.set(hash.clone());
+        hash
     }
 
     /// 运行前质量闸门。返回非致命警告；结构错误直接拒绝。
