@@ -1,6 +1,6 @@
 //! 全仓唯一的技术指标实现。
 //!
-//! 信号内核（trade_policy）、AI 特征快照（ai_analysis）、regime 判定都从这里取指标，
+//! 信号内核（NQ-QXQY 适配）、AI 特征快照（ai_analysis）、regime 判定都从这里取指标，
 //! 保证「AI 看到的」与「引擎算的」是同一份数字。
 use crate::providers::CandleSnapshot;
 

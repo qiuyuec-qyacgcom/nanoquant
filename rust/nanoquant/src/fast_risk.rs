@@ -167,7 +167,7 @@ async fn fast_risk_cycle(
         let global_tp = risk["global_take_profit_pct"].as_f64().unwrap_or(15.0);
         let mut stmt = conn
             .prepare(
-"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price,features \
+"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price \
                  FROM positions WHERE mode='live' AND status='open' AND qty > 0",
             )
             .map_err(|error| error.to_string())?;
@@ -183,7 +183,7 @@ async fn fast_risk_cycle(
                     row.get::<_, Option<f64>>(6)?.unwrap_or(1.0),
                     row.get::<_, f64>(7)?,
                     row.get::<_, Option<f64>>(8)?,
-                    row.get::<_, Option<String>>(9)?,
+
                 ))
             })
             .map_err(|error| error.to_string())?
@@ -196,7 +196,7 @@ async fn fast_risk_cycle(
     }
     let provider = crate::providers::BinanceProvider::public("https://fapi.binance.com")
         .map_err(|error| format!("{error:?}"))?;
-    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price, features) in rows {
+    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price) in rows {
         if closing.contains(&id) {
             continue;
         }
@@ -211,7 +211,6 @@ async fn fast_risk_cycle(
         if let Ok(conn) = db.conn.lock() {
             let _ = apply_position_mark(&conn, id, mark, entry, qty, direction);
         }
-        let limits = crate::mean_reversion::position_margin_limits(features.as_deref());
         let reason = fast_risk_reason(&FastRiskInput {
             side: &side,
             entry,
@@ -220,8 +219,8 @@ async fn fast_risk_cycle(
             tp,
             leverage,
             invalidation_price: gate_ai_value(invalidation_price, ai_cfg.use_invalidation_price),
-            global_stop_pct: limits.map_or(global_stop, |limits| limits.0),
-            global_tp_pct: limits.map_or(global_tp, |limits| limits.1),
+            global_stop_pct: global_stop,
+            global_tp_pct: global_tp,
         });
         let Some(reason) = reason else {
             continue;

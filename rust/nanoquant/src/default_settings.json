@@ -39,10 +39,7 @@
     "fee_rate_taker": 0.0005,
     "fee_rate_maker": 0.0002,
     "max_order_rtt_ms": 5000,
-    "mr_leverage": 5.0,
-    "mr_margin_pct": 10.0,
-    "mr_max_positions": 2,
-    "mr_max_same_direction": 1,
+
     "auto_protect_external": false,
     "stop_distance_atr_mult": 1.3,
     "global_stop_loss_pct": 10.0,
@@ -58,7 +55,7 @@
     "ema_slow": 21,
     "rsi_period": 14,
     "atr_period": 14,
-    "adx_period": 14,
+
     "entry_threshold": 0.3,
     "min_entry_rr": 0.8,
     "exit_threshold": 0.1,
@@ -78,17 +75,7 @@
     "partial_tp_ratio": 0.5,
     "max_spread_bps": 8.0,
     "funding_veto_bps": 5,
-    "mr_enabled": true,
-    "mr_rsi_high": 70,
-    "mr_rsi_low": 30,
-    "mr_band_k": 2.0,
-    "mr_sl_pct": 20,
-    "mr_tp_pct": 30,
-    "mr_require_confirm": true,
-    "mr_volume_max": 1.0,
-    "mr_boundary_band": 0.25,
-    "mr_cost_buffer": 1.2,
-    "mr_ai_review_enabled": true,
+
     "roi_table": [
       [
         0,

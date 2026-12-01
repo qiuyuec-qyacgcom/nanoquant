@@ -1203,13 +1203,6 @@ const NUMBER_LABELS: [(&str, &str); 17] = [
     ("score", "评分"),
 ];
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ParamUpdate {
-    pub group: String,
-    pub key: String,
-    pub value: Value,
-    pub reason: String,
-}
 
 // v2 自由文本与扩展数值字段的解析边界，normalized/localize/parse_decision 共用。
 const TEXT_BUDGET: usize = 2000;

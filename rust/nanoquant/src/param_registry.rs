@@ -29,10 +29,7 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("backup", "encrypt"),
     ("strategy", "min_entry_rr"),
     ("strategy", "valid_bars"),
-    // 均值回归开关是人工断路器，AI 调参不得自行关闭。
-    ("strategy", "mr_enabled"),
-    ("strategy", "mr_require_confirm"),
-    ("strategy", "mr_ai_review_enabled"),
+
 ];
 
 
@@ -96,7 +93,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "ema_slow", 2.0, 400.0, 1.0),
     ("strategy", "rsi_period", 2.0, 100.0, 1.0),
     ("strategy", "atr_period", 2.0, 100.0, 1.0),
-    ("strategy", "adx_period", 2.0, 100.0, 1.0),
+
     ("strategy", "entry_threshold", 0.01, 1.0, 0.01),
     ("strategy", "exit_threshold", 0.0, 1.0, 0.01),
     ("strategy", "volume_ratio_min", 0.0, 10.0, 0.1),
@@ -510,10 +507,6 @@ pub(crate) fn strategy_int(strategy: &Value, key: &str) -> Option<usize> {
         .map(|value| value as usize)
 }
 
-/// ADX 周期：缺省 14，必须落在注册表范围内，否则回退 14。
-pub(crate) fn adx_period(strategy: &Value) -> usize {
-    strategy_int(strategy, "adx_period").unwrap_or(14)
-}
 
 /// EMA 快慢周期：两个值都必须在注册范围内，且**快线必须短于慢线**。
 ///
@@ -579,20 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn adx_period_reads_config_and_falls_back_to_14() {
-        assert_eq!(adx_period(&json!({})), 14, "缺省是 14");
-        assert_eq!(adx_period(&json!({"adx_period": 7})), 7);
-        assert_eq!(
-            adx_period(&json!({"adx_period": 7.0})),
-            7,
-            "整数值的浮点写法也应接受"
-        );
-        assert_eq!(adx_period(&json!({"adx_period": 1})), 14, "越界回退");
-        assert_eq!(adx_period(&json!({"adx_period": 500})), 14, "越界回退");
-        assert_eq!(adx_period(&json!({"adx_period": 7.5})), 14, "非整数回退");
-    }
 
-    #[test]
     fn ema_periods_read_config_and_reject_inverted_pairs() {
         assert_eq!(ema_periods(&json!({})), (9, 21), "缺省是 9/21");
         assert_eq!(

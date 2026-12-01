@@ -625,12 +625,7 @@ pub(crate) fn validate_indicator_windows(strategy: &Value, data: &Value) -> Resu
             "ema_slow={ema_slow} 超过引擎可用 K 线窗口 {available}，信号内核会完全不出信号"
         ));
     }
-    let adx_period = crate::param_registry::adx_period(strategy);
-    if adx_period > available {
-        return Err(format!(
-            "adx_period={adx_period} 超过引擎可用 K 线窗口 {available}，信号内核会完全不出信号"
-        ));
-    }
+
     let atr_period = crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(14);
     let kline_limit = data["kline_limit"].as_f64().unwrap_or(200.0);
     if !kline_limit.is_finite() || kline_limit < 20.0 {

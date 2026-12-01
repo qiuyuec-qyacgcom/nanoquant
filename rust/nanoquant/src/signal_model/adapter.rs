@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use nanoquant_model_sdk::{FeatureFrame, MarketContext};
+use nanoquant_model_sdk::MarketContext;
 
 use crate::providers::{CandleSnapshot, MarketSnapshot};
 use crate::signal_model::feature_store::{self, FrameBuild, SymbolInput};

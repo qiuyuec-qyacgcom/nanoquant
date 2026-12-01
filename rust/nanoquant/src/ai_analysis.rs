@@ -11,7 +11,24 @@ use serde_json::{json, Value};
 use crate::ai_client::{self, AiPersona, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain, AiState};
 use crate::providers::{candle_metrics, CandleSnapshot, MarketSnapshot};
-use crate::trade_policy::ema;
+
+/// AI 特征快照使用的 EMA 快慢周期。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EmaPeriods {
+    pub fast: usize,
+    pub slow: usize,
+}
+
+/// 以第一根收盘价播种的 EMA；周期非法或数据不足返回 None。
+fn ema(values: &[f64], period: usize) -> Option<f64> {
+    if period == 0 || values.len() < period {
+        return None;
+    }
+    let alpha = 2.0 / (period as f64 + 1.0);
+    Some(values.iter().skip(1).fold(values[0], |current, value| {
+        alpha * value + (1.0 - alpha) * current
+    }))
+}
 
 pub fn routes() -> Router<AiState> {
     Router::new()
@@ -122,10 +139,10 @@ fn interval_of(body_interval: &str) -> String {
     }
 }
 
-/// 从 strategy 配置读 EMA 快慢周期；与信号内核（trade_policy）共用同一份配置。
-pub(crate) fn ema_periods_of(strategy: &Value) -> crate::trade_policy::EmaPeriods {
+/// 从 strategy 配置读 EMA 快慢周期。
+pub(crate) fn ema_periods_of(strategy: &Value) -> EmaPeriods {
     let (fast, slow) = crate::param_registry::ema_periods(strategy);
-    crate::trade_policy::EmaPeriods { fast, slow }
+    EmaPeriods { fast, slow }
 }
 
 /// 从 strategy 配置读 ATR 周期；缺省 14，配置存在但非法时同样回退 14。
@@ -151,7 +168,7 @@ pub(crate) fn feature_snapshot(
     interval: &str,
     rsi_period: usize,
     atr_period: usize,
-    ema_periods: crate::trade_policy::EmaPeriods,
+    ema_periods: EmaPeriods,
 ) -> Value {
     let candles = &market.candles;
     let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
@@ -765,17 +782,7 @@ mod tests {
     ];
 
     /// 不在特征快照里体现的整数策略参数 → 已有的生效证据位置。
-    const INTEGER_EXTERNAL_EVIDENCE: &[(&str, &str)] = &[
-        (
-            "adx_period",
-            "trade_policy::tests::adx_period_drives_the_signal_kernel",
-        ),
-        ("max_data_gaps", "runtime 数据缺口闸门"),
-        ("mr_rsi_high", "mean_reversion::tests 均值回归阈值"),
-        ("mr_rsi_low", "mean_reversion::tests 均值回归阈值"),
-        ("mr_sl_pct", "mean_reversion::tests 止损百分比"),
-        ("mr_tp_pct", "mean_reversion::tests 止盈百分比"),
-    ];
+    const INTEGER_EXTERNAL_EVIDENCE: &[(&str, &str)] = &[("max_data_gaps", "runtime 数据缺口闸门")];
 
     #[test]
     fn every_integer_semantics_strategy_param_is_classified_and_effective() {
@@ -896,7 +903,7 @@ mod tests {
             "15m",
             14,
             14,
-            crate::trade_policy::EmaPeriods { fast: 9, slow: 21 },
+            EmaPeriods { fast: 9, slow: 21 },
         );
         for key in [
             "macd_dif",
@@ -947,14 +954,14 @@ mod tests {
             "15m",
             14,
             14,
-            crate::trade_policy::EmaPeriods { fast: 9, slow: 21 },
+            EmaPeriods { fast: 9, slow: 21 },
         );
         let short_ema = feature_snapshot(
             &market,
             "15m",
             14,
             14,
-            crate::trade_policy::EmaPeriods { fast: 5, slow: 11 },
+            EmaPeriods { fast: 5, slow: 11 },
         );
         assert_ne!(
             default_ema["ema_fast"], short_ema["ema_fast"],

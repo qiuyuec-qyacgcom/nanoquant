@@ -157,9 +157,9 @@ describe('参数配置目录', () => {
   })
 
   it('目录失败时只显示 section 显式字段', () => {
-    const keys = visibleSettingKeys('strategy', ['adx_period', 'entry_threshold', 'timeframe'], new Set(), true)
+    const keys = visibleSettingKeys('strategy', ['legacy_key', 'entry_threshold', 'timeframe'], new Set(), true)
     expect(keys).toEqual(['entry_threshold', 'timeframe'])
-    expect(explicitKeys('strategy').has('adx_period')).toBe(false)
+    expect(explicitKeys('strategy').has('legacy_key')).toBe(false)
   })
 
   it('目录正常时保留 section 之外的字段', () => {
