@@ -124,7 +124,7 @@ describe('参数配置目录', () => {
   })
 
 
-  it('自动换池分组覆盖五个字段', () => {
+  it('自动换池分组覆盖六个字段', () => {
     const keys = [...explicitKeys('symbol_scan')].sort()
     expect(keys).toEqual([
       'enabled',
@@ -132,6 +132,7 @@ describe('参数配置目录', () => {
       'market_limit',
       'min_depth_usd',
       'min_listing_days',
+      'universe_retention_days',
     ])
   })
 

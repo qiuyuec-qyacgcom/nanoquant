@@ -81,7 +81,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   symbol_scan: [
-    { title: '扫描', fields: ['enabled', 'interval_hours', 'market_limit', 'min_listing_days', 'min_depth_usd'] },
+    { title: '扫描', fields: ['enabled', 'interval_hours', 'market_limit', 'min_listing_days', 'min_depth_usd', 'universe_retention_days'] },
   ],
   risk: [
     {

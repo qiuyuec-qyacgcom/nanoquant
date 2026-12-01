@@ -332,6 +332,8 @@ struct Config {
     min_listing_days: i64,
     /// universe 快照的盘口 ±1% 最低深度（USD）；0=关闭。
     min_depth_usd: f64,
+    /// universe 快照保留天数；0=永久保留。
+    universe_retention_days: i64,
     target: usize,
     concurrency: usize,
     kline_limit: usize,
@@ -442,6 +444,11 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .as_f64()
             .unwrap_or(50_000.0)
             .clamp(0.0, 1.0e9),
+        // 0=永久保留；默认 365 天，保证长区间回测有历史 universe。
+        universe_retention_days: scan["universe_retention_days"]
+            .as_i64()
+            .unwrap_or(365)
+            .clamp(0, 3_650),
         target,
         concurrency: engine["scan_concurrency"]
             .as_i64()
@@ -993,10 +1000,10 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         }
         // 同一轮落 universe 快照：与换池结果同事务，池与快照不会错位。
         crate::signal_model::universe::persist(&tx, now, &mode, &universe_rows)?;
-        let prune_before = now.saturating_sub(
-            crate::signal_model::universe::RETENTION_DAYS.saturating_mul(86_400),
-        );
-        crate::signal_model::universe::prune(&tx, prune_before)?;
+        if cfg.universe_retention_days > 0 {
+            let prune_before = now.saturating_sub(cfg.universe_retention_days.saturating_mul(86_400));
+            crate::signal_model::universe::prune(&tx, prune_before)?;
+        }
         upsert_state(&tx, "symbol_scan.last_run_ts", &now.to_string())?;
         upsert_state(&tx, "symbol_scan.last_result", &payload)?;
         tx.execute(

@@ -131,6 +131,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("symbol_scan", "market_limit", 50.0, 500.0, 10.0),
     ("symbol_scan", "min_listing_days", 0.0, 365.0, 1.0),
     ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
+    // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
+    ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
     ("ai", "min_confidence", 0.0, 1.0, 0.01),
     ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
@@ -237,6 +239,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
             "market_limit",
             "min_listing_days",
             "min_depth_usd",
+            "universe_retention_days",
         ],
     ),
     (
@@ -796,7 +799,7 @@ mod tests {
             serde_json::json!(true),
             "enabled 应可见"
         );
-        for key in ["interval_hours", "market_limit", "min_listing_days", "min_depth_usd"] {
+        for key in ["interval_hours", "market_limit", "min_listing_days", "min_depth_usd", "universe_retention_days"] {
             assert_eq!(
                 group["meta"][key]["visible"],
                 serde_json::json!(true),
@@ -843,6 +846,7 @@ mod tests {
         assert_eq!(defaults["symbol_scan"]["market_limit"], json!(300));
         assert_eq!(defaults["symbol_scan"]["min_listing_days"], json!(30));
         assert_eq!(defaults["symbol_scan"]["min_depth_usd"], json!(50000));
+        assert_eq!(defaults["symbol_scan"]["universe_retention_days"], json!(365));
         assert!(!is_ai_writable("symbol_scan", "enabled"));
         assert!(!is_ai_writable("symbol_scan", "future_hidden_field"));
     }

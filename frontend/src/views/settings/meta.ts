@@ -476,6 +476,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     market_limit: { label: '扫描数量', unit: '个', min: 50, max: 500, hint: '范围 50–500 个；按 24h 成交额取前 N 个 USDT 永续' },
     min_listing_days: { label: '最短上线天数', unit: '天', min: 0, max: 365, step: 1, hint: '只挑选合约上线已满该天数的标的；0=不限制，默认 30 天' },
     min_depth_usd: { label: '最低盘口深度', unit: 'USD', min: 0, max: 1000000000, step: 1000, hint: '盘口 ±1% 名义深度下限，低于该值不进入全市场可交易集合；0=不限制，默认 5 万美元' },
+    universe_retention_days: { label: 'universe 快照保留', unit: '天', min: 0, max: 3650, step: 1, hint: '历史全市场快照保留天数，0=永久；默认 365 天，长区间回测依赖它避免幸存者偏差' },
   },
   rl_exec: {
     enabled: { label: '启用 RL 执行', widget: 'switch', hint: '只决定下单方式与限价偏移；关闭时完全走原执行逻辑' },
