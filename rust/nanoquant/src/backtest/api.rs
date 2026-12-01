@@ -487,7 +487,11 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
     let conn = db.lock();
     let run = crate::backtest::store::get(&conn, &id).map_err(internal)?;
     let run = run.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"detail": "回测不存在"}))))?;
-    let trades = run["result"]["trades"].as_array().cloned().unwrap_or_default();
+    let trades = run["result"]["trades"]
+        .as_array()
+        .or_else(|| run["result"]["result"]["trades"].as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut csv = String::from("symbol,side,entry_ts,exit_ts,entry,exit,qty,pnl,pnl_pct,roi_pct,fees,funding,bars,exit_reason,model_version,confidence\n");
     for trade in trades {
         csv.push_str(&format!(

@@ -63,7 +63,12 @@ pub fn list(conn: &Connection, limit: usize) -> Result<Vec<Value>, String> {
             let result: String = row.get(6)?;
             let metrics = serde_json::from_str::<Value>(&result)
                 .ok()
-                .and_then(|value| value.get("metrics").cloned())
+                .and_then(|value| {
+                    value
+                        .get("metrics")
+                        .or_else(|| value.get("result").and_then(|nested| nested.get("metrics")))
+                        .cloned()
+                })
                 .unwrap_or(Value::Null);
             Ok(serde_json::json!({
                 "id": row.get::<_, String>(0)?,
