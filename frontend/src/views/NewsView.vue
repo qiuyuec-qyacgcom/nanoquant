@@ -67,7 +67,9 @@ async function load() {
       api<NewsOverview>(`/news/overview?hours=${HOURS}`),
       api<NewsStatus>('/news/diagnostics'),
     ])
-    items.value = list.items
+    items.value = [...list.items].sort(
+      (a, b) => Number(b.ts) - Number(a.ts) || Number(b.id) - Number(a.id),
+    )
     overview.value = ov
     status.value = st
     page.value = Math.min(page.value, pageCount.value)
