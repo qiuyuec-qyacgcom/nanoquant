@@ -155,6 +155,13 @@ pub fn count_klines(path: &Path) -> Result<usize, String> {
     Ok(parse_klines_csv(&read_text(path)?)?.len())
 }
 
+/// 只解析 metrics 行数：在内存库跑同一导入流程，不触碰真实数据库。
+pub fn count_metrics(path: &Path, kind: &str) -> Result<usize, String> {
+    let conn = Connection::open_in_memory()
+        .map_err(|error| format!("创建临时库失败: {error}"))?;
+    import_metrics(&conn, "__count__", kind, path)
+}
+
 /// 导入 Binance Data Vision `metrics` / `fundingRate` 归档。
 /// `kind` 为 `funding` 或 `oi`；表头按常见列名自动识别。
 pub fn import_metrics(

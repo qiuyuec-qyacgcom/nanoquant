@@ -90,6 +90,7 @@ struct Options {
     live: Option<String>,
     mode: Option<String>,
     kind: Option<String>,
+    checksum: Option<String>,
     file: Option<String>,
     manifest: Option<String>,
     scope: String,
@@ -146,6 +147,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut live = None;
     let mut mode = None;
     let mut kind = None;
+    let mut checksum = None;
     let mut file = None;
     let mut manifest = None;
     let mut scope = "repo".to_string();
@@ -227,6 +229,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--kind" => {
                 index += 1;
                 kind = argv.get(index).cloned();
+            }
+            "--checksum" => {
+                index += 1;
+                checksum = argv.get(index).cloned();
             }
             "--file" => {
                 index += 1;
@@ -386,6 +392,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         live,
         mode,
         kind,
+        checksum,
         file,
         manifest,
         scope,
@@ -1552,6 +1559,17 @@ fn json_to_sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
+fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), (i32, String)> {
+    let bytes = std::fs::read(path).map_err(|error| (1, error.to_string()))?;
+    use sha2::Digest;
+    let actual = hex::encode(sha2::Sha256::digest(&bytes));
+    if actual.eq_ignore_ascii_case(expected.trim()) {
+        Ok(())
+    } else {
+        Err((1, format!("checksum 不匹配: 期望 {expected}, 实际 {actual}")))
+    }
+}
+
 fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let file = options
@@ -1583,14 +1601,23 @@ fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, Strin
         return Err((2, format!("文件不存在: {file}")));
     }
     let conn = db.lock();
-    let imported = crate::backtest::import::import_metrics(&conn, &symbol, &kind, path)
-        .map_err(|error| (1, error))?;
+    if let Some(expected) = options.checksum.as_deref() {
+        verify_checksum(path, expected)?;
+    }
+    let imported = if options.dry_run {
+        crate::backtest::import::count_metrics(path, &kind)
+            .map_err(|error| (1, error))?
+    } else {
+        crate::backtest::import::import_metrics(&conn, &symbol, &kind, path)
+            .map_err(|error| (1, error))?
+    };
     Ok((
         0,
         serde_json::json!({
             "symbol": symbol,
             "kind": kind,
             "imported": imported,
+            "dry_run": options.dry_run,
         }),
     ))
 }
@@ -1620,6 +1647,9 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
     let path = std::path::Path::new(file);
     if !path.is_file() {
         return Err((2, format!("文件不存在: {file}")));
+    }
+    if let Some(expected) = options.checksum.as_deref() {
+        verify_checksum(path, expected)?;
     }
     let conn = db.lock();
     let imported = if options.dry_run {
