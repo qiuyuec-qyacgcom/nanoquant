@@ -382,11 +382,7 @@ fn append_dir<W: std::io::Write>(
         } else if relative == Path::new("src/lib.rs") {
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("读取模板源码失败: {error}"))?;
-            text.replace(
-                "pub const MODEL_VERSION: &str = \"nq-qxqy-1.0.0\";",
-                &format!("pub const MODEL_VERSION: &str = \"nq-qxqy-{model_version}\";"),
-            )
-            .into_bytes()
+            rewrite_model_version(&text, model_version).into_bytes()
         } else {
             std::fs::read(&path).map_err(|error| format!("读取模板文件失败: {error}"))?
         };
@@ -399,6 +395,20 @@ fn append_dir<W: std::io::Write>(
             .map_err(|error| format!("写入源码包失败: {error}"))?;
     }
     Ok(())
+}
+
+/// 把模板里的 MODEL_VERSION 常量改写为目标版本，不依赖模板的具体版本号。
+fn rewrite_model_version(text: &str, model_version: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.trim_start().starts_with("pub const MODEL_VERSION: &str =") {
+                format!("pub const MODEL_VERSION: &str = \"nq-qxqy-{model_version}\";")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Result<Vec<u8>, String> {
@@ -434,11 +444,12 @@ pub async fn generate_and_activate(
             .map(|(version, _)| version)
             .ok_or_else(|| "没有 active 模型版本，无法生成新版本".to_string())?
     };
-    let next_version = next_patch_version(&active.version);
-    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
+    let next_version = next_patch_version("1.1.0");
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.1.0");
     let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
         .map_err(|error| format!("active manifest 非法: {error}"))?;
     manifest.version = next_version.clone();
+    manifest.sdk_version = nanoquant_model_sdk::SDK_VERSION.to_string();
     let manifest_text = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("序列化生成 manifest 失败: {error}"))?;
     let source_bytes = package_source(&template, &manifest_text, &next_version)?;
@@ -555,6 +566,15 @@ mod tests {
         assert_eq!(next_patch_version("1.0.0"), "1.0.1");
         assert_eq!(next_patch_version("2.3.9"), "2.3.10");
         assert_eq!(next_patch_version("bad"), "0.0.1");
+    }
+
+    #[test]
+    fn model_version_is_rewritten_regardless_of_template_version() {
+        let text = "//! demo\npub const MODEL_VERSION: &str = \"nq-qxqy-1.1.0\";\n";
+        assert_eq!(
+            rewrite_model_version(text, "1.1.7"),
+            "//! demo\npub const MODEL_VERSION: &str = \"nq-qxqy-1.1.7\";"
+        );
     }
 
     #[tokio::test]

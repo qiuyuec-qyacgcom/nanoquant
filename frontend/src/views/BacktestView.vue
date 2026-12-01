@@ -17,6 +17,8 @@ const symbols = ref('BTCUSDT,ETHUSDT')
 const startDate = ref(dateDaysAgo(30))
 const endDate = ref(dateDaysAgo(0))
 const timeframe = ref('1h')
+const modelVersion = ref('nq-qxqy-1.1.0')
+const modelVersions = ref<string[]>(['nq-qxqy-1.1.0', 'nq-qxqy-1.0.0'])
 const equity = ref(10_000)
 const marginPct = ref(20)
 const leverage = ref(3)
@@ -91,7 +93,7 @@ async function runBacktest() {
       funding_default_bps_8h: 1,
       maintenance_margin_rate: 0.005,
     },
-    model_version: 'nq-qxqy-1.0.0',
+    model_version: modelVersion.value,
     allow_partial_universe: allowPartialUniverse.value,
     decision_interval: decisionInterval.value,
     trials: 1,
@@ -173,11 +175,26 @@ async function loadRuns() {
   } catch { /* 历史列表失败不影响主结果 */ }
 }
 
+async function loadModelVersions() {
+  try {
+    const res = await http.get<{ model_versions?: string[] }>('/backtest/datasets')
+    if (res.model_versions?.length) {
+      modelVersions.value = res.model_versions
+      if (!res.model_versions.includes(modelVersion.value)) {
+        modelVersion.value = res.model_versions[0]
+      }
+    }
+  } catch { /* 选项失败时使用内置版本列表 */ }
+}
+
 function exportCsv(id: string) {
   window.open(`/api/v1/backtest/runs/${id}/export`, '_blank')
 }
 
-onMounted(loadRuns)
+onMounted(() => {
+  loadRuns()
+  loadModelVersions()
+})
 </script>
 
 <template>
@@ -211,6 +228,11 @@ onMounted(loadRuns)
             <select v-model="timeframe" class="input">
               <option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option>
               <option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
+            </select>
+          </label>
+          <label class="field"><span>模型版本</span>
+            <select v-model="modelVersion" class="input mono">
+              <option v-for="version in modelVersions" :key="version" :value="version">{{ version }}</option>
             </select>
           </label>
           <label class="field"><span>决策周期 / bar</span><input v-model.number="decisionInterval" type="number" min="1" class="input mono" /></label>

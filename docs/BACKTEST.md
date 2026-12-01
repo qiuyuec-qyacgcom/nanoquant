@@ -117,7 +117,7 @@ struct Dataset {
 
 ## 9. 与 NQ-QXQY 集成
 
-- 回测使用内置 `nq-qxqy` v1 lib（与线上进程同一 `evaluate_frame`）；
+- 回测内置 `nq-qxqy` 1.0.0 与 1.1.0 两套 lib，按请求里的 `model_version` 选择；默认 1.1.0，未知版本直接失败；
 - FeatureFrame：主周期 bars 映射到 1h；4h/1d 由 Dataset 提供或聚合；全市场截面按 as_of 统一快照；
 - 缺失 4h/1d/盘口/资金费时写入 None，不填 0；
 - 每个 `as_of + model_version + symbols_hash` 只评估一次（信号缓存）；

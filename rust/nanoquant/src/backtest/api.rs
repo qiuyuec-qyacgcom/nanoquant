@@ -94,7 +94,7 @@ fn default_margin() -> f64 { 20.0 }
 fn default_leverage() -> f64 { 3.0 }
 fn default_positions() -> usize { 3 }
 fn default_same() -> usize { 2 }
-fn default_model_version() -> String { "nq-qxqy-1.0.0".into() }
+fn default_model_version() -> String { "nq-qxqy-1.1.0".into() }
 fn default_decision_interval() -> usize { 1 }
 fn default_trials() -> usize { 1 }
 
@@ -328,9 +328,12 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
     if !allowed_timeframes().contains(&request.timeframe.as_str()) {
         return Err(bad(format!("不支持的周期: {}", request.timeframe)));
     }
-    if request.model_version != "nq-qxqy-1.0.0" {
+    if !matches!(
+        request.model_version.as_str(),
+        "nq-qxqy-1.0.0" | "nq-qxqy-1.1.0"
+    ) {
         return Err(bad(format!(
-            "当前只支持内置模型 nq-qxqy-1.0.0，收到 {}",
+            "当前只支持内置模型 nq-qxqy-1.0.0/1.1.0，收到 {}",
             request.model_version
         )));
     }
@@ -600,7 +603,7 @@ async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {
         })
         .map_err(internal)?;
     let items: Vec<Value> = rows.filter_map(Result::ok).collect();
-    Ok(Json(json!({"datasets": items, "model_versions": ["nq-qxqy-1.0.0"]})))
+    Ok(Json(json!({"datasets": items, "model_versions": ["nq-qxqy-1.1.0", "nq-qxqy-1.0.0"]})))
 }
 
 /// 让 clippy 知道时间单位常量被有意保留给后续 walk-forward。

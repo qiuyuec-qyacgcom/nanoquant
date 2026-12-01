@@ -56,6 +56,19 @@ fn signal_cache() -> &'static Mutex<BTreeMap<String, BTreeMap<String, Signal>>> 
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+/// 按版本选择内置模型；未知版本直接失败，避免回测结果贴错版本号。
+fn evaluate_model(
+    version: &str,
+    frame: &FeatureFrame,
+) -> Result<nanoquant_model_sdk::SignalBatch, String> {
+    match version {
+        "nq-qxqy-1.0.0" => nq_qxqy::evaluate_frame(frame),
+        "nq-qxqy-1.1.0" => nq_qxqy_v11::evaluate_frame(frame),
+        other => return Err(format!("回测不支持模型版本 {other}")),
+    }
+    .map_err(|error| error.to_string())
+}
+
 /// 生成 `as_of` 的所有方向信号。
 pub fn signals_at(
     dataset: &Dataset,
@@ -147,7 +160,8 @@ pub fn signals_at(
         },
     };
     frame.validate().map_err(|error| format!("回测特征帧非法: {error}"))?;
-    let batch = nq_qxqy::evaluate_frame(&frame).map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
+    let batch = evaluate_model(&config.model_version, &frame)
+        .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
     batch
         .validate(frame.as_of, &config.model_version)
         .map_err(|error| format!("NQ-QXQY 输出契约失败: {error}"))?;

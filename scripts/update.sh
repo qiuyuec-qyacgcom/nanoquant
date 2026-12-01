@@ -92,12 +92,13 @@ if [ "$NO_BACKUP" -eq 0 ] && [ -x "$BIN" ]; then
 fi
 
 [ -f "$ROOT/scripts/install.sh" ] || { echo "缺少 scripts/install.sh" >&2; exit 1; }
-# NQ-QXQY v1 模型：构建到 data/models 下，服务重启时由 builtin bootstrap 自动注册并激活。
+# NQ-QXQY 内置兜底模型：构建 1.0.0 到 data/models，服务重启时由 builtin bootstrap 自动注册并激活。
+# 新版模型（如 1.1.0）通过后台「信号模型」上传源码包构建并激活，不在此构建。
 MODEL_SRC="$ROOT/rust/models/nq-qxqy/1.0.0"
 DATA_DIR="${NANOQUANT_DATA_DIR:-$ROOT/data}"
 MODEL_DIR="$DATA_DIR/models/nq-qxqy/1.0.0"
 if [ -f "$MODEL_SRC/Cargo.toml" ]; then
-  echo "[INFO] 构建 NQ-QXQY v1 模型"
+  echo "[INFO] 构建 NQ-QXQY 内置兜底模型 1.0.0"
   export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
   mkdir -p "$MODEL_DIR"
   cargo build --release --manifest-path "$MODEL_SRC/Cargo.toml" --target-dir "$MODEL_SRC/target"
