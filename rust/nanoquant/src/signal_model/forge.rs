@@ -3,7 +3,7 @@
 //! 构建在模型版本目录内完成，target 目录独立，避免占用主程序增量构建；
 //! 模型源码只允许依赖 SDK、serde、serde_json，禁止 build.rs / git / 自定义 target。
 
-use std::io::Read;
+
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 

@@ -3,6 +3,9 @@
 //! 认证由外层 `require_token` 统一处理；这里只做参数校验、数据加载与异步执行。
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -16,6 +19,8 @@ use serde_json::{json, Value};
 
 use crate::backtest::costs::Costs;
 use crate::backtest::data::{Bar, Dataset, FundingPoint};
+use crate::backtest::grid::GridSpec;
+use crate::backtest::walkforward::WalkForwardConfig;
 use crate::backtest::{Execution, RunConfig, RunResult};
 use crate::db::Db;
 
@@ -32,6 +37,8 @@ fn internal(message: impl std::fmt::Display) -> ApiError {
 pub fn routes() -> Router<Db> {
     Router::new()
         .route("/backtest/run", post(run))
+        .route("/backtest/walkforward", post(walkforward))
+        .route("/backtest/grid", post(grid))
         .route("/backtest/runs", get(list))
         .route("/backtest/runs/{id}", get(get_one))
         .route("/backtest/runs/{id}/export", get(export))
@@ -43,6 +50,8 @@ pub fn routes() -> Router<Db> {
 struct RunRequest {
     #[serde(default)]
     symbols: Vec<String>,
+    #[serde(default)]
+    client_run_id: Option<String>,
     start_ts: i64,
     end_ts: i64,
     #[serde(default = "default_timeframe")]
@@ -88,7 +97,7 @@ fn allowed_timeframes() -> &'static [&'static str] {
     &["5m", "15m", "30m", "1h", "4h", "1d"]
 }
 
-fn load_dataset(
+pub(crate) fn load_dataset(
     conn: &rusqlite::Connection,
     symbols: &[String],
     timeframe: &str,
@@ -162,37 +171,64 @@ fn load_dataset(
         .with_funding(funding))
 }
 
-async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Json<Value>, ApiError> {
-    if request.end_ts <= request.start_ts {
-        return Err(bad("end_ts 必须大于 start_ts"));
-    }
-    if !allowed_timeframes().contains(&request.timeframe.as_str()) {
-        return Err(bad(format!("不支持的周期: {}", request.timeframe)));
-    }
-    if request.model_version != "nq-qxqy-1.0.0" {
-        return Err(bad(format!(
-            "当前只支持内置模型 nq-qxqy-1.0.0，收到 {}",
-            request.model_version
-        )));
-    }
-    let symbols = if request.symbols.is_empty() {
-        let conn = db.lock();
-        let mut stmt = conn
-            .prepare("SELECT symbol FROM trading_symbols WHERE enabled=1 ORDER BY sort_order LIMIT 30")
-            .map_err(internal)?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(internal)?;
-        let values: Vec<String> = rows.filter_map(Result::ok).collect();
-        if values.is_empty() {
-            return Err(bad("未提供 symbols，且默认标的池为空"));
+fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn run_id_for(client: Option<&str>, prefix: &str, data_hash: &str) -> Result<String, ApiError> {
+    if let Some(id) = client {
+        if !valid_run_id(id) {
+            return Err(bad("client_run_id 只能包含字母数字、短横线与下划线"));
         }
-        values
-    } else {
-        request.symbols.clone()
-    };
-    let config = RunConfig {
-        symbols: symbols.clone(),
+        return Ok(id.to_string());
+    }
+    Ok(format!("{prefix}-{}-{}", crate::now_millis(), &data_hash[..8]))
+}
+
+fn cancel_registry() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static CANCELLATIONS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    CANCELLATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_cancel(id: &str) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = cancel_registry().lock() {
+        map.insert(id.to_string(), flag.clone());
+    }
+    flag
+}
+
+fn unregister_cancel(id: &str) {
+    if let Ok(mut map) = cancel_registry().lock() {
+        map.remove(id);
+    }
+}
+
+fn resolve_symbols(db: &Db, requested: &[String]) -> Result<Vec<String>, ApiError> {
+    if !requested.is_empty() {
+        return Ok(requested.to_vec());
+    }
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare("SELECT symbol FROM trading_symbols WHERE enabled=1 ORDER BY sort_order LIMIT 30")
+        .map_err(internal)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(internal)?;
+    let values: Vec<String> = rows.filter_map(Result::ok).collect();
+    if values.is_empty() {
+        return Err(bad("未提供 symbols，且默认标的池为空"));
+    }
+    Ok(values)
+}
+
+fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
+    RunConfig {
+        symbols,
         start_ts: request.start_ts,
         end_ts: request.end_ts,
         timeframe: request.timeframe.clone(),
@@ -209,14 +245,36 @@ async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Js
         model_version: request.model_version.clone(),
         signal_shift_bars: request.signal_shift_bars,
         trials: request.trials.max(1),
-    };
+    }
+}
+
+fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiError> {
+    if request.end_ts <= request.start_ts {
+        return Err(bad("end_ts 必须大于 start_ts"));
+    }
+    if !allowed_timeframes().contains(&request.timeframe.as_str()) {
+        return Err(bad(format!("不支持的周期: {}", request.timeframe)));
+    }
+    if request.model_version != "nq-qxqy-1.0.0" {
+        return Err(bad(format!(
+            "当前只支持内置模型 nq-qxqy-1.0.0，收到 {}",
+            request.model_version
+        )));
+    }
+    let symbols = resolve_symbols(db, &request.symbols)?;
+    let config = config_from(request, symbols.clone());
     let dataset = {
         let conn = db.lock();
         load_dataset(&conn, &symbols, &config.timeframe, config.start_ts, config.end_ts)
             .map_err(bad)?
     };
+    Ok((dataset, config))
+}
+
+async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Json<Value>, ApiError> {
+    let (dataset, config) = prepare(&db, &request)?;
     let data_hash = dataset.hash();
-    let run_id = format!("bt-{}-{}", crate::now_millis(), &data_hash[..8]);
+    let run_id = run_id_for(request.client_run_id.as_deref(), "bt", &data_hash)?;
     let config_json = serde_json::to_string(&config).map_err(internal)?;
     {
         let conn = db.lock();
@@ -229,14 +287,15 @@ async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Js
         )
         .map_err(internal)?;
     }
-
+    let cancel = register_cancel(&run_id);
     let dataset_for_run = dataset.clone();
     let config_for_run = config.clone();
     let result = tokio::task::spawn_blocking(move || {
-        crate::backtest::run(&dataset_for_run, &config_for_run)
+        crate::backtest::run_with_cancel(&dataset_for_run, &config_for_run, &cancel)
     })
     .await
     .map_err(|error| internal(format!("回测任务异常: {error}")))?;
+    unregister_cancel(&run_id);
     let result: RunResult = match result {
         Ok(value) => value,
         Err(error) => {
@@ -251,6 +310,137 @@ async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<Js
         crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
     }
     Ok(Json(json!({"run_id": run_id, "result": result})))
+}
+
+#[derive(Debug, Deserialize)]
+struct WalkForwardRequest {
+    #[serde(flatten)]
+    base: RunRequest,
+    train_bars: usize,
+    test_bars: usize,
+    #[serde(default)]
+    step_bars: Option<usize>,
+    #[serde(default)]
+    embargo_bars: usize,
+    #[serde(default)]
+    max_folds: Option<usize>,
+}
+
+async fn walkforward(
+    State(db): State<Db>,
+    Json(request): Json<WalkForwardRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (dataset, config) = prepare(&db, &request.base)?;
+    let wf = WalkForwardConfig {
+        train_bars: request.train_bars,
+        test_bars: request.test_bars,
+        step_bars: request.step_bars,
+        embargo_bars: request.embargo_bars,
+        max_folds: request.max_folds,
+    };
+    let data_hash = dataset.hash();
+    let run_id = run_id_for(request.base.client_run_id.as_deref(), "wf", &data_hash)?;
+    let config_json = serde_json::to_string(&json!({"run": config, "walkforward": wf}))
+        .map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::insert_running(
+            &conn,
+            &run_id,
+            &config_json,
+            &data_hash,
+            &config.model_version,
+        )
+        .map_err(internal)?;
+    }
+    let cancel = register_cancel(&run_id);
+    let dataset_for_run = dataset.clone();
+    let config_for_run = config.clone();
+    let wf_for_run = wf.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::backtest::walkforward::run(&dataset_for_run, &config_for_run, &wf_for_run, &cancel)
+    })
+    .await
+    .map_err(|error| internal(format!("walk-forward 任务异常: {error}")))?;
+    unregister_cancel(&run_id);
+    let result = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let conn = db.lock();
+            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
+            return Err(bad(error));
+        }
+    };
+    let result_json = serde_json::to_string(&result).map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
+    }
+    Ok(Json(json!({"run_id": run_id, "result": result})))
+}
+
+#[derive(Debug, Deserialize)]
+struct GridRequest {
+    #[serde(flatten)]
+    base: RunRequest,
+    #[serde(default)]
+    grid: GridSpec,
+    #[serde(default = "default_max_combos")]
+    max_combos: usize,
+}
+
+fn default_max_combos() -> usize {
+    64
+}
+
+async fn grid(State(db): State<Db>, Json(request): Json<GridRequest>) -> Result<Json<Value>, ApiError> {
+    let (dataset, config) = prepare(&db, &request.base)?;
+    let data_hash = dataset.hash();
+    let run_id = run_id_for(request.base.client_run_id.as_deref(), "grid", &data_hash)?;
+    let config_json = serde_json::to_string(&json!({"run": config, "grid": request.grid}))
+        .map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::insert_running(
+            &conn,
+            &run_id,
+            &config_json,
+            &data_hash,
+            &config.model_version,
+        )
+        .map_err(internal)?;
+    }
+    let cancel = register_cancel(&run_id);
+    let dataset_for_run = dataset.clone();
+    let config_for_run = config.clone();
+    let grid_for_run = request.grid.clone();
+    let max_combos = request.max_combos;
+    let result = tokio::task::spawn_blocking(move || {
+        crate::backtest::grid::run(
+            &dataset_for_run,
+            &config_for_run,
+            &grid_for_run,
+            &cancel,
+            max_combos,
+        )
+    })
+    .await
+    .map_err(|error| internal(format!("参数扫描任务异常: {error}")))?;
+    unregister_cancel(&run_id);
+    let entries = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let conn = db.lock();
+            let _ = crate::backtest::store::fail(&conn, &run_id, &error);
+            return Err(bad(error));
+        }
+    };
+    let result_json = serde_json::to_string(&entries).map_err(internal)?;
+    {
+        let conn = db.lock();
+        crate::backtest::store::finish(&conn, &run_id, &result_json).map_err(internal)?;
+    }
+    Ok(Json(json!({"run_id": run_id, "entries": entries})))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -310,11 +500,19 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
         .map_err(|error| internal(error.to_string()))
 }
 
-async fn cancel(State(_db): State<Db>, Path(_id): Path<String>) -> Result<Json<Value>, ApiError> {
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({"detail": "回测为同步执行，取消需下一阶段接入运行句柄"})),
-    ))
+async fn cancel(State(_db): State<Db>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let flag = {
+        let map = cancel_registry().lock().map_err(|_| internal("取消注册表锁不可用"))?;
+        map.get(&id).cloned()
+    };
+    let flag = flag.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": format!("回测 {id} 不在运行中")})),
+        )
+    })?;
+    flag.store(true, Ordering::Relaxed);
+    Ok(Json(json!({"cancelled": true, "id": id})))
 }
 
 async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {

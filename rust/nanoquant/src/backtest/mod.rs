@@ -7,13 +7,14 @@ pub mod api;
 pub mod costs;
 pub mod data;
 pub mod engine;
+pub mod grid;
 pub mod metrics;
 pub mod store;
 pub mod strategy;
+pub mod walkforward;
 
 use serde::{Deserialize, Serialize};
 
-pub use data::{Bar, Dataset, DatasetMeta, FundingPoint, QualityIssue};
 
 /// 方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,4 +160,4 @@ pub struct RunResult {
 }
 
 /// 事件驱动引擎入口。
-pub use engine::run;
+pub use engine::{run, run_with_cancel};

@@ -22,6 +22,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("backup-drill", "创建 → 校验 → 还原 → 失败回滚演练"),
     ("archive-replay", "回放归档 JSONL 到临时库"),
+    (
+        "backtest",
+        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json）",
+    ),
     ("cleanup-history", "清理历史事件/信号（默认 dry-run）"),
     (
         "config-audit",
@@ -435,6 +439,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "config-audit" => config_audit_command(&options),
         "config-cleanup" => config_cleanup_command(&options),
         "archive-replay" => archive_replay(&options),
+        "backtest" => backtest_command(&options),
         "backup-create" => backup_create(&options),
         "backup-drill" => backup_drill(&options),
 
@@ -1530,6 +1535,46 @@ fn json_to_sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
+fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let interval = options
+        .interval
+        .clone()
+        .unwrap_or_else(|| "1h".to_string());
+    let step = crate::history::interval_ms(&interval)
+        .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
+    let bars = options.bars.unwrap_or(500).clamp(50, 5_000) as i64;
+    let symbols: Vec<String> = options
+        .symbols
+        .clone()
+        .unwrap_or_else(|| "BTCUSDT".to_string())
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_uppercase)
+        .collect();
+    if symbols.is_empty() {
+        return Err((2, "缺少 --symbols".to_string()));
+    }
+    let end_ts = crate::now_millis();
+    let start_ts = end_ts - bars * step;
+    let dataset = {
+        let conn = db.lock();
+        crate::backtest::api::load_dataset(&conn, &symbols, &interval, start_ts, end_ts)
+            .map_err(|error| (1, error))?
+    };
+    let config = crate::backtest::RunConfig {
+        symbols,
+        start_ts,
+        end_ts,
+        timeframe: interval,
+        ..crate::backtest::RunConfig::default()
+    };
+    let result = crate::backtest::run(&dataset, &config).map_err(|error| (1, error))?;
+    let value = serde_json::to_value(&result).map_err(|error| (1, error.to_string()))?;
+    Ok((0, value))
+}
+
 fn archive_replay(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let file = options
         .file
@@ -1974,7 +2019,7 @@ mod tests {
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 21);
+        assert_eq!(text.len(), 22);
         for name in [
             "preflight",
             "reconcile",
@@ -1982,6 +2027,7 @@ mod tests {
             "backup-create",
             "backup-drill",
             "archive-replay",
+            "backtest",
             "cleanup-history",
             "config-audit",
             "config-cleanup",

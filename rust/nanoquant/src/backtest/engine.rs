@@ -4,10 +4,11 @@
 //! 同一根 bar 同时触发止损和止盈时，按止损成交。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nanoquant_model_sdk::{Action, Signal};
 
-use crate::backtest::costs::{self, Costs};
+use crate::backtest::costs;
 use crate::backtest::data::Dataset;
 use crate::backtest::metrics;
 use crate::backtest::{ExecutionMode, RunConfig, RunResult, Side, Trade};
@@ -51,6 +52,14 @@ fn side_of(action: Action) -> Option<Side> {
 
 /// 执行一次回测。任何契约/数据错误直接失败，不做静默回退。
 pub fn run(dataset: &Dataset, config: &RunConfig) -> Result<RunResult, String> {
+    run_with_cancel(dataset, config, &AtomicBool::new(false))
+}
+
+pub fn run_with_cancel(
+    dataset: &Dataset,
+    config: &RunConfig,
+    cancel: &AtomicBool,
+) -> Result<RunResult, String> {
     let warnings = dataset
         .validate(config)?
         .into_iter()
@@ -69,6 +78,9 @@ pub fn run(dataset: &Dataset, config: &RunConfig) -> Result<RunResult, String> {
     let mut previous_ts = timeline[0];
 
     for (index, ts) in timeline.iter().copied().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("回测已取消".into());
+        }
         // 1. 上一根信号在下一根开盘成交。
         let due: Vec<PendingEntry> = pending
             .iter()
@@ -433,6 +445,7 @@ fn funding_between(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backtest::costs::Costs;
     use crate::backtest::data::{Bar, Dataset};
 
     fn bars(count: usize, start: f64) -> Vec<Bar> {
