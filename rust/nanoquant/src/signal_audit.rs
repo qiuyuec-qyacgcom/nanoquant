@@ -268,7 +268,7 @@ impl AuditSignal {
         let source = match classify_gate(&self.reject_reason, &self.stage) {
             "none" => return None,
             "funding_veto" => "funding_veto",
-
+            "news_veto" => "news_veto",
             "score_split_low" => "score_split_low",
             "ai_fail_open" => "ai_fail_open",
             "ai_dq" | "ai_rr" | "ai_confidence" | "ai_direction" => "ai_veto",
@@ -280,8 +280,9 @@ impl AuditSignal {
 
 /// 把拒绝原因归到稳定的闸门类别；前缀匹配保证同一类原因不会因数字变化而漂移。
 fn classify_gate(reason: &str, _stage: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 10] = [
+    const PREFIXES: [(&str, &str); 11] = [
         ("资金费率不利", "funding_veto"),
+        ("负面事件否决", "news_veto"),
         ("同方向持仓已达上限", "direction_limit"),
         ("高相关同方向持仓过多", "correlation_limit"),
         ("评分低于 AI 分流下限", "score_split_low"),
@@ -569,8 +570,9 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 11] = [
+const GATE_KEYS: [&str; 12] = [
     "funding_veto",
+    "news_veto",
     "direction_limit",
     "correlation_limit",
     "score_split_low",

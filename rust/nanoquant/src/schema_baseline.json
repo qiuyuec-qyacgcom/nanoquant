@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 22,
-  "model_table_count": 22,
+  "table_count": 25,
+  "model_table_count": 23,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -33,7 +33,6 @@
     "evolution_runs",
     "experiences",
     "mantras",
-
     "orders",
     "positions",
     "settings_audit",
@@ -41,7 +40,9 @@
     "strategy_profiles",
     "trades",
     "trading_symbols",
-    "write_failures"
+    "write_failures",
+    "news_events",
+    "news_messages"
   ],
   "tables": [
     {
@@ -3497,6 +3498,293 @@
               "seqno": 1,
               "cid": 1,
               "name": "ts"
+            }
+          ]
+        }
+      ],
+      "foreign_keys": []
+    },
+    {
+      "name": "news_events",
+      "sql": "CREATE TABLE news_events (\n\tid INTEGER NOT NULL, \n\ttitle VARCHAR(400) NOT NULL, \n\tsources INTEGER NOT NULL DEFAULT 0, \n\tmessages INTEGER NOT NULL DEFAULT 0, \n\tfirst_at VARCHAR(32), \n\tlast_update_at VARCHAR(32), \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "title",
+          "type": "VARCHAR(400)",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "sources",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "messages",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "first_at",
+          "type": "VARCHAR(32)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "last_update_at",
+          "type": "VARCHAR(32)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [],
+      "foreign_keys": []
+    },
+    {
+      "name": "news_messages",
+      "sql": "CREATE TABLE news_messages (\n\tid INTEGER NOT NULL, \n\tevent_id INTEGER, \n\tts INTEGER NOT NULL, \n\ttime_text VARCHAR(32), \n\ttitle VARCHAR(400) NOT NULL, \n\tsummary TEXT NOT NULL DEFAULT '', \n\tsentiment VARCHAR(16) NOT NULL DEFAULT 'neutral', \n\timportance INTEGER, \n\tsymbols TEXT NOT NULL DEFAULT '[]', \n\tsource_id VARCHAR(80), \n\tsource_name VARCHAR(120), \n\tsource_type VARCHAR(16), \n\turl VARCHAR(800), \n\toriginal TEXT, \n\ttags TEXT NOT NULL DEFAULT '[]', \n\tasset VARCHAR(32), \n\tcategory VARCHAR(64), \n\tai BOOLEAN NOT NULL DEFAULT 0, \n\toriginal_truncated BOOLEAN NOT NULL DEFAULT 0, \n\tfetched_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "event_id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "time_text",
+          "type": "VARCHAR(32)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "title",
+          "type": "VARCHAR(400)",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "summary",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "sentiment",
+          "type": "VARCHAR(16)",
+          "notnull": true,
+          "default": "'neutral'",
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "importance",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "symbols",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "source_id",
+          "type": "VARCHAR(80)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "source_name",
+          "type": "VARCHAR(120)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "source_type",
+          "type": "VARCHAR(16)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "url",
+          "type": "VARCHAR(800)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "original",
+          "type": "TEXT",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "tags",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "asset",
+          "type": "VARCHAR(32)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 16,
+          "name": "category",
+          "type": "VARCHAR(64)",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 17,
+          "name": "ai",
+          "type": "BOOLEAN",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 18,
+          "name": "original_truncated",
+          "type": "BOOLEAN",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 19,
+          "name": "fetched_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_news_messages_ts",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 2,
+              "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ix_news_messages_sentiment",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 6,
+              "name": "sentiment"
+            }
+          ]
+        },
+        {
+          "name": "ix_news_messages_event",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 1,
+              "name": "event_id"
+            }
+          ]
+        },
+        {
+          "name": "ix_news_messages_source",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 9,
+              "name": "source_id"
             }
           ]
         }

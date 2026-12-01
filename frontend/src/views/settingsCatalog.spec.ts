@@ -16,9 +16,9 @@ describe('参数配置目录', () => {
 
       'rl_exec',
       'symbol_scan',
-      'risk',
+'risk',
       'data',
-
+      'news',
       'system',
       'backup',
       'security',

@@ -12,9 +12,9 @@ export const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('../layouts/SiteLayout.vue'),
     children: [
-      { path: '', name: 'home', component: () => import('../views/site/HomeView.vue') },
+{ path: '', name: 'home', component: () => import('../views/site/HomeView.vue') },
       { path: 'charts', name: 'site-charts', component: () => import('../views/site/ChartsView.vue') },
-
+      { path: 'insights', name: 'site-insights', component: () => import('../views/site/InsightsView.vue') },
       { path: 'about', name: 'site-about', component: () => import('../views/site/AboutView.vue') },
     ],
   },
@@ -52,9 +52,9 @@ export const routes: RouteRecordRaw[] = [
         meta: { workspace: 'research' },
         children: [
           { path: '', redirect: '/admin/research/strategies' },
-          { path: 'strategies', name: 'research-strategies', component: () => import('../views/StrategiesView.vue') },
+{ path: 'strategies', name: 'research-strategies', component: () => import('../views/StrategiesView.vue') },
           { path: 'backtest', name: 'research-backtest', component: () => import('../views/BacktestView.vue') },
-
+          { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
         ],
       },
       {
@@ -89,8 +89,9 @@ export const routes: RouteRecordRaw[] = [
       { path: 'signals', redirect: legacy('/admin/trading/signals') },
       { path: 'symbols', redirect: legacy('/admin/trading/symbols') },
       { path: 'strategies', redirect: legacy('/admin/research/strategies') },
-      { path: 'backtest', redirect: legacy('/admin/research/backtest') },
+{ path: 'backtest', redirect: legacy('/admin/research/backtest') },
 
+      { path: 'news', redirect: legacy('/admin/research/news') },
 
       { path: 'evolution', redirect: legacy('/admin/ai/evolution') },
       { path: 'journal', redirect: legacy('/admin/ai/journal') },

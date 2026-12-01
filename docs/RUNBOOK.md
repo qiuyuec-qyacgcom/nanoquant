@@ -195,3 +195,11 @@ P4 已完成 legacy 后端与虚拟环境退役，迁移期回滚开关不再存
 
 门禁依赖本地历史 K 线；`data.keep_days` 默认 30 天，若回测基线交易不足 10 笔会跳过进化。需要更完整的进化评估时，可增大保留期或先用 `ops import-klines` 导入历史。失败/跳过会每小时重试一次，不会每轮刷回测。
 
+### 8.9 1ms.news 资讯
+
+- 数据源：`https://api.1ms.news`；REST `/v1/news` 负责首次回填与 `since_id` 补漏，SSE `/v1/stream` 负责实时推送；无 Key 时匿名限速，配置 Key 后 300 次/分钟、10 条实时连接。
+- API Key：在「AI 治理 → 资讯情绪」页面填写或一键申请（`POST /v1/keys`）；后端加密保存，只回显前缀，不进入普通参数页。
+- 后台任务：SSE 常驻 + 每 `poll_interval_sec` 用 REST 对账；断线指数退避并用最后消息 id 作为 `since_id` 重连；失败只写 `engine_state.news.last_error`，不影响交易。
+- 负面否决：利空（`down`）且命中交易对、重要度达到阈值、在回看窗口内时，否决同向开多；可在设置 → 资讯关闭。
+- 数据保留：`news_messages` / `news_events` 默认保留 7 天，由后台任务自动清理。
+

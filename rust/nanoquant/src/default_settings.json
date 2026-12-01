@@ -138,7 +138,7 @@
     "prompt_profile": "full",
     "circuit_breaker_failures": 3,
     "circuit_breaker_sec": 60,
-
+    "inject_news": true,
     "inject_mantras": true,
     "personas": [
       {
@@ -187,9 +187,23 @@
     "demo_api_key_enc": "",
     "demo_api_secret_enc": "",
     "live_api_key_enc": "",
-    "live_api_secret_enc": ""
+"live_api_secret_enc": ""
   },
-
+  "news": {
+    "enabled": true,
+    "base_url": "https://api.1ms.news",
+    "api_key_enc": "",
+    "request_timeout_sec": 12,
+    "poll_interval_sec": 30,
+    "hours": 24,
+    "limit": 100,
+    "keep_days": 7,
+    "realtime_enabled": true,
+    "veto_enabled": true,
+    "veto_window_min": 30,
+    "veto_min_importance": 2,
+    "veto_max_items": 3
+  },
   "evolution": {
     "enabled": true,
     "review_on_close": true,

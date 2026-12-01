@@ -12,9 +12,9 @@ use crate::db::Db;
 
 pub fn routes() -> Router<Db> {
     Router::new()
-        .route("/public/overview", get(home))
+.route("/public/overview", get(home))
         .route("/public/config", get(config))
-
+        .route("/public/news", get(public_news))
         .route("/public/performance", get(performance))
         .route("/public/pool", get(pool))
         .route("/public/mantras", get(mantras))
@@ -53,7 +53,7 @@ async fn home(State(db): State<Db>) -> Result<Json<Value>, MarketError> {
         .unwrap_or(Value::Null);
     let symbols = enabled_symbols(&db)?;
     let mut payload = json!({"updated_at": crate::now(), "symbol_count": symbols.len(),
-        "pool": symbols, "pool_empty": symbols.is_empty()});
+        "pool": symbols, "pool_empty": symbols.is_empty(), "news": crate::news::public_overview(&db)});
     if public["show_engine_status"].as_bool().unwrap_or(true) {
         let engine = db
             .setting("engine")
@@ -177,6 +177,25 @@ async fn pool(State(db): State<Db>) -> Result<Json<Value>, (StatusCode, Json<Val
         .collect();
     let count = symbols.len();
     Ok(json!({ "symbols": symbols, "count": count, "empty": count == 0, "updated_at": crate::now() }).into())
+}
+
+#[derive(Deserialize)]
+struct PublicNewsQuery {
+    limit: Option<i64>,
+    #[serde(default)]
+    source: String,
+}
+
+async fn public_news(
+    State(db): State<Db>,
+    Query(query): Query<PublicNewsQuery>,
+) -> Result<Json<Value>, MarketError> {
+    require_site(&db)?;
+    let limit = bounded(query.limit.unwrap_or(30), 1, 100, "limit")?;
+    Ok(Json(json!({
+        "items": crate::news::public_items(&db, limit, &query.source),
+        "sentiment": crate::news::public_overview(&db),
+    })))
 }
 
 #[derive(Deserialize)]

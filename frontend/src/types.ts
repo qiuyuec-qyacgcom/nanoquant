@@ -101,6 +101,76 @@ export interface EngineStatus {
 }
 
 
+export interface NewsItem {
+  id: number
+  ts: number
+  time?: string
+  title: string
+  summary?: string
+  sentiment: string
+  importance?: number | null
+  symbols: string[]
+  source?: { id?: string | null; name?: string | null; type?: string | null } | null
+  url?: string
+  original?: string
+  tags?: string[]
+  asset?: string | null
+  category?: string | null
+  ai?: boolean
+  original_truncated?: boolean
+  event?: { id: number; sources: number; messages: number; title: string } | null
+}
+
+export interface NewsOverview {
+  hours: number
+  total: number
+  events: number
+  sources: number
+  sentiment: { up: number; down: number; neutral: number }
+  sentiment_index: number
+  top_symbols: { symbol: string; count: number }[]
+}
+
+export interface NewsEvent {
+  id: number
+  title: string
+  sources: number
+  messages: number
+  first_at?: string | null
+  last_update_at?: string | null
+  items: NewsItem[]
+}
+
+export interface NewsSource {
+  id: string
+  name: string
+  type: string
+  members?: number
+  recent_messages?: number
+  description?: string
+}
+
+export interface NewsDigest {
+  hour_start: string
+  hour_end: string
+  message_count: number
+  items: { text: string; sentiment: string; sources: string[]; links: string[] }[]
+}
+
+export interface NewsStatus {
+  enabled: boolean
+  configured: boolean
+  prefix: string
+  mode: string
+  last_sync_at: number
+  last_id: number
+  last_error: string
+  messages: number
+  events: number
+  sources: number
+  me: any
+}
+
 export interface Mantra {
   id: number
   title: string

@@ -41,7 +41,7 @@ const aiCfg = reactive<any>({
   monthly_budget_usd: 3,
   timeout_sec: 45,
   temperature: 0.2,
-
+  inject_news: true,
   inject_mantras: true,
   personas: [] as any[],
   decision_schema_version: 2,
@@ -387,7 +387,7 @@ onMounted(loadAll)
             <span class="label">提示词档位</span>
             <select v-model="aiCfg.prompt_profile" class="select">
               <option value="full">完整上下文</option>
-              <option value="slim">瘦身（8 根 K 线 / 3 条经验与心法）</option>
+              <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
             </select>
           </div>
           <div class="field">
@@ -425,7 +425,10 @@ onMounted(loadAll)
             <div class="switch" :class="{ on: aiCfg.inject_mantras }" @click="aiCfg.inject_mantras = !aiCfg.inject_mantras" />
             <span class="label">注入分析心法</span>
           </div>
-
+          <div class="row" style="gap: 6px">
+            <div class="switch" :class="{ on: aiCfg.inject_news }" @click="aiCfg.inject_news = !aiCfg.inject_news" />
+            <span class="label">注入 1ms.news 资讯</span>
+          </div>
         </div>
 
         <div v-if="aiCfg.mode === 'committee'" class="stack" style="gap: 8px">

@@ -378,6 +378,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       hint: '越低输出越稳定；复核建议 0.1–0.3',
     },
 
+    inject_news: { label: '注入资讯', hint: '把 1ms.news 最近资讯与情绪放进 AI 复核上下文' },
     inject_mantras: { label: '注入心法', hint: '把自进化心法放进 AI 复核上下文' },
     personas: {
       label: '评审角色',
@@ -403,7 +404,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     prompt_profile: {
       label: '提示词档位',
       widget: 'select',
-      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 3 条经验与心法）']],
+      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）']],
       hint: '瘦身只压缩注入上下文，不改 prompt 文本与输出上限；用于对比延迟与效果',
     },
     circuit_breaker_failures: {
@@ -432,7 +433,19 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   journal: {
     enabled: { label: '启用决策经验闭环', hint: '关闭后不再记录决策、不打标、不归档、不注入' },
   },
-
+  news: {
+    enabled: { label: '启用资讯', hint: '关闭后不再拉取 1ms.news' },
+    base_url: { label: '1ms.news 地址', hint: '默认 https://api.1ms.news' },
+    poll_interval_sec: { label: 'REST 对账间隔', unit: '秒', hint: 'SSE 实时之外，按该间隔用 since_id 补漏；范围 5–3600' },
+    hours: { label: '首次回填', unit: '小时', hint: '首次没有本地数据时拉取最近多少小时；范围 1–336' },
+    limit: { label: '单次拉取上限', unit: '条', hint: '范围 1–200' },
+    keep_days: { label: '本地保留', unit: '天', hint: '超过该天数的资讯自动清理' },
+    realtime_enabled: { label: 'SSE 实时', hint: '配置 API Key 后启用；断线自动用 since_id 重连' },
+    veto_enabled: { label: '负面否决', hint: '利空且命中交易对时否决同向开多' },
+    veto_window_min: { label: '否决回看窗口', unit: '分钟', hint: '范围 5–240' },
+    veto_min_importance: { label: '最低重要度', hint: '0–3，低于该等级的利空不触发否决' },
+    veto_max_items: { label: '否决引用条数', unit: '条', hint: '范围 1–10' },
+  },
   data: {
 
     keep_days: { label: '行情保留天数', unit: '天', hint: '落库的 K 线保留多久；超期自动清理，0=不清理' },

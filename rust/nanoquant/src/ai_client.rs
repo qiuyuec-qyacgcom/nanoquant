@@ -909,7 +909,7 @@ pub struct AiConfig {
     pub timeout_sec: i64,
     pub temperature: f64,
     pub decision_schema_version: i64,
-
+    pub inject_news: bool,
     pub inject_mantras: bool,
 
     /// 是否按 AI 置信度缩放仓位（0.5 + 0.5 * c）。
@@ -946,7 +946,7 @@ impl Default for AiConfig {
             timeout_sec: 45,
             temperature: 0.2,
             decision_schema_version: 2,
-
+            inject_news: true,
             inject_mantras: true,
 
             scale_on_confidence: true,
@@ -1014,6 +1014,9 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
         cfg.decision_schema_version = item;
     }
 
+    if let Some(item) = value.get("inject_news").and_then(Value::as_bool) {
+        cfg.inject_news = item;
+    }
     if let Some(item) = value.get("inject_mantras").and_then(Value::as_bool) {
         cfg.inject_mantras = item;
     }
@@ -1143,7 +1146,7 @@ pub fn bump_calls(db: &Db, now: i64) {
     }
 }
 
-const CODE_TEXT: [(i64, &str); 23] = [
+const CODE_TEXT: [(i64, &str); 24] = [
     (1, "趋势结构与信号方向一致，EMA 多头排列"),
     (2, "短周期动量延续，回撤风险可控"),
     (3, "量能放大配合方向，突破有效性较高"),
@@ -1159,14 +1162,15 @@ const CODE_TEXT: [(i64, &str); 23] = [
     (13, "RSI 超卖，追空反弹风险"),
     (14, "多头拥挤，资金费率偏正"),
     (15, "空头拥挤，资金费率偏负"),
-    (16, "量化信号与结构互相矛盾"),
-    (17, "关键数据缺失，无法验证"),
-    (18, "ATR 波动率处于可交易区间"),
-    (19, "波动率过高，止损易被扫"),
-    (20, "强平价距止损过近，杠杆偏高"),
-    (21, "价格临近前高/前低阻力"),
-    (22, "量比不足，缺乏承接"),
-    (23, "参考心法提示的历史相似情形"),
+    (16, "新闻面存在反向风险事件"),
+    (17, "量化信号与结构/资讯互相矛盾"),
+    (18, "关键数据缺失，无法验证"),
+    (19, "ATR 波动率处于可交易区间"),
+    (20, "波动率过高，止损易被扫"),
+    (21, "强平价距止损过近，杠杆偏高"),
+    (22, "价格临近前高/前低阻力"),
+    (23, "量比不足，缺乏承接"),
+    (24, "参考心法提示的历史相似情形"),
 ];
 
 const INVALIDATION_CODES: [(i64, &str); 8] = [

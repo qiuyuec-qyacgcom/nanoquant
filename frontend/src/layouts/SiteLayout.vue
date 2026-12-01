@@ -10,7 +10,7 @@ const route = useRoute()
 const nav = [
   { path: '/', label: '首页', ico: '⌂' },
   { path: '/charts', label: '行情', ico: '▤' },
-
+  { path: '/insights', label: '观点', ico: '✦' },
   { path: '/about', label: '关于', ico: 'ⓘ' },
 ]
 

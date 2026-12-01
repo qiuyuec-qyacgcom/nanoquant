@@ -190,6 +190,11 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         }
         (mantra_text, mantra_ids, experiences)
     };
+    let news = if cfg.inject_news {
+        crate::news::digest_rows(&state.db, Some(&proposal.symbol), if slim { 4 } else { 8 })
+    } else {
+        Vec::new()
+    };
 
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
         json!({
@@ -213,7 +218,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "decision_experiences",
             "symbol_analysis",
             "oi",
-
+            "news_sentiment",
             "quant_signal"
         ],
         "strategy": profile,
@@ -252,6 +257,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "min_confidence": cfg.min_confidence,
         },
 
+        "news": news,
         "quant_signal": quant_signal,
         "proposal": {
             "side": proposal.side,
@@ -272,7 +278,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "review_focus": "这是 NQ-QXQY 量化模型信号：只判断事件、流动性与尾部风险，不要复述方向，不得修改止损止盈。",
         },
     });
-    crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_mantras);
+    crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
     let messages = crate::ai_analysis::decision_messages_for_mode(&context, &cfg.personas);
     let build_call = || {
         let mut call = ChatCall::new(&messages, "engine_review");

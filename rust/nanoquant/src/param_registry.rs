@@ -296,6 +296,22 @@ const VISIBLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "news",
+        &[
+            "enabled",
+            "base_url",
+            "poll_interval_sec",
+            "hours",
+            "limit",
+            "keep_days",
+            "realtime_enabled",
+            "veto_enabled",
+            "veto_window_min",
+            "veto_min_importance",
+            "veto_max_items",
+        ],
+    ),
+    (
 
         "system",
         &[

@@ -32,7 +32,7 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 13] = [
+pub(crate) const GROUPS: [&str; 14] = [
     "engine",
     "risk",
     "strategy",
@@ -40,6 +40,7 @@ pub(crate) const GROUPS: [&str; 13] = [
     "symbol_scan",
     "ai",
     "data",
+    "news",
     "evolution",
     "backup",
     "security",
@@ -53,8 +54,22 @@ async fn read_all(State(db): State<Db>) -> Json<Value> {
     let mut groups = Map::new();
     let mut defaults = Map::new();
     for name in GROUPS {
-        groups.insert(name.to_string(), group_value(&conn, name));
-        defaults.insert(name.to_string(), defaults_of(name));
+        let mut value = group_value(&conn, name);
+        let mut fallback = defaults_of(name);
+        if name == "news" {
+            let configured = stored(&conn, "news")["api_key_enc"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty());
+            if let Some(map) = value.as_object_mut() {
+                map.remove("api_key_enc");
+                map.insert("api_key_configured".into(), json!(configured));
+            }
+            if let Some(map) = fallback.as_object_mut() {
+                map.remove("api_key_enc");
+            }
+        }
+        groups.insert(name.to_string(), value);
+        defaults.insert(name.to_string(), fallback);
     }
     json!({ "groups": groups, "defaults": defaults }).into()
 }

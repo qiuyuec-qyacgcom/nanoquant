@@ -66,7 +66,7 @@ mod manage;
 mod market_store;
 
 
-
+mod news;
 mod oi_regime;
 mod ops_tools;
 mod param_registry;
@@ -364,6 +364,12 @@ async fn main() {
         // 行情留存清理：落库的 K 线按 data.keep_days 保留，超期自动删除。
         crate::market_store::spawn_retention_task(db.clone(), stop_tx.subscribe());
 
+        // 1ms.news：REST 对账 + SSE 实时；无 key 时仅 REST 匿名限速。
+        crate::news::spawn_scheduler(
+            crate::news::NewsState::new(db.clone(), master_key.clone()),
+            stop_tx.subscribe(),
+        );
+
         // 可用余额/钱包直接读交易所账户接口，同样不受策略周期限制。
         tokio::spawn(crate::account_balance::run_account_balance_task(
             db,
@@ -527,6 +533,17 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         )));
 
         api = api.merge(public::routes().with_state(database.clone()));
+        let news_state = news::NewsState::new(
+            database.clone(),
+            state
+                .auth
+                .security
+                .lock()
+                .expect("security")
+                .master_key
+                .clone(),
+        );
+        api = api.merge(news::routes().with_state(news_state));
         api = api.merge(engine::routes().with_state(database.clone()));
 
         api = api.merge(engine_actions::routes().with_state(state.clone()));

@@ -82,5 +82,9 @@ export const publicOi = (symbol: string, interval = '15m') =>
   pubGet<PublicOiSignal>(`/oi?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`)
 
 
+export const publicNews = (limit = 30, source = '') =>
+  pubGet<{ items: import('../types').NewsItem[]; sentiment: import('../types').NewsOverview }>(
+    `/news?limit=${limit}${source ? `&source=${encodeURIComponent(source)}` : ''}`,
+  )
 export const publicMantras = (limit = 8) => pubGet(`/mantras?limit=${limit}`)
 export const publicPerformance = () => pubGet('/performance')

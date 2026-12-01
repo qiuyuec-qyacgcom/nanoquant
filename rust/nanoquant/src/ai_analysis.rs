@@ -42,11 +42,16 @@ struct AnalyzeIn {
     symbol: String,
     #[serde(default = "default_interval")]
     interval: String,
-
+    #[serde(default = "default_true")]
+    include_news: bool,
 }
 
 fn default_interval() -> String {
     "1m".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 
@@ -355,13 +360,13 @@ fn decision_system_prompt() -> String {
      vb: valid bars 1..24 (0 = not given); ep: preferred entry price (0 = not given, within 0.5% of current price). \
      Four Chinese text fields (why+risk+inv+f) must not exceed 2000 chars in total (including indicator/supplement prefixes). \
      r/k codes: 1trend 2momentum 3volume 4funding 5oi 6meanrev 7breakout 8exhaust 9fees 10illiquid \
-     11spread 12overbought 13oversold 14crowdlong 15crowdshort 16conflict 17nodata 18volok \
-     19volhigh 20liqnear 21resist 22lowvol 23mantra. \
+     11spread 12overbought 13oversold 14crowdlong 15crowdshort 16news 17conflict 18nodata 19volok \
+     20volhigh 21liqnear 22resist 23lowvol 24mantra. \
      Do not propose or modify any parameters during entry review. \
      Rules: fee~0.1% round trip; if edge<fee -> H. Missing data -> H. Only veto the trade; never loosen the stop. \
      Before deciding, review in this exact order: global strategy (if present) -> self-evolving mantras (if present) \
-     -> relevant experiences (if present) -> per-symbol features/klines/OI/funding -> quant signal. \
-     Use every provided signal; never ignore OI, funding or quant reasons. \
+     -> relevant experiences (if present) -> per-symbol features/klines/OI/funding -> news sentiment -> quant signal. \
+     Use every provided signal; never ignore OI, news, funding or quant reasons. \
      Hard risk limits always win. \
      Think silently; the answer itself MUST be only the JSON object.",
     ]
@@ -396,14 +401,21 @@ pub(crate) fn persona_system_hint(personas: &[AiPersona]) -> Option<String> {
     ))
 }
 
-/// 按开关移除上下文中不应注入的心法字段；字段缺失时保持原样。
-pub(crate) fn gate_injected_context(context: &mut Value, inject_mantras: bool) {
+/// 按开关移除上下文中不应注入的资讯/心法字段；字段缺失时保持原样。
+pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool, inject_mantras: bool) {
     let Some(map) = context.as_object_mut() else {
         return;
     };
+    if !inject_news {
+        map.remove("news");
+    }
     if !inject_mantras {
         map.remove("mantras");
     }
+}
+
+pub(crate) fn news_digest(state: &AiState, symbol: Option<&str>, limit: i64) -> Vec<Value> {
+    crate::news::digest_rows(&state.db, symbol, limit)
 }
 
 
@@ -444,6 +456,11 @@ async fn analyze(
         "source": "binance",
     });
 
+    let news = if body.include_news {
+        news_digest(&state, Some(&symbol), 8)
+    } else {
+        Vec::new()
+    };
     let (cfg, chain) = provider_chain(&state);
     if chain.is_empty() {
         return Err(unavailable(
@@ -463,6 +480,7 @@ async fn analyze(
             "ok": false,
             "error": outcome.error,
             "provider": outcome.provider,
+            "news": news,
         })
         .into());
     }
@@ -476,6 +494,7 @@ async fn analyze(
                 "error": error,
                 "raw": outcome.raw_text,
                 "provider": outcome.provider,
+                "news": news,
             })
             .into())
         }
@@ -489,6 +508,7 @@ async fn analyze(
         "latency_ms": outcome.latency_ms,
         "cost_usd": outcome.cost_usd,
         "analysis": analysis,
+        "news": news,
     })
     .into())
 }
@@ -578,9 +598,10 @@ async fn decision_preview(
             "min_confidence": cfg.min_confidence,
         },
 
+        "news": if body.include_news { news_digest(&state, Some(&symbol), 6) } else { Vec::new() },
         "mantras": top_mantras(&state, 5),
     });
-    gate_injected_context(&mut context, cfg.inject_mantras);
+    gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
     let messages = decision_messages_for_mode(&context, &cfg.personas);
     let prompt_tokens_est = ai_client::estimate_tokens(
         &messages
@@ -1115,7 +1136,7 @@ mod tests {
             "mantras": {"text": "rule", "ids": [1]},
             "symbol": "BTCUSDT",
         });
-        gate_injected_context(&mut context, false);
+        gate_injected_context(&mut context, false, false);
         assert!(
             context.get("mantras").is_none(),
             "关闭后 context 不含 mantras"
@@ -1125,7 +1146,7 @@ mod tests {
         let mut kept = json!({
             "mantras": {"text": "rule", "ids": [1]},
         });
-        gate_injected_context(&mut kept, true);
+        gate_injected_context(&mut kept, true, true);
         assert!(kept.get("mantras").is_some(), "打开时保留 mantras");
     }
 

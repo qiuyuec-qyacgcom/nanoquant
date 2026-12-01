@@ -51,12 +51,13 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'research',
     label: '研究',
-    hint: '策略规则与 NQ-BT 回测',
+    hint: '策略规则、NQ-BT 回测与资讯情绪',
     ico: '◇',
     root: '/admin/research',
     tabs: [
       { path: '/admin/research/strategies', name: 'research-strategies', label: '全局策略' },
       { path: '/admin/research/backtest', name: 'research-backtest', label: 'NQ-BT 回测' },
+      { path: '/admin/research/news', name: 'research-news', label: '资讯情绪' },
     ],
   },
   {

@@ -1906,6 +1906,8 @@ impl EngineRuntime {
             Vec::new()
         };
 
+        // 1ms.news 负面事件在 AI 复核前否决同向候选。
+        let drafts = Self::filter_news_vetoes(&tx, mode, drafts)?;
         // 实盘订单要离线发送：这里只给出计划，网络请求留给调用方在事务外做。
         let mut plans = if mode == "live" && engine_is_enabled {
             // 上一轮没拿到结论的平仓单还挂着：再发一张就是重复平仓。
@@ -3283,6 +3285,48 @@ fn managed_positions(
         Ok(drafts)
     }
 
+
+    /// 按 1ms.news 负面事件否决同向（做多）候选，并写入信号审计。
+    fn filter_news_vetoes(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        drafts: Vec<EntryDraft>,
+    ) -> Result<Vec<EntryDraft>, String> {
+        if drafts.is_empty() {
+            return Ok(drafts);
+        }
+        let news_cfg = crate::news::read_cfg_tx(tx);
+        let mut kept = Vec::with_capacity(drafts.len());
+        let mut vetoed = Vec::new();
+        for draft in drafts {
+            let reason = draft
+                .signal_side()
+                .and_then(|side| crate::news::veto_reason(tx, &news_cfg, &draft.symbol, side));
+            let Some(reason) = reason else {
+                kept.push(draft);
+                continue;
+            };
+            vetoed.push(
+                draft
+                    .audit_row(
+                        "rejected",
+                        draft.signal_side().unwrap_or("flat"),
+                        &reason,
+                        "reject",
+                        0.0,
+                        &reason,
+                        None,
+                    )
+                    .with_stage("gate"),
+            );
+        }
+        if !vetoed.is_empty() {
+            if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &vetoed) {
+                tracing::warn!(%error, "负面资讯否决审计写入失败，不影响本轮下单");
+            }
+        }
+        Ok(kept)
+    }
 
     /// 读 AI 评分分流参数：高分区直接通过、低分区直接拒绝、中间区才复核。
     /// 缺省值与 `param_registry` / `default_settings.json` 保持一致。

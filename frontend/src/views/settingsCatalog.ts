@@ -18,7 +18,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'symbol_scan', label: '自动换池', hint: '按配置的间隔与数量扫描 USDT 永续，自动替换不达标且无持仓的标的' },
   { id: 'risk', label: '风控', hint: '仓位、杠杆、熔断与费用' },
   { id: 'data', label: '交易所', hint: '网络、代理与 API 凭证' },
-
+  { id: 'news', label: '资讯', hint: '1ms.news 实时资讯、情绪与负面否决' },
   { id: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
   { id: 'backup', label: '备份', hint: '保留与加密' },
   { id: 'security', label: '安全', hint: '登录与会话' },
@@ -147,7 +147,10 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['book_ws_enabled', 'book_stale_ms'],
     },
   ],
-
+  news: [
+    { title: '接入', fields: ['enabled', 'base_url', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
+    { title: '负面否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 治理 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
+  ],
   system: [
     { title: '运行与日志', fields: ['log_level', 'ui_refresh_sec'] },
     { title: '数据保留', fields: ['event_retention_days', 'signal_retention_days', 'equity_retention_days'] },
