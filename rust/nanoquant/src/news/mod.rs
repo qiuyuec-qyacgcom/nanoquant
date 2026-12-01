@@ -599,7 +599,8 @@ async fn run_sse(state: NewsState, mut stop: tokio::sync::watch::Receiver<bool>)
             }
             Err(error) => {
                 write_error(&state, &error.to_string());
-                tokio::time::sleep(Duration::from_secs(backoff)).await;
+                let wait = error.retry_after_sec.max(backoff).min(60);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
                 backoff = (backoff * 2).min(60);
             }
         }
@@ -750,14 +751,6 @@ pub(crate) fn public_items(db: &Db, limit: i64, source: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-pub(crate) fn veto_reason_for_db(db: &Db, symbol: &str, side: &str) -> Option<String> {
-    let cfg = read_cfg(db);
-    let conn = db.lock();
-    let tx = conn.unchecked_transaction().ok()?;
-    let reason = veto_reason(&tx, &cfg, symbol, side);
-    let _ = tx.rollback();
-    reason
-}
 
 #[cfg(test)]
 mod tests {
@@ -772,7 +765,7 @@ mod tests {
              CREATE TABLE engine_state(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);",
         )
         .unwrap();
-        store::ensure(&conn).unwrap();
+        crate::schema::migrate(&conn).unwrap();
         drop(conn);
         let db = Db::open(path.to_str().unwrap()).unwrap();
         NewsState::new(db, b"news-test-master-key".to_vec())

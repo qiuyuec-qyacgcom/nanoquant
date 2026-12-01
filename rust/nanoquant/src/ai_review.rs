@@ -265,7 +265,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "stop_price": proposal.stop_price,
             "mark_price": proposal.mark_price,
         },
-        "mr_context": {
+        "position_context": {
             "strategy_type": proposal.strategy_type.as_str(),
             "regime": proposal.regime.as_str(),
             "sub_regime": proposal.sub_regime.as_str(),
@@ -557,7 +557,7 @@ mod tests {
             stop_price: if side == "long" { 95.0 } else { 105.0 },
             take_profit: if side == "long" { 110.0 } else { 90.0 },
             mark_price: 100.0,
-            strategy_type: "mean_reversion".to_string(),
+            strategy_type: "nq_qxqy".to_string(),
             regime: "range".to_string(),
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,

@@ -162,7 +162,7 @@ pub struct ClientError {
 
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.status, self.message)
+        write!(f, "{} {} ({})", self.status, self.message, self.code)
     }
 }
 
@@ -186,9 +186,6 @@ impl NewsClient {
         })
     }
 
-    pub fn has_key(&self) -> bool {
-        self.key.as_deref().is_some_and(|key| !key.is_empty())
-    }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let request = self

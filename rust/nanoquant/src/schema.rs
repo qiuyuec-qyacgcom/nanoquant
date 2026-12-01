@@ -140,7 +140,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_signal_model(conn)?;
         ensure_position_entry_fee(conn)?;
         ensure_ai_metadata(conn)?;
-        ensure_mr_metadata(conn)?;
+        ensure_position_context(conn)?;
         normalize_ai_tuning_interval(conn)?;
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
@@ -239,7 +239,7 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
 /// 成交时从持仓继承，复盘与面板不再靠 features 猜。
-fn ensure_mr_metadata(conn: &Connection) -> Result<(), String> {
+fn ensure_position_context(conn: &Connection) -> Result<(), String> {
     const COLUMNS: &[(&str, &str)] = &[
         ("regime", "TEXT NOT NULL DEFAULT 'unknown'"),
         ("sub_regime", "TEXT NOT NULL DEFAULT 'unknown'"),

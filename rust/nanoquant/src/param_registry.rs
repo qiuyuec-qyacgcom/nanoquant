@@ -526,6 +526,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
     fn catalog_hides_sensitive_fields_and_covers_strategy() {
         let catalog = catalog();
         let strategy = &catalog["groups"]["strategy"];
@@ -815,6 +816,7 @@ mod tests {
 
     }
 
+    #[test]
     fn provider_order_and_circuit_params_are_registered() {
         let d = defaults();
         assert_eq!(d["ai"]["provider_order_mode"], json!("fastest"));

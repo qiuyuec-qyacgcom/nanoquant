@@ -14,46 +14,6 @@ pub struct IngestStats {
     pub max_id: i64,
 }
 
-pub fn ensure(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS news_events(
-           id INTEGER PRIMARY KEY,
-           title VARCHAR(400) NOT NULL,
-           sources INTEGER NOT NULL DEFAULT 0,
-           messages INTEGER NOT NULL DEFAULT 0,
-           first_at VARCHAR(32),
-           last_update_at VARCHAR(32),
-           updated_at INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS news_messages(
-           id INTEGER PRIMARY KEY,
-           event_id INTEGER,
-           ts INTEGER NOT NULL,
-           time_text VARCHAR(32),
-           title VARCHAR(400) NOT NULL,
-           summary TEXT NOT NULL DEFAULT '',
-           sentiment VARCHAR(16) NOT NULL DEFAULT 'neutral',
-           importance INTEGER,
-           symbols TEXT NOT NULL DEFAULT '[]',
-           source_id VARCHAR(80),
-           source_name VARCHAR(120),
-           source_type VARCHAR(16),
-           url VARCHAR(800),
-           original TEXT,
-           tags TEXT NOT NULL DEFAULT '[]',
-           asset VARCHAR(32),
-           category VARCHAR(64),
-           ai BOOLEAN NOT NULL DEFAULT 0,
-           original_truncated BOOLEAN NOT NULL DEFAULT 0,
-           fetched_at INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS ix_news_messages_ts ON news_messages(ts);
-         CREATE INDEX IF NOT EXISTS ix_news_messages_sentiment ON news_messages(sentiment);
-         CREATE INDEX IF NOT EXISTS ix_news_messages_event ON news_messages(event_id);
-         CREATE INDEX IF NOT EXISTS ix_news_messages_source ON news_messages(source_id);",
-    )
-    .map_err(|error| format!("创建资讯表失败: {error}"))
-}
 
 pub fn ingest(conn: &Connection, items: &[NewsItem]) -> Result<IngestStats, String> {
     let now = crate::now();
@@ -462,7 +422,7 @@ mod tests {
 
     fn conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        ensure(&conn).unwrap();
+        crate::schema::migrate(&conn).unwrap();
         conn
     }
 

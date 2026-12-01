@@ -42,6 +42,9 @@ CODEBUDDY.md
 .idea/
 .vscode/
 
+# 本地一次性分析/研究目录（不入库）
+.tmp/
+
 # 本地验证实例（数据目录与二进制副本，不入库）
 .devrun*/
 

@@ -1006,204 +1006,6 @@ fn order_rtt_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
     })
 }
 
-fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> bool {
-    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
-        return false;
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-        return false;
-    };
-    let mut found = false;
-    for name in rows.flatten() {
-        if name == column {
-            found = true;
-            break;
-        }
-    }
-    found
-}
-
-/// MR 可观测性汇总：信号按 regime/子类型/策略类型分桶，成交按趋势/MR 分账。
-fn mr_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
-    if !has_column(conn, "signals", "strategy_type") || !has_column(conn, "trades", "strategy_type")
-    {
-        return json!({"available": false});
-    }
-    let mut by_regime = serde_json::Map::new();
-    let mut by_sub_regime = serde_json::Map::new();
-    let mut signals_total = 0_i64;
-    let mut mr_signals = 0_i64;
-    let mut mr_reviewed = 0_i64;
-    let mut mr_veto = 0_i64;
-    let mut mr_opened = 0_i64;
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT regime, sub_regime, strategy_type, COUNT(*), \
-         COALESCE(SUM(CASE WHEN ai_confidence>0 THEN 1 ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN ai_action IN ('hold','reject') THEN 1 ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN decision='opened' THEN 1 ELSE 0 END),0) \
-         FROM signals WHERE mode=?1 GROUP BY regime, sub_regime, strategy_type",
-    ) {
-        if let Ok(rows) = stmt.query_map([mode], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, i64>(6)?,
-            ))
-        }) {
-            for (regime, sub_regime, strategy_type, count, reviewed, veto, opened) in rows.flatten()
-            {
-                signals_total += count;
-                *by_regime.entry(regime).or_insert(json!(0)) =
-                    json!(by_regime.get(&regime).and_then(Value::as_i64).unwrap_or(0) + count);
-                *by_sub_regime.entry(sub_regime.clone()).or_insert(json!(0)) = json!(
-                    by_sub_regime
-                        .get(&sub_regime)
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0)
-                        + count
-                );
-                if strategy_type == "mean_reversion" {
-                    mr_signals += count;
-                    mr_reviewed += reviewed;
-                    mr_veto += veto;
-                    mr_opened += opened;
-                }
-            }
-        }
-    }
-    let mut by_strategy = serde_json::Map::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT strategy_type, COUNT(*), COALESCE(SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END),0), \
-         COALESCE(SUM(pnl),0), COALESCE(SUM(fees),0), COALESCE(AVG(hold_seconds),0), \
-         COALESCE(SUM(CASE WHEN pnl>0 THEN pnl ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN pnl<0 THEN -pnl ELSE 0 END),0) \
-         FROM trades WHERE mode=?1 GROUP BY strategy_type",
-    ) {
-        if let Ok(rows) = stmt.query_map([mode], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, f64>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, f64>(6)?,
-                row.get::<_, f64>(7)?,
-            ))
-        }) {
-            for (strategy_type, count, wins, pnl, fees, hold, gross_profit, gross_loss) in
-                rows.flatten()
-            {
-                let win_rate = if count > 0 {
-                    wins as f64 / count as f64 * 100.0
-                } else {
-                    0.0
-                };
-                by_strategy.insert(
-                    strategy_type,
-                    json!({
-                        "trades": count,
-                        "wins": wins,
-                        "win_rate_pct": round2(win_rate),
-                        "pnl": round2(pnl),
-                        "fees": round2(fees),
-                        "avg_hold_seconds": round2(hold),
-                        "profit_factor": if gross_loss > 0.0 { json!(round2(gross_profit / gross_loss)) } else { Value::Null },
-                        "cost_ratio_pct": if pnl.abs() > 0.0 { round2(fees / pnl.abs() * 100.0) } else { 0.0 },
-                    }),
-                );
-            }
-        }
-    }
-    let mut mr_exit = serde_json::Map::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT exit_reason, COUNT(*), COALESCE(SUM(pnl),0), COALESCE(AVG(pnl),0), \
-         COALESCE(AVG(hold_seconds),0), COALESCE(SUM(fees),0), COALESCE(AVG(slippage_bps),0) \
-         FROM trades WHERE mode=?1 AND strategy_type='mean_reversion' \
-         GROUP BY exit_reason ORDER BY COUNT(*) DESC",
-    ) {
-        if let Ok(rows) = stmt.query_map([mode], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, f64>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, f64>(6)?,
-            ))
-        }) {
-            for (reason, count, pnl, avg, hold, fees, slippage) in rows.flatten() {
-                mr_exit.insert(
-                    reason,
-                    json!({
-                        "trades": count,
-                        "pnl": round2(pnl),
-                        "avg_pnl": round2(avg),
-                        "avg_hold_seconds": round2(hold),
-                        "fees": round2(fees),
-                        "avg_slippage_bps": round2(slippage),
-                    }),
-                );
-            }
-        }
-    }
-    let mut mr_sub = serde_json::Map::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT sub_regime, COUNT(*), COALESCE(SUM(pnl),0), COALESCE(AVG(pnl),0), \
-         COALESCE(SUM(fees),0), COALESCE(AVG(slippage_bps),0), COALESCE(AVG(hold_seconds),0) \
-         FROM trades WHERE mode=?1 AND strategy_type='mean_reversion' GROUP BY sub_regime",
-    ) {
-        if let Ok(rows) = stmt.query_map([mode], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, f64>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, f64>(6)?,
-            ))
-        }) {
-            for (sub_regime, count, pnl, avg, fees, slippage, hold) in rows.flatten() {
-                mr_sub.insert(
-                    sub_regime,
-                    json!({
-                        "trades": count,
-                        "pnl": round2(pnl),
-                        "avg_pnl": round2(avg),
-                        "fees": round2(fees),
-                        "avg_slippage_bps": round2(slippage),
-                        "avg_hold_seconds": round2(hold),
-                    }),
-                );
-            }
-        }
-    }
-    json!({
-        "available": true,
-        "signals": {
-            "total": signals_total,
-            "mean_reversion": {
-                "signals": mr_signals,
-                "ai_reviewed": mr_reviewed,
-                "ai_veto": mr_veto,
-                "opened": mr_opened,
-            },
-            "by_regime": by_regime,
-            "by_sub_regime": by_sub_regime,
-        },
-        "trades": {
-            "by_strategy": by_strategy,
-            "mean_reversion_by_exit": mr_exit,
-            "mean_reversion_by_sub_regime": mr_sub,
-        },
-    })
-}
 
 /// 执行质量视图：延迟读数来自执行内核七段指标（未连接时保持 null，前端显示「—」）。
 fn execution_view(segments: &Value, order_rtt: &Value) -> Value {
@@ -1224,11 +1026,10 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
         Some(client) => client.query_segments().await.ok().unwrap_or(Value::Null),
         None => Value::Null,
     };
-    let (rows, half_ai, risk, cycle_phases, order_rtt, mr): (
+    let (rows, half_ai, risk, cycle_phases, order_rtt): (
         Vec<(String, f64, i64, String)>,
         Value,
         (f64, f64, f64),
-        Value,
         Value,
         Value,
     ) = {
@@ -1249,7 +1050,7 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
                 "engine": read_status(&db),
             "execution": execution_view(&segments, &Value::Null),
                 "half_ai": {},
-                "mr": {},
+
                 "cycle_phases": Value::Null,
                 "error": "数据库不可用",
             })
@@ -1284,8 +1085,7 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
             .map(|rows| crate::cycle_timing::summary(&rows))
             .unwrap_or(Value::Null);
         let order_rtt = order_rtt_stats(&conn, &mode);
-        let mr = mr_stats(&conn, &mode);
-        (rows, half_ai, risk, cycle_phases, order_rtt, mr)
+        (rows, half_ai, risk, cycle_phases, order_rtt)
     };
     let mut wins = 0_i64;
     let mut losses = 0_i64;
@@ -1358,7 +1158,7 @@ async fn stats(State(db): State<Db>) -> Json<Value> {
         "engine": status_view,
         "execution": exec_view,
         "half_ai": half_ai,
-        "mr": mr,
+
         "cycle_phases": cycle_phases,
     }))
 }

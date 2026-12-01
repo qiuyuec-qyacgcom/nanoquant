@@ -1000,7 +1000,7 @@ pub(crate) async fn review_trade_inner(
     trade_id: i64,
     force: bool,
 ) -> Result<Value, (StatusCode, Value)> {
-    let (cfg, pending, injected, pnl) = {
+    let (pending, injected, pnl) = {
         let conn = state.db.lock();
         let trade = load_trades(&conn, 5000, false, "")
             .into_iter()
@@ -1024,7 +1024,7 @@ pub(crate) async fn review_trade_inner(
                 |row| row.get(0),
             )
             .unwrap_or(0);
-        (evolution_cfg(&conn), pending, injected, trade.pnl)
+        (pending, injected, trade.pnl)
     };
     // 自动复盘固定等满 10 笔未复盘交易，再一次性复盘最新 10 条。
     let required = BATCH_REVIEW_LIMIT;

@@ -23,7 +23,7 @@ pub struct TradeSample {
     pub regime: String,
     /// 保证金收益率；正数为盈利。
     pub roi_pct: f64,
-    pub signal_score: f64,
+
     /// 专家票：正=看多，负=看空。
     pub votes: BTreeMap<String, f64>,
 }
@@ -37,7 +37,7 @@ pub struct ParamProposal {
 /// 读取最近实盘平仓交易；没有 trades 表或字段时返回空。
 pub fn load_samples(conn: &Connection, mode: &str, limit: usize) -> Vec<TradeSample> {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT side, roi_pct, pnl_pct, signal_score, features FROM trades \
+        "SELECT side, roi_pct, pnl_pct, features FROM trades \
          WHERE closed_at>0 AND mode=?1 ORDER BY closed_at DESC LIMIT ?2",
     ) else {
         return Vec::new();
@@ -47,14 +47,13 @@ pub fn load_samples(conn: &Connection, mode: &str, limit: usize) -> Vec<TradeSam
             row.get::<_, String>(0)?,
             row.get::<_, Option<f64>>(1)?,
             row.get::<_, Option<f64>>(2)?,
-            row.get::<_, Option<f64>>(3)?,
-            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(3)?,
         ))
     }) else {
         return Vec::new();
     };
     rows.flatten()
-        .map(|(side, roi, pnl, score, features)| {
+        .map(|(side, roi, pnl, features)| {
             let parsed = features
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -70,7 +69,7 @@ pub fn load_samples(conn: &Connection, mode: &str, limit: usize) -> Vec<TradeSam
                     .filter(|value| value.is_finite())
                     .or_else(|| pnl.filter(|value| value.is_finite()))
                     .unwrap_or(0.0),
-                signal_score: score.unwrap_or(0.0),
+
                 votes: votes_from_features(&parsed),
             }
         })
@@ -255,7 +254,7 @@ mod tests {
             side: side.to_string(),
             regime: "trend_up".to_string(),
             roi_pct: roi,
-            signal_score: 0.5,
+
             votes,
         }
     }

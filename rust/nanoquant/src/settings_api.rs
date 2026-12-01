@@ -521,7 +521,11 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
             object.remove("allow_ai_override");
         }
     }
-
+    if group == "evolution" {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("batch_review_size");
+        }
+    }
 }
 
 /// 只记变化的字段。命中注册表敏感词的值写成 "***"，审计日志不能变成泄密源。
@@ -831,6 +835,7 @@ mod tests {
         assert!(validate("strategy", &value).is_ok(), "空白同样视为关闭");
     }
 
+    #[test]
     fn sensitive_mask_uses_the_same_registry() {
         assert_eq!(
             mask("system", "alert_webhook_url", &json!("https://x")),

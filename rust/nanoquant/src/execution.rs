@@ -410,14 +410,14 @@ fn position_ai_meta(
 /// 交易所侧条件单成交时我们没发过任何请求，凭空插一条订单行只会让
 /// 订单流水与交易所对不上；成交表才是这笔盈亏的归属。
 #[derive(Debug, Clone)]
-struct PositionMrContext {
+struct PositionContext {
     regime: String,
     sub_regime: String,
     strategy_type: String,
     metrics: Option<String>,
 }
 
-impl Default for PositionMrContext {
+impl Default for PositionContext {
     fn default() -> Self {
         Self {
             regime: "unknown".to_string(),
@@ -428,14 +428,14 @@ impl Default for PositionMrContext {
     }
 }
 
-fn position_mr_context(
+fn position_context(
     tx: &Transaction<'_>,
     symbol: &str,
     position_side: &str,
     mode: &str,
-) -> PositionMrContext {
+) -> PositionContext {
     if !column_exists(tx, "positions", "strategy_type") {
-        return PositionMrContext::default();
+        return PositionContext::default();
     }
     tx.query_row(
         "SELECT COALESCE(regime,'unknown'), COALESCE(sub_regime,'unknown'), \
@@ -444,7 +444,7 @@ fn position_mr_context(
          ORDER BY id LIMIT 1",
         (symbol, position_side, mode),
         |row| {
-            Ok(PositionMrContext {
+            Ok(PositionContext {
                 regime: row.get(0)?,
                 sub_regime: row.get(1)?,
                 strategy_type: row.get(2)?,
@@ -607,19 +607,19 @@ fn record_trade(
                 ),
             );
         }
-        let mr = position_mr_context(tx, symbol, position_side, mode);
-        let mr_full = ["regime", "sub_regime", "strategy_type", "regime_metrics"]
+        let ctx = position_context(tx, symbol, position_side, mode);
+        let ctx_full = ["regime", "sub_regime", "strategy_type", "regime_metrics"]
             .iter()
             .all(|column| columns.iter().any(|name| name == column));
-        if mr_full {
+        if ctx_full {
             let _ = tx.execute(
                 "UPDATE trades SET regime=?1, sub_regime=?2, strategy_type=?3, regime_metrics=?4 \
                  WHERE id=?5",
                 (
-                    &mr.regime,
-                    &mr.sub_regime,
-                    &mr.strategy_type,
-                    mr.metrics.as_deref(),
+                    &ctx.regime,
+                    &ctx.sub_regime,
+                    &ctx.strategy_type,
+                    ctx.metrics.as_deref(),
                     trade_id,
                 ),
             );
@@ -1563,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_trade_inherits_mr_context() {
+    fn closing_trade_inherits_strategy_context() {
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
         conn.execute_batch(
@@ -1572,11 +1572,11 @@ mod tests {
              realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
              partial_taken_at,mode,status,trade_id,regime,sub_regime,strategy_type,regime_metrics) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
-             'demo','open',0,'range','volatile_range','mean_reversion','{\"adx\":18.5,\"touch_count\":4}');",
+             'demo','open',0,'range','volatile_range','nq_qxqy','{\"adx\":18.5,\"touch_count\":4}');",
         )
         .unwrap();
         let fill = DemoFill {
-            client_order_id: "demo-mr-close".into(),
+            client_order_id: "demo-strategy-close".into(),
             exchange_order_id: String::new(),
             symbol: "BTCUSDT".into(),
             side: "SELL".into(),
@@ -1598,7 +1598,7 @@ mod tests {
             .unwrap();
         assert_eq!(regime, "range");
         assert_eq!(sub_regime, "volatile_range");
-        assert_eq!(strategy_type, "mean_reversion");
+        assert_eq!(strategy_type, "nq_qxqy");
         assert!(metrics.contains("\"adx\":18.5"));
     }
 

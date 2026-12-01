@@ -482,7 +482,7 @@ mod tests {
             stop_price: 95.0,
             take_profit: 110.0,
             mark_price: 100.0,
-            strategy_type: "mean_reversion".to_string(),
+            strategy_type: "nq_qxqy".to_string(),
             regime: "range".to_string(),
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,

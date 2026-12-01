@@ -4039,14 +4039,8 @@ fn managed_positions(
                 let sub_regime = value["sub_regime"].as_str().unwrap_or("unknown");
                 let strategy_type = value["strategy_type"]
                     .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        if value["mean_reversion"].as_bool().unwrap_or(false) {
-                            "mean_reversion".to_string()
-                        } else {
-                            "trend".to_string()
-                        }
-                    });
+                    .unwrap_or("trend")
+                    .to_string();
                 let metrics = value.get("regime_metrics").cloned().unwrap_or(Value::Null);
                 let metrics_text = if metrics.is_null() {
                     None
@@ -7472,7 +7466,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_position_persists_mr_context() {
+    fn entry_position_persists_strategy_context() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
         let tx = conn.transaction().unwrap();
@@ -7484,7 +7478,7 @@ mod tests {
             invalidation_price: None,
         };
         let features = r#"{"regime":"range","sub_regime":"volatile_range",
-            "strategy_type":"mean_reversion","regime_metrics":{"adx":18.5,"touch_count":4}}"#;
+            "strategy_type":"nq_qxqy","regime_metrics":{"adx":18.5,"touch_count":4}}"#;
         EngineRuntime::insert_entry_position(
             &tx,
             "live",
@@ -7511,7 +7505,7 @@ mod tests {
             .unwrap();
         assert_eq!(regime, "range");
         assert_eq!(sub_regime, "volatile_range");
-        assert_eq!(strategy_type, "mean_reversion");
+        assert_eq!(strategy_type, "nq_qxqy");
         assert!(metrics.unwrap_or_default().contains("\"adx\":18.5"));
     }
 
