@@ -314,6 +314,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         costs: request.costs.clone().unwrap_or_default(),
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),
+        model_params: Default::default(),
         allow_partial_universe: request.allow_partial_universe,
         decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,

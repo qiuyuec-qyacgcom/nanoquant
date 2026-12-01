@@ -13,6 +13,8 @@ pub mod store;
 pub mod strategy;
 pub mod walkforward;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 
@@ -80,6 +82,9 @@ pub struct RunConfig {
     pub costs: costs::Costs,
     pub execution: Execution,
     pub model_version: String,
+    /// 门禁使用的候选参数；空表示模型默认参数。
+    #[serde(default)]
+    pub model_params: BTreeMap<String, f64>,
     /// 允许历史 universe 未覆盖回测起点时继续（近似模式，结果会带幸存者偏差）。
     pub allow_partial_universe: bool,
     /// 决策周期 bar 数：5m 回测可设 12，只在每小时收盘后调模型。
@@ -108,6 +113,7 @@ impl Default for RunConfig {
             costs: costs::Costs::default(),
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
+            model_params: BTreeMap::new(),
             allow_partial_universe: true,
             decision_interval: 1,
             signal_shift_bars: 0,

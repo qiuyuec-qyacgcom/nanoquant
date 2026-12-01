@@ -11,6 +11,7 @@ use nanoquant_model_sdk::{FeatureFrame, MarketContext, ModelErrorCode, ModelMani
 
 use crate::db::Db;
 use crate::signal_model::client::{ModelClient, DEFAULT_TIMEOUT};
+use crate::signal_model::gate::GateMetrics;
 use crate::signal_model::registry;
 
 /// 上传源码包上限（解压前的 gzip）。
@@ -348,7 +349,8 @@ pub fn build_version(
 /// 契约测试：正常帧必须返回合法批次，未来 bar 必须返回结构化 InvalidFrame。
 pub async fn contract_check(binary: &Path, model_version: &str) -> Result<(), String> {
     let mut client =
-        ModelClient::spawn(binary, model_version, DEFAULT_TIMEOUT).map_err(|error| error.to_string())?;
+        ModelClient::spawn(binary, model_version, DEFAULT_TIMEOUT, None)
+        .map_err(|error| error.to_string())?;
     let frame = contract_frame(crate::now_millis());
     let batch = client
         .evaluate(&frame)
@@ -469,29 +471,175 @@ fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Resul
         .map_err(|error| format!("完成压缩源码包失败: {error}"))
 }
 
-/// 基于当前 active 版本生成下一个 patch 版本：复制模板源码、改写版本号与 manifest，
-/// 构建并跑契约测试，通过后自动激活。失败只记录 failed，不改变 active。
+/// 基于在线学习生成候选参数：样本不足或无有效变化时不生成版本；
+/// 回测门禁不通过时登记 failed 并保留原 active 版本。
 pub async fn generate_and_activate(
     db: Db,
     models_root: PathBuf,
     trigger: String,
+    mode: String,
 ) -> Result<BuildOutcome, String> {
-    let active = {
+    let (active, baseline_params, samples) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        registry::active(&conn, "nq-qxqy")?
+        let active = registry::active(&conn, "nq-qxqy")?
             .map(|(version, _)| version)
-            .ok_or_else(|| "没有 active 模型版本，无法生成新版本".to_string())?
+            .ok_or_else(|| "没有 active 模型版本，无法生成新版本".to_string())?;
+        let manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
+            .map_err(|error| format!("active manifest 非法: {error}"))?;
+        let baseline = if manifest.parameters.is_empty() {
+            nq_qxqy::meta::MetaParams::default().to_map()
+        } else {
+            nq_qxqy::meta::MetaParams::from_map(&manifest.parameters).to_map()
+        };
+        let samples = crate::signal_model::learn::load_samples(&conn, &mode, 200);
+        (active, baseline, samples)
     };
-    let next_version = next_patch_version("1.0.0");
+    let Some(proposal) = crate::signal_model::learn::learn_params(&baseline_params, &samples)
+    else {
+        record_evolution_event(
+            &db,
+            "info",
+            "模型进化跳过：样本不足或无有效参数变化",
+            serde_json::json!({"mode": mode, "samples": samples.len()}),
+        );
+        return Err("样本不足或无有效参数变化，不生成空版本".into());
+    };
+
+    let next_version = next_patch_version(&active.version);
     let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
     let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
         .map_err(|error| format!("active manifest 非法: {error}"))?;
     manifest.version = next_version.clone();
     manifest.sdk_version = nanoquant_model_sdk::SDK_VERSION.to_string();
+    manifest.parameters = proposal.params.clone();
     let manifest_text = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("序列化生成 manifest 失败: {error}"))?;
-    let source_bytes = package_source(&template, &manifest_text, &next_version)?;
-    let version_dir = models_root.join("nq-qxqy").join(&next_version);
+
+    let decision = run_candidate_gate(&db, &mode, &baseline_params, &proposal.params).await;
+    match decision {
+        GateDecision::Skip(reason) => {
+            record_evolution_event(
+                &db,
+                "info",
+                "模型进化跳过",
+                serde_json::json!({
+                    "mode": mode,
+                    "samples": samples.len(),
+                    "changes": proposal.changes,
+                    "reason": reason,
+                }),
+            );
+            Err(reason)
+        }
+        GateDecision::Rejected(reason) => {
+            let (source_path, binary_path, source_sha256) = materialize_source(
+                &template,
+                &manifest_text,
+                &next_version,
+                &models_root,
+            )?;
+            let id = register_candidate_version(
+                &db,
+                &next_version,
+                &source_sha256,
+                &source_path,
+                &binary_path,
+                &manifest_text,
+                &trigger,
+            )?;
+            {
+                let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+                registry::mark_failed(&conn, id, &format!("回测门禁未通过: {reason}"))?;
+            }
+            record_evolution_event(
+                &db,
+                "warn",
+                "模型进化未通过回测门禁",
+                serde_json::json!({
+                    "id": id,
+                    "version": next_version,
+                    "trigger": trigger,
+                    "mode": mode,
+                    "samples": samples.len(),
+                    "changes": proposal.changes,
+                    "reason": reason,
+                }),
+            );
+            Ok(BuildOutcome {
+                version_id: id,
+                model_name: "nq-qxqy".into(),
+                version: next_version,
+                success: false,
+                log: format!("回测门禁未通过: {reason}"),
+            })
+        }
+        GateDecision::Pass(baseline_metrics, candidate_metrics) => {
+            let (source_path, binary_path, source_sha256) = materialize_source(
+                &template,
+                &manifest_text,
+                &next_version,
+                &models_root,
+            )?;
+            let id = register_candidate_version(
+                &db,
+                &next_version,
+                &source_sha256,
+                &source_path,
+                &binary_path,
+                &manifest_text,
+                &trigger,
+            )?;
+            let build_db = db.clone();
+            let build_root = models_root.clone();
+            let outcome =
+                tokio::task::spawn_blocking(move || build_version(&build_db, &build_root, id))
+                    .await
+                    .map_err(|error| format!("生成版本构建任务异常: {error}"))??;
+            if !outcome.success {
+                return Ok(outcome);
+            }
+            let version = {
+                let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+                registry::get(&conn, id)?
+                    .ok_or_else(|| format!("生成版本 {id} 不存在"))?
+            };
+            let full_version = format!("{}-{}", version.model_name, version.version);
+            contract_check(Path::new(&version.binary_path), &full_version).await?;
+            {
+                let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+                registry::activate(&conn, "nq-qxqy", id, &trigger)?;
+                let _ = conn.execute(
+                    "INSERT INTO engine_events(ts, level, category, message, payload) \
+                     VALUES(?1, 'info', 'signal_model', '模型自主进化并激活', ?2)",
+                    rusqlite::params![
+                        crate::now(),
+                        serde_json::json!({
+                            "id": id,
+                            "version": version.version,
+                            "trigger": trigger,
+                            "mode": mode,
+                            "samples": samples.len(),
+                            "changes": proposal.changes,
+                            "baseline": gate_metrics_json(&baseline_metrics),
+                            "candidate": gate_metrics_json(&candidate_metrics),
+                        })
+                        .to_string()
+                    ],
+                );
+            }
+            Ok(outcome)
+        }
+    }
+}
+
+fn materialize_source(
+    template: &Path,
+    manifest_text: &str,
+    version: &str,
+    models_root: &Path,
+) -> Result<(PathBuf, PathBuf, String), String> {
+    let source_bytes = package_source(template, manifest_text, version)?;
+    let version_dir = models_root.join("nq-qxqy").join(version);
     std::fs::create_dir_all(&version_dir)
         .map_err(|error| format!("创建生成版本目录失败: {error}"))?;
     let source_path = version_dir.join("source.tar.gz");
@@ -506,52 +654,148 @@ pub async fn generate_and_activate(
         use sha2::Digest;
         hex::encode(sha2::Sha256::digest(&source_bytes))
     };
-    let id = {
-        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        registry::register_candidate(
-            &conn,
-            "nq-qxqy",
-            &next_version,
-            &source_sha256,
-            &source_path.to_string_lossy(),
-            &binary_path.to_string_lossy(),
-            &manifest_text,
-            &trigger,
-        )?
+    Ok((source_path, binary_path, source_sha256))
+}
+
+fn register_candidate_version(
+    db: &Db,
+    version: &str,
+    source_sha256: &str,
+    source_path: &Path,
+    binary_path: &Path,
+    manifest_text: &str,
+    trigger: &str,
+) -> Result<i64, String> {
+    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    registry::register_candidate(
+        &conn,
+        "nq-qxqy",
+        version,
+        source_sha256,
+        &source_path.to_string_lossy(),
+        &binary_path.to_string_lossy(),
+        manifest_text,
+        trigger,
+    )
+}
+
+enum GateDecision {
+    Pass(GateMetrics, GateMetrics),
+    Skip(String),
+    Rejected(String),
+}
+
+async fn run_candidate_gate(
+    db: &Db,
+    mode: &str,
+    baseline: &std::collections::BTreeMap<String, f64>,
+    candidate: &std::collections::BTreeMap<String, f64>,
+) -> GateDecision {
+    let (dataset, baseline_cfg, candidate_cfg) = {
+        let Ok(conn) = db.conn.lock() else {
+            return GateDecision::Skip("数据库锁不可用".into());
+        };
+        let symbols = gate_symbols(&conn, mode);
+        if symbols.len() < 5 {
+            return GateDecision::Skip("历史标的不足 5 个，跳过进化".into());
+        }
+        let timeframe = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='strategy'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|value| value["timeframe"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "4h".into());
+        let end = crate::now_millis();
+        let start = end.saturating_sub(365 * 86_400_000);
+        let dataset = match crate::backtest::api::load_dataset(
+            &conn, &symbols, &timeframe, start, end,
+        ) {
+            Ok(dataset) => dataset,
+            Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
+        };
+        let mut baseline_cfg = crate::backtest::RunConfig::default();
+        baseline_cfg.symbols = symbols;
+        baseline_cfg.start_ts = start;
+        baseline_cfg.end_ts = end;
+        baseline_cfg.timeframe = timeframe;
+        baseline_cfg.model_params = baseline.clone();
+        let mut candidate_cfg = baseline_cfg.clone();
+        candidate_cfg.model_params = candidate.clone();
+        (dataset, baseline_cfg, candidate_cfg)
     };
-    let build_db = db.clone();
-    let build_root = models_root.clone();
-    let outcome = tokio::task::spawn_blocking(move || build_version(&build_db, &build_root, id))
-        .await
-        .map_err(|error| format!("生成版本构建任务异常: {error}"))??;
-    if !outcome.success {
-        return Ok(outcome);
+    let result = tokio::task::spawn_blocking(move || {
+        let baseline_result = crate::backtest::engine::run(&dataset, &baseline_cfg)?;
+        let candidate_result = crate::backtest::engine::run(&dataset, &candidate_cfg)?;
+        Ok::<_, String>((
+            GateMetrics::from_result(&baseline_result),
+            GateMetrics::from_result(&candidate_result),
+        ))
+    })
+    .await;
+    let (baseline_metrics, candidate_metrics) = match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => return GateDecision::Skip(format!("回测门禁运行失败: {error}")),
+        Err(error) => return GateDecision::Skip(format!("回测门禁任务异常: {error}")),
+    };
+    if baseline_metrics.trades < 10 {
+        return GateDecision::Skip(format!(
+            "基线交易数 {} 不足 10 笔，跳过进化",
+            baseline_metrics.trades
+        ));
     }
-    let version = {
-        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        registry::get(&conn, id)?
-            .ok_or_else(|| format!("生成版本 {id} 不存在"))?
-    };
-    let full_version = format!("{}-{}", version.model_name, version.version);
-    contract_check(Path::new(&version.binary_path), &full_version).await?;
-    {
-        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        registry::activate(&conn, "nq-qxqy", id, &trigger)?;
+    match crate::signal_model::gate::gate(&baseline_metrics, &candidate_metrics) {
+        Ok(()) => GateDecision::Pass(baseline_metrics, candidate_metrics),
+        Err(reason) => GateDecision::Rejected(reason),
+    }
+}
+
+fn gate_symbols(conn: &rusqlite::Connection, mode: &str) -> Vec<String> {
+    let mut symbols = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT symbol FROM universe_snapshots WHERE mode=?1 AND admitted=1 \
+         AND as_of=(SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1) \
+         ORDER BY symbol LIMIT 30",
+    ) {
+        if let Ok(rows) = stmt.query_map([mode], |row| row.get::<_, String>(0)) {
+            symbols.extend(rows.flatten());
+        }
+    }
+    if symbols.is_empty() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT symbol FROM trades WHERE closed_at>0 AND mode=?1 \
+             ORDER BY symbol LIMIT 30",
+        ) {
+            if let Ok(rows) = stmt.query_map([mode], |row| row.get::<_, String>(0)) {
+                symbols.extend(rows.flatten());
+            }
+        }
+    }
+    symbols.sort();
+    symbols.dedup();
+    symbols
+}
+
+fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_json::Value) {
+    if let Ok(conn) = db.conn.lock() {
         let _ = conn.execute(
             "INSERT INTO engine_events(ts, level, category, message, payload) \
-             VALUES(?1, 'info', 'signal_model', '模型自动生成并激活', ?2)",
-            rusqlite::params![
-                crate::now(),
-                serde_json::json!({
-                    "id": id,
-                    "version": version.version,
-                    "trigger": trigger,
-                })
-                .to_string()
-            ],
+             VALUES(?1, ?2, 'signal_model', ?3, ?4)",
+            rusqlite::params![crate::now(), level, message, payload.to_string()],
         );
     }
-    Ok(outcome)
+}
+
+fn gate_metrics_json(metrics: &GateMetrics) -> serde_json::Value {
+    serde_json::json!({
+        "trades": metrics.trades,
+        "total_return_pct": metrics.total_return_pct,
+        "max_drawdown_pct": metrics.max_drawdown_pct,
+        "sharpe": metrics.sharpe,
+    })
 }
 
 #[cfg(test)]

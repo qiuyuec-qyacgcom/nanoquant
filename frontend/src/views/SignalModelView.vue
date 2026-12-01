@@ -34,6 +34,7 @@ interface VersionRow {
   is_active: boolean
   is_previous: boolean
   metrics?: ModelMetrics | null
+  parameters?: Record<string, number>
 }
 
 interface Status {
@@ -313,7 +314,11 @@ useSilentRefresh(() => load(true), 30_000)
                     最近失败：{{ row.metrics.last_reason || '未知原因' }}
                   </div>
                 </template>
-                <span v-else>—</span>
+                <div v-if="row.parameters">
+                  阈值 {{ row.parameters.entry_threshold ?? '—' }} · 止损
+                  {{ row.parameters.stop_atr_multiple ?? '—' }}x
+                </div>
+                <span v-if="!row.metrics && !row.parameters">—</span>
               </td>
               <td>
                 <div class="row" style="gap: 6px; flex-wrap: wrap">

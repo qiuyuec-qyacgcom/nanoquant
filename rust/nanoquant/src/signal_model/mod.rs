@@ -10,6 +10,8 @@ pub mod client;
 pub mod feature_store;
 pub mod features;
 pub mod forge;
+pub mod gate;
+pub mod learn;
 pub mod policy;
 pub mod protocol;
 pub mod registry;

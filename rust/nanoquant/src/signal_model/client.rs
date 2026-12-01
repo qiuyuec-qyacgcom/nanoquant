@@ -26,19 +26,23 @@ pub struct ModelClient {
     binary: PathBuf,
     version: String,
     timeout: Duration,
+    params_json: Option<String>,
     io: ChildIo,
 }
 
-fn spawn_child(binary: &Path) -> Result<ChildIo, ModelError> {
-    let mut child = Command::new(binary)
+fn spawn_child(binary: &Path, params_json: Option<&str>) -> Result<ChildIo, ModelError> {
+    let mut command = Command::new(binary);
+    command
         .arg("--serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            ModelError::internal(format!("启动模型进程 {} 失败: {error}", binary.display()))
-        })?;
+        .stderr(Stdio::null());
+    if let Some(params) = params_json {
+        command.env("NQ_MODEL_PARAMS", params);
+    }
+    let mut child = command.spawn().map_err(|error| {
+        ModelError::internal(format!("启动模型进程 {} 失败: {error}", binary.display()))
+    })?;
     let stdin = child
         .stdin
         .take()
@@ -59,6 +63,7 @@ impl ModelClient {
         binary: impl Into<PathBuf>,
         version: impl Into<String>,
         timeout: Duration,
+        params_json: Option<String>,
     ) -> Result<Self, ModelError> {
         let binary = binary.into();
         if !binary.is_file() {
@@ -68,10 +73,11 @@ impl ModelClient {
             )));
         }
         Ok(Self {
-            io: spawn_child(&binary)?,
+            io: spawn_child(&binary, params_json.as_deref())?,
             binary,
             version: version.into(),
             timeout,
+            params_json,
         })
     }
 
@@ -104,7 +110,7 @@ impl ModelClient {
     /// 强制终止当前进程并重新拉起；激活版本切换时使用。
     pub async fn restart(&mut self) -> Result<(), ModelError> {
         self.shutdown().await;
-        self.io = spawn_child(&self.binary)?;
+        self.io = spawn_child(&self.binary, self.params_json.as_deref())?;
         Ok(())
     }
 

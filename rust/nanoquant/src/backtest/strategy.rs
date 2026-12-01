@@ -60,11 +60,13 @@ fn signal_cache() -> &'static Mutex<BTreeMap<String, BTreeMap<String, Signal>>> 
 fn evaluate_model(
     version: &str,
     frame: &FeatureFrame,
+    params: &BTreeMap<String, f64>,
 ) -> Result<nanoquant_model_sdk::SignalBatch, String> {
     if version != "nq-qxqy-1.0.0" {
         return Err(format!("回测不支持模型版本 {version}"));
     }
-    nq_qxqy::evaluate_frame(frame).map_err(|error| error.to_string())
+    let params = nq_qxqy::meta::MetaParams::from_map(params);
+    nq_qxqy::evaluate_frame_with_params(frame, &params).map_err(|error| error.to_string())
 }
 
 /// 生成 `as_of` 的所有方向信号。
@@ -73,11 +75,13 @@ pub fn signals_at(
     config: &RunConfig,
     as_of: i64,
 ) -> Result<BTreeMap<String, Signal>, String> {
+    let params_key = serde_json::to_string(&config.model_params).unwrap_or_default();
     let cache_key = format!(
-        "{}|{}|{}|{:.6}|{}",
+        "{}|{}|{}|{}|{:.6}|{}",
         dataset.hash(),
         as_of,
         config.model_version,
+        params_key,
         config.costs.spread_bps,
         config.symbols.join(",")
     );
@@ -158,7 +162,7 @@ pub fn signals_at(
         },
     };
     frame.validate().map_err(|error| format!("回测特征帧非法: {error}"))?;
-    let batch = evaluate_model(&config.model_version, &frame)
+    let batch = evaluate_model(&config.model_version, &frame, &config.model_params)
         .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
     batch
         .validate(frame.as_of, &config.model_version)

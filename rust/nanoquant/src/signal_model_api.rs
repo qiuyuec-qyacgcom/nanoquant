@@ -110,6 +110,11 @@ fn version_json(version: &ModelVersion, active_id: Option<i64>, previous: Option
         "rollback_reason": version.rollback_reason,
         "trigger": version.trigger,
         "metrics": serde_json::from_str::<Value>(&version.metrics_json).unwrap_or(Value::Null),
+        "parameters": serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(
+            &version.manifest_json,
+        )
+        .map(|manifest| manifest.parameters)
+        .unwrap_or_default(),
         "is_active": active_id == Some(version.id),
         "is_previous": previous == Some(version.id),
     })

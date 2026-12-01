@@ -5805,6 +5805,12 @@ fn managed_positions(
             return model_unavailable("没有 active 模型版本");
         };
         let full_version = format!("{}-{}", version.model_name, version.version);
+        let model_params_json = serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(
+            &version.manifest_json,
+        )
+        .ok()
+        .filter(|manifest| !manifest.parameters.is_empty())
+        .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
         let binary = PathBuf::from(&version.binary_path);
         if !binary.is_file() {
             return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
@@ -5883,6 +5889,7 @@ fn managed_positions(
                 binary,
                 full_version.clone(),
                 crate::signal_model::client::DEFAULT_TIMEOUT,
+                model_params_json,
             ) {
                 Ok(client) => *guard = Some(client),
                 Err(error) => {
@@ -6289,6 +6296,21 @@ fn managed_positions(
             let Ok(conn) = self.db.conn.lock() else {
                 return;
             };
+            let now = crate::now();
+            // 同一触发每小时最多尝试一次：门禁/数据不足失败后仍可在冷却后重试。
+            let last_attempt: Option<i64> = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='model_generate.last_attempt_at'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|raw| raw.parse().ok());
+            if last_attempt.is_some_and(|ts| now.saturating_sub(ts) < 3_600) {
+                return;
+            }
             let last: Option<String> = conn
                 .query_row(
                     "SELECT value FROM engine_state WHERE key='model_generate.last_key'",
@@ -6301,12 +6323,13 @@ fn managed_positions(
             if last.as_deref() == Some(key.as_str()) {
                 return;
             }
+            let _ = upsert_state(&conn, "model_generate.last_attempt_at", &now.to_string());
             let _ = upsert_state(&conn, "model_generate.last_key", &key);
             let _ = conn.execute(
                 "INSERT INTO engine_events(ts,level,category,message,payload) \
                  VALUES(?1,'info','signal_model','模型自动生成触发',?2)",
                 rusqlite::params![
-                    crate::now(),
+                    now,
                     json!({
                         "trigger": format!("{:?}", trigger),
                         "version_id": version_id,
@@ -6321,19 +6344,50 @@ fn managed_positions(
             );
         }
         let db = self.db.clone();
+        let retry_db = self.db.clone();
+        let retry_key = key.clone();
         let models_root = Path::new(&self.db.path)
             .parent()
             .map(|parent| parent.join("models"))
             .unwrap_or_else(|| PathBuf::from("models"));
+        let mode_owned = mode.to_string();
         tokio::spawn(async move {
-            if let Err(error) = crate::signal_model::forge::generate_and_activate(
+            let outcome = crate::signal_model::forge::generate_and_activate(
                 db,
                 models_root,
                 format!("{:?}", trigger),
+                mode_owned,
             )
-            .await
-            {
-                tracing::warn!(%error, "模型自动生成失败");
+            .await;
+            let generated = matches!(&outcome, Ok(outcome) if outcome.success);
+            if !generated {
+                // 未生成/未通过门禁时释放去重键，冷却后允许重试；成功激活则保留。
+                if let Ok(conn) = retry_db.conn.lock() {
+                    let current: Option<String> = conn
+                        .query_row(
+                            "SELECT value FROM engine_state WHERE key='model_generate.last_key'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    if current.as_deref() == Some(retry_key.as_str()) {
+                        let _ = conn.execute(
+                            "DELETE FROM engine_state WHERE key='model_generate.last_key'",
+                            [],
+                        );
+                    }
+                }
+            }
+            match outcome {
+                Ok(outcome) if !outcome.success => tracing::warn!(
+                    version = %outcome.version,
+                    log = %outcome.log,
+                    "模型进化未通过，保留原版本"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "模型自动生成失败"),
             }
         });
     }

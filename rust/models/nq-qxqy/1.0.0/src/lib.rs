@@ -22,6 +22,14 @@ impl SignalModel for NqQxqyV1 {
 }
 
 pub fn evaluate_frame(frame: &FeatureFrame) -> Result<SignalBatch, ModelError> {
+    evaluate_frame_with_params(frame, &meta::MetaParams::default())
+}
+
+/// 用 manifest 参数评估；线上进程与回测门禁共用同一入口。
+pub fn evaluate_frame_with_params(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+) -> Result<SignalBatch, ModelError> {
     frame.validate()?;
     let context =
         experts::cross_section::Context::build(&frame.symbols, frame.market.btc_return_24h);
@@ -50,8 +58,8 @@ pub fn evaluate_frame(frame: &FeatureFrame) -> Result<SignalBatch, ModelError> {
             ("carry_funding", experts::carry::evaluate(symbol)),
             ("flow", experts::flow::evaluate(symbol)),
         ];
-        if let Some(decision) = meta::combine(&regime, &votes, atr, close) {
-            signals.push(meta::signal(&symbol.symbol, &decision));
+        if let Some(decision) = meta::combine_with(params, &regime, &votes, atr, close) {
+            signals.push(meta::signal_with(params, &symbol.symbol, &decision));
         }
     }
     Ok(SignalBatch {
