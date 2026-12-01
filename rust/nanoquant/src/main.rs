@@ -30,8 +30,7 @@ mod ai_value;
 mod app_state;
 mod archive;
 mod auth;
-mod backtest;
-mod backtest_engine;
+
 mod backup;
 mod behavior;
 mod book_stream;
@@ -508,7 +507,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         .merge(kline_stream::routes().with_state(state.clone()));
     if let Some(database) = state.db.clone() {
         api = api.merge(symbols::routes().with_state(database.clone()));
-        api = api.merge(backtest::routes().with_state(database.clone()));
+
         api = api.merge(backup::routes().with_state(state.clone()));
         api = api.merge(strategies::routes().with_state(database.clone()));
         api = api.merge(journal::routes().with_state(database.clone()));

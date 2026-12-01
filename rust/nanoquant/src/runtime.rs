@@ -7603,7 +7603,7 @@ mod tests {
     }
 
     #[test]
-    fn roi_min_r_reads_strategy_and_matches_backtest_config() {
+    fn roi_min_r_reads_strategy_and_matches_live_manage_config() {
         let strategy = json!({"roi_min_r": 2.5});
         let risk = json!({});
         let live = EngineRuntime::manage_config(&strategy, &risk);
@@ -7613,8 +7613,8 @@ mod tests {
             1.0,
             "strategy.roi_min_r 缺省 1.0"
         );
-        let backtest = EngineRuntime::manage_config(&strategy, &risk);
-        assert_eq!(backtest, live, "回测与实盘共用同一 manage_config");
+        let recomputed = EngineRuntime::manage_config(&strategy, &risk);
+        assert_eq!(recomputed, live, "同一 manage_config 口径应可重复计算");
     }
 
     #[test]

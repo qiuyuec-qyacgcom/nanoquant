@@ -51,12 +51,11 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'research',
     label: '研究',
-    hint: '策略规则、回测验证与资讯情绪',
+    hint: '策略规则与资讯情绪',
     ico: '◇',
     root: '/admin/research',
     tabs: [
       { path: '/admin/research/strategies', name: 'research-strategies', label: '全局策略' },
-      { path: '/admin/research/backtest', name: 'research-backtest', label: '回测' },
       { path: '/admin/research/news', name: 'research-news', label: '资讯情绪' },
     ],
   },

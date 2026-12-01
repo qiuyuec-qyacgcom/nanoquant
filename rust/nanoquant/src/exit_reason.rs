@@ -130,7 +130,7 @@ mod tests {
         ("live.rs", include_str!("live.rs")),
         ("cycle.rs", include_str!("cycle.rs")),
         ("fast_risk.rs", include_str!("fast_risk.rs")),
-        ("backtest_engine.rs", include_str!("backtest_engine.rs")),
+
     ];
 
     /// `purpose` 位置允许的非退出原因订单用途。

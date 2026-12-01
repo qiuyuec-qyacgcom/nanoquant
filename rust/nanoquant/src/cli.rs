@@ -31,7 +31,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "config-cleanup",
         "清理旧 AI 配置键、auto_apply_since 与历史 auto_apply 激活记录（默认执行；--dry-run 预览；--keep-history 保留记录）",
     ),
-    ("final-verdict", "策略判定"),
+
     ("bench-exec", "执行侧压测"),
     ("p99-bench", "签名 p99 基准"),
     ("p99-real", "实盘链路口径 p99"),
@@ -437,7 +437,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "archive-replay" => archive_replay(&options),
         "backup-create" => backup_create(&options),
         "backup-drill" => backup_drill(&options),
-        "final-verdict" => final_verdict(&options),
+
         "verify-partial-tp" => verify_partial_tp(&options),
         "p99-bench" => p99_bench(&options),
         "rtt-probe" => rtt_probe_command(&options),
@@ -1086,42 +1086,6 @@ where
     .map_err(|_| "异步任务线程异常".to_string())?
 }
 
-fn final_verdict(options: &Options) -> Result<(i32, Value), (i32, String)> {
-    let db = open_db(&options.db_path)?;
-    let interval = options
-        .interval
-        .clone()
-        .unwrap_or_else(|| "15m".to_string());
-    let symbols: Vec<String> = options
-        .symbols
-        .clone()
-        .unwrap_or_else(|| "BTCUSDT,ETHUSDT".to_string())
-        .split(',')
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_uppercase)
-        .collect();
-    if symbols.is_empty() {
-        return Err((2, "缺少 --symbols".to_string()));
-    }
-    let bars = options.bars.unwrap_or(600);
-    let folds = options.folds.unwrap_or(3);
-    let train_bars = options.train_bars.unwrap_or(600);
-    if !(200..=1500).contains(&bars) {
-        return Err((2, "bars 必须在 200 到 1500 之间".to_string()));
-    }
-    if !(2..=6).contains(&folds) {
-        return Err((2, "folds 必须在 2 到 6 之间".to_string()));
-    }
-    crate::backtest::check_interval(&interval).map_err(|detail| (2, detail))?;
-    let result = run_async(async move {
-        crate::backtest::final_verdict(db, &interval, &symbols, bars, folds, train_bars).await
-    })
-    .map_err(|error| (1, error))?;
-    let output = result.map_err(|error| (1, error))?;
-    let ok = output["ok"].as_bool().unwrap_or(false);
-    Ok((if ok { 0 } else { 1 }, output))
-}
 
 fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
     use crate::manage::{manage, ManageAction, ManagedPosition};
@@ -2010,7 +1974,7 @@ mod tests {
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 22);
+        assert_eq!(text.len(), 21);
         for name in [
             "preflight",
             "reconcile",
@@ -2021,7 +1985,7 @@ mod tests {
             "cleanup-history",
             "config-audit",
             "config-cleanup",
-            "final-verdict",
+
             "bench-exec",
             "p99-bench",
             "p99-real",
@@ -2271,34 +2235,7 @@ mod tests {
     }
 
     #[test]
-    fn final_verdict_rejects_out_of_range_bars_before_loading_quotes() {
-        let dir = std::env::temp_dir().join(format!("nq-cli-verdict-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("nanoquant.db");
-        crate::bootstrap::initialize(&db_path, &dir.join(".master_key"), Some("test-password"))
-            .unwrap();
-        let mut cfg = config();
-        cfg.db_path = db_path.to_string_lossy().into_owned();
-        let code = run(
-            &[
-                "final-verdict".to_string(),
-                "--bars".to_string(),
-                "10".to_string(),
-                "--symbols".to_string(),
-                "BTCUSDT".to_string(),
-                "--db".to_string(),
-                cfg.db_path.clone(),
-                "--format".to_string(),
-                "json".to_string(),
-            ],
-            &cfg,
-        );
-        assert_eq!(code, 2, "越界参数必须在拉行情前拒绝");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
     fn zero_python_repo_scope_finds_python_and_clean_repo_passes() {
         let dir = std::env::temp_dir().join(format!("nq-cli-zero-python-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
