@@ -100,6 +100,13 @@ async function runBacktest() {
     payload.train_bars = trainBars.value
     payload.test_bars = testBars.value
     payload.embargo_bars = embargoBars.value
+    if (gridMargins.value.trim() || gridLeverages.value.trim() || gridSlippages.value.trim()) {
+      payload.select = {
+        margin_pct: toNumbers(gridMargins.value),
+        leverage: toNumbers(gridLeverages.value),
+        slippage_bps: toNumbers(gridSlippages.value),
+      }
+    }
   }
   if (mode.value === 'grid') {
     payload.grid = {

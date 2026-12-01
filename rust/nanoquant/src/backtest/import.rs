@@ -263,4 +263,27 @@ mod tests {
     fn rejects_empty_csv() {
         assert!(parse_klines_csv("open_time,open\n").is_err());
     }
+
+    #[test]
+    fn imports_zip_csv_roundtrip() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("nq-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("klines.zip");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("BTCUSDT-1h.csv", options).unwrap();
+        writer
+            .write_all(
+                b"open_time,open,high,low,close,volume,close_time\n1000,100,101,99,100.5,10,2000\n",
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::market_store::ensure_table(&conn).unwrap();
+        let count = import_klines(&conn, "BTCUSDT", "1h", &path).unwrap();
+        assert_eq!(count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
