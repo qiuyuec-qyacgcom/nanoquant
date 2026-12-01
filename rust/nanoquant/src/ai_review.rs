@@ -190,11 +190,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         }
         (mantra_text, mantra_ids, experiences)
     };
-    let news = if cfg.inject_news {
-        crate::ai_analysis::news_digest(&state, if slim { 4 } else { 8 })
-    } else {
-        Vec::new()
-    };
+
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
         json!({
             "side": side,
@@ -217,7 +213,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "decision_experiences",
             "symbol_analysis",
             "oi",
-            "news_sentiment",
+
             "quant_signal"
         ],
         "strategy": profile,
@@ -255,7 +251,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "margin_max_pct": margin_max,
             "min_confidence": cfg.min_confidence,
         },
-        "news": news,
+
         "quant_signal": quant_signal,
         "proposal": {
             "side": proposal.side,
@@ -276,7 +272,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "review_focus": "这是 NQ-QXQY 量化模型信号：只判断事件、流动性与尾部风险，不要复述方向，不得修改止损止盈。",
         },
     });
-    crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
+    crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_mantras);
     let messages = crate::ai_analysis::decision_messages_for_mode(&context, &cfg.personas);
     let build_call = || {
         let mut call = ChatCall::new(&messages, "engine_review");
@@ -806,9 +802,7 @@ mod tests {
                INSERT INTO app_settings VALUES('risk','{"max_leverage":20}',0);
                INSERT INTO app_settings VALUES('strategy','{"timeframe":"15m"}',0);
                INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{"symbols":["BTCUSDT"],"side":"long"}',1,1);
-               INSERT INTO news_items(title, source, sentiment, ts) VALUES
-                 ('a','s',0.1,1),('b','s',0.1,2),('c','s',0.1,3),('d','s',0.1,4),
-                 ('e','s',0.1,5),('f','s',0.1,6),('g','s',0.1,7),('h','s',0.1,8);
+
                INSERT INTO experiences(symbol,tags,scenario,lesson,outcome,source,hits,wins,losses,enabled,created_at,updated_at) VALUES
                  ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp1','correct','review',1,1,0,1,1,1),
                  ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp2','correct','review',1,1,0,1,2,2),
@@ -1241,7 +1235,7 @@ mod tests {
             "temperature": 0.2,
             "timeout_sec": 5,
             "decision_schema_version": 2,
-            "inject_news": inject,
+
             "inject_mantras": inject,
         });
         if let Some(profile) = profile {
@@ -1292,18 +1286,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn slim_profile_limits_klines_news_experiences() {
+    async fn slim_profile_limits_klines_experiences() {
         let (reviewed, context) = review_with_profile(true, Some("slim"), "slim").await;
         assert_eq!(reviewed.prompt_profile.as_deref(), Some("slim"));
         assert_eq!(
             context["klines"].as_array().unwrap().len(),
             8,
             "瘦身 K 线 8 根"
-        );
-        assert_eq!(
-            context["news"].as_array().unwrap().len(),
-            4,
-            "瘦身资讯 4 条"
         );
         assert_eq!(
             context["experiences"].as_array().unwrap().len(),
@@ -1323,11 +1312,7 @@ mod tests {
             "完整 K 线 14 根"
         );
         assert_eq!(
-            context["news"].as_array().unwrap().len(),
-            8,
-            "完整资讯 8 条"
-        );
-        assert_eq!(
+
             context["experiences"].as_array().unwrap().len(),
             4,
             "完整经验全量注入"
@@ -1346,19 +1331,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn inject_news_and_inject_mantras_gate_review_prompt() {
+    async fn inject_mantras_gates_review_prompt() {
         let off = review_context_with(false, "off").await;
-        assert!(
-            off.get("news").is_none(),
-            "关闭时复核 prompt 不含 news: {off}"
-        );
         assert!(
             off.get("mantras").is_none(),
             "关闭时复核 prompt 不含 mantras: {off}"
         );
 
         let on = review_context_with(true, "on").await;
-        assert!(on.get("news").is_some(), "打开时复核 prompt 含 news");
         assert!(on.get("mantras").is_some(), "打开时复核 prompt 含 mantras");
     }
 

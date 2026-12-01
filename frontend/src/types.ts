@@ -100,17 +100,6 @@ export interface EngineStatus {
   }
 }
 
-export interface NewsItem {
-  id: number
-  ts: number
-  source: string
-  source_label: string
-  title: string
-  url: string
-  summary: string
-  sentiment: number
-  symbols: string[]
-}
 
 export interface Mantra {
   id: number

@@ -120,7 +120,7 @@ Freqtrade、Jesse、OctoBot、Nautilus、hftbacktest、两个 LLM 多智能体�
 | AI 辅助开平仓 | `ai.decision` + worker 的 `_do_open` | 与"1 USDT 成本敏感"冲突 → 每小时/每月预算闸 + 单次上下文压缩到 ~1.6K tokens |
 | 自进化心法 | `evolution/*` | 与"风控不可被学习绕过"冲突 → 入闸前防污染审计 + 只注入不执行 + TTL 衰减 |
 | 实盘矩阵 | `services/matrix.py` + `MatrixView.vue` | 与"行情限频"冲突 → 矩阵 3s 进程内缓存 + K 线 20s TTL + 单次批量 ticker |
-| 资讯/币安广场 | `news/sources.py` | 与"接口不稳定"冲突 → 结构无关递归解析 + 多端点回退 + 失败静默 + 全源不可达时演示占位（明确标注） |
+
 | 接口诊断 | `ai/diagnostics.py` + `system/diagnostics` | 与"误判"冲突 → 区分"必须通过"（凭据/地址/基础对话）与"可选"（models/JSON 模式），后者失败给降级说明 |
 | 任意配置备份 | `services/backup.py` | 与"一致性"冲突 → 单事务读表 + manifest 记录范围 + 还原前 pre-restore 快照 |
 | 一键安装 | `scripts/install.sh` / `install.ps1` / Dockerfile | 与"跨平台"冲突 → Linux systemd + Windows 前台 + 容器三套并行，共用同一 `.venv` 依赖清单 |

@@ -970,10 +970,8 @@ pub async fn p99_real(
 
 // ---------------------------------------------------------------- config-audit
 
-/// 允许保留但暂未接线的键（P1 补齐）。`ai_summary` 是新闻接口名误报，
-/// `risk_disclaimer_accepted` 是前端展示状态。
+/// 允许保留但暂未接线的键（P1 补齐）。
 pub const CONFIG_AUDIT_ALLOWLIST: &[&str] = &[
-    "ai_summary",
     "risk_disclaimer_accepted",
     "api_rate_limit_per_min",
     "alert_digest_enabled",
@@ -1343,7 +1341,7 @@ mod tests {
         assert!(allowlisted
             .iter()
             .any(|key| key == "risk_disclaimer_accepted"));
-        assert!(allowlisted.iter().any(|key| key == "ai_summary"));
+
     }
 
     #[test]

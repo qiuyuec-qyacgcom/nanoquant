@@ -57,7 +57,7 @@ describe('后台工作区路由', () => {
       symbols: '/admin/trading/symbols',
       strategies: '/admin/research/strategies',
       backtest: '/admin/research/backtest',
-      news: '/admin/research/news',
+
 
 
       evolution: '/admin/ai/evolution',

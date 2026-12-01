@@ -268,7 +268,7 @@ impl AuditSignal {
         let source = match classify_gate(&self.reject_reason, &self.stage) {
             "none" => return None,
             "funding_veto" => "funding_veto",
-            "news_veto" => "news_veto",
+
             "score_split_low" => "score_split_low",
             "ai_fail_open" => "ai_fail_open",
             "ai_dq" | "ai_rr" | "ai_confidence" | "ai_direction" => "ai_veto",
@@ -280,9 +280,8 @@ impl AuditSignal {
 
 /// 把拒绝原因归到稳定的闸门类别；前缀匹配保证同一类原因不会因数字变化而漂移。
 fn classify_gate(reason: &str, _stage: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 11] = [
+    const PREFIXES: [(&str, &str); 10] = [
         ("资金费率不利", "funding_veto"),
-        ("负面事件否决", "news_veto"),
         ("同方向持仓已达上限", "direction_limit"),
         ("高相关同方向持仓过多", "correlation_limit"),
         ("评分低于 AI 分流下限", "score_split_low"),
@@ -570,9 +569,8 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 12] = [
+const GATE_KEYS: [&str; 11] = [
     "funding_veto",
-    "news_veto",
     "direction_limit",
     "correlation_limit",
     "score_split_low",
@@ -1012,14 +1010,14 @@ mod tests {
             .with_ai("reject", 0.3, "弱势")
             .with_decision("rejected")
             .with_stage("gate")
-            .with_reject_reason("负面事件否决：交易所被调查");
+            .with_reject_reason("资金费率不利 0.1%");
         let features = row.features_with_meta();
         assert_eq!(features["insight"]["direction"], "long");
         assert_eq!(features["insight"]["magnitude"], 0.4);
         assert_eq!(features["insight"]["confidence"], 0.3);
         assert_eq!(features["insight"]["action"], "reject");
-        assert_eq!(features["insight"]["vetoed_by"], "news_veto");
-        assert_eq!(features["insight"]["reason"], "负面事件否决：交易所被调查");
+        assert_eq!(features["insight"]["vetoed_by"], "funding_veto");
+        assert_eq!(features["insight"]["reason"], "资金费率不利 0.1%");
     }
 
     #[test]
@@ -1089,7 +1087,7 @@ mod tests {
             now - 90_000,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"news_veto"}}"#,
+            r#"{"filter_trace":{"gate":"direction_limit"}}"#,
         );
 
         let value = half_ai_stats(&conn, "demo", now, 86_400);
@@ -1110,7 +1108,10 @@ mod tests {
         assert_eq!(value["gates"]["ai_dq"], 1);
         assert_eq!(value["gates"]["ai_fail_open"], 1);
         assert_eq!(value["gates"]["none"], 2);
-        assert_eq!(value["gates"]["news_veto"], 0, "窗口外的闸门不应计数");
+        assert_eq!(
+            value["gates"]["direction_limit"], 0,
+            "窗口外的闸门不应计数"
+        );
         assert_eq!(
             value["ai_veto_rate_pct"], 33.33,
             "仅 AI 主动否决计入: 1 / ai_reviewed 3"
@@ -1277,7 +1278,7 @@ mod tests {
             now - 15,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"news_veto"}}"#,
+            r#"{"filter_trace":{"gate":"direction_limit"}}"#,
         );
 
         let demo = half_ai_stats(&conn, "demo", now, 86_400);
@@ -1285,11 +1286,14 @@ mod tests {
         assert_eq!(demo["opened"], 1);
         assert_eq!(demo["rejected"], 1);
         assert_eq!(demo["gates"]["ai_dq"], 1);
-        assert_eq!(demo["gates"]["news_veto"], 0, "live 信号不能混进 demo");
+        assert_eq!(
+            demo["gates"]["direction_limit"], 0,
+            "live 信号不能混进 demo"
+        );
 
         let live = half_ai_stats(&conn, "live", now, 86_400);
         assert_eq!(live["signals_total"], 1);
-        assert_eq!(live["gates"]["news_veto"], 1);
+        assert_eq!(live["gates"]["direction_limit"], 1);
         assert_eq!(live["gates"]["none"], 0);
     }
 
@@ -1762,13 +1766,13 @@ mod tests {
     }
 
     #[test]
-    fn filter_trace_classifies_news_veto() {
+    fn filter_trace_classifies_direction_limit() {
         let row = AuditSignal::new("BTCUSDT")
             .with_stage("gate")
             .with_decision("rejected")
-            .with_reject_reason("负面事件否决：交易所被调查");
+            .with_reject_reason("同方向持仓已达上限 2");
         let features = row.features_with_meta();
-        assert_eq!(features["filter_trace"]["gate"], "news_veto");
+        assert_eq!(features["filter_trace"]["gate"], "direction_limit");
     }
 
     #[test]
@@ -1851,7 +1855,7 @@ mod tests {
     fn classify_gate_covers_stable_prefixes() {
         assert_eq!(classify_gate("", "gate"), "none");
         assert_eq!(classify_gate("资金费率不利 0.1%", ""), "funding_veto");
-        assert_eq!(classify_gate("负面事件否决：x", ""), "news_veto");
+
         assert_eq!(classify_gate("同方向持仓已达上限 2", ""), "direction_limit");
         assert_eq!(
             classify_gate("高相关同方向持仓过多 3", ""),

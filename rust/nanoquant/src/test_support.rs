@@ -33,8 +33,7 @@ CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, c
 CREATE TABLE experiences(id INTEGER PRIMARY KEY, symbol TEXT, tags TEXT, scenario TEXT, lesson TEXT,
   outcome TEXT, source_decision_id INTEGER, source TEXT, hits INTEGER, wins INTEGER, losses INTEGER,
   enabled INTEGER, created_at INTEGER, updated_at INTEGER);
-CREATE TABLE news_items(id INTEGER PRIMARY KEY, ts INTEGER, source TEXT, title TEXT, url TEXT,
-  summary TEXT, sentiment REAL, symbols TEXT, dedupe TEXT, raw TEXT);
+
 "#;
 
 pub(crate) fn scan_gates(

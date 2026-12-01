@@ -138,7 +138,7 @@
     "prompt_profile": "full",
     "circuit_breaker_failures": 3,
     "circuit_breaker_sec": 60,
-    "inject_news": true,
+
     "inject_mantras": true,
     "personas": [
       {
@@ -180,7 +180,7 @@
     "ticker_ttl_sec": 5,
     "kline_ttl_sec": 20,
     "keep_days": 30,
-    "request_timeout_sec": 12,
+
     "max_pool_size": 20,
     "book_ws_enabled": true,
     "book_stale_ms": 3000,
@@ -189,32 +189,7 @@
     "live_api_key_enc": "",
     "live_api_secret_enc": ""
   },
-  "news": {
-    "enabled": true,
-    "refresh_minutes": 10,
-    "sources": [
-      "cointelegraph",
-      "theblock",
-      "decrypt",
-      "bitcoinmagazine",
-      "newsbtc",
-      "beincrypto",
-      "utoday",
-      "binance_square",
-      "binance_announcement",
-      "coindesk"
-    ],
-    "keep_days": 7,
-    "ai_summary": true,
-    "sentiment_threshold": 0.35,
-    "max_items_per_source": 30,
-    "proxy": "",
-    "request_timeout_sec": 8,
-    "rsshub_base": "",
-    "veto_enabled": true,
-    "veto_window_min": 30,
-    "veto_max_items": 3
-  },
+
   "evolution": {
     "enabled": true,
     "review_on_close": true,

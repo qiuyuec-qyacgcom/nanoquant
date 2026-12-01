@@ -66,7 +66,7 @@ mod manage;
 mod market_store;
 
 
-mod news;
+
 mod oi_regime;
 mod ops_tools;
 mod param_registry;
@@ -525,10 +525,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         .with_market(std::sync::Arc::new(ai_market::BinanceMarketSource::new(
             database.clone(),
         )));
-        api = api.merge(
-            news::routes()
-                .with_state(news::NewsState::new(database.clone()).with_ai(ai_state.clone())),
-        );
+
         api = api.merge(public::routes().with_state(database.clone()));
         api = api.merge(engine::routes().with_state(database.clone()));
 

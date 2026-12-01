@@ -21,7 +21,7 @@ const perf = ref<any>(null)
 const engineOn = computed(() => !!overview.value?.engine?.enabled)
 const envLabel = computed(() => (overview.value?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网'))
 const poolCount = computed(() => overview.value?.symbol_count ?? 0)
-const sentiment = computed(() => overview.value?.news?.sentiment_index ?? 0)
+
 
 const capabilities = [
   { title: '5–30 分钟短线执行', desc: '主周期 5m/15m/30m，5 秒一轮扫描；盘口点差超限直接放弃，不让滑点吃掉本就微薄的利润。' },
@@ -62,8 +62,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
             每一笔“为什么没开仓”都能在信号审计里找到原因，而不是黑盒调参。
           </p>
           <div class="row" style="gap: 8px; flex-wrap: wrap">
-            <router-link to="/insights" class="btn btn-primary">观点与心法</router-link>
-            <router-link to="/admin/overview/dashboard" class="btn">进入后台</router-link>
+            <router-link to="/admin/overview/dashboard" class="btn btn-primary">进入后台</router-link>
           </div>
           <div class="landing-stats">
             <div class="landing-stat"><b>5m</b><span>主周期</span></div>
@@ -84,7 +83,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <div class="status-line"><span>跟踪标的</span><b class="mono">{{ poolCount }} 个</b></div>
           <div class="status-line"><span>标的顺序</span><b class="mono">按添加顺序</b></div>
           <div class="status-line"><span>最近一轮</span><b class="mono">{{ timeStr(overview?.engine?.last_cycle_ts || 0) }}</b></div>
-          <div class="status-line"><span>资讯情绪</span><b class="mono" :class="numClass(sentiment)">{{ sentiment.toFixed(3) }}</b></div>
+
 
           <router-link to="/charts" class="status-cta">
             打开行情终端
@@ -127,19 +126,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
     </section>
 
     <!-- 入口分流 -->
-    <section class="grid g3">
+    <section class="grid g2">
       <router-link to="/charts" class="panel entry">
         <div class="panel-body">
           <div class="entry-ico">▤</div>
           <div class="entry-title">行情终端</div>
           <div class="entry-desc">标的池驱动的 K 线工作站：MA / BOLL / MACD / RSI，3 秒级刷新。</div>
-        </div>
-      </router-link>
-      <router-link to="/insights" class="panel entry">
-        <div class="panel-body">
-          <div class="entry-ico">✦</div>
-          <div class="entry-title">观点与心法</div>
-          <div class="entry-desc">资讯流、情绪指数与自进化心法，解释每一次进出场的依据。</div>
         </div>
       </router-link>
       <router-link to="/about" class="panel entry">

@@ -39,7 +39,7 @@ const DEFAULT_TABLES: [&str; 6] = [
     "trades",
     "positions",
 ];
-const BACKUP_TABLES: [&str; 14] = [
+const BACKUP_TABLES: [&str; 13] = [
     "app_settings",
     "ai_providers",
     "trading_symbols",
@@ -49,7 +49,7 @@ const BACKUP_TABLES: [&str; 14] = [
     "trades",
     "mantras",
     "evolution_runs",
-    "news_items",
+
     "equity_points",
     "cooldowns",
     "engine_events",

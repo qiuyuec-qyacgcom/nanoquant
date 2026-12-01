@@ -18,7 +18,7 @@ describe('参数配置目录', () => {
       'symbol_scan',
       'risk',
       'data',
-      'news',
+
       'system',
       'backup',
       'security',
@@ -105,7 +105,7 @@ describe('参数配置目录', () => {
       'fee_rate_maker',
       'live_base_url',
       'proxy',
-      'refresh_minutes',
+
       'alert_enabled',
       'alert_webhook_url',
       'retention',

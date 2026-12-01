@@ -14,7 +14,7 @@ pub fn routes() -> Router<Db> {
     Router::new()
         .route("/public/overview", get(home))
         .route("/public/config", get(config))
-        .route("/public/news", get(public_news))
+
         .route("/public/performance", get(performance))
         .route("/public/pool", get(pool))
         .route("/public/mantras", get(mantras))
@@ -53,7 +53,7 @@ async fn home(State(db): State<Db>) -> Result<Json<Value>, MarketError> {
         .unwrap_or(Value::Null);
     let symbols = enabled_symbols(&db)?;
     let mut payload = json!({"updated_at": crate::now(), "symbol_count": symbols.len(),
-        "pool": symbols, "pool_empty": symbols.is_empty(), "news": crate::news::sentiment_overview(&db)});
+        "pool": symbols, "pool_empty": symbols.is_empty()});
     if public["show_engine_status"].as_bool().unwrap_or(true) {
         let engine = db
             .setting("engine")
@@ -76,25 +76,7 @@ async fn home(State(db): State<Db>) -> Result<Json<Value>, MarketError> {
 }
 
 #[derive(Deserialize)]
-struct PublicNewsQuery {
-    limit: Option<i64>,
-    #[serde(default)]
-    source: String,
-}
 
-async fn public_news(
-    State(db): State<Db>,
-    Query(query): Query<PublicNewsQuery>,
-) -> Result<Json<Value>, MarketError> {
-    require_site(&db)?;
-    let limit = bounded(query.limit.unwrap_or(30), 1, 100, "limit")?;
-    Ok(Json(
-        json!({"items": crate::news::items(&db, limit, &query.source, ""),
-        "sentiment": crate::news::sentiment_overview(&db)}),
-    ))
-}
-
-#[derive(Deserialize)]
 struct PerformanceQuery {
     window: Option<i64>,
 }
@@ -821,10 +803,10 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
     }
 
     #[tokio::test]
-    async fn public_overview_news_and_performance_respect_visibility_and_mode() {
+    async fn public_overview_and_performance_respect_visibility_and_mode() {
         let path = std::env::temp_dir().join("nq-public-overview-perf.db");
         let db = site(&path, true);
-        db.lock().execute_batch("CREATE TABLE news_items(id INTEGER, ts INTEGER, source TEXT, title TEXT, url TEXT, summary TEXT, sentiment REAL, symbols TEXT);
+        db.lock().execute_batch("
             CREATE TABLE trades(mode TEXT, pnl REAL, hold_seconds INTEGER, closed_at INTEGER);
             CREATE TABLE signals(mode TEXT);
             INSERT INTO trades VALUES('demo', 10, 60, 1), ('demo', -4, 120, 2), ('live', 90, 999, 3);
@@ -848,7 +830,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         let home = get("/public/overview").await;
         assert_eq!(home["pool"], json!(["BTCUSDT", "ETHUSDT"]));
         assert!(home.get("engine").is_none());
-        assert_eq!(get("/public/news").await["sentiment"]["total_24h"], 0);
+
         assert_eq!(get("/public/performance").await, json!({"enabled":false}));
         db.lock().execute("UPDATE app_settings SET value = '{\"show_performance\":true}' WHERE key = 'public'", []).unwrap();
         let perf = get("/public/performance").await;
@@ -1105,7 +1087,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
              CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER, created_at INTEGER, sort_order INTEGER); \
              CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER); \
-             CREATE TABLE news_items(id INTEGER, ts INTEGER, source TEXT, title TEXT, url TEXT, summary TEXT, sentiment REAL, symbols TEXT); \
+
              CREATE TABLE trades(mode TEXT, pnl REAL, hold_seconds INTEGER, closed_at INTEGER); \
              CREATE TABLE signals(mode TEXT); \
              CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
@@ -1143,7 +1125,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         let uris = [
             "/api/v1/public/config",
             "/api/v1/public/overview",
-            "/api/v1/public/news",
+
             "/api/v1/public/performance",
             "/api/v1/public/pool",
             "/api/v1/public/mantras",

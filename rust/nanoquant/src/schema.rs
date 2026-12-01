@@ -64,6 +64,9 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
     let mut report = MigrationReport::default();
     conn.execute_batch("PRAGMA foreign_keys=OFF;")
         .map_err(|e| format!("关闭外键检查失败: {e}"))?;
+    // 旧 RSS 资讯模块已移除；旧表与历史数据不再保留。
+    conn.execute_batch("DROP TABLE IF EXISTS news_items;")
+        .map_err(|e| format!("删除旧资讯表失败: {e}"))?;
     let outcome = (|| -> Result<(), String> {
         for table in &snapshot.tables {
             if table_exists(conn, &table.name)? {
@@ -445,8 +448,8 @@ mod tests {
     fn migrate_on_empty_database_creates_all_tables() {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 24);
-        assert_eq!(table_count(&conn), 32);
+        assert_eq!(report.created_tables.len(), 23);
+        assert_eq!(table_count(&conn), 31);
     }
 
     #[test]
@@ -457,7 +460,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 32);
+        assert_eq!(table_count(&conn), 31);
     }
 
     #[test]

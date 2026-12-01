@@ -148,16 +148,10 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("data", "ticker_ttl_sec", 1.0, 3600.0, 1.0),
     ("data", "kline_ttl_sec", 1.0, 3600.0, 1.0),
     ("data", "keep_days", 1.0, 3650.0, 1.0),
-    ("data", "request_timeout_sec", 1.0, 300.0, 1.0),
+
     ("data", "max_pool_size", 1.0, 500.0, 1.0),
     ("data", "book_stale_ms", 500.0, 30000.0, 500.0),
-    ("news", "refresh_minutes", 1.0, 1440.0, 1.0),
-    ("news", "keep_days", 1.0, 365.0, 1.0),
-    ("news", "sentiment_threshold", -1.0, 1.0, 0.01),
-    ("news", "max_items_per_source", 1.0, 200.0, 1.0),
-    ("news", "request_timeout_sec", 1.0, 300.0, 1.0),
-    ("news", "veto_window_min", 5.0, 240.0, 1.0),
-    ("news", "veto_max_items", 1.0, 10.0, 1.0),
+
     ("evolution", "max_injected", 0.0, 100.0, 1.0),
     ("evolution", "ttl_days", 1.0, 365.0, 1.0),
     ("evolution", "min_confidence", 0.0, 1.0, 0.01),
@@ -302,20 +296,7 @@ const VISIBLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "news",
-        &[
-            "enabled",
-            "refresh_minutes",
-            "keep_days",
-            "sources",
-            "ai_summary",
-            "sentiment_threshold",
-            "veto_enabled",
-            "veto_window_min",
-            "veto_max_items",
-        ],
-    ),
-    (
+
         "system",
         &[
             "log_level",

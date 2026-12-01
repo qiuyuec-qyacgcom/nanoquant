@@ -73,7 +73,7 @@ onMounted(async () => {
         </p>
         <div class="row" style="margin-top: 16px">
           <router-link to="/admin/overview/dashboard" class="btn btn-primary">进入后台</router-link>
-          <router-link to="/insights" class="btn">浏览观点</router-link>
+
         </div>
       </div>
     </div>

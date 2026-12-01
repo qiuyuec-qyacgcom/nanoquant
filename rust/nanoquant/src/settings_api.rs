@@ -32,7 +32,7 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 14] = [
+pub(crate) const GROUPS: [&str; 13] = [
     "engine",
     "risk",
     "strategy",
@@ -40,7 +40,6 @@ pub(crate) const GROUPS: [&str; 14] = [
     "symbol_scan",
     "ai",
     "data",
-    "news",
     "evolution",
     "backup",
     "security",

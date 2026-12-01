@@ -185,7 +185,7 @@ const scalp = computed(() => {
 /** 半 AI 运行指标（/engine/stats 最近 24h）：AI 否决、scale 分布、fail-open、闸门、延迟、盘口健康度 */
 const HALF_AI_GATE_LABELS: Record<string, string> = {
   funding_veto: '资金费率',
-  news_veto: '负面新闻',
+
   direction_limit: '同向持仓上限',
   correlation_limit: '相关性上限',
   score_split_low: '低分分流',

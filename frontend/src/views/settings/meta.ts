@@ -197,19 +197,9 @@ export const BASE_META: Record<string, FieldMeta> = {
   kline_ttl_sec: { label: 'K 线缓存', unit: '秒' },
   book_ws_enabled: { label: '本地盘口', hint: '开启后用 bookTicker WebSocket 维护买一/卖一；关闭则完全走 REST' },
   book_stale_ms: { label: '盘口过期', unit: '毫秒', hint: '本地盘口超过该时长未更新就回退 REST' },
-  request_timeout_sec: { label: '请求超时', unit: '秒' },
+
   max_pool_size: { label: '标的池上限', unit: '个', hint: '与 astra 规则一致，超限拒绝添加' },
 
-  refresh_minutes: { label: '刷新间隔', unit: '分钟', hint: '资讯抓取的时间间隔' },
-  sources: { label: '资讯源', widget: 'tags', hint: 'coindesk / binance_square / binance_announcement 等' },
-  keep_days: { label: '保留天数', unit: '天', hint: '超过该天数的资讯会被清理' },
-  ai_summary: { label: 'AI 摘要', hint: '开启后对新资讯生成情绪摘要' },
-  sentiment_threshold: { label: '情绪阈值', hint: '绝对值超过该值才标记为显著情绪' },
-  max_items_per_source: { label: '单源最多条数', unit: '条' },
-  veto_enabled: { label: '事件否决', hint: '开启后，最近窗口内的标的负面事件会否决同向开仓' },
-  veto_window_min: { label: '事件回看窗口', unit: '分钟', hint: '只统计最近多少分钟内的资讯；范围 5–240' },
-  veto_max_items: { label: '否决引用条数', unit: '条', hint: '拒绝原因里最多引用几条命中资讯；范围 1–10' },
-  rsshub_base: { label: 'RSSHub 地址', hint: '可选，自建实例用于抓取币安公告' },
 
   review_on_close: { label: '平仓即复盘', hint: '每笔平仓后自动做一次复盘' },
   max_injected: { label: '最多注入心法', unit: '条', hint: '每次决策最多注入几条心法' },
@@ -387,7 +377,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       min: 0, max: 2, step: 0.1,
       hint: '越低输出越稳定；复核建议 0.1–0.3',
     },
-    inject_news: { label: '注入资讯', hint: '把最近资讯与情绪摘要放进 AI 复核上下文' },
+
     inject_mantras: { label: '注入心法', hint: '把自进化心法放进 AI 复核上下文' },
     personas: {
       label: '评审角色',
@@ -413,7 +403,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     prompt_profile: {
       label: '提示词档位',
       widget: 'select',
-      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）']],
+      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 3 条经验与心法）']],
       hint: '瘦身只压缩注入上下文，不改 prompt 文本与输出上限；用于对比延迟与效果',
     },
     circuit_breaker_failures: {
@@ -442,12 +432,9 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   journal: {
     enabled: { label: '启用决策经验闭环', hint: '关闭后不再记录决策、不打标、不归档、不注入' },
   },
-  news: {
-    proxy: { label: '资讯代理', hint: '留空则复用「数据源 → HTTP 代理」；资讯要走单独出口时才填' },
-    request_timeout_sec: { label: '资讯抓取超时', unit: '秒', hint: '只作用于资讯源，不影响行情请求' },
-  },
+
   data: {
-    request_timeout_sec: { label: '行情请求超时', unit: '秒', hint: '只作用于交易所行情接口' },
+
     keep_days: { label: '行情保留天数', unit: '天', hint: '落库的 K 线保留多久；超期自动清理，0=不清理' },
   },
 

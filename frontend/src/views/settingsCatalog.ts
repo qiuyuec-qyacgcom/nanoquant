@@ -18,7 +18,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'symbol_scan', label: '自动换池', hint: '按配置的间隔与数量扫描 USDT 永续，自动替换不达标且无持仓的标的' },
   { id: 'risk', label: '风控', hint: '仓位、杠杆、熔断与费用' },
   { id: 'data', label: '交易所', hint: '网络、代理与 API 凭证' },
-  { id: 'news', label: '资讯', hint: '新闻抓取与情绪' },
+
   { id: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
   { id: 'backup', label: '备份', hint: '保留与加密' },
   { id: 'security', label: '安全', hint: '登录与会话' },
@@ -64,7 +64,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['scale_on_confidence', 'fail_open_scale'] },
     { title: '评分分流与缓存', hint: '高分直接放行、低分直接拒绝，仅中间区调用 AI；中间区结论按标的+方向+评分桶缓存；中间区复核按并发上限并行执行', fields: ['high_score_threshold', 'low_score_threshold', 'review_cache_ttl_sec', 'review_concurrency'] },
     { title: '供应商编排与熔断', hint: '按最近 24h P95 延迟升序选择供应商；连续失败达到阈值后短路一段时间，避免反复打 503/超时', fields: ['provider_order_mode', 'circuit_breaker_failures', 'circuit_breaker_sec'] },
-    { title: '提示词档位', hint: '完整=14 根 K 线/8 条资讯/全部经验与心法；瘦身=8 根/4 条/3 条，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
+    { title: '提示词档位', hint: '完整=14 根 K 线/全部经验与心法；瘦身=8 根/3 条，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
   ],
 
   rl_exec: [
@@ -139,7 +139,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '行情缓存',
       hint: '只影响引擎内部取价与 API 权重，不改变对外行情接口',
-      fields: ['kline_limit', 'ticker_ttl_sec', 'kline_ttl_sec', 'request_timeout_sec', 'max_pool_size'],
+      fields: ['kline_limit', 'ticker_ttl_sec', 'kline_ttl_sec', 'max_pool_size'],
     },
     {
       title: '本地盘口',
@@ -147,12 +147,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['book_ws_enabled', 'book_stale_ms'],
     },
   ],
-  news: [
-    { title: '抓取', fields: ['enabled', 'refresh_minutes', 'keep_days', 'sources', 'max_items_per_source', 'rsshub_base'] },
-    { title: '情绪', fields: ['ai_summary', 'sentiment_threshold'] },
-    { title: '事件否决', hint: '最近窗口内出现标的负面事件时否决同向开仓', fields: ['veto_enabled', 'veto_window_min', 'veto_max_items'] },
-    { title: '网络', hint: '留空则复用「交易所 → HTTP 代理」', fields: ['proxy', 'request_timeout_sec'] },
-  ],
+
   system: [
     { title: '运行与日志', fields: ['log_level', 'ui_refresh_sec'] },
     { title: '数据保留', fields: ['event_retention_days', 'signal_retention_days', 'equity_retention_days'] },

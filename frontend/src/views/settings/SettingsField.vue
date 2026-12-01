@@ -144,7 +144,7 @@ function clearRoiTiers() {
   emit('update:modelValue', [])
 }
 
-const MONO_KEYS = new Set(['base_url', 'proxy', 'rsshub_base'])
+const MONO_KEYS = new Set(['base_url', 'proxy'])
 </script>
 
 <template>
