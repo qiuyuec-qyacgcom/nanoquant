@@ -661,6 +661,19 @@ build_backend() {
     log OK "复用已编译二进制"
     return
   fi
+  # 1.1.0 模型源码仅在仓库保存压缩包；无论走 update.sh 还是直接 install.sh，构建前都确保解压。
+  local model11_archive="$ROOT/rust/models/nq-qxqy/1.1.0.tar.gz"
+  local model11_src="$ROOT/rust/models/nq-qxqy/1.1.0"
+  if [ -f "$model11_archive" ]; then
+    if [ ! -f "$model11_src/Cargo.toml" ] || [ "$model11_archive" -nt "$model11_src/Cargo.toml" ]; then
+      log INFO "解压内置 1.1.0 模型源码包"
+      rm -rf "$model11_src"
+      mkdir -p "$model11_src"
+      tar -xzf "$model11_archive" -C "$model11_src"
+    fi
+    grep -q '^name = "nq-qxqy-1-1-0"' "$model11_src/Cargo.toml" \
+      || die "1.1.0 模型源码包校验失败: $model11_src/Cargo.toml 包名不匹配"
+  fi
   backup_binary
   local args=(build --locked --manifest-path "$ROOT/rust/nanoquant/Cargo.toml")
   if [ "$PROFILE" = "release" ]; then
