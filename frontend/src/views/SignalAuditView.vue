@@ -41,7 +41,13 @@ const DECISION_LABELS: Record<string, { text: string; cls: string }> = {
 }
 
 function decisionLabel(row: SignalRow): { text: string; cls: string } {
-  if (row.features?.model_available === false) return { text: '模型未激活', cls: 'tag-warn' }
+  if (row.features?.model_available === false) return { text: '模型不可用', cls: 'tag-warn' }
+  if (
+    row.features?.model_signal === false ||
+    (row.features?.stage === 'model' && row.direction === 'flat')
+  ) {
+    return { text: '模型无信号', cls: 'tag-dim' }
+  }
   if (isGate(row)) return { text: '初筛拒', cls: 'tag-warn' }
   return DECISION_LABELS[row.decision] || { text: row.decision, cls: 'tag-dim' }
 }
@@ -49,6 +55,7 @@ function decisionLabel(row: SignalRow): { text: string; cls: string } {
 function featureLine(row: SignalRow): string {
   const f = row.features || {}
   if (f.model_available === false) return String(f.model_reason || '模型不可用')
+  if (f.model_signal === false) return String(f.model_reason || '模型无信号，按 fail-closed 不开仓')
   const trace = (f.filter_trace || {}) as Record<string, any>
   const insight = (f.insight || {}) as Record<string, any>
   const rsi = f.rsi != null ? `RSI ${Number(f.rsi).toFixed(1)}` : ''
@@ -62,8 +69,14 @@ function featureLine(row: SignalRow): string {
   return [rsi, atr, vol, ret, regime, strategy, confidence, stage].filter(Boolean).join(' · ') || '--'
 }
 
-const modelMissing = computed(
+const modelUnavailable = computed(
   () => items.value.filter((row) => row.features?.model_available === false).length
+)
+const modelNoSignal = computed(
+  () =>
+    items.value.filter(
+      (row) => row.features?.model_signal === false && row.features?.model_available !== false
+    ).length
 )
 
 const topReasons = computed(() => summary.value?.top_reasons || [])
@@ -120,7 +133,8 @@ onMounted(load)
         </div>
         <div class="hint" style="margin-top: 8px">
           引擎每一轮对标的池逐标的跑 NQ-QXQY 模型、风控闸门与 AI 复核，才可能开仓。
-          任何一步不通过都会写入「拒绝原因」，本页按时间倒序摊开；历史 legacy 信号仍保留，模型缺失行会标为「模型未激活」。
+          任何一步不通过都会写入「拒绝原因」，本页按时间倒序摊开；历史 legacy 信号仍保留。
+          模型对某个标的没有方向是正常结果，会标「模型无信号」；只有模型不可用才会阻塞开仓。
         </div>
       </div>
     </div>
@@ -134,7 +148,7 @@ onMounted(load)
       <div class="kpi">
         <div class="kpi-label">模型状态</div>
         <div class="kpi-value" :class="model ? 'up' : 'down'">{{ model ? model.version || '已激活' : '未激活' }}</div>
-        <div class="kpi-foot">最近 200 条中 {{ modelMissing }} 条模型缺失</div>
+        <div class="kpi-foot">最近 200 条中 {{ modelNoSignal }} 条无信号 · {{ modelUnavailable }} 条模型不可用</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">已开仓</div>

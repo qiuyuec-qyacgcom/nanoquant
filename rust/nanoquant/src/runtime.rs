@@ -3154,21 +3154,29 @@ fn managed_positions(
                     },
                 ),
                 None if model_state.is_some() => {
-                    let reason = model_state
-                        .as_ref()
-                        .map(|state| state.reason.as_str())
-                        .filter(|reason| !reason.trim().is_empty())
-                        .unwrap_or("模型无信号，按 fail-closed 不开仓");
+                    let state = model_state.as_ref().expect("model state checked");
+                    let available = state.available;
+                    let reason = if available {
+                        "模型无信号，按 fail-closed 不开仓".to_string()
+                    } else {
+                        let reason = state.reason.trim();
+                        if reason.is_empty() {
+                            "模型不可用，fail-closed 不开仓".to_string()
+                        } else {
+                            reason.to_string()
+                        }
+                    };
                     let row = crate::signal_audit::AuditSignal::new(symbol)
                         .with_direction("flat")
                         .with_score(0.0)
                         .with_stage("model")
                         .with_features(serde_json::json!({
-                            "model_available": false,
+                            "model_available": available,
+                            "model_signal": false,
                             "model_reason": reason,
                         }))
                         .with_decision("flat")
-                        .with_reject_reason(reason);
+                        .with_reject_reason(&reason);
                     if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
                         tracing::warn!(%error, "模型不可用信号审计写入失败，不影响本轮周期");
                     }
@@ -3180,7 +3188,10 @@ fn managed_positions(
                         .with_direction("flat")
                         .with_score(0.0)
                         .with_stage("model")
-                        .with_features(serde_json::json!({"model_available": false}))
+                        .with_features(serde_json::json!({
+                            "model_available": false,
+                            "model_signal": false,
+                        }))
                         .with_decision("flat")
                         .with_reject_reason("模型不可用，fail-closed 不开仓");
                     if let Err(error) =
@@ -3206,6 +3217,8 @@ fn managed_positions(
                         "preview_side": signal.preview_side,
                         "preview_score": signal.preview_score,
                         "quant_passed": signal.quant_passed,
+                        "model_available": true,
+                        "model_signal": false,
                     }))
                     .with_decision("flat")
                     .with_reject_reason(
@@ -3244,6 +3257,8 @@ fn managed_positions(
                 if let Some(model_signal) = model_signal {
                     if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
                         if let Some(object) = value.as_object_mut() {
+                            object.insert("model_available".into(), json!(true));
+                            object.insert("model_signal".into(), json!(true));
                             object.insert("model_version".into(), json!(state.model_version));
                             object.insert("model_confidence".into(), json!(model_signal.confidence));
                             object.insert("expert_votes".into(), json!(model_signal.expert_votes));
@@ -8293,7 +8308,8 @@ mod tests {
         assert!(reason.contains("模型无信号"), "拒绝原因: {reason}");
         let value: serde_json::Value = serde_json::from_str(&features).unwrap();
         assert_eq!(value["stage"], "model");
-        assert_eq!(value["model_available"], false);
+        assert_eq!(value["model_available"], true);
+        assert_eq!(value["model_signal"], false);
         let positions: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM positions WHERE mode='demo' AND status='open'",
