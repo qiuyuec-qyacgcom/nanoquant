@@ -32,6 +32,12 @@ const running = ref(false)
 const error = ref('')
 const result = ref<any>(null)
 const runs = ref<any[]>([])
+const mode = ref<'single' | 'walkforward'>('single')
+const trainBars = ref(240)
+const testBars = ref(120)
+const embargoBars = ref(12)
+const currentRunId = ref('')
+const folds = ref<any[]>([])
 
 function ms(date: string) {
   return new Date(`${date}T00:00:00Z`).getTime()
@@ -43,38 +49,67 @@ async function runBacktest() {
   if (ms(endDate.value) <= ms(startDate.value)) { error.value = '结束日期必须晚于开始日期'; return }
   running.value = true
   result.value = null
+  folds.value = []
   error.value = ''
+  const clientRunId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `bt-${Date.now()}`
+  currentRunId.value = clientRunId
+  const payload: any = {
+    client_run_id: clientRunId,
+    symbols: list,
+    start_ts: ms(startDate.value),
+    end_ts: ms(endDate.value) + 86_400_000 - 1,
+    timeframe: timeframe.value,
+    initial_equity: equity.value,
+    margin_pct: marginPct.value,
+    leverage: leverage.value,
+    max_positions: maxPositions.value,
+    max_same_direction: maxSame.value,
+    max_hold_bars: maxHoldBars.value,
+    global_stop_pct: stopPct.value,
+    global_take_profit_pct: tpPct.value,
+    costs: {
+      taker_bps: takerBps.value,
+      maker_bps: 2,
+      slippage_bps: slippageBps.value,
+      spread_bps: spreadBps.value,
+      funding_default_bps_8h: 1,
+      maintenance_margin_rate: 0.005,
+    },
+    model_version: 'nq-qxqy-1.0.0',
+    trials: 1,
+  }
+  if (mode.value === 'walkforward') {
+    payload.train_bars = trainBars.value
+    payload.test_bars = testBars.value
+    payload.embargo_bars = embargoBars.value
+  }
+  const endpoint = mode.value === 'walkforward' ? '/backtest/walkforward' : '/backtest/run'
   try {
-    const res = await http.post<any>('/backtest/run', {
-      symbols: list,
-      start_ts: ms(startDate.value),
-      end_ts: ms(endDate.value) + 86_400_000 - 1,
-      timeframe: timeframe.value,
-      initial_equity: equity.value,
-      margin_pct: marginPct.value,
-      leverage: leverage.value,
-      max_positions: maxPositions.value,
-      max_same_direction: maxSame.value,
-      max_hold_bars: maxHoldBars.value,
-      global_stop_pct: stopPct.value,
-      global_take_profit_pct: tpPct.value,
-      costs: {
-        taker_bps: takerBps.value,
-        maker_bps: 2,
-        slippage_bps: slippageBps.value,
-        spread_bps: spreadBps.value,
-        funding_default_bps_8h: 1,
-        maintenance_margin_rate: 0.005,
-      },
-      model_version: 'nq-qxqy-1.0.0',
-      trials: 1,
-    }, 600_000)
-    result.value = res.result
+    const res = await http.post<any>(endpoint, payload, 1_800_000)
+    if (mode.value === 'walkforward') {
+      result.value = res.result?.result ?? null
+      folds.value = res.result?.folds ?? []
+    } else {
+      result.value = res.result
+    }
     await loadRuns()
   } catch (err: any) {
     error.value = err?.message || '回测失败'
   } finally {
     running.value = false
+    currentRunId.value = ''
+  }
+}
+
+async function cancelBacktest() {
+  if (!currentRunId.value) return
+  try {
+    await http.post(`/backtest/runs/${currentRunId.value}/cancel`, {})
+    error.value = '已请求取消，等待当前 fold 结束'
+  } catch (err: any) {
+    error.value = err?.message || '取消失败'
   }
 }
 
@@ -136,14 +171,28 @@ onMounted(loadRuns)
           <label class="field"><span>taker bps</span><input v-model.number="takerBps" type="number" class="input mono" /></label>
           <label class="field"><span>滑点 bps</span><input v-model.number="slippageBps" type="number" class="input mono" /></label>
           <label class="field"><span>点差 bps</span><input v-model.number="spreadBps" type="number" class="input mono" /></label>
+          <label class="field"><span>模式</span>
+            <select v-model="mode" class="input">
+              <option value="single">单次</option>
+              <option value="walkforward">Walk-forward</option>
+            </select>
+          </label>
+          <template v-if="mode === 'walkforward'">
+            <label class="field"><span>训练/预热 bars</span><input v-model.number="trainBars" type="number" class="input mono" /></label>
+            <label class="field"><span>样本外 bars</span><input v-model.number="testBars" type="number" class="input mono" /></label>
+            <label class="field"><span>隔离 bars</span><input v-model.number="embargoBars" type="number" class="input mono" /></label>
+          </template>
           <button class="btn btn-primary" :disabled="running" @click="runBacktest">
-            {{ running ? '回测中…' : '运行回测' }}
+            {{ running ? '回测中…' : mode === 'walkforward' ? '运行 Walk-forward' : '运行回测' }}
           </button>
+          <button v-if="running" class="btn" @click="cancelBacktest">取消</button>
         </div>
       </div>
     </div>
 
-    <div v-if="running" class="empty" style="padding: 40px">模型逐 bar 评估中，请稍候…</div>
+    <div v-if="running" class="empty" style="padding: 40px">
+      {{ mode === 'walkforward' ? 'Walk-forward 逐折评估中，请稍候…' : '模型逐 bar 评估中，请稍候…' }}
+    </div>
 
     <template v-if="result">
       <div class="kpi-grid">
@@ -153,6 +202,24 @@ onMounted(loadRuns)
         <div class="kpi"><div class="kpi-label">最大回撤</div><div class="kpi-value mono down">{{ (result.metrics?.max_drawdown_pct || 0).toFixed?.(2) }}%</div></div>
         <div class="kpi"><div class="kpi-label">成交 / 胜率</div><div class="kpi-value mono">{{ result.metrics?.trades ?? 0 }} / {{ ((result.metrics?.win_rate || 0) * 100).toFixed?.(1) }}%</div></div>
         <div class="kpi"><div class="kpi-label">Deflated Sharpe</div><div class="kpi-value mono">{{ (result.metrics?.deflated_sharpe || 0).toFixed?.(3) }}</div></div>
+      </div>
+
+      <div v-if="folds.length" class="panel">
+        <div class="panel-hd"><span class="panel-title">Walk-forward 折</span><span class="muted" style="font-size: 11px">{{ folds.length }} 折</span></div>
+        <div class="panel-body" style="padding: 0">
+          <table class="table">
+            <thead><tr><th>#</th><th>训练/预热</th><th>样本外</th><th>成交</th><th>收益%</th></tr></thead>
+            <tbody>
+              <tr v-for="(fold, index) in folds" :key="index">
+                <td class="mono">{{ index + 1 }}</td>
+                <td class="muted" style="font-size: 11px">{{ timeStr(fold.train_start, false) }} → {{ timeStr(fold.train_end, false) }}</td>
+                <td class="muted" style="font-size: 11px">{{ timeStr(fold.test_start, false) }} → {{ timeStr(fold.test_end, false) }}</td>
+                <td class="mono">{{ fold.trades }}</td>
+                <td class="mono">{{ fold.metrics?.total_return_pct?.toFixed?.(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="panel">
