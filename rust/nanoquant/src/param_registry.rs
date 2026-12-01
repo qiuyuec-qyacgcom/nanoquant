@@ -36,8 +36,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
 ];
 
 
-/// 强制保留在手动参数页的 strategy 数值键：这些闸门需要运营直接控制，不交给 AI 调参。
-pub(crate) const MANUAL_ONLY_STRATEGY_KEYS: &[&str] = &["max_spread_bps"];
 
 /// 软参数：只有配置默认值/审计展示语义，不参与特征或信号计算。
 ///
@@ -494,39 +492,7 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
     })
 }
 
-pub(crate) fn coerce(meta: &ParamMeta, value: &Value) -> Result<Value, String> {
-    match meta.kind {
-        "number" => {
-            let number = value
-                .as_f64()
-                .ok_or_else(|| format!("{}.{} 必须是数字", meta.group, meta.key))?;
-            if !number.is_finite() {
-                return Err(format!("{}.{} 必须是有限数字", meta.group, meta.key));
-            }
-            Ok(json!(number.clamp(
-                meta.min.unwrap_or(f64::MIN),
-                meta.max.unwrap_or(f64::MAX)
-            )))
-        }
-        "bool" => value
-            .as_bool()
-            .map(Value::Bool)
-            .ok_or_else(|| format!("{}.{} 必须是布尔值", meta.group, meta.key)),
-        "string" => value
-            .as_str()
-            .map(|text| json!(text))
-            .ok_or_else(|| format!("{}.{} 必须是字符串", meta.group, meta.key)),
-        "array" => value
-            .as_array()
-            .map(|_| value.clone())
-            .ok_or_else(|| format!("{}.{} 必须是数组", meta.group, meta.key)),
-        "object" => value
-            .as_object()
-            .map(|_| value.clone())
-            .ok_or_else(|| format!("{}.{} 必须是对象", meta.group, meta.key)),
-        _ => Err(format!("{}.{} 类型不支持", meta.group, meta.key)),
-    }
-}
+
 
 /// 读取 `strategy` 组里一个注册过的整数参数，并按注册范围校验。
 ///
@@ -666,14 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn coerce_clamps_numbers_and_rejects_wrong_types() {
-        let meta = find("strategy", "entry_threshold").expect("entry_threshold 必须注册");
-        assert_eq!(coerce(&meta, &json!(9.0)).unwrap(), json!(1.0));
-        assert!(coerce(&meta, &json!("x")).is_err());
-        assert!(coerce(&meta, &json!(f64::NAN)).is_err());
-    }
 
-    #[test]
     fn registry_ranges_match_settings_validation() {
         assert_eq!(
             find("engine", "cycle_interval_sec").unwrap().min,

@@ -346,11 +346,6 @@ pub fn taker_delta(symbol: &str) -> Option<f64> {
         .taker_delta(crate::now_millis())
 }
 
-/// 进程内累计 CVD（USD）；无成交返回 None。
-pub fn cvd_usd(symbol: &str) -> Option<f64> {
-    let map = flow_map().read().ok()?;
-    map.get(&symbol.to_uppercase()).map(FlowWindow::cvd_usd)
-}
 
 /// 买一/卖一量不平衡 `[-1,1]`；无本地盘口或双边量都为 0 返回 None。
 pub fn imbalance(symbol: &str) -> Option<f64> {

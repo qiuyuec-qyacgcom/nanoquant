@@ -125,33 +125,6 @@ pub fn build_frame(
     feature_store::build_frame(as_of_ms, mode, inputs, context)
 }
 
-/// 只暴露给 runtime 的签名：返回 `FrameBuild`，调用方负责请求模型。
-pub fn frame_for_runtime(
-    as_of_ms: i64,
-    mode: &str,
-    markets: &[MarketSnapshot],
-    timeframe: &str,
-    candles_1h: &HashMap<String, Vec<CandleSnapshot>>,
-    candles_4h: &HashMap<String, Vec<CandleSnapshot>>,
-    candles_1d: &HashMap<String, Vec<CandleSnapshot>>,
-    regime: &str,
-    regime_confidence: f64,
-    extras: &SymbolExtras,
-) -> Result<FeatureFrame, String> {
-    build_frame(
-        as_of_ms,
-        mode,
-        markets,
-        timeframe,
-        candles_1h,
-        candles_4h,
-        candles_1d,
-        regime,
-        regime_confidence,
-        extras,
-    )
-    .map(|build| build.frame)
-}
 
 #[cfg(test)]
 mod tests {

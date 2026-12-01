@@ -485,11 +485,6 @@ impl BinanceProvider {
         ))
     }
 
-    /// 回测历史行情源：环境域名与当前 provider 一致，避免回测取到主网数据。
-    #[cfg(test)]
-    pub fn history(&self) -> crate::history::BinanceHistory {
-        crate::history::BinanceHistory::new(!self.base_url.contains("testnet"))
-    }
 
     pub fn with_timeframe(mut self, timeframe: &str) -> Result<Self, ProviderError> {
         self.timeframe = match timeframe {
@@ -2060,24 +2055,4 @@ mod tests {
         assert!(configured_backup_urls(&serde_json::json!({}), "live").is_empty());
     }
 
-    #[test]
-    fn history_source_follows_the_provider_environment() {
-        let testnet = BinanceProvider::with_symbols(
-            "https://testnet.binancefuture.com",
-            vec!["BTCUSDT".to_string()],
-            "key".into(),
-            "secret".into(),
-        )
-        .unwrap();
-        assert!(!testnet.history().is_live(), "demo 回测必须取测试网行情");
-
-        let live = BinanceProvider::with_symbols(
-            "https://fapi.binance.com",
-            vec!["BTCUSDT".to_string()],
-            "key".into(),
-            "secret".into(),
-        )
-        .unwrap();
-        assert!(live.history().is_live(), "live 回测应取主网历史行情");
     }
-}

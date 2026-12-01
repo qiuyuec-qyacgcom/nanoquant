@@ -225,25 +225,6 @@ const aiHasSamples = computed(() =>
   aiHorizons.value.some((row) => row.veto.samples > 0 || row.adopt.samples > 0),
 )
 
-/** MR 独立分账：信号按 regime/子类型，成交按 strategy_type=mean_reversion。 */
-const mrStats = computed(() => {
-  const mr: any = stats.value?.mr || {}
-  const signals = mr.signals?.mean_reversion || {}
-  const trades = mr.trades?.by_strategy?.mean_reversion || {}
-  return {
-    signals: Number(signals.signals || 0),
-    aiReviewed: Number(signals.ai_reviewed || 0),
-    aiVeto: Number(signals.ai_veto || 0),
-    opened: Number(signals.opened || 0),
-    trades: Number(trades.trades || 0),
-    winRate: Number(trades.win_rate_pct || 0),
-    pnl: Number(trades.pnl || 0),
-    fees: Number(trades.fees || 0),
-    pf: trades.profit_factor,
-    costRatio: Number(trades.cost_ratio_pct || 0),
-    exits: mr.trades?.mean_reversion_by_exit || {},
-  }
-})
 
 const halfAi = computed(() => {
   const h: any = halfAiRaw.value?.half_ai || {}
@@ -759,22 +740,7 @@ useSilentRefresh(load, 3000)
               <tr v-if="!aiHasSamples"><td colspan="8" class="empty">窗口内没有满窗口的真实 AI 复核样本</td></tr>
             </tbody>
           </table>
-          <div class="grid g4" style="gap: 10px">
-            <div class="metric"><span>MR 信号</span><span class="mono">{{ mrStats.signals }}</span></div>
-            <div class="metric"><span>MR AI 否决</span><span class="mono">{{ mrStats.aiVeto }}</span></div>
-            <div class="metric"><span>MR 成交</span><span class="mono">{{ mrStats.trades }}</span></div>
-            <div class="metric"><span>MR 胜率</span><span class="mono">{{ mrStats.winRate.toFixed(0) }}%</span></div>
-          </div>
-          <div class="grid g4" style="gap: 10px">
-            <div class="metric"><span>MR PF</span><span class="mono">{{ mrStats.pf ?? '--' }}</span></div>
-            <div class="metric"><span>MR 净 PnL</span><span class="mono" :class="mrStats.pnl >= 0 ? 'up' : 'down'">{{ usdt(mrStats.pnl, 4) }}</span></div>
-            <div class="metric"><span>MR 费用</span><span class="mono">{{ usdt(mrStats.fees, 4) }}</span></div>
-            <div class="metric"><span>成本 / \|PnL\|</span><span class="mono">{{ mrStats.costRatio.toFixed(0) }}%</span></div>
-          </div>
-          <div class="hint">
-            MR 独立分账：信号只在 `volatile_range` 准入；成交按 `strategy_type=mean_reversion` 统计。
-            详细出场归因与子区间拆分见 `/engine/stats.mr`。
-          </div>
+
           <div class="hint">
             只统计真实 AI 复核（排除低分量化拒绝与 fail-open）；净收益已扣 2×taker 手续费与滑点，资金费按信号快照估算。
             采纳优势 = 采纳组净收益 - 否决组净收益；≥1pp 且两组样本各 ≥20 才算通过 AI 去留门。
@@ -1018,7 +984,7 @@ useSilentRefresh(load, 3000)
                 <td><b>{{ t.symbol }}</b></td>
                 <td>
                   <span class="tag" :class="t.side === 'long' ? 'tag-long' : 'tag-short'">{{ t.side === 'long' ? '多' : '空' }}</span>
-                  <span v-if="t.strategy_type === 'mean_reversion'" class="tag tag-ai" style="margin-left: 4px" :title="t.sub_regime">MR</span>
+
                 </td>
                 <td class="muted">{{ EXIT_LABELS[t.exit_reason] || t.exit_reason }}</td>
                 <td class="mono" :class="numClass(t.pnl)">{{ usdt(t.pnl, 5) }}</td>

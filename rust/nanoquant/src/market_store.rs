@@ -218,31 +218,6 @@ pub(crate) fn purge_before(conn: &Connection, cutoff_ms: i64) -> Result<usize, S
     Ok(candles + conn.changes() as usize)
 }
 
-/// 把库里的收盘 K 线转回 `HistoryBar`；`open_time` 由 `close_time` 与周期反推。
-pub(crate) fn load_history_bar(
-    conn: &Connection,
-    symbol: &str,
-    interval: &str,
-    start_ms: i64,
-    end_ms: i64,
-    limit: usize,
-) -> Vec<crate::history::HistoryBar> {
-    let step = crate::history::interval_ms(interval).unwrap_or(60_000);
-    load_candles(conn, symbol, interval, limit)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| c.close_time >= start_ms && c.close_time <= end_ms)
-        .map(|c| crate::history::HistoryBar {
-            open_time: c.close_time - step + 1,
-            close_time: c.close_time,
-            open: c.open,
-            high: c.high,
-            low: c.low,
-            close: c.close,
-            volume: c.volume,
-        })
-        .collect()
-}
 
 /// 本地 K 线至少保留一个 regime 分析窗口；1d 周期下 `keep_days=30` 只有 30 根，
 /// 低于 `MIN_BARS_FOR_REGIME + 1`，会把 regime 分析饿死。用户配置的保留期只增不减。

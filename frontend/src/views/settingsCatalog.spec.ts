@@ -13,7 +13,7 @@ describe('参数配置目录', () => {
       'engine',
       'strategy',
       'ai',
-      'ai_tuning',
+
       'rl_exec',
       'symbol_scan',
       'risk',

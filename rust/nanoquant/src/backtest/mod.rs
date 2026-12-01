@@ -33,12 +33,6 @@ impl Side {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Long => "long",
-            Self::Short => "short",
-        }
-    }
 }
 
 /// 执行时点。`NextOpen` 为默认；`CheatOnOpen` 仅用于研究并会在结果中标注。

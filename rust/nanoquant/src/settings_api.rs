@@ -659,71 +659,9 @@ fn validate_cross_group(
     }
 }
 
-/// AI 调参候选校验复用同一套配置规则，避免另维护一份边界。
-pub(crate) fn validate_group(group: &str, value: &Value) -> Result<(), String> {
-    validate(group, value)
-}
-
 /// 供AI 调参物化时读取合并了默认值的完整配置快照。
 pub(crate) fn group_value_public(conn: &rusqlite::Connection, name: &str) -> Value {
     group_value(conn, name)
-}
-
-/// 把原始配置归一化为完整值：补默认、剔除历史键并执行迁移。
-///
-/// AI 调参激活比较与物化都走这里，避免历史快照里的隐藏键（如 `weight_trend`）
-/// 在每次切换时被重新写回 strategy。
-pub(crate) fn normalized_group_value(group: &str, raw: &Value) -> Value {
-    let mut merged = defaults_of(group);
-    let migrated = migrate(group, raw);
-    deep_merge(&mut merged, &migrated);
-    merged
-}
-
-/// AI 调参激活/回滚时逐键记录到 `parameter_changes`，与人工/AI 调参共用审计表。
-pub(crate) fn record_set_changes(
-    conn: &rusqlite::Connection,
-    before: &Value,
-    after: &Value,
-    regime: &str,
-    set_id: i64,
-    mode: &str,
-    source: &str,
-) -> Result<(), String> {
-    let Some(after) = after.as_object() else {
-        return Err("AI 调参 strategy 快照必须是对象".to_string());
-    };
-    let before = before.as_object().cloned().unwrap_or_default();
-    let reason = if source == "ai_tuning_rollback" {
-        "AI 调参回滚"
-    } else {
-        "AI 调参切换"
-    };
-    let now = crate::now();
-    for (key, new) in after {
-        let old = before.get(key).cloned().unwrap_or(Value::Null);
-        if &old == new {
-            continue;
-        }
-        conn.execute(
-            "INSERT INTO parameter_changes(\
-             ts, group_name, key, old_value, new_value, reason, decision_id, mode, source, set_id, regime) \
-             VALUES(?1,'strategy',?2,?3,?4,?5,0,?6,?7,?8,?9)",
-            rusqlite::params![
-                now,
-                key,
-                serde_json::to_string(&old).unwrap_or_else(|_| "null".to_string()),
-                serde_json::to_string(new).unwrap_or_default(),
-                reason,
-                mode,
-                source,
-                set_id,
-                regime,
-            ],
-        )
-        .map_err(|error| format!("写入AI 调参变更记录失败: {error}"))?;
-    }
-    Ok(())
 }
 
 pub(crate) fn rollback_param_change(conn: &rusqlite::Connection, id: i64) -> Result<(), String> {

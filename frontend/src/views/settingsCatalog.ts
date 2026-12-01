@@ -12,9 +12,8 @@ export interface SettingSection {
 
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', label: '交易执行', hint: '运行节奏、交易时段与下单方式' },
-  { id: 'strategy', label: '策略', hint: '结构开关手动配置；入场阈值、ATR、止盈止损等数值由 AI 调参维护' },
+  { id: 'strategy', label: '策略', hint: '结构开关手动配置；方向与参数由 NQ-QXQY 模型版本管理' },
   { id: 'ai', label: 'AI 复核', hint: '复核分流、降仓、缓存与失效价/限价开关' },
-  { id: 'ai_tuning', label: 'AI 调参', hint: 'AI 生成参数候选，生成后立即自动激活' },
   { id: 'rl_exec', label: 'RL 执行', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
   { id: 'symbol_scan', label: '自动换池', hint: '按配置的间隔与数量扫描 USDT 永续，自动替换不达标且无持仓的标的' },
   { id: 'risk', label: '风控', hint: '仓位、杠杆、熔断与费用' },

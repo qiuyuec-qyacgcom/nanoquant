@@ -257,9 +257,6 @@ impl Dataset {
         }
     }
 
-    pub fn now_ts() -> i64 {
-        now()
-    }
 }
 
 fn window_or_empty(map: &BTreeMap<String, Vec<Bar>>, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {

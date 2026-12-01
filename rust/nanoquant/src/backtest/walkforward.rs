@@ -148,7 +148,7 @@ pub fn run(
         start_ts,
         end_ts,
         base.initial_equity,
-        base.trials.max(1),
+        trials_total.max(base.trials.max(1)),
     );
     Ok(WalkForwardResult {
         config: wf.clone(),

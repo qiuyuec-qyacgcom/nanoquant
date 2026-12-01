@@ -73,17 +73,6 @@ pub enum RejectReason {
     ThinDepth,
 }
 
-impl RejectReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotTrading => "not_trading",
-            Self::NewListing => "new_listing",
-            Self::LowVolume => "low_volume",
-            Self::WideSpread => "wide_spread",
-            Self::ThinDepth => "thin_depth",
-        }
-    }
-}
 
 /// 准入结果；保留全部拒绝原因便于审计。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -132,18 +121,7 @@ pub fn admit(policy: &UniversePolicy, candidate: &UniverseCandidate) -> Admissio
     Admission { reasons }
 }
 
-/// 批量过滤；返回值保持输入顺序，便于与快照记录一一对应。
-pub fn admitted_symbols<'a>(
-    policy: &UniversePolicy,
-    candidates: &'a [UniverseCandidate],
-) -> Vec<&'a UniverseCandidate> {
-    candidates
-        .iter()
-        .filter(|candidate| admit(policy, candidate).admitted())
-        .collect()
-}
 
-/// 新版本生成触发条件。任一命中即生成候选；同一事件由调用方去重。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GenerationTrigger {
@@ -378,17 +356,4 @@ mod tests {
         assert!(admit(&policy, &candidate).admitted());
     }
 
-    #[test]
-    fn batch_keeps_input_order() {
-        let candidates = vec![candidate("AUSDT"), {
-            let mut rejected = candidate("BUSDT");
-            rejected.trading = false;
-            rejected
-        }, candidate("CUSDT")];
-        let admitted = admitted_symbols(&UniversePolicy::default(), &candidates);
-        assert_eq!(
-            admitted.iter().map(|c| c.symbol.as_str()).collect::<Vec<_>>(),
-            vec!["AUSDT", "CUSDT"]
-        );
-    }
 }

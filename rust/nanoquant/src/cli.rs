@@ -105,7 +105,7 @@ struct Options {
     interval: Option<String>,
     symbols: Option<String>,
     bars: Option<i64>,
-    folds: Option<i64>,
+
     train_bars: Option<i64>,
     symbol: Option<String>,
     orders: Option<i64>,
@@ -122,10 +122,7 @@ struct Options {
     episodes: Option<u32>,
     alpha: Option<f64>,
     gamma: Option<f64>,
-    regime: Option<String>,
-    population: Option<usize>,
-    generations: Option<usize>,
-    seed: Option<u64>,
+
 }
 
 fn parse(argv: &[String], config: &Config) -> Options {
@@ -155,7 +152,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut interval = None;
     let mut symbols = None;
     let mut bars = None;
-    let mut folds = None;
+
     let mut train_bars = None;
     let mut symbol = None;
     let mut orders = None;
@@ -172,10 +169,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut episodes: Option<u32> = None;
     let mut alpha: Option<f64> = None;
     let mut gamma: Option<f64> = None;
-    let mut regime: Option<String> = None;
-    let mut population: Option<usize> = None;
-    let mut generations: Option<usize> = None;
-    let mut seed: Option<u64> = None;
+
     let mut exceptions = None;
     let mut archive_root = None;
     let mut max_depth = None;
@@ -293,10 +287,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 bars = argv.get(index).and_then(|value| value.parse().ok());
             }
-            "--folds" => {
-                index += 1;
-                folds = argv.get(index).and_then(|value| value.parse().ok());
-            }
+
             "--train-bars" => {
                 index += 1;
                 train_bars = argv.get(index).and_then(|value| value.parse().ok());
@@ -351,22 +342,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 gamma = argv.get(index).and_then(|value| value.parse().ok());
             }
-            "--regime" => {
-                index += 1;
-                regime = argv.get(index).cloned();
-            }
-            "--population" => {
-                index += 1;
-                population = argv.get(index).and_then(|value| value.parse().ok());
-            }
-            "--generations" => {
-                index += 1;
-                generations = argv.get(index).and_then(|value| value.parse().ok());
-            }
-            "--seed" => {
-                index += 1;
-                seed = argv.get(index).and_then(|value| value.parse().ok());
-            }
+
             other if other.starts_with("--") => {}
             other if command.is_empty() => command = other.to_string(),
             _ => {}
@@ -399,7 +375,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         interval,
         symbols,
         bars,
-        folds,
+
         train_bars,
         symbol,
         orders,
@@ -416,10 +392,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         episodes,
         alpha,
         gamma,
-        regime,
-        population,
-        generations,
-        seed,
+
         exceptions,
         archive_root,
         max_depth,
