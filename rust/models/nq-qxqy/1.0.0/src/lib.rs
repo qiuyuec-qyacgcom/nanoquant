@@ -17,6 +17,7 @@ pub struct NqQxqyV1;
 impl SignalModel for NqQxqyV1 {
     fn evaluate(&self, frame: &FeatureFrame) -> Result<Vec<Signal>, ModelError> {
         Ok(evaluate_frame(frame)?.signals)
+
     }
 }
 
@@ -164,5 +165,37 @@ mod tests {
         for signal in &batch.signals {
             assert!(signal.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn flow_expert_uses_cvd_when_only_cvd_is_available() {
+        let mut symbol = symbol("BTCUSDT", &vec![100.0; 120]);
+        symbol.book_imbalance = None;
+        symbol.taker_buy_sell_delta = None;
+        symbol.cvd_usd = Some(5_000_000.0);
+        symbol.quote_volume_24h = Some(100_000_000.0);
+        let vote = experts::flow::evaluate(&symbol).expect("CVD 应让订单流专家投票");
+        assert!(vote.score > 0.0);
+    }
+
+    #[test]
+    fn cross_section_expert_uses_zscore_when_present() {
+        let mut symbol = symbol("BTCUSDT", &vec![100.0; 120]);
+        symbol.cross_section_rank = Some(0.5);
+        symbol.cross_section_zscore = Some(2.0);
+        let mut context = experts::cross_section::Context::default();
+        context.universe = 100;
+        context.returns_24h.insert("BTCUSDT".into(), 1.0);
+        context.atr_pct.insert("BTCUSDT".into(), 2.0);
+        context.vol_rank.insert("BTCUSDT".into(), 0.5);
+        let vote = cross_section_expert_vote(&symbol, &context);
+        assert!(vote.score > 0.0);
+    }
+
+    fn cross_section_expert_vote(
+        symbol: &SymbolFeatures,
+        context: &experts::cross_section::Context,
+    ) -> experts::Vote {
+        experts::cross_section::evaluate(symbol, context).expect("z-score 应让截面专家投票")
     }
 }

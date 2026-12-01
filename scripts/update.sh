@@ -93,7 +93,7 @@ fi
 
 [ -f "$ROOT/scripts/install.sh" ] || { echo "缺少 scripts/install.sh" >&2; exit 1; }
 # NQ-QXQY 内置兜底模型：构建 1.0.0 到 data/models，服务重启时由 builtin bootstrap 自动注册并激活。
-# 新版模型（如 1.1.0）通过后台「信号模型」上传源码包构建并激活，不在此构建。
+# 1.0.0 即当前基底版本；后续新版本通过后台「信号模型」上传源码包构建并激活，不在此构建。
 MODEL_SRC="$ROOT/rust/models/nq-qxqy/1.0.0"
 DATA_DIR="${NANOQUANT_DATA_DIR:-$ROOT/data}"
 MODEL_DIR="$DATA_DIR/models/nq-qxqy/1.0.0"
@@ -107,15 +107,7 @@ if [ -f "$MODEL_SRC/Cargo.toml" ]; then
   tar -czf "$MODEL_DIR/source.tar.gz" -C "$MODEL_SRC" Cargo.toml manifest.json src
   chmod +x "$MODEL_DIR/nq-signal-model"
 fi
-# 1.1.0 模型源码在仓库内以压缩包保存；主服务回测依赖解压后的路径，构建前先展开。
-MODEL11_ARCHIVE="$ROOT/rust/models/nq-qxqy/1.1.0.tar.gz"
-MODEL11_SRC="$ROOT/rust/models/nq-qxqy/1.1.0"
-if [ -f "$MODEL11_ARCHIVE" ] && { [ ! -f "$MODEL11_SRC/Cargo.toml" ] || [ "$MODEL11_ARCHIVE" -nt "$MODEL11_SRC/Cargo.toml" ]; }; then
-  echo "[INFO] 解压内置 1.1.0 模型源码包"
-  rm -rf "$MODEL11_SRC"
-  mkdir -p "$MODEL11_SRC"
-  tar -xzf "$MODEL11_ARCHIVE" -C "$MODEL11_SRC"
-fi
+
 args=(--force-frontend)
 if [ "$NO_FRONTEND" -eq 1 ]; then
   args=(--no-frontend)

@@ -482,8 +482,8 @@ pub async fn generate_and_activate(
             .map(|(version, _)| version)
             .ok_or_else(|| "没有 active 模型版本，无法生成新版本".to_string())?
     };
-    let next_version = next_patch_version("1.1.0");
-    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.1.0");
+    let next_version = next_patch_version("1.0.0");
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
     let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
         .map_err(|error| format!("active manifest 非法: {error}"))?;
     manifest.version = next_version.clone();

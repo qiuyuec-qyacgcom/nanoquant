@@ -3,7 +3,7 @@ name = "nq-qxqy-1-0-0"
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.88"
-description = "NQ-全新全异 v1 信号模型"
+description = "NQ-全新全异 v1 信号模型（CVD/截面 z-score）"
 publish = false
 
 [lib]

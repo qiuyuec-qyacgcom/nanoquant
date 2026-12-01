@@ -17,6 +17,14 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
         weighted += delta * 0.4;
         weight += 0.4;
     }
+    if let Some(cvd) = symbol.cvd_usd.filter(|value| value.is_finite()) {
+        if let Some(volume) = symbol.quote_volume_24h.filter(|value| *value > 0.0) {
+            // CVD 是进程内累计 USD，按 24h 成交额归一化后放大到可比较量级。
+            let normalized = (cvd / volume * 20.0).clamp(-1.0, 1.0);
+            weighted += normalized * 0.3;
+            weight += 0.3;
+        }
+    }
     if weight <= 0.0 {
         return None;
     }

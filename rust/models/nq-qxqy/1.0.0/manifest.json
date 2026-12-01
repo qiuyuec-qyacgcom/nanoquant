@@ -1,8 +1,8 @@
 {
   "model_name": "nq-qxqy",
   "version": "1.0.0",
-  "sdk_version": "1.0.0",
-  "description": "NQ-全新全异 v1：趋势/均值回归/截面/突破/资金费/订单流专家 + 状态闸门 + 元组合器",
+  "sdk_version": "1.1.0",
+  "description": "NQ-全新全异 v1：CVD 与截面 z-score 专家增强 + 状态闸门 + 元组合器",
   "entrypoint": "nq-signal-model",
   "dependencies": ["nanoquant-model-sdk", "serde", "serde_json"],
   "parameters": {

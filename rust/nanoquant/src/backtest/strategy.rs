@@ -56,17 +56,15 @@ fn signal_cache() -> &'static Mutex<BTreeMap<String, BTreeMap<String, Signal>>> 
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// 按版本选择内置模型；未知版本直接失败，避免回测结果贴错版本号。
+/// 只支持内置 1.0.0 模型；未知版本直接失败，避免回测结果贴错版本号。
 fn evaluate_model(
     version: &str,
     frame: &FeatureFrame,
 ) -> Result<nanoquant_model_sdk::SignalBatch, String> {
-    match version {
-        "nq-qxqy-1.0.0" => nq_qxqy::evaluate_frame(frame),
-        "nq-qxqy-1.1.0" => nq_qxqy_v11::evaluate_frame(frame),
-        other => return Err(format!("回测不支持模型版本 {other}")),
+    if version != "nq-qxqy-1.0.0" {
+        return Err(format!("回测不支持模型版本 {version}"));
     }
-    .map_err(|error| error.to_string())
+    nq_qxqy::evaluate_frame(frame).map_err(|error| error.to_string())
 }
 
 /// 生成 `as_of` 的所有方向信号。

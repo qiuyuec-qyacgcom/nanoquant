@@ -57,5 +57,4 @@ CODEBUDDY.md
 docs/archive/
 docs/BACKTEST.md
 NQ_QXQY_TASKS.md
-# 1.1.0 模型源码在仓库只保留压缩包，解压目录仅本地/构建时生成
-rust/models/nq-qxqy/1.1.0/
+

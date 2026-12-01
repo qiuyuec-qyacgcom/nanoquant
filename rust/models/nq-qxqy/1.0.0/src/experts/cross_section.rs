@@ -73,7 +73,13 @@ pub fn evaluate(symbol: &SymbolFeatures, context: &Context) -> Option<Vote> {
         }
         _ => 0.0,
     };
-    let score = 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score;
+    let score = match symbol.cross_section_zscore.filter(|value| value.is_finite()) {
+        Some(zscore) => {
+            let zscore_score = (zscore / 2.0).clamp(-1.0, 1.0);
+            0.35 * rank_score + 0.15 * zscore_score + 0.20 * low_vol + 0.30 * residual_score
+        }
+        None => 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score,
+    };
     let confidence = (0.40 + 0.40 * (context.universe as f64 / 200.0).min(1.0)).min(0.9);
     if score.abs() < 0.08 {
         return None;

@@ -107,7 +107,7 @@ impl Default for RunConfig {
             global_take_profit_pct: 0.0,
             costs: costs::Costs::default(),
             execution: Execution::default(),
-            model_version: "nq-qxqy-1.1.0".into(),
+            model_version: "nq-qxqy-1.0.0".into(),
             allow_partial_universe: true,
             decision_interval: 1,
             signal_shift_bars: 0,
