@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn model_version_is_rewritten_regardless_of_template_version() {
-        let text = "//! demo\npub const MODEL_VERSION: &str = \"nq-qxqy-1.1.0\";\n";
+        let text = "//! demo\npub const MODEL_VERSION: &str = \"nq-qxqy-1.0.0\";\n";
         assert_eq!(
             rewrite_model_version(text, "1.1.7"),
             "//! demo\npub const MODEL_VERSION: &str = \"nq-qxqy-1.1.7\";"

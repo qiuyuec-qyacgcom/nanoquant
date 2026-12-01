@@ -15,7 +15,7 @@ usage() {
 
 示例:
   bash scripts/deploy_artifact.sh nanoquant-main-abc123.tar.gz
-  bash scripts/deploy_artifact.sh nanoquant-v1.1.0-abc123.tar.gz --systemd
+  bash scripts/deploy_artifact.sh nanoquant-main-abc123.tar.gz
 EOF
 }
 
@@ -53,5 +53,14 @@ install -m 755 "$STAGE/nanoquant" "$BIN"
 rm -rf "$FRONTEND_DIST"
 cp -a "$STAGE/frontend-dist" "$FRONTEND_DIST"
 echo "[INFO] 已替换二进制与前端 dist"
+
+if [ -d "$STAGE/models" ]; then
+  mkdir -p "$ROOT/data/models"
+  cp -a "$STAGE/models/." "$ROOT/data/models/"
+  echo "[INFO] 已安装制品内信号模型"
+else
+  [ -x "$ROOT/data/models/nq-qxqy/1.0.0/nq-signal-model" ] \
+    || echo "[WARN] 制品未包含信号模型，且本地未安装；交易引擎会 fail-closed" >&2
+fi
 
 bash "$ROOT/scripts/install.sh" --skip-build --no-frontend --skip-deps --profile release "$@"

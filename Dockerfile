@@ -32,6 +32,8 @@ RUN cd rust/nanoquant \
 
 FROM chef AS builder
 COPY --from=planner /build/recipe-nanoquant.json /build/recipe-exec-core.json ./
+COPY rust/nanoquant-model-sdk /nanoquant-model-sdk
+COPY rust/models /models
 RUN cargo chef cook --release --recipe-path recipe-nanoquant.json
 RUN mkdir -p exec-core \
     && cd exec-core \
@@ -43,7 +45,8 @@ COPY rust/nanoquant/src ./src
 COPY rust/exec-core/Cargo.toml rust/exec-core/Cargo.lock ./exec-core/
 COPY rust/exec-core/src ./exec-core/src
 RUN cargo build --release --locked \
-    && cargo build --release --locked --manifest-path exec-core/Cargo.toml
+    && cargo build --release --locked --manifest-path exec-core/Cargo.toml \
+    && cargo build --release --locked --manifest-path /models/nq-qxqy/1.0.0/Cargo.toml
 
 # ---- 运行时 ----
 FROM debian:bookworm-slim
@@ -57,12 +60,18 @@ RUN useradd --create-home --uid 1000 nanoquant
 
 COPY --from=builder /build/target/release/nanoquant /usr/local/bin/nanoquant
 COPY --from=builder /build/exec-core/target/release/exec-core /usr/local/bin/exec-core
+COPY --from=builder /models/nq-qxqy/1.0.0/target/release/nq-signal-model /app/seed-models/nq-qxqy/1.0.0/nq-signal-model
+COPY rust/models/nq-qxqy/1.0.0/manifest.json /app/seed-models/nq-qxqy/1.0.0/manifest.json
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=frontend /build/dist /app/frontend/dist
 
-RUN mkdir -p /app/data /app/logs && chown -R nanoquant:nanoquant /app
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /app/data /app/logs \
+    && chown -R nanoquant:nanoquant /app
 USER nanoquant
 
 EXPOSE 8899
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD ["/usr/local/bin/nanoquant", "--healthcheck"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["nanoquant"]

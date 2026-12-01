@@ -180,12 +180,14 @@ P4 已完成 legacy 后端与虚拟环境退役，迁移期回滚开关不再存
 
 ### 8.8 信号模型（NQ-QXQY）版本切换
 
-模型源码在 `rust/models/nq-qxqy/<version>/`，通过后台「AI 治理 → 信号模型」上传 `source.tar.gz`：
+当前基底模型 1.0.0 的源码在 `rust/models/nq-qxqy/1.0.0/`，`scripts/install.sh`（`update.sh` 会调用它）在构建主服务时自动构建并安装到 `data/models/nq-qxqy/1.0.0/`，首次安装和日常更新都不需要手动上传。
+
+后台「AI 治理 → 信号模型」上传 `source.tar.gz` 只用于发布新版本：
 
 - 隔离构建只允许 `nanoquant-model-sdk`、`serde`、`serde_json`，禁止 build.rs / git 依赖；
 - 构建成功后自动跑契约测试（正常帧 + 非法未来 bar），通过即切主；
 - 运行期连续 3 次请求失败自动回滚上一版本，也可在页面手动回滚；
 - 模型输出 `available=false` 时引擎按 fail-closed 不新开仓，已有仓位继续由独立风控管理。
 
-**首次上线必须先上传并构建激活 v1**，否则 runtime 不会新开仓。
+基底 1.0.0 始终保留可回滚；`--skip-build` 或制品部署时，若 `data/models/nq-qxqy/1.0.0/nq-signal-model` 不存在，脚本会告警且交易引擎不会开新仓。
 
