@@ -30,6 +30,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "import-klines",
         "导入 Binance K 线 CSV/GZip/Zip 到本地行情库（--symbols/--interval/--file）",
     ),
+    (
+        "import-metrics",
+        "导入 Binance metrics/fundingRate 历史（--symbols/--kind funding|oi/--file）",
+    ),
     ("cleanup-history", "清理历史事件/信号（默认 dry-run）"),
     (
         "config-audit",
@@ -85,6 +89,7 @@ struct Options {
     backtest: Option<String>,
     live: Option<String>,
     mode: Option<String>,
+    kind: Option<String>,
     file: Option<String>,
     manifest: Option<String>,
     scope: String,
@@ -140,6 +145,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut backtest = None;
     let mut live = None;
     let mut mode = None;
+    let mut kind = None;
     let mut file = None;
     let mut manifest = None;
     let mut scope = "repo".to_string();
@@ -217,6 +223,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--mode" => {
                 index += 1;
                 mode = argv.get(index).cloned();
+            }
+            "--kind" => {
+                index += 1;
+                kind = argv.get(index).cloned();
             }
             "--file" => {
                 index += 1;
@@ -375,6 +385,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         backtest,
         live,
         mode,
+        kind,
         file,
         manifest,
         scope,
@@ -445,6 +456,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "archive-replay" => archive_replay(&options),
         "backtest" => backtest_command(&options),
         "import-klines" => import_klines_command(&options),
+        "import-metrics" => import_metrics_command(&options),
         "backup-create" => backup_create(&options),
         "backup-drill" => backup_drill(&options),
 
@@ -1540,6 +1552,49 @@ fn json_to_sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
+fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let file = options
+        .file
+        .as_deref()
+        .ok_or_else(|| (2, "缺少 --file".to_string()))?;
+    let symbol = options
+        .symbols
+        .clone()
+        .unwrap_or_default()
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    if symbol.is_empty() {
+        return Err((2, "缺少 --symbols".to_string()));
+    }
+    let kind = options
+        .kind
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if kind != "funding" && kind != "oi" {
+        return Err((2, "--kind 必须是 funding 或 oi".to_string()));
+    }
+    let path = std::path::Path::new(file);
+    if !path.is_file() {
+        return Err((2, format!("文件不存在: {file}")));
+    }
+    let conn = db.lock();
+    let imported = crate::backtest::import::import_metrics(&conn, &symbol, &kind, path)
+        .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        serde_json::json!({
+            "symbol": symbol,
+            "kind": kind,
+            "imported": imported,
+        }),
+    ))
+}
+
 fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let file = options
@@ -1567,14 +1622,19 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
         return Err((2, format!("文件不存在: {file}")));
     }
     let conn = db.lock();
-    let imported = crate::backtest::import::import_klines(&conn, &symbol, &interval, path)
-        .map_err(|error| (1, error))?;
+    let imported = if options.dry_run {
+        crate::backtest::import::count_klines(path).map_err(|error| (1, error))?
+    } else {
+        crate::backtest::import::import_klines(&conn, &symbol, &interval, path)
+            .map_err(|error| (1, error))?
+    };
     Ok((
         0,
         serde_json::json!({
             "symbol": symbol,
             "interval": interval,
             "imported": imported,
+            "dry_run": options.dry_run,
         }),
     ))
 }
@@ -2063,7 +2123,7 @@ mod tests {
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 23);
+        assert_eq!(text.len(), 24);
         for name in [
             "preflight",
             "reconcile",
@@ -2073,6 +2133,7 @@ mod tests {
             "archive-replay",
             "backtest",
             "import-klines",
+            "import-metrics",
             "cleanup-history",
             "config-audit",
             "config-cleanup",
