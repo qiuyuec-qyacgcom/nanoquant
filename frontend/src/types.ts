@@ -8,6 +8,7 @@ interface Account {
   source?: string
   stale?: boolean
   updated_at?: number
+  positions?: number
   positions_unrealized?: number
   error?: string
 }

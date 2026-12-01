@@ -29,7 +29,13 @@ const title = computed(() => pageLabel.value || 'NanoQuant')
 
 const status = computed(() => app.status)
 const equity = computed(() => status.value?.account?.equity ?? 0)
-const pnl = computed(() => status.value?.account?.unrealized ?? 0)
+const pnl = computed(() => {
+  const account = status.value?.account
+  if (!account) return 0
+  return Number(account.positions || 0) > 0
+    ? Number(account.positions_unrealized ?? account.unrealized ?? 0)
+    : Number(account.unrealized ?? 0)
+})
 
 // 命令面板覆盖到每个页签，输入「工作区 / 页面」都能直达。
 const commands: CommandItem[] = WORKSPACES.flatMap((workspace) =>

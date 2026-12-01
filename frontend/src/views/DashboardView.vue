@@ -97,13 +97,18 @@ const positions = computed(() => status.value?.positions || [])
  */
 const account = computed(() => {
   const base: any = status.value?.account || {}
+  const positionCount = Number(base.positions || 0)
+  const positionsUnrealized = Number(base.positions_unrealized || 0)
+  const snapshotUnrealized = Number(base.unrealized || 0)
   return {
     ...base,
     wallet: Number(base.wallet || 0),
     available: Number(base.available || 0),
     equity: Number(base.equity || 0),
-    unrealized: Number(base.unrealized || 0),
+    unrealized: positionCount > 0 ? positionsUnrealized : snapshotUnrealized,
+    positions_unrealized: positionsUnrealized,
     margin_used: Number(base.margin_used || 0),
+    floating_source: positionCount > 0 ? 'positionRisk' : 'snapshot',
   }
 })
 
@@ -427,7 +432,7 @@ useSilentRefresh(load, 3000)
       <div class="kpi">
         <div class="kpi-label">浮动盈亏</div>
         <div class="kpi-value" :class="numClass(account.unrealized)">{{ usdt(account.unrealized, 4) }}</div>
-        <div class="kpi-foot">占用保证金 {{ fmt(account.margin_used, 4) }} USDT</div>
+        <div class="kpi-foot">占用保证金 {{ fmt(account.margin_used, 4) }} USDT · {{ account.floating_source === 'positionRisk' ? '持仓实时值' : '账户快照' }}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">近 200 笔已实现</div>
