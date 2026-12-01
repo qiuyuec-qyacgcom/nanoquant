@@ -186,8 +186,9 @@ pub(crate) fn load_dataset(
     }
     let mut open_interest: BTreeMap<String, Vec<OiPoint>> = BTreeMap::new();
     for symbol in symbols {
+        let mut points: Vec<OiPoint> = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT ts, open_interest, open_interest_change_pct FROM market_metrics \
+            "SELECT ts, value, change_pct FROM open_interest_history \
              WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts",
         ) {
             if let Ok(rows) = stmt.query_map((symbol.as_str(), start_ts, end_ts), |row| {
@@ -197,14 +198,28 @@ pub(crate) fn load_dataset(
                     change_pct: row.get(2)?,
                 })
             }) {
-                let points: Vec<OiPoint> = rows
-                    .filter_map(Result::ok)
-                    .filter(|point| point.value.is_finite() && point.value > 0.0)
-                    .collect();
-                if !points.is_empty() {
-                    open_interest.insert(symbol.clone(), points);
+                points = rows.filter_map(Result::ok).collect();
+            }
+        }
+        if points.is_empty() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT ts, open_interest, open_interest_change_pct FROM market_metrics \
+                 WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts",
+            ) {
+                if let Ok(rows) = stmt.query_map((symbol.as_str(), start_ts, end_ts), |row| {
+                    Ok(OiPoint {
+                        ts: row.get(0)?,
+                        value: row.get(1)?,
+                        change_pct: row.get(2)?,
+                    })
+                }) {
+                    points = rows.filter_map(Result::ok).collect();
                 }
             }
+        }
+        points.retain(|point| point.value.is_finite() && point.value > 0.0);
+        if !points.is_empty() {
+            open_interest.insert(symbol.clone(), points);
         }
     }
     let mut universe: BTreeMap<i64, Vec<String>> = BTreeMap::new();
