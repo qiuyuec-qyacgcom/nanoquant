@@ -39,7 +39,7 @@ const DEFAULT_TABLES: [&str; 6] = [
     "trades",
     "positions",
 ];
-const BACKUP_TABLES: [&str; 15] = [
+const BACKUP_TABLES: [&str; 19] = [
     "app_settings",
     "ai_providers",
     "trading_symbols",
@@ -55,6 +55,11 @@ const BACKUP_TABLES: [&str; 15] = [
     "cooldowns",
     "engine_events",
     "backup_jobs",
+    // 职责模型的 active 指针与调参审计必须随备份还原，否则重启后静默退回内置实现。
+    "model_versions",
+    "model_active",
+    "model_role_active",
+    "tuning_records",
 ];
 
 /// 从未执行过返回 0；否则是上次执行时间加一天。
@@ -1059,13 +1064,22 @@ fn restore_table(
     if rows.is_empty() {
         return Ok(());
     }
-    let placeholders = (1..=columns.len())
+    // 旧备份可能缺少后来新增的列（例如 tuning_records.category/message）；
+    // 整列缺失时不要显式写 NULL，让建表默认值生效，避免 NOT NULL 还原失败。
+    let insert_columns: Vec<&String> = columns
+        .iter()
+        .filter(|column| rows.iter().any(|row| row.get(*column).is_some()))
+        .collect();
+    if insert_columns.is_empty() {
+        return Ok(());
+    }
+    let placeholders = (1..=insert_columns.len())
         .map(|index| format!("?{index}"))
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
         "INSERT INTO \"{table}\" ({}) VALUES ({placeholders})",
-        columns
+        insert_columns
             .iter()
             .map(|column| format!("\"{column}\""))
             .collect::<Vec<_>>()
@@ -1073,9 +1087,9 @@ fn restore_table(
     );
     let mut stmt = tx.prepare(&sql).map_err(|error| error.to_string())?;
     for row in rows {
-        let values: Vec<SqlValue> = columns
+        let values: Vec<SqlValue> = insert_columns
             .iter()
-            .map(|column| json_to_sql(row.get(column).unwrap_or(&Value::Null)))
+            .map(|column| json_to_sql(row.get(*column).unwrap_or(&Value::Null)))
             .collect();
         stmt.execute(rusqlite::params_from_iter(values))
             .map_err(|error| format!("还原表 {table} 失败: {error}"))?;

@@ -121,7 +121,8 @@
     "provider_id": 0,
     "fallback_provider_ids": [],
     "min_confidence": 0.45,
-
+    "allow_param_tuning": true,
+    "param_tuning_min_interval_sec": 3600,
     "scale_on_confidence": true,
     "fail_open_scale": 0.5,
     "high_score_threshold": 0.75,

@@ -24,53 +24,75 @@ impl ModelReply {
     }
 }
 
-/// 写入一帧 `FeatureFrame`。
-pub async fn write_frame<W: AsyncWrite + Unpin>(
+/// 写入一帧任意可序列化 JSON 请求；四类模型共用同一长度前缀协议。
+pub async fn write_json_frame<W, T>(
     writer: &mut W,
-    frame: &FeatureFrame,
-) -> Result<(), ModelError> {
-    let json = serde_json::to_vec(frame)
-        .map_err(|error| ModelError::invalid_frame(format!("特征帧序列化失败: {error}")))?;
+    value: &T,
+    what: &str,
+) -> Result<(), ModelError>
+where
+    W: AsyncWrite + Unpin,
+    T: serde::Serialize,
+{
+    let json = serde_json::to_vec(value)
+        .map_err(|error| ModelError::invalid_frame(format!("{what}序列化失败: {error}")))?;
     if json.len() > MAX_FRAME_BYTES {
         return Err(ModelError::invalid_frame(format!(
-            "特征帧过大: {} 字节，上限 {MAX_FRAME_BYTES}",
+            "{what}过大: {} 字节，上限 {MAX_FRAME_BYTES}",
             json.len()
         )));
     }
     writer
         .write_all(&(json.len() as u32).to_be_bytes())
         .await
-        .map_err(|error| ModelError::internal(format!("写入特征帧长度失败: {error}")))?;
+        .map_err(|error| ModelError::internal(format!("写入{what}长度失败: {error}")))?;
     writer
         .write_all(&json)
         .await
-        .map_err(|error| ModelError::internal(format!("写入特征帧失败: {error}")))?;
+        .map_err(|error| ModelError::internal(format!("写入{what}失败: {error}")))?;
     writer
         .flush()
         .await
-        .map_err(|error| ModelError::internal(format!("刷新特征帧失败: {error}")))
+        .map_err(|error| ModelError::internal(format!("刷新{what}失败: {error}")))
 }
 
-/// 读取一帧模型回复；非法 JSON 按输出契约错误处理。
-pub async fn read_reply<R: AsyncRead + Unpin>(reader: &mut R) -> Result<ModelReply, ModelError> {
+/// 读取一帧任意可反序列化 JSON 回复；非法 JSON 按输出契约错误处理。
+pub async fn read_json_frame<R, T>(reader: &mut R, what: &str) -> Result<T, ModelError>
+where
+    R: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
     let mut length = [0u8; 4];
     reader
         .read_exact(&mut length)
         .await
-        .map_err(|error| ModelError::internal(format!("读取模型回复长度失败: {error}")))?;
+        .map_err(|error| ModelError::internal(format!("读取{what}长度失败: {error}")))?;
     let length = u32::from_be_bytes(length) as usize;
     if length == 0 || length > MAX_FRAME_BYTES {
         return Err(ModelError::invalid_output(format!(
-            "模型回复长度非法: {length}"
+            "{what}长度非法: {length}"
         )));
     }
     let mut payload = vec![0u8; length];
     reader
         .read_exact(&mut payload)
         .await
-        .map_err(|error| ModelError::internal(format!("读取模型回复内容失败: {error}")))?;
-    serde_json::from_slice::<ModelReply>(&payload)
-        .map_err(|error| ModelError::invalid_output(format!("模型回复 JSON 非法: {error}")))
+        .map_err(|error| ModelError::internal(format!("读取{what}内容失败: {error}")))?;
+    serde_json::from_slice::<T>(&payload)
+        .map_err(|error| ModelError::invalid_output(format!("{what} JSON 非法: {error}")))
+}
+
+/// 写入一帧 `FeatureFrame`。
+pub async fn write_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    frame: &FeatureFrame,
+) -> Result<(), ModelError> {
+    write_json_frame(writer, frame, "特征帧").await
+}
+
+/// 读取一帧模型回复；非法 JSON 按输出契约错误处理。
+pub async fn read_reply<R: AsyncRead + Unpin>(reader: &mut R) -> Result<ModelReply, ModelError> {
+    read_json_frame(reader, "模型回复").await
 }
 
 /// 把任意模型错误标记为超时，供上层区分「进程慢」与「契约错」。

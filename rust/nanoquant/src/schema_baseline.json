@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 25,
-  "model_table_count": 23,
+  "table_count": 29,
+  "model_table_count": 27,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -42,7 +42,11 @@
     "trading_symbols",
     "write_failures",
     "news_events",
-    "news_messages"
+    "news_messages",
+    "model_versions",
+    "model_active",
+    "model_role_active",
+    "tuning_records"
   ],
   "tables": [
     {
@@ -3785,6 +3789,410 @@
               "seqno": 0,
               "cid": 9,
               "name": "source_id"
+            }
+          ]
+        }
+      ],
+      "foreign_keys": []
+    },
+    {
+      "name": "model_versions",
+      "sql": "CREATE TABLE model_versions (\n\tid INTEGER PRIMARY KEY, model_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'signal_generation', version TEXT NOT NULL, \n\tsource_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \n\tmanifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \n\tactivated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \n\tbuild_log TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, \n\tmetrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "model_name",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "role",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'signal_generation'",
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "version",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "source_sha256",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "source_path",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "binary_path",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "manifest_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "status",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "activated_at",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "retired_at",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "rollback_reason",
+          "type": "TEXT",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "build_log",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "trigger",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "metrics_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_model_versions_name_status",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 1,
+              "name": "model_name"
+            },
+            {
+              "seqno": 1,
+              "cid": 8,
+              "name": "status"
+            }
+          ]
+        },
+        {
+          "name": "ix_model_versions_status",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 8,
+              "name": "status"
+            }
+          ]
+        }
+      ],
+      "foreign_keys": []
+    },
+    {
+      "name": "model_active",
+      "sql": "CREATE TABLE model_active (\n\tmodel_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \n\tprevious_version_id INTEGER, updated_at INTEGER NOT NULL\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "model_name",
+          "type": "TEXT",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "version_id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "previous_version_id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [],
+      "foreign_keys": []
+    },
+    {
+      "name": "model_role_active",
+      "sql": "CREATE TABLE model_role_active (\n\trole TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \n\tprevious_version_id INTEGER, updated_at INTEGER NOT NULL\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "role",
+          "type": "TEXT",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "version_id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "previous_version_id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [],
+      "foreign_keys": []
+    },
+    {
+      "name": "tuning_records",
+      "sql": "CREATE TABLE tuning_records (\n\tid INTEGER PRIMARY KEY, ts INTEGER NOT NULL, \n\tcategory TEXT NOT NULL DEFAULT 'model', domain TEXT NOT NULL, \n\tmodel_name TEXT NOT NULL DEFAULT '', from_version TEXT NOT NULL DEFAULT '', \n\tto_version TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, status TEXT NOT NULL, \n\tmessage TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', \n\tchanges_json TEXT NOT NULL DEFAULT '{}', \n\terror TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "category",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'model'",
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "domain",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "model_name",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "from_version",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "to_version",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "trigger",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "status",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "message",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "changes_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "error",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_tuning_records_ts",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 1,
+              "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ix_tuning_records_domain",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 3,
+              "name": "domain"
+            },
+            {
+              "seqno": 1,
+              "cid": 1,
+              "name": "ts"
             }
           ]
         }

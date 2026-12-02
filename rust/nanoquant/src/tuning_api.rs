@@ -34,6 +34,8 @@ fn internal(message: impl Into<String>) -> ApiError {
 #[derive(Debug, Deserialize, Default)]
 struct RecordsQuery {
     #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
     domain: Option<String>,
     #[serde(default)]
     status: Option<String>,
@@ -50,6 +52,10 @@ async fn records(
     let conn = state.db.lock();
     let mut where_sql = String::from(" WHERE 1=1");
     let mut args: Vec<String> = Vec::new();
+    if let Some(category) = query.category.as_deref().filter(|value| !value.is_empty()) {
+        args.push(category.to_string());
+        where_sql.push_str(&format!(" AND category=?{}", args.len()));
+    }
     if let Some(domain) = query.domain.as_deref().filter(|value| !value.is_empty()) {
         args.push(domain.to_string());
         where_sql.push_str(&format!(" AND domain=?{}", args.len()));
@@ -65,8 +71,8 @@ async fn records(
     args.push(offset.to_string());
     let offset_pos = args.len();
     let sql = format!(
-        "SELECT id, ts, domain, model_name, from_version, to_version, trigger, status, \
-         reason, changes_json, error FROM tuning_records{where_sql} \
+        "SELECT id, ts, category, domain, model_name, from_version, to_version, trigger, status, \
+         message, reason, changes_json, error FROM tuning_records{where_sql} \
          ORDER BY ts DESC, id DESC LIMIT ?{limit_pos} OFFSET ?{offset_pos}"
     );
     let total_sql = format!("SELECT COUNT(*) FROM tuning_records{where_sql}");
@@ -82,19 +88,21 @@ async fn records(
         .map_err(|error| internal(format!("准备调参记录查询失败: {error}")))?;
     let rows = stmt
         .query_map(params_from_iter(args.iter()), |row| {
-            let changes: String = row.get(9)?;
+            let changes: String = row.get(11)?;
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
                 "ts": row.get::<_, i64>(1)?,
-                "domain": row.get::<_, String>(2)?,
-                "model_name": row.get::<_, String>(3)?,
-                "from_version": row.get::<_, String>(4)?,
-                "to_version": row.get::<_, String>(5)?,
-                "trigger": row.get::<_, String>(6)?,
-                "status": row.get::<_, String>(7)?,
-                "reason": row.get::<_, String>(8)?,
+                "category": row.get::<_, String>(2)?,
+                "domain": row.get::<_, String>(3)?,
+                "model_name": row.get::<_, String>(4)?,
+                "from_version": row.get::<_, String>(5)?,
+                "to_version": row.get::<_, String>(6)?,
+                "trigger": row.get::<_, String>(7)?,
+                "status": row.get::<_, String>(8)?,
+                "message": row.get::<_, String>(9)?,
+                "reason": row.get::<_, String>(10)?,
                 "changes": serde_json::from_str::<Value>(&changes).unwrap_or(Value::Null),
-                "error": row.get::<_, String>(10)?,
+                "error": row.get::<_, String>(12)?,
             }))
         })
         .map_err(|error| internal(format!("查询调参记录失败: {error}")))?;
@@ -124,16 +132,17 @@ async fn summary(
     let conn = state.db.lock();
     let mut stmt = conn
         .prepare(
-            "SELECT domain, status, COUNT(*) FROM tuning_records WHERE ts>=?1 \
-             GROUP BY domain, status ORDER BY domain, status",
+            "SELECT category, domain, status, COUNT(*) FROM tuning_records WHERE ts>=?1 \
+             GROUP BY category, domain, status ORDER BY category, domain, status",
         )
         .map_err(|error| internal(format!("准备调参汇总查询失败: {error}")))?;
     let rows = stmt
         .query_map([since], |row| {
             Ok(json!({
-                "domain": row.get::<_, String>(0)?,
-                "status": row.get::<_, String>(1)?,
-                "count": row.get::<_, i64>(2)?,
+                "category": row.get::<_, String>(0)?,
+                "domain": row.get::<_, String>(1)?,
+                "status": row.get::<_, String>(2)?,
+                "count": row.get::<_, i64>(3)?,
             }))
         })
         .map_err(|error| internal(format!("查询调参汇总失败: {error}")))?;

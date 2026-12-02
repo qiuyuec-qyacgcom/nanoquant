@@ -238,10 +238,12 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
          role TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
          previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
          CREATE TABLE IF NOT EXISTS tuning_records(\
-         id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, domain TEXT NOT NULL, \
+         id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, \
+         category TEXT NOT NULL DEFAULT 'model', domain TEXT NOT NULL, \
          model_name TEXT NOT NULL DEFAULT '', from_version TEXT NOT NULL DEFAULT '', \
          to_version TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, status TEXT NOT NULL, \
-         reason TEXT NOT NULL DEFAULT '', changes_json TEXT NOT NULL DEFAULT '{}', \
+         message TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', \
+         changes_json TEXT NOT NULL DEFAULT '{}', \
          error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL); \
          CREATE INDEX IF NOT EXISTS ix_tuning_records_ts ON tuning_records(ts); \
          CREATE INDEX IF NOT EXISTS ix_tuning_records_domain ON tuning_records(domain, ts);",
@@ -252,6 +254,18 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
             "ALTER TABLE model_versions ADD COLUMN role TEXT NOT NULL DEFAULT 'signal_generation'",
         )
         .map_err(|e| format!("补列 model_versions.role 失败: {e}"))?;
+    }
+    if !column_exists(conn, "tuning_records", "category")? {
+        conn.execute_batch(
+            "ALTER TABLE tuning_records ADD COLUMN category TEXT NOT NULL DEFAULT 'model'",
+        )
+        .map_err(|e| format!("补列 tuning_records.category 失败: {e}"))?;
+    }
+    if !column_exists(conn, "tuning_records", "message")? {
+        conn.execute_batch(
+            "ALTER TABLE tuning_records ADD COLUMN message TEXT NOT NULL DEFAULT ''",
+        )
+        .map_err(|e| format!("补列 tuning_records.message 失败: {e}"))?;
     }
     conn.execute_batch(
         "INSERT OR IGNORE INTO model_role_active(role, version_id, previous_version_id, updated_at) \
@@ -324,15 +338,39 @@ fn ensure_ai_metadata(conn: &Connection) -> Result<(), String> {
 }
 
 /// 存量库的调参间隔 0 表示「每轮复核都可调参」，A 期解耦后语义变为独立任务间隔，
-/// 必须归一为 86400；显式配置过的非 0 值保持不动。
+/// 统一归一为新默认 3600 秒。旧版本曾把 0 写成 86400；仅首次升级时把 86400
+/// 改回 3600，之后用户显式设置的 86400 保持不变。
 pub(crate) fn normalize_ai_tuning_interval(conn: &Connection) -> Result<(), String> {
     conn.execute(
-        "UPDATE app_settings SET value = json_set(value, '$.param_tuning_min_interval_sec', 86400) \
+        "UPDATE app_settings SET value = json_set(value, '$.param_tuning_min_interval_sec', 3600) \
          WHERE key='ai' AND json_valid(value) \
          AND COALESCE(json_extract(value, '$.param_tuning_min_interval_sec'), 0) = 0",
         [],
     )
     .map_err(|e| format!("迁移 ai.param_tuning_min_interval_sec 失败: {e}"))?;
+    let migrated_once = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='migration.param_tuning_interval_v2'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok();
+    if migrated_once.is_none() {
+        conn.execute(
+            "UPDATE app_settings SET value = json_set(value, '$.param_tuning_min_interval_sec', 3600) \
+             WHERE key='ai' AND json_valid(value) \
+             AND json_extract(value, '$.param_tuning_min_interval_sec') = 86400",
+            [],
+        )
+        .map_err(|e| format!("迁移旧 86400 调参间隔失败: {e}"))?;
+        conn.execute(
+            "INSERT INTO engine_state(key,value,updated_at) \
+             VALUES('migration.param_tuning_interval_v2','1',?1) \
+             ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at",
+            [crate::now()],
+        )
+        .map_err(|e| format!("写入调参间隔迁移标记失败: {e}"))?;
+    }
     Ok(())
 }
 
@@ -515,7 +553,9 @@ mod tests {
     fn migrate_on_empty_database_creates_all_tables() {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 25);
+        assert_eq!(report.created_tables.len(), 29);
+        // 29 张基线表 + 6 张迁移期内部表（parameter_changes / ai_tuning_*）；
+        // 模型与调参表已并入基线，不再由 ensure_signal_model 额外计数。
         assert_eq!(table_count(&conn), 35);
     }
 
@@ -564,7 +604,7 @@ mod tests {
             })
             .unwrap();
         let ai: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(ai["param_tuning_min_interval_sec"], 86400);
+        assert_eq!(ai["param_tuning_min_interval_sec"], 3600);
     }
 
     #[test]
@@ -590,7 +630,7 @@ mod tests {
         write_ai("{\"allow_param_tuning\":true,\"param_tuning_min_interval_sec\":0}");
         migrate(&conn).unwrap();
         let zero = read_ai();
-        assert_eq!(zero["param_tuning_min_interval_sec"], 86400);
+        assert_eq!(zero["param_tuning_min_interval_sec"], 3600);
         assert_eq!(zero["allow_param_tuning"], true);
 
         write_ai("{\"allow_param_tuning\":true,\"param_tuning_min_interval_sec\":3600}");
@@ -600,8 +640,41 @@ mod tests {
         write_ai("{\"allow_param_tuning\":false}");
         migrate(&conn).unwrap();
         let missing = read_ai();
-        assert_eq!(missing["param_tuning_min_interval_sec"], 86400);
+        assert_eq!(missing["param_tuning_min_interval_sec"], 3600);
         assert_eq!(missing["allow_param_tuning"], false);
+    }
+
+    #[test]
+    fn legacy_86400_interval_is_normalized_once_then_respects_user_value() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "DELETE FROM engine_state WHERE key='migration.param_tuning_interval_v2'",
+            [],
+        )
+        .unwrap();
+        let write_ai = |value: &str| {
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES('ai',?1,0)",
+                [value],
+            )
+            .unwrap();
+        };
+        let read_interval = || -> i64 {
+            let raw: String = conn
+                .query_row("SELECT value FROM app_settings WHERE key='ai'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let ai: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            ai["param_tuning_min_interval_sec"].as_i64().unwrap()
+        };
+        write_ai("{\"allow_param_tuning\":true,\"param_tuning_min_interval_sec\":86400}");
+        migrate(&conn).unwrap();
+        assert_eq!(read_interval(), 3600, "旧迁移值应一次性归一为 3600");
+        write_ai("{\"allow_param_tuning\":true,\"param_tuning_min_interval_sec\":86400}");
+        migrate(&conn).unwrap();
+        assert_eq!(read_interval(), 86400, "用户显式设置的 86400 应保留");
     }
 
     #[test]

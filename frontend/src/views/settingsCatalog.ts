@@ -64,6 +64,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ],
   ai: [
     { title: '模块与供应商', fields: ['enabled', 'mode', 'provider_id', 'fallback_provider_ids', 'min_confidence', 'decision_schema_version'] },
+    { title: '自动调参', hint: '总开关关闭后停止每小时模型调参与系统参数调参；信号模型调参仍必须通过回测门禁，连续失败会自动暂停 24 小时', fields: ['allow_param_tuning', 'param_tuning_min_interval_sec'] },
     { title: '复核行为', hint: '受 AI 总开关控制；开启后生效于下一轮开仓复核；复核超时独立于模型请求超时，预算耗尽后剩余候选直接降级为量化', fields: ['use_invalidation_price', 'use_entry_price', 'review_timeout_sec', 'review_budget_sec'] },
     { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['scale_on_confidence', 'fail_open_scale'] },
     { title: '评分分流与缓存', hint: '高分直接放行、低分直接拒绝，仅中间区调用 AI；中间区结论按标的+方向+评分桶缓存；中间区复核按并发上限并行执行', fields: ['high_score_threshold', 'low_score_threshold', 'review_cache_ttl_sec', 'review_concurrency'] },

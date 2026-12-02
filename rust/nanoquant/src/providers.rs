@@ -544,6 +544,13 @@ impl BinanceProvider {
 
     /// 单个标的的最新标记价，用于补记手动平仓的出场价。
     pub async fn mark_price(&self, symbol: &str) -> Result<f64, ProviderError> {
+        if let Some(state) = crate::market_stream::fresh_mark(
+            symbol,
+            crate::market_stream::MARKET_STALE_MS,
+            crate::now_millis(),
+        ) {
+            return Ok(state.mark_price);
+        }
         let params = vec![("symbol".to_string(), symbol.to_string())];
         let value = self
             .get_json("/fapi/v1/premiumIndex", &params, true)
@@ -553,6 +560,13 @@ impl BinanceProvider {
 
     /// 公开标记价：不依赖 API 凭证，供账户面板的高频刷新使用。
     pub async fn public_mark_price(&self, symbol: &str) -> Result<f64, ProviderError> {
+        if let Some(state) = crate::market_stream::fresh_mark(
+            symbol,
+            crate::market_stream::MARKET_STALE_MS,
+            crate::now_millis(),
+        ) {
+            return Ok(state.mark_price);
+        }
         let params = vec![("symbol".to_string(), symbol.to_string())];
         let value = self
             .get_json("/fapi/v1/premiumIndex", &params, false)
@@ -562,11 +576,16 @@ impl BinanceProvider {
 
     /// 全市场 24 小时成交额，供扫描按流动性筛选标的。
     pub async fn tickers_24h(&self) -> Result<Vec<ExchangeTicker>, ProviderError> {
+        let cached = crate::market_stream::all_tickers();
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
         let value = self.get_json("/fapi/v1/ticker/24hr", &[], false).await?;
         parse_tickers_24h(&value)
     }
 
     /// 全市场买一/卖一，供扫描估算点差成本。
+    /// 全市场范围超出已启用标的的 bookTicker 订阅集，保留 REST；已启用标的的盘口已走 book_stream。
     pub async fn book_tops(&self) -> Result<Vec<BookTop>, ProviderError> {
         let value = self
             .get_json("/fapi/v1/ticker/bookTicker", &[], false)
@@ -618,15 +637,18 @@ impl BinanceProvider {
         interval: &str,
         limit: usize,
     ) -> Result<Vec<CandleSnapshot>, ProviderError> {
-        if !matches!(interval, "1h" | "4h" | "1d") {
+        if crate::history::interval_ms(interval).is_none() {
             return Err(ProviderError::InvalidData(format!(
-                "不支持的多周期 K 线: {interval}"
+                "不支持的 K 线周期: {interval}"
             )));
         }
         if !(1..=1500).contains(&limit) {
             return Err(ProviderError::InvalidData(
                 "K 线条数必须在 1..=1500 之间".into(),
             ));
+        }
+        if let Some(cached) = crate::market_stream::cached_candles(symbol, interval, limit) {
+            return Ok(cached);
         }
         let value = self
             .get_json(
@@ -653,6 +675,11 @@ impl BinanceProvider {
             return Err(ProviderError::InvalidData(
                 "K 线条数必须在 1..=1500 之间".into(),
             ));
+        }
+        if let Some(cached) =
+            crate::market_stream::cached_candles(symbol, &self.timeframe, limit)
+        {
+            return Ok(cached);
         }
         let value = self
             .get_json(
@@ -704,9 +731,40 @@ impl BinanceProvider {
         let now_ms = crate::now_millis();
         let local_book =
             crate::book_stream::fresh_quote(self.book_enabled, self.book_stale_ms, symbol, now_ms);
+        let local_mark = crate::market_stream::fresh_mark(
+            symbol,
+            crate::market_stream::MARKET_STALE_MS,
+            now_ms,
+        );
+        let local_volume = crate::market_stream::fresh_quote_volume(
+            symbol,
+            crate::market_stream::MARKET_STALE_MS,
+            now_ms,
+        );
+        let local_candles = crate::market_stream::cached_candles(
+            symbol,
+            &self.timeframe,
+            SNAPSHOT_KLINE_LIMIT,
+        );
         let symbol_param = vec![("symbol".to_string(), symbol.to_string())];
-        let ticker_fut = self.get_json("/fapi/v1/premiumIndex", &symbol_param, false);
-        let quote_fut = self.get_json("/fapi/v1/ticker/24hr", &symbol_param, false);
+        let ticker_fut = async {
+            if local_mark.is_some() {
+                Ok(None)
+            } else {
+                self.get_json("/fapi/v1/premiumIndex", &symbol_param, false)
+                    .await
+                    .map(Some)
+            }
+        };
+        let quote_fut = async {
+            if local_volume.is_some() {
+                Ok(None)
+            } else {
+                self.get_json("/fapi/v1/ticker/24hr", &symbol_param, false)
+                    .await
+                    .map(Some)
+            }
+        };
         let oi_fut = async {
             Ok::<_, ProviderError>(
                 self.get_json(
@@ -722,7 +780,13 @@ impl BinanceProvider {
                 .ok(),
             )
         };
-        let klines_fut = self.klines_for_snapshot(symbol, now_ms);
+        let klines_fut = async {
+            if local_candles.is_some() {
+                Ok(None)
+            } else {
+                self.klines_for_snapshot(symbol, now_ms).await.map(Some)
+            }
+        };
         let book_fut = async {
             match local_book {
                 Some(_) => Ok(None),
@@ -735,25 +799,48 @@ impl BinanceProvider {
         let (ticker, quote, oi, klines, book) =
             tokio::try_join!(ticker_fut, quote_fut, oi_fut, klines_fut, book_fut)?;
 
-        let mark_price = number(&ticker, "markPrice")?;
-        let timestamp = ticker["time"]
-            .as_i64()
-            .filter(|time| *time > 0)
-            .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
-            / 1_000;
-        if mark_price <= 0.0 || ticker["symbol"].as_str() != Some(symbol) {
+        let (mark_price, funding_rate, timestamp) = if let Some(state) = local_mark {
+            (state.mark_price, state.funding_rate, state.ts / 1_000)
+        } else {
+            let ticker = ticker
+                .as_ref()
+                .ok_or_else(|| ProviderError::InvalidData("标记价格数据缺失".into()))?;
+            let mark_price = number(ticker, "markPrice")?;
+            let timestamp = ticker["time"]
+                .as_i64()
+                .filter(|time| *time > 0)
+                .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
+                / 1_000;
+            (mark_price, number(ticker, "lastFundingRate")?, timestamp)
+        };
+        if mark_price <= 0.0 || !mark_price.is_finite() {
             return Err(ProviderError::InvalidData(format!(
                 "{symbol} 标记价格或交易对无效"
             )));
         }
-        let candles = parse_closed_candles(&klines, timestamp * 1_000)?;
-        if quote["symbol"].as_str() != Some(symbol) {
-            return Err(ProviderError::InvalidData(format!(
-                "{symbol} 24 小时成交额标的无效"
-            )));
-        }
-        let quote_volume = number(&quote, "quoteVolume")?;
-        let funding_rate = number(&ticker, "lastFundingRate")?;
+        let candles = match local_candles {
+            Some(candles) => candles,
+            None => parse_closed_candles(
+                klines
+                    .as_ref()
+                    .ok_or_else(|| ProviderError::InvalidData("K 线数据缺失".into()))?,
+                timestamp * 1_000,
+            )?,
+        };
+        let quote_volume = match local_volume {
+            Some(volume) => volume,
+            None => {
+                let quote = quote
+                    .as_ref()
+                    .ok_or_else(|| ProviderError::InvalidData("24 小时成交额数据缺失".into()))?;
+                if quote["symbol"].as_str() != Some(symbol) {
+                    return Err(ProviderError::InvalidData(format!(
+                        "{symbol} 24 小时成交额标的无效"
+                    )));
+                }
+                number(quote, "quoteVolume")?
+            }
+        };
         let (bid, ask, spread_bps) = match (local_book, book) {
             (Some((bid, ask, spread_bps)), _) => (bid, ask, spread_bps),
             (None, Some(book)) => {
@@ -960,6 +1047,20 @@ impl SnapshotProvider for BinanceProvider {
                     open_orders,
                 });
             }
+            // 用户数据流缓存新鲜时直接复用，避免每轮 REST 拉账户/持仓/挂单。
+            // 任一项过期都会让 snapshot() 返回 None，回退下面的 REST 快照。
+            if crate::user_stream::env_matches(true) {
+                if let Some((account, positions, open_orders)) =
+                    crate::user_stream::snapshot(crate::now_millis())
+                {
+                    return Ok(TradingSnapshot {
+                        markets,
+                        account,
+                        positions,
+                        open_orders,
+                    });
+                }
+            }
             let (account, positions_value, orders) = tokio::try_join!(
                 self.get_json("/fapi/v3/account", &[], true),
                 self.get_json("/fapi/v3/positionRisk", &[], true),
@@ -987,13 +1088,16 @@ impl SnapshotProvider for BinanceProvider {
                 .map(parse_open_order)
                 .collect::<Result<Vec<_>, _>>()?;
             let available_balance = sane_available(equity, available_balance, margin_used);
+            let account = AccountSnapshot {
+                equity,
+                wallet,
+                available_balance,
+            };
+            // REST 全量快照作为用户数据流的冷启动种子；之后事件增量更新。
+            crate::user_stream::store_snapshot(&account, &positions, &open_orders);
             Ok(TradingSnapshot {
                 markets,
-                account: AccountSnapshot {
-                    equity,
-                    wallet,
-                    available_balance,
-                },
+                account,
                 positions,
                 open_orders,
             })

@@ -310,6 +310,16 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   },
   ai: {
     mode: { label: '模型编排', hint: 'single=单模型；多模型编排由供应商列表决定' },
+    allow_param_tuning: {
+      label: '自动调参总开关',
+      hint: '关闭后立即停止每小时模型调参与系统参数调参；不影响在模型管理页人工激活版本',
+    },
+    param_tuning_min_interval_sec: {
+      label: '自动调参间隔',
+      unit: '秒',
+      min: 60, max: 604800, step: 60,
+      hint: '默认 3600 秒；信号模型调参必须同时满足样本 ≥30 笔并通过回测门禁',
+    },
     scale_on_confidence: {
       label: '按置信度降仓',
       hint: 'AI 同意时按置信度把下单数量缩放到 50%–100%；关闭则保持满仓',

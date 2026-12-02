@@ -196,11 +196,11 @@ describe('参数配置目录', () => {
       'circuit_breaker_failures',
       'circuit_breaker_sec',
       'prompt_profile',
+      'allow_param_tuning',
+      'param_tuning_min_interval_sec',
     ]) {
       expect(keys, key).toContain(key)
     }
-    expect(keys).not.toContain('allow_param_tuning')
-    expect(keys).not.toContain('param_tuning_min_interval_sec')
   })
 
   it('自进化配置字段具备中文标签', () => {

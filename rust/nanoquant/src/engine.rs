@@ -281,7 +281,7 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
             where_sql.push_str(&format!(" AND {column} = ?{}", args.len()));
         }
     }
-    if let Some(since) = active_model_activated_at(&conn) {
+    if let Some(since) = model_history_started_at(&conn) {
         args.push(since.to_string());
         where_sql.push_str(&format!(" AND ts >= ?{}", args.len()));
     }
@@ -351,13 +351,13 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
     json!({ "items": items, "summary": summary, "limit": limit }).into()
 }
 
-/// 当前 active 模型开始生效的时间；老库没有模型表或没有 active 时返回 None。
-/// 审计统计只从该时间点开始，避免 legacy NQ-Fusion/MR 历史数据淹没当前模型口径。
-fn active_model_activated_at(conn: &Connection) -> Option<i64> {
+/// 该模型首次激活的时间；老库没有模型表或从未激活时返回 None。
+/// 审计统计从模型历史起点开始，避免每小时调参换版本把审计窗口整段清零；
+/// 同时仍能挡住 legacy NQ-Fusion/MR 的历史数据。
+fn model_history_started_at(conn: &Connection) -> Option<i64> {
     conn.query_row(
-        "SELECT v.activated_at FROM model_active a \
-         JOIN model_versions v ON v.id = a.version_id \
-         WHERE a.model_name = ?1 AND v.status = 'active'",
+        "SELECT MIN(activated_at) FROM model_versions \
+         WHERE model_name = ?1 AND activated_at > 0",
         [crate::signal_model::MODEL_NAME],
         |row| row.get::<_, Option<i64>>(0),
     )

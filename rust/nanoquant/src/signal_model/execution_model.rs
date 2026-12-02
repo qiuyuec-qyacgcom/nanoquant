@@ -25,8 +25,14 @@ impl ModelExecutionGate {
         if !std::path::Path::new(&version.binary_path).is_file() {
             return None;
         }
+        let params_json =
+            crate::signal_model::role_client::manifest_params_json(&version.manifest_json);
         Some(Self {
-            client: ExecutionClient::new(PathBuf::from(version.binary_path), version.version),
+            client: ExecutionClient::new(
+                PathBuf::from(version.binary_path),
+                version.version,
+                params_json,
+            ),
             handle,
         })
     }

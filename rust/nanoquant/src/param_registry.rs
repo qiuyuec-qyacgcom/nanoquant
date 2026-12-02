@@ -129,7 +129,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
     ("ai", "min_confidence", 0.0, 1.0, 0.01),
-
+    ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
     ("ai", "monthly_budget_usd", 0.0, 1.0e6, 0.1),
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
@@ -180,174 +180,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("journal", "min_similarity", 0.0, 1.0, 0.01),
 ];
 
-#[allow(dead_code)]
-const VISIBLE: &[(&str, &[&str])] = &[
-    (
-        "engine",
-        &[
-            "cycle_interval_sec",
-            "max_positions",
-            "max_symbols_per_cycle",
-            "trading_windows",
-            "timezone_offset",
-            "order_type",
-            "close_on_halt",
-        ],
-    ),
-    (
-        "strategy",
-        &[
-            "timeframe",
-            "higher_timeframe",
-            "valid_bars",
-            "entry_threshold",
-            "min_entry_rr",
-            "exit_threshold",
-            "volume_ratio_min",
-            "atr_pct_min",
-            "atr_pct_max",
-            "min_24h_quote_volume",
-            "trailing_pct",
-            "breakeven_at_r",
-            "partial_tp_at_r",
-            "partial_tp_ratio",
-            "max_spread_bps",
-            "funding_veto_bps",
-            "roi_table",
-        ],
-    ),
-    (
-
-        "rl_exec",
-        &["enabled", "epsilon", "max_wait_ms", "alpha", "gamma"],
-    ),
-    (
-        "symbol_scan",
-        &[
-            "enabled",
-            "interval_hours",
-            "market_limit",
-            "min_listing_days",
-            "min_depth_usd",
-            "universe_retention_days",
-        ],
-    ),
-    (
-        "ai",
-        &[
-            "use_invalidation_price",
-            "use_entry_price",
-            "scale_on_confidence",
-            "fail_open_scale",
-            "high_score_threshold",
-            "low_score_threshold",
-            "review_cache_ttl_sec",
-            "review_concurrency",
-            "review_timeout_sec",
-            "review_budget_sec",
-            "provider_order_mode",
-            // 提示词档位：string 参数，可选 full / slim；非法值读取侧回退 full。
-            "prompt_profile",
-            "circuit_breaker_failures",
-            "circuit_breaker_sec",
-        ],
-    ),
-    (
-        "risk",
-        &[
-            "margin_pct",
-            "min_leverage",
-            "max_leverage",
-            "local_leverage_base",
-            "local_leverage_vol_target",
-            "local_leverage_score_weight",
-            "max_exposure_pct",
-            "max_same_direction",
-            "correlation_limit",
-            "direction_exposure_limit_pct",
-            "stop_distance_atr_mult",
-            "global_stop_loss_pct",
-            "global_take_profit_pct",
-            "daily_loss_limit_pct",
-            "max_drawdown_pct",
-            "consecutive_loss_limit",
-            "cooldown_minutes",
-            "symbol_cooldown_minutes",
-            "min_equity_usdt",
-            "category_exposure_limit_pct",
-            "vol_target_atr_pct",
-            "auto_protect_external",
-            "min_notional_buffer",
-            "fee_rate_taker",
-            "fee_rate_maker",
-            "max_order_rtt_ms",
-
-        ],
-    ),
-    (
-        "data",
-        &[
-            "demo_base_url",
-            "live_base_url",
-            "backup_base_urls",
-            "proxy",
-            "book_ws_enabled",
-            "book_stale_ms",
-            "keep_days",
-        ],
-    ),
-    (
-        "news",
-        &[
-            "enabled",
-            "base_url",
-            "poll_interval_sec",
-            "hours",
-            "limit",
-            "keep_days",
-            "realtime_enabled",
-            "veto_enabled",
-            "veto_window_min",
-            "veto_min_importance",
-            "veto_max_items",
-        ],
-    ),
-    (
-
-        "system",
-        &[
-            "log_level",
-            "event_retention_days",
-            "signal_retention_days",
-            "equity_retention_days",
-            "alert_enabled",
-            "alert_min_level",
-            "alert_webhook_url",
-            "alert_error_webhook_url",
-            "alert_telegram_token",
-            "alert_telegram_chat_id",
-            "alert_cooldown_sec",
-            "api_rate_limit_per_min",
-            "metrics_enabled",
-        ],
-    ),
-    (
-        "backup",
-        &["retention", "encrypt", "auto_daily", "include_logs"],
-    ),
-    (
-        "evolution",
-        &[
-            "model_id",
-            "reasoning_effort",
-            "thinking_timeout",
-            "analysis_depth",
-            "start_time",
-            "scheduler_enabled",
-            "scheduler_interval_min",
-        ],
-    ),
-];
 
 static DEFAULTS: OnceLock<Value> = OnceLock::new();
 
@@ -378,8 +210,9 @@ pub(crate) fn is_sensitive(group: &str, key: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn is_visible(_group: &str, key: &str) -> bool {
-    !is_sensitive(_group, key)
+/// 参数页可见性：非敏感字段一律可见，与是否可被 AI 写入无关。
+fn is_visible(group: &str, key: &str) -> bool {
+    !is_sensitive(group, key)
 }
 
 fn is_ai_writable(group: &str, key: &str) -> bool {
@@ -392,10 +225,9 @@ fn is_ai_writable(group: &str, key: &str) -> bool {
     if is_sensitive(group, key) {
         return false;
     }
-    if AI_FULL_WRITABLE_GROUPS.contains(&group) {
-        return true;
-    }
-    !is_visible(group, key)
+    // 参数页已全量显示非敏感字段，不再用「是否可见」推断 AI 可写范围；
+    // AI 只允许写显式开放的全可写组，其余组保持人工维护。
+    AI_FULL_WRITABLE_GROUPS.contains(&group)
 }
 
 
@@ -426,7 +258,8 @@ pub(crate) fn tuning_range(group: &str, key: &str) -> Option<(f64, f64, f64)> {
         .map(|(_, _, min, max, step)| (*min, *max, *step))
 }
 
-/// 自动调参保护项：安全/凭证、杠杆上下限、运行开关、告警与网络端点。
+/// 自动调参保护项：安全/凭证、运行开关、仓位姿态、交易节奏与告警通道。
+/// 交易姿态参数由代码层固定，任何自动调参域都不允许修改。
 pub(crate) fn is_tuning_protected(group: &str, key: &str) -> bool {
     is_sensitive(group, key)
         || AI_BLOCKED_KEYS.contains(&(group, key))
@@ -437,13 +270,19 @@ pub(crate) fn is_tuning_protected(group: &str, key: &str) -> bool {
                 | ("engine", "isolated")
                 | ("engine", "close_on_halt")
                 | ("engine", "timezone_offset")
+                | ("engine", "cycle_interval_sec")
+                | ("engine", "max_positions")
+                | ("engine", "max_symbols_per_cycle")
+                | ("engine", "scan_concurrency")
+                | ("system", "api_rate_limit_per_min")
+                | ("system", "alert_webhook_url")
+                | ("system", "alert_error_webhook_url")
                 | ("backup", "encrypt")
                 | ("risk", "min_leverage")
                 | ("risk", "max_leverage")
         )
         || key.ends_with("_enabled")
         || key.ends_with("_mode")
-        || key.contains("alert_")
         || key.contains("webhook")
         || key.contains("api_key")
         || key.contains("secret")
@@ -734,11 +573,13 @@ mod tests {
             !find("system", "log_level").unwrap().ai_writable,
             "可见日志参数不可写"
         );
-
+        assert!(
+            !is_ai_writable("ai", "allow_param_tuning"),
+            "调参总开关必须由人工维护，AI 不可写"
+        );
     }
 
     #[test]
-
     fn risk_is_not_ai_writable_after_a_phase() {
         assert!(
             !crate::param_registry::find("risk", "max_leverage")

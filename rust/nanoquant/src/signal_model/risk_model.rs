@@ -26,8 +26,14 @@ impl ModelRiskGate {
         if !std::path::Path::new(&version.binary_path).is_file() {
             return None;
         }
+        let params_json =
+            crate::signal_model::role_client::manifest_params_json(&version.manifest_json);
         Some(Self {
-            client: RiskClient::new(PathBuf::from(version.binary_path), version.version),
+            client: RiskClient::new(
+                PathBuf::from(version.binary_path),
+                version.version,
+                params_json,
+            ),
             handle,
         })
     }
@@ -36,7 +42,8 @@ impl ModelRiskGate {
         self.client.version()
     }
 
-    pub fn review(&self, request: &RiskRequest) -> Result<RiskReply, String> {        let handle = self
+    pub fn review(&self, request: &RiskRequest) -> Result<RiskReply, String> {
+        let handle = self
             .handle
             .clone()
             .or_else(|| tokio::runtime::Handle::try_current().ok())

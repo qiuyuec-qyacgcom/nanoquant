@@ -569,6 +569,34 @@ pub(crate) async fn fetch_tickers(
             return Ok(rows);
         }
     }
+    if crate::market_stream::env_matches(live) {
+        let rows = crate::market_stream::all_ticker_rows();
+        if !rows.is_empty() {
+            let mut result = serde_json::Map::new();
+            for symbol in symbols {
+                let Some(row) = rows.iter().find(|row| row["s"].as_str() == Some(symbol)) else {
+                    result.clear();
+                    break;
+                };
+                let converted = json!({
+                    "symbol": symbol,
+                    "lastPrice": row["c"],
+                    "priceChangePercent": row["P"],
+                    "highPrice": row["h"],
+                    "lowPrice": row["l"],
+                    "quoteVolume": row["q"],
+                });
+                let Some(parsed) = parse_ticker(symbol, &converted) else {
+                    result.clear();
+                    break;
+                };
+                result.insert(symbol.clone(), parsed);
+            }
+            if result.len() == symbols.len() {
+                return Ok(result);
+            }
+        }
+    }
     let rows = MARKET_CLIENT
         .as_ref()
         .map_err(|_| market_unavailable())?

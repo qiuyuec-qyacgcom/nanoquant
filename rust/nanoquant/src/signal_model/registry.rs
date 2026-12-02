@@ -188,6 +188,24 @@ pub fn list(conn: &Connection, model_name: Option<&str>) -> Result<Vec<ModelVers
         .map_err(|error| format!("读取版本列表失败: {error}"))
 }
 
+/// 原地更新 active 版本的 manifest（仅参数快照通道使用，不改变版本号与二进制）。
+pub fn update_manifest(
+    conn: &Connection,
+    version_id: i64,
+    manifest_json: &str,
+) -> Result<(), String> {
+    let changed = conn
+        .execute(
+            "UPDATE model_versions SET manifest_json=?1 WHERE id=?2 AND status=?3",
+            params![manifest_json, version_id, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("更新模型参数快照失败: {error}"))?;
+    if changed != 1 {
+        return Err(format!("版本 {version_id} 不是 active，无法更新参数快照"));
+    }
+    Ok(())
+}
+
 /// 读取 active 版本与 `model_active.previous_version_id`。
 pub fn active(conn: &Connection, model_name: &str) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
     let pointer: Option<(i64, Option<i64>)> = conn
@@ -675,7 +693,22 @@ pub fn delete(
     }
     let base = models_root.join(model_name);
     let dir = base.join(&version.version);
-    if dir != base && dir.starts_with(&base) && dir.exists() {
+    // 参数快照版本可能复用同一份源码/二进制目录；目录仍被其他版本引用时只删记录，
+    // 避免删除一个 retired 版本把当前 active 版本的可执行文件一并清掉。
+    let shared_files: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM model_versions WHERE model_name=?1 AND id!=?2 \
+             AND (binary_path=?3 OR source_path=?4)",
+            params![
+                model_name,
+                version_id,
+                version.binary_path,
+                version.source_path
+            ],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if shared_files == 0 && dir != base && dir.starts_with(&base) && dir.exists() {
         std::fs::remove_dir_all(&dir)
             .map_err(|error| format!("删除版本目录失败: {error}"))?;
     }
@@ -733,6 +766,24 @@ mod tests {
             "manual",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn update_manifest_updates_only_active_parameter_snapshot() {
+        let conn = setup();
+        let first = register(&conn, "1.0.0");
+        activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        let snapshot = "{\"parameters\":{\"entry_threshold\":0.47}}";
+        update_manifest(&conn, first, snapshot).unwrap();
+        let version = get(&conn, first).unwrap().unwrap();
+        assert_eq!(version.manifest_json, snapshot);
+        assert_eq!(version.version, "1.0.0", "参数快照不改变版本号");
+
+        let second = register(&conn, "1.0.1");
+        assert!(
+            update_manifest(&conn, second, snapshot).is_err(),
+            "非 active 版本不允许原地更新参数"
+        );
     }
 
     #[test]

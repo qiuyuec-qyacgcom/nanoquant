@@ -67,7 +67,7 @@ mod kline_stream;
 mod live;
 mod manage;
 mod market_store;
-
+mod market_stream;
 
 mod news;
 mod oi_regime;
@@ -95,6 +95,7 @@ mod signal_model;
 mod signal_model_api;
 mod tuning_api;
 mod tuning_engine;
+mod user_stream;
 
 mod strategies;
 mod submit;
@@ -349,6 +350,19 @@ async fn main() {
     if let Some(db) = database.clone() {
         tokio::spawn(crate::symbol_scan::run_loop(
             db.clone(),
+            stop_tx.subscribe(),
+        ));
+        // 引擎行情：markPrice + 全市场 ticker + 多周期 K 线，全部走 WebSocket；
+        // REST 仅在冷启动补历史 K 线与 WS 未就绪时兜底。
+        tokio::spawn(crate::market_stream::run_task(
+            db.clone(),
+            stop_tx.subscribe(),
+        ));
+        // 用户数据流：listenKey + ACCOUNT_UPDATE / ORDER_TRADE_UPDATE，
+        // 账户/持仓/挂单由事件驱动，REST 只做冷启动与过期兜底。
+        tokio::spawn(crate::user_stream::run_task(
+            db.clone(),
+            master_key.clone(),
             stop_tx.subscribe(),
         ));
         // 本地盘口：bookTicker 合并流只在开关打开且 live/demo 时启动；

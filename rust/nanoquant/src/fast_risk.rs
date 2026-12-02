@@ -194,12 +194,20 @@ async fn fast_risk_cycle(
     if rows.is_empty() {
         return Ok(());
     }
-    let provider = crate::providers::BinanceProvider::public("https://fapi.binance.com")
-        .map_err(|error| format!("{error:?}"))?;
+    let data = db.setting("data").ok().flatten().unwrap_or(Value::Null);
+    let base = data
+        .get("live_base_url")
+        .and_then(Value::as_str)
+        .unwrap_or("https://fapi.binance.com")
+        .trim_end_matches('/')
+        .to_string();
+    let provider =
+        crate::providers::BinanceProvider::public(base).map_err(|error| format!("{error:?}"))?;
     for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price) in rows {
         if closing.contains(&id) {
             continue;
         }
+        // 优先读引擎行情 WS 的 markPrice 缓存，未就绪时 provider 内部回退 REST。
         let Ok(mark) = provider.public_mark_price(&symbol).await else {
             continue;
         };

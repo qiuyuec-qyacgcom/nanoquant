@@ -85,6 +85,11 @@ impl ModelClient {
         &self.version
     }
 
+    /// 当前进程启动时注入的参数快照；用于每小时调参后判断是否需要重启加载新参数。
+    pub fn params_json(&self) -> Option<&str> {
+        self.params_json.as_deref()
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.io.child.id()
     }

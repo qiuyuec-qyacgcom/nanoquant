@@ -11,9 +11,14 @@ pub struct ModelAiReviewer {
 }
 
 impl ModelAiReviewer {
-    pub fn new(binary: impl Into<PathBuf>, version: impl Into<String>, handle: Option<tokio::runtime::Handle>) -> Self {
+    pub fn new(
+        binary: impl Into<PathBuf>,
+        version: impl Into<String>,
+        params_json: Option<String>,
+        handle: Option<tokio::runtime::Handle>,
+    ) -> Self {
         Self {
-            client: ReviewClient::new(binary, version),
+            client: ReviewClient::new(binary, version, params_json),
             handle,
         }
     }
@@ -72,7 +77,7 @@ impl AiReviewer for ModelAiReviewer {
             latency: AiLatency::default(),
             prompt_profile: Some("role_model".into()),
             provider: Some("model".into()),
-            model: Some(client.version.clone()),
+            model: Some(client.version().to_string()),
         })
     }
 }
