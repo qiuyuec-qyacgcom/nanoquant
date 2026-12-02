@@ -434,11 +434,14 @@ impl crate::review::AiReviewer for CachedAnswerReviewer<'_> {
 /// 低分分流拒绝的原因前缀。事件文案按这个前缀区分「分流拒绝」与「AI 不可用」。
 const SCORE_SPLIT_LOW_PREFIX: &str = "评分低于 AI 分流下限";
 
-/// 交易所 IP 级限流不是引擎逻辑故障，事件降为 warn，避免实时事件持续报「引擎循环异常」。
+/// 交易所 IP/权重级限流不是引擎逻辑故障，事件降为 warn，避免实时事件持续报「引擎循环异常」。
 fn is_exchange_rate_limit(error: &str) -> bool {
     error.contains("HTTP 418")
         || error.contains("I'm a teapot")
+        || error.contains("HTTP 429")
+        || error.contains("Too Many Requests")
         || error.contains("IP 被限流")
+        || error.contains("请求频率/权重超限")
         || error.contains("限流冷却中")
 }
 

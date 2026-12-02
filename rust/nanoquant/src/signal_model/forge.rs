@@ -863,10 +863,7 @@ async fn run_candidate_gate(
         let Ok(conn) = db.conn.lock() else {
             return GateDecision::Skip("数据库锁不可用".into());
         };
-        let symbols = gate_symbols(&conn, mode);
-        if symbols.len() < 5 {
-            return GateDecision::Skip("历史标的不足 5 个，跳过进化".into());
-        }
+        let all_symbols = gate_symbols(&conn, mode);
         let timeframe = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key='strategy'",
@@ -877,6 +874,16 @@ async fn run_candidate_gate(
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
             .and_then(|value| value["timeframe"].as_str().map(str::to_string))
             .unwrap_or_else(|| "4h".into());
+        // 单个标的缺 K 线不应让整轮小时调参永久跳过；先过滤无数据的标的。
+        let missing = all_symbols.len();
+        let symbols = filter_symbols_with_candles(&conn, all_symbols, &timeframe);
+        let missing = missing.saturating_sub(symbols.len());
+        if symbols.len() < 5 {
+            return GateDecision::Skip(format!(
+                "有效历史标的不足 5 个（{} 个缺少 {} K 线），跳过进化",
+                missing, timeframe
+            ));
+        }
         let end = crate::now_millis();
         let start = end.saturating_sub(365 * 86_400_000);
         let dataset = match crate::backtest::api::load_dataset(
@@ -945,6 +952,21 @@ fn gate_symbols(conn: &rusqlite::Connection, mode: &str) -> Vec<String> {
     symbols.sort();
     symbols.dedup();
     symbols
+}
+
+fn filter_symbols_with_candles(
+    conn: &rusqlite::Connection,
+    symbols: Vec<String>,
+    timeframe: &str,
+) -> Vec<String> {
+    symbols
+        .into_iter()
+        .filter(|symbol| {
+            crate::market_store::load_candles(conn, symbol, timeframe, 1)
+                .map(|candles| !candles.is_empty())
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_json::Value) {
@@ -1171,5 +1193,31 @@ mod tests {
         let frame = contract_frame(1_800_000_000_000);
         assert!(frame.validate().is_ok());
         assert!(frame.symbols[0].candles_1h.is_empty());
+    }
+
+    #[test]
+    fn filter_symbols_with_candles_skips_missing_data() {
+        let path = std::env::temp_dir().join("nq-forge-filter-symbols.db");
+        let sql = format!(
+            "{}\n{}",
+            crate::test_support::AI_SCHEMA,
+            crate::market_store::CREATE_TABLE
+        );
+        let db = crate::test_support::temp_db(&path, &sql);
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO market_candles(symbol, interval, close_time, open, high, low, close, volume) \
+             VALUES('GOODUSDT', '1h', 1, 1, 1, 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        let filtered = filter_symbols_with_candles(
+            &conn,
+            vec!["GOODUSDT".to_string(), "MISSINGUSDT".to_string()],
+            "1h",
+        );
+        assert_eq!(filtered, vec!["GOODUSDT".to_string()]);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
     }
 }

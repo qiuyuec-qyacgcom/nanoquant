@@ -184,10 +184,11 @@ fn shared_http_client() -> reqwest::Client {
         .clone()
 }
 
-/// 币安 HTTP 418 是 IP/WAF 级别的限流，不是单次请求参数错误。
+/// 币安 HTTP 418 是 IP/WAF 级别的限流；429 是请求权重/频率限流。
 /// 按域名记录冷却截止时间，避免 live 被封时连累 demo/备份域名。
 static EXCHANGE_COOLDOWN_UNTIL: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 const EXCHANGE_418_COOLDOWN_SEC: i64 = 900;
+const EXCHANGE_429_COOLDOWN_SEC: i64 = 600;
 
 fn exchange_cooldowns() -> &'static Mutex<HashMap<String, i64>> {
     EXCHANGE_COOLDOWN_UNTIL.get_or_init(|| Mutex::new(HashMap::new()))
@@ -197,6 +198,12 @@ fn cooldown_seconds(retry_after_sec: Option<i64>) -> i64 {
     retry_after_sec
         .unwrap_or(EXCHANGE_418_COOLDOWN_SEC)
         .clamp(60, 6 * 3600)
+}
+
+fn rate_limit_seconds(retry_after_sec: Option<i64>) -> i64 {
+    retry_after_sec
+        .unwrap_or(EXCHANGE_429_COOLDOWN_SEC)
+        .clamp(60, 3600)
 }
 
 fn exchange_cooldown_remaining(host: &str, now_ms: i64) -> i64 {
@@ -210,6 +217,15 @@ fn exchange_cooldown_remaining(host: &str, now_ms: i64) -> i64 {
 
 fn note_exchange_ban(host: &str, now_ms: i64, retry_after_sec: Option<i64>) -> i64 {
     let seconds = cooldown_seconds(retry_after_sec);
+    if let Ok(mut cooldowns) = exchange_cooldowns().lock() {
+        let until = cooldowns.entry(host.to_string()).or_insert(0);
+        *until = (*until).max(now_ms + seconds * 1000);
+    }
+    seconds
+}
+
+fn note_exchange_rate_limit(host: &str, now_ms: i64, retry_after_sec: Option<i64>) -> i64 {
+    let seconds = rate_limit_seconds(retry_after_sec);
     if let Ok(mut cooldowns) = exchange_cooldowns().lock() {
         let until = cooldowns.entry(host.to_string()).or_insert(0);
         *until = (*until).max(now_ms + seconds * 1000);
@@ -1009,6 +1025,17 @@ impl BinanceProvider {
             let seconds = note_exchange_ban(host, crate::now_millis(), retry_after);
             return Err(FetchError::Retryable(ProviderError::Unavailable(format!(
                 "交易所 IP 被限流（HTTP 418，{host}），{seconds}s 内暂停对外请求"
+            ))));
+        }
+        if status.as_u16() == 429 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<i64>().ok());
+            let seconds = note_exchange_rate_limit(host, crate::now_millis(), retry_after);
+            return Err(FetchError::Retryable(ProviderError::Unavailable(format!(
+                "交易所请求频率/权重超限（HTTP 429，{host}），{seconds}s 内暂停请求"
             ))));
         }
         if status.is_client_error() {
@@ -2278,6 +2305,17 @@ mod tests {
             cooldown_seconds(Some(86_400)),
             21_600,
             "最长冷却 6 小时，避免永久锁死"
+        );
+        assert_eq!(rate_limit_seconds(None), 600, "429 缺省冷却 10 分钟");
+        assert_eq!(
+            rate_limit_seconds(Some(1)),
+            60,
+            "过短的 Retry-After 抬到 60s"
+        );
+        assert_eq!(
+            rate_limit_seconds(Some(86_400)),
+            3600,
+            "429 最长冷却 1 小时"
         );
     }
 
