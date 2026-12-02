@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use nanoquant_model_sdk::{FeatureFrame, MarketContext, ModelErrorCode, ModelManifest, SymbolFeatures};
+use serde_json::{json, Value};
 
 use crate::db::Db;
 use crate::signal_model::client::{ModelClient, DEFAULT_TIMEOUT};
@@ -471,6 +472,111 @@ fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Resul
         .map_err(|error| format!("完成压缩源码包失败: {error}"))
 }
 
+/// 每小时强制调参：不跑回测门禁，复用当前版本的二进制与源码，只生成新的参数快照并激活。
+/// 有样本时走在线学习；样本不足时在参数范围内做 ±1% 小步探索。
+pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
+    let (active, baseline) = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        let active = registry::active(&conn, crate::signal_model::MODEL_NAME)?
+            .map(|(version, _)| version)
+            .ok_or_else(|| "没有 active 模型版本，无法调参".to_string())?;
+        let manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
+            .map_err(|error| format!("active manifest 非法: {error}"))?;
+        let baseline = if manifest.parameters.is_empty() {
+            nq_qxqy::meta::MetaParams::default().to_map()
+        } else {
+            nq_qxqy::meta::MetaParams::from_map(&manifest.parameters).to_map()
+        };
+        (active, baseline)
+    };
+    let samples = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        crate::signal_model::learn::load_samples(&conn, mode, 200)
+    };
+    let params = crate::signal_model::learn::learn_params(&baseline, &samples)
+        .map(|proposal| proposal.params)
+        .unwrap_or_else(|| explore_params(&baseline, crate::now()));
+    let next_version = next_patch_version(&active.version);
+    let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
+        .map_err(|error| format!("active manifest 非法: {error}"))?;
+    manifest.version = next_version.clone();
+    manifest.role = crate::signal_model::MODEL_ROLE_SIGNAL.to_string();
+    manifest.parameters = params.clone();
+    let manifest_text = serde_json::to_string_pretty(&manifest)
+        .map_err(|error| format!("序列化调参 manifest 失败: {error}"))?;
+    let changes: serde_json::Map<String, Value> = params
+        .iter()
+        .filter_map(|(key, value)| {
+            let before = baseline.get(key).copied().unwrap_or_default();
+            if (value - before).abs() > f64::EPSILON {
+                Some((key.clone(), json!({"before": before, "after": value})))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if changes.is_empty() {
+        return Err("参数没有变化".into());
+    }
+    let id = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        let id = registry::register_candidate_role(
+            &conn,
+            crate::signal_model::MODEL_NAME,
+            crate::signal_model::MODEL_ROLE_SIGNAL,
+            &next_version,
+            &active.source_sha256,
+            &active.source_path,
+            &active.binary_path,
+            &manifest_text,
+            "hourly",
+        )?;
+        registry::activate(
+            &conn,
+            crate::signal_model::MODEL_NAME,
+            id,
+            "hourly",
+        )?;
+        id
+    };
+    record_evolution_event(
+        db,
+        "activated",
+        "每小时调参已激活",
+        json!({
+            "from_version": active.version,
+            "version": next_version,
+            "trigger": "hourly",
+            "samples": samples.len(),
+            "changes": changes,
+        }),
+    );
+    Ok(id)
+}
+
+fn explore_params(
+    baseline: &std::collections::BTreeMap<String, f64>,
+    seed: i64,
+) -> std::collections::BTreeMap<String, f64> {
+    baseline
+        .iter()
+        .enumerate()
+        .map(|(index, (key, value))| {
+            let factor = if (seed as usize + index) % 2 == 0 {
+                1.01
+            } else {
+                0.99
+            };
+            let next = if value.abs() < 1e-9 {
+                0.01
+            } else {
+                value * factor
+            };
+            (key.clone(), next)
+        })
+        .collect()
+}
+
 /// 基于在线学习生成候选参数：样本不足或无有效变化时不生成版本；
 /// 回测门禁不通过时登记 failed 并保留原 active 版本。
 pub async fn generate_and_activate(
@@ -781,10 +887,39 @@ fn gate_symbols(conn: &rusqlite::Connection, mode: &str) -> Vec<String> {
 
 fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_json::Value) {
     if let Ok(conn) = db.conn.lock() {
+        let status = match level {
+            "activated" => "activated",
+            "warn" => "skipped",
+            "error" => "failed",
+            _ => "recorded",
+        };
+        let from_version = payload["from_version"].as_str().unwrap_or("");
+        let to_version = payload["version"]
+            .as_str()
+            .or_else(|| payload["to_version"].as_str())
+            .unwrap_or("");
+        let trigger = payload["trigger"].as_str().unwrap_or("model_evolution");
+        let changes = payload
+            .get("changes")
+            .cloned()
+            .unwrap_or_else(|| payload.clone());
+        let error = payload["reason"].as_str().unwrap_or("");
+        let now = crate::now();
         let _ = conn.execute(
-            "INSERT INTO engine_events(ts, level, category, message, payload) \
-             VALUES(?1, ?2, 'signal_model', ?3, ?4)",
-            rusqlite::params![crate::now(), level, message, payload.to_string()],
+            "INSERT INTO tuning_records(ts, domain, model_name, from_version, to_version, \
+             trigger, status, reason, changes_json, error, created_at) \
+             VALUES(?1, 'signal_generation', 'nq-qxqy', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                now,
+                from_version,
+                to_version,
+                trigger,
+                status,
+                message,
+                changes.to_string(),
+                error,
+                now
+            ],
         );
     }
 }

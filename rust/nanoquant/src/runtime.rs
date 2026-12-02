@@ -6254,6 +6254,44 @@ fn managed_positions(
         );
     }
 
+    /// 每小时强制调参：不依赖 30 笔样本或回测门禁，生成参数快照并激活。
+    async fn maybe_hourly_tune(&self, mode: &str) {
+        let due = {
+            let Ok(conn) = self.db.conn.lock() else {
+                return;
+            };
+            let now = crate::now();
+            let last: Option<i64> = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='tuning.hourly.last_at'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|raw| raw.parse().ok());
+            if last.is_some_and(|value| now.saturating_sub(value) < 3_600) {
+                false
+            } else {
+                let _ = upsert_state(&conn, "tuning.hourly.last_at", &now.to_string());
+                true
+            }
+        };
+        if !due {
+            return;
+        }
+        let db = self.db.clone();
+        let mode = mode.to_string();
+        tokio::spawn(async move {
+            if let Err(error) =
+                crate::signal_model::forge::generate_hourly(&db, &mode)
+            {
+                tracing::warn!(%error, "每小时调参失败");
+            }
+        });
+    }
+
     /// 周期尾检查模型迭代触发条件；同一版本同一触发只生成一次。
     async fn maybe_generate_model(&self, mode: &str) {
         let (input, version_id, version_label) = {
@@ -6726,6 +6764,7 @@ fn managed_positions(
                     }
                     if outcome.is_ok() {
                         self.maybe_generate_model(&mode).await;
+                        self.maybe_hourly_tune(&mode).await;
                     }
                     outcome
                 }

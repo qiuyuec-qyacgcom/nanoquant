@@ -236,7 +236,15 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
          previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
          CREATE TABLE IF NOT EXISTS model_role_active(\
          role TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
-         previous_version_id INTEGER, updated_at INTEGER NOT NULL);",
+         previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
+         CREATE TABLE IF NOT EXISTS tuning_records(\
+         id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, domain TEXT NOT NULL, \
+         model_name TEXT NOT NULL DEFAULT '', from_version TEXT NOT NULL DEFAULT '', \
+         to_version TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, status TEXT NOT NULL, \
+         reason TEXT NOT NULL DEFAULT '', changes_json TEXT NOT NULL DEFAULT '{}', \
+         error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL); \
+         CREATE INDEX IF NOT EXISTS ix_tuning_records_ts ON tuning_records(ts); \
+         CREATE INDEX IF NOT EXISTS ix_tuning_records_domain ON tuning_records(domain, ts);",
     )
     .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))?;
     if !column_exists(conn, "model_versions", "role")? {
@@ -508,7 +516,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.created_tables.len(), 25);
-        assert_eq!(table_count(&conn), 34);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]
@@ -519,7 +527,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 34);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]
