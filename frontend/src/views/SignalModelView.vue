@@ -21,6 +21,7 @@ interface ModelMetrics {
 interface VersionRow {
   id: number
   model_name: string
+  role?: string
   version: string
   status: string
   source_sha256: string
@@ -39,6 +40,7 @@ interface VersionRow {
 
 interface Status {
   model_name: string
+  role?: string
   active: VersionRow | null
   previous_version_id: number | null
   models_root: string
@@ -53,6 +55,13 @@ const error = ref('')
 const notice = ref('')
 const versionInput = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const role = ref('signal_generation')
+const ROLES = [
+  { value: 'signal_generation', label: '信号生成' },
+  { value: 'ai_review', label: 'AI 复核' },
+  { value: 'risk_judgement', label: '风险判断' },
+  { value: 'execution_optimization', label: '执行优化' },
+]
 
 const candidates = computed(() => versions.value.filter((item) => item.status === 'candidate').length)
 const activeVersion = computed(() => status.value?.active || versions.value.find((item) => item.is_active) || null)
@@ -62,8 +71,8 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const [list, current] = await Promise.all([
-      http.get<{ versions: VersionRow[] }>('/signal-model/versions'),
-      http.get<Status>('/signal-model/status'),
+      http.get<{ versions: VersionRow[] }>(`/signal-model/versions?role=${role.value}`),
+      http.get<Status>(`/signal-model/status?role=${role.value}`),
     ])
     versions.value = list.versions || []
     status.value = current
@@ -224,8 +233,11 @@ useSilentRefresh(() => load(true), 30_000)
     <div class="panel">
       <div class="panel-body" style="padding: 16px 20px">
         <div class="row" style="gap: 10px; flex-wrap: wrap">
-          <span class="panel-title" style="font-size: 14px">信号模型</span>
-          <span class="tag tag-dim">NQ-全新全异</span>
+          <span class="panel-title" style="font-size: 14px">模型管理</span>
+          <span class="tag tag-dim">{{ ROLES.find((item) => item.value === role)?.label || role }}</span>
+          <select v-model="role" class="input" style="width: 130px; padding: 4px 8px" @change="load()">
+            <option v-for="item in ROLES" :key="item.value" :value="item.value">{{ item.label }}</option>
+          </select>
           <span v-if="activeVersion" class="tag tag-long">
             active {{ activeVersion.version }}
             <template v-if="activeVersion.activated_at"> · {{ timeStr(activeVersion.activated_at, false) }}</template>

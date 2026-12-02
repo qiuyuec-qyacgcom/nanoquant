@@ -206,6 +206,216 @@ pub fn active(conn: &Connection, model_name: &str) -> Result<Option<(ModelVersio
     Ok(Some((version, previous)))
 }
 
+/// 读取某个职责的 active 版本。
+pub fn active_role(
+    conn: &Connection,
+    role: &str,
+) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
+    let pointer: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT version_id, previous_version_id FROM model_role_active WHERE role=?1",
+            params![role],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取职责 active 指针失败: {error}"))?;
+    let Some((version_id, previous)) = pointer else {
+        return Ok(None);
+    };
+    let version = get(conn, version_id)?
+        .ok_or_else(|| format!("职责 {role} 的 active 指针指向不存在的版本 {version_id}"))?;
+    Ok(Some((version, previous)))
+}
+
+/// 原子切换某个职责的 active；信号职责同步旧 model_active 指针。
+pub fn activate_role(
+    conn: &Connection,
+    role: &str,
+    version_id: i64,
+    trigger: &str,
+) -> Result<Activation, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启职责激活事务失败: {error}"))?;
+    let (model_name, version_role, status): (String, String, String) = tx
+        .query_row(
+            "SELECT model_name, role, status FROM model_versions WHERE id=?1",
+            params![version_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取待激活职责版本失败: {error}"))?
+        .ok_or_else(|| format!("版本 {version_id} 不存在"))?;
+    if version_role != role {
+        return Err(format!("版本 {version_id} 的职责是 {version_role}，不能激活到 {role}"));
+    }
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT version_id FROM model_role_active WHERE role=?1",
+            params![role],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取当前职责 active 失败: {error}"))?;
+    if status == STATUS_ACTIVE && current == Some(version_id) {
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT previous_version_id FROM model_role_active WHERE role=?1",
+                params![role],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("读取职责 previous 指针失败: {error}"))?;
+        return Ok(Activation {
+            model_name,
+            version_id,
+            previous_version_id: previous,
+            retired_version_id: None,
+        });
+    }
+    if status != STATUS_CANDIDATE && status != STATUS_ACTIVE {
+        return Err(format!("版本 {version_id} 状态为 {status}，不能激活"));
+    }
+    let now = crate::now();
+    let retired_version_id = current.filter(|id| *id != version_id);
+    if let Some(old) = retired_version_id {
+        tx.execute(
+            "UPDATE model_versions SET status=?1, retired_at=?2 WHERE id=?3 AND status=?4",
+            params![STATUS_RETIRED, now, old, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("退役旧职责 active 失败: {error}"))?;
+    }
+    let changed = tx
+        .execute(
+            "UPDATE model_versions SET status=?1, activated_at=?2 WHERE id=?3 AND status IN (?4, ?5)",
+            params![STATUS_ACTIVE, now, version_id, STATUS_CANDIDATE, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("激活职责版本失败: {error}"))?;
+    if changed != 1 {
+        return Err(format!("版本 {version_id} 状态已变化，激活失败"));
+    }
+    tx.execute(
+        "INSERT INTO model_role_active(role, version_id, previous_version_id, updated_at) \
+         VALUES(?1, ?2, ?3, ?4) \
+         ON CONFLICT(role) DO UPDATE SET \
+           previous_version_id = CASE WHEN model_role_active.version_id != excluded.version_id \
+                                      THEN model_role_active.version_id ELSE model_role_active.previous_version_id END, \
+           version_id = excluded.version_id, updated_at = excluded.updated_at",
+        params![role, version_id, current, now],
+    )
+    .map_err(|error| format!("更新职责 active 指针失败: {error}"))?;
+    if role == crate::signal_model::MODEL_ROLE_SIGNAL {
+        tx.execute(
+            "INSERT INTO model_active(model_name, version_id, previous_version_id, updated_at) \
+             VALUES(?1, ?2, ?3, ?4) \
+             ON CONFLICT(model_name) DO UPDATE SET \
+               previous_version_id = CASE WHEN model_active.version_id != excluded.version_id \
+                                          THEN model_active.version_id ELSE model_active.previous_version_id END, \
+               version_id = excluded.version_id, updated_at = excluded.updated_at",
+            params![model_name, version_id, current, now],
+        )
+        .map_err(|error| format!("同步信号 model_active 失败: {error}"))?;
+    }
+    write_event(&tx, "info", "模型版本已激活", serde_json::json!({
+        "model_name": model_name,
+        "role": role,
+        "version_id": version_id,
+        "previous_version_id": current,
+        "trigger": trigger,
+    }));
+    tx.commit()
+        .map_err(|error| format!("提交职责激活事务失败: {error}"))?;
+    Ok(Activation {
+        model_name,
+        version_id,
+        previous_version_id: current,
+        retired_version_id,
+    })
+}
+
+/// 回滚某个职责到上一版本。
+pub fn rollback_role(
+    conn: &Connection,
+    role: &str,
+    reason: &str,
+    trigger: &str,
+) -> Result<Activation, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启职责回滚事务失败: {error}"))?;
+    let (current, previous): (Option<i64>, Option<i64>) = tx
+        .query_row(
+            "SELECT version_id, previous_version_id FROM model_role_active WHERE role=?1",
+            params![role],
+            |row| Ok((Some(row.get(0)?), row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取职责回滚指针失败: {error}"))?
+        .unwrap_or((None, None));
+    let current = current.ok_or_else(|| "当前职责没有 active 版本，无法回滚".to_string())?;
+    let previous = previous.ok_or_else(|| "没有上一版本可回滚".to_string())?;
+    if previous == current {
+        return Err("上一版本与当前 active 相同，无法回滚".into());
+    }
+    let (model_name, target_status): (String, String) = tx
+        .query_row(
+            "SELECT model_name, status FROM model_versions WHERE id=?1",
+            params![previous],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取职责上一版本失败: {error}"))?
+        .ok_or_else(|| format!("上一版本 {previous} 不存在"))?;
+    if target_status == STATUS_FAILED {
+        return Err(format!("上一版本 {previous} 已失败，不能回滚"));
+    }
+    let now = crate::now();
+    tx.execute(
+        "UPDATE model_versions SET status=?1, retired_at=?2, rollback_reason=?3 WHERE id=?4",
+        params![STATUS_RETIRED, now, reason, current],
+    )
+    .map_err(|error| format!("标记当前职责版本退役失败: {error}"))?;
+    let changed = tx
+        .execute(
+            "UPDATE model_versions SET status=?1, activated_at=?2 WHERE id=?3 AND status IN (?4, ?5)",
+            params![STATUS_ACTIVE, now, previous, STATUS_RETIRED, STATUS_ACTIVE],
+        )
+        .map_err(|error| format!("恢复职责上一版本失败: {error}"))?;
+    if changed != 1 {
+        return Err(format!("上一版本 {previous} 状态异常，回滚失败"));
+    }
+    tx.execute(
+        "UPDATE model_role_active SET version_id=?1, previous_version_id=?2, updated_at=?3 \
+         WHERE role=?4",
+        params![previous, current, now, role],
+    )
+    .map_err(|error| format!("更新职责回滚指针失败: {error}"))?;
+    if role == crate::signal_model::MODEL_ROLE_SIGNAL {
+        tx.execute(
+            "UPDATE model_active SET version_id=?1, previous_version_id=?2, updated_at=?3 \
+             WHERE model_name=?4",
+            params![previous, current, now, model_name],
+        )
+        .map_err(|error| format!("同步信号 model_active 回滚失败: {error}"))?;
+    }
+    write_event(&tx, "warn", "模型版本已回滚", serde_json::json!({
+        "model_name": model_name,
+        "role": role,
+        "from_version_id": current,
+        "to_version_id": previous,
+        "reason": reason,
+        "trigger": trigger,
+    }));
+    tx.commit()
+        .map_err(|error| format!("提交职责回滚事务失败: {error}"))?;
+    Ok(Activation {
+        model_name,
+        version_id: previous,
+        previous_version_id: Some(current),
+        retired_version_id: Some(current),
+    })
+}
+
 /// 原子切换 active：旧 active 退役，新候选转正；任何一步失败整体回滚。
 pub fn activate(
     conn: &Connection,

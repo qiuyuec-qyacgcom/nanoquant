@@ -531,9 +531,9 @@ pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
             &manifest_text,
             "hourly",
         )?;
-        registry::activate(
+        registry::activate_role(
             &conn,
-            crate::signal_model::MODEL_NAME,
+            crate::signal_model::MODEL_ROLE_SIGNAL,
             id,
             "hourly",
         )?;
@@ -713,7 +713,12 @@ pub async fn generate_and_activate(
             contract_check(Path::new(&version.binary_path), &full_version).await?;
             {
                 let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-                registry::activate(&conn, "nq-qxqy", id, &trigger)?;
+                registry::activate_role(
+                    &conn,
+                    crate::signal_model::MODEL_ROLE_SIGNAL,
+                    id,
+                    &trigger,
+                )?;
                 let _ = conn.execute(
                     "INSERT INTO engine_events(ts, level, category, message, payload) \
                      VALUES(?1, 'info', 'signal_model', '模型自主进化并激活', ?2)",

@@ -73,7 +73,12 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         &manifest_text,
         "builtin",
     )?;
-    registry::activate(&conn, crate::signal_model::MODEL_NAME, id, "builtin")?;
+    registry::activate_role(
+        &conn,
+        crate::signal_model::MODEL_ROLE_SIGNAL,
+        id,
+        "builtin",
+    )?;
     let _ = conn.execute(
         "INSERT INTO engine_events(ts, level, category, message, payload) \
          VALUES(?1, 'info', 'signal_model', '内置模型已自动激活', ?2)",
