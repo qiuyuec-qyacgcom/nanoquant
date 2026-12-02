@@ -749,6 +749,7 @@ fn market_unavailable() -> (StatusCode, Json<Value>) {
 static MARKET_CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
     std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(std::time::Duration::from_secs(10))
             .build()
     });

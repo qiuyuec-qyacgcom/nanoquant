@@ -192,23 +192,27 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="grid g4">
-      <div class="panel"><div class="panel-body">
-        <div class="muted" style="font-size: 11px">利好</div>
-        <b class="mono" style="font-size: 22px; color: var(--long)">{{ up }}</b>
-      </div></div>
-      <div class="panel"><div class="panel-body">
-        <div class="muted" style="font-size: 11px">利空</div>
-        <b class="mono" style="font-size: 22px; color: var(--short)">{{ down }}</b>
-      </div></div>
-      <div class="panel"><div class="panel-body">
-        <div class="muted" style="font-size: 11px">中性</div>
-        <b class="mono" style="font-size: 22px">{{ neutral }}</b>
-      </div></div>
-      <div class="panel"><div class="panel-body">
-        <div class="muted" style="font-size: 11px">事件 / 来源</div>
-        <b class="mono" style="font-size: 22px">{{ overview?.events ?? 0 }} / {{ overview?.sources ?? 0 }}</b>
-      </div></div>
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">利好消息</div>
+        <div class="kpi-value up">{{ up }}</div>
+        <div class="kpi-foot">窗口 24h · 按情绪分类</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">利空消息</div>
+        <div class="kpi-value down">{{ down }}</div>
+        <div class="kpi-foot">命中交易对时可触发负面否决</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">中性消息</div>
+        <div class="kpi-value">{{ neutral }}</div>
+        <div class="kpi-foot">不参与否决，只作为 AI 上下文</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">事件 / 来源</div>
+        <div class="kpi-value">{{ overview?.events ?? 0 }} <span class="muted" style="font-size: 14px">/ {{ overview?.sources ?? 0 }}</span></div>
+        <div class="kpi-foot">REST 对账与 SSE 实时并行</div>
+      </div>
     </div>
 
     <div class="panel">
@@ -218,8 +222,8 @@ onBeforeUnmount(() => {
         <div class="spacer" />
         <span class="muted" style="font-size: 11px">共 {{ items.length }} 条 · 每页 {{ PAGE_SIZE }} 条</span>
       </div>
-      <div class="panel-body" style="padding: 0">
-        <table class="table">
+      <div class="panel-body flush table-scroll">
+        <table class="table news-table">
           <thead>
             <tr>
               <th style="width: 140px">时间</th>

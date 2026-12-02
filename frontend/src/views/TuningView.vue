@@ -119,7 +119,7 @@ onMounted(load)
         <span class="muted" style="font-size: 11px">{{ summaryText || '暂无调参记录' }}</span>
       </div>
       <div class="panel-body">
-        <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+        <div class="toolbar">
           <select v-model="category" class="input" style="width: 130px" @change="load">
             <option value="">全部类型</option>
             <option value="model">模型调参</option>
@@ -141,41 +141,44 @@ onMounted(load)
             <option value="failed">失败</option>
           </select>
           <button class="btn" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
+          <span class="spacer" />
           <span class="muted" style="font-size: 11px">共 {{ total }} 条</span>
         </div>
         <div v-if="error" class="hint" style="margin-top: 8px; color: var(--warn)">{{ error }}</div>
-        <table class="table" style="margin-top: 10px">
-          <thead>
-            <tr>
-              <th style="width: 150px">时间</th>
-              <th style="width: 100px">职责</th>
-              <th style="width: 150px">模型 / 版本</th>
-              <th style="width: 90px">状态</th>
-              <th>结果 / 原因</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in items" :key="row.id">
-              <td class="muted mono" style="font-size: 11px">{{ new Date(row.ts * 1000).toLocaleString() }}</td>
-              <td>
-                <span class="tag tag-dim">{{ categoryLabel(row.category) }}</span>
-                <span class="tag tag-dim" style="margin-left: 4px">{{ domainLabel(row.domain) }}</span>
-              </td>
-              <td class="mono" style="font-size: 11px">
-                {{ row.model_name || '—' }}
-                <div class="muted">{{ row.from_version || '—' }} → {{ row.to_version || '—' }}</div>
-              </td>
-              <td><span :class="statusClass(row.status)">{{ row.status }}</span></td>
-              <td style="font-size: 11.5px">
-                <div>{{ resultText(row) }}</div>
-                <div v-if="row.reason && row.message" class="muted">原因：{{ row.reason }}</div>
-                <div class="muted mono" style="font-size: 10.5px; margin-top: 3px">{{ changeText(row.changes) }}</div>
-                <div v-if="row.error" class="muted" style="color: var(--warn)">{{ row.error }}</div>
-              </td>
-            </tr>
-            <tr v-if="!items.length"><td colspan="5" class="muted" style="text-align: center">暂无调参记录</td></tr>
-          </tbody>
-        </table>
+        <div class="table-scroll" style="margin-top: 10px">
+          <table class="table">
+            <thead>
+              <tr>
+                <th style="width: 150px">时间</th>
+                <th style="width: 100px">职责</th>
+                <th style="width: 150px">模型 / 版本</th>
+                <th style="width: 90px">状态</th>
+                <th>结果 / 原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in items" :key="row.id">
+                <td class="muted mono" style="font-size: 11px">{{ new Date(row.ts * 1000).toLocaleString() }}</td>
+                <td>
+                  <span class="tag tag-dim">{{ categoryLabel(row.category) }}</span>
+                  <span class="tag tag-dim" style="margin-left: 4px">{{ domainLabel(row.domain) }}</span>
+                </td>
+                <td class="mono" style="font-size: 11px">
+                  {{ row.model_name || '—' }}
+                  <div class="muted">{{ row.from_version || '—' }} → {{ row.to_version || '—' }}</div>
+                </td>
+                <td><span :class="statusClass(row.status)">{{ row.status }}</span></td>
+                <td class="wrap" style="font-size: 11.5px">
+                  <div>{{ resultText(row) }}</div>
+                  <div v-if="row.reason && row.message" class="muted">原因：{{ row.reason }}</div>
+                  <div class="muted mono" style="font-size: 10.5px; margin-top: 3px">{{ changeText(row.changes) }}</div>
+                  <div v-if="row.error" class="muted" style="color: var(--warn)">{{ row.error }}</div>
+                </td>
+              </tr>
+              <tr v-if="!items.length"><td colspan="5" class="muted" style="text-align: center">暂无调参记录</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>

@@ -218,6 +218,11 @@ describe('参数配置目录', () => {
     expect(keys).toContain('provider_id')
   })
 
+  it('AI 复核不再展示月度费用预算', () => {
+    const keys = [...explicitKeys('ai')]
+    expect(keys).not.toContain('monthly_budget_usd')
+  })
+
   it('自进化配置字段具备中文标签', () => {
     const evolution = GROUP_META.evolution
     expect(evolution, '自进化配置必须有显示元数据').toBeTruthy()

@@ -804,7 +804,7 @@ mod tests {
     fn fixture(path: &std::path::Path) -> crate::db::Db {
         let db = crate::test_support::temp_db(path, crate::test_support::AI_SCHEMA);
         db.lock().execute_batch(
-            r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"min_confidence":0.45,"max_calls_per_hour":30,"monthly_budget_usd":3,"temperature":0.2,"timeout_sec":5,"decision_schema_version":2}',0);
+            r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"min_confidence":0.45,"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5,"decision_schema_version":2}',0);
                INSERT INTO app_settings VALUES('risk','{"max_leverage":20}',0);
                INSERT INTO app_settings VALUES('strategy','{"timeframe":"15m"}',0);
                INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{"symbols":["BTCUSDT"],"side":"long"}',1,1);
@@ -1237,7 +1237,7 @@ mod tests {
             "fallback_provider_ids": [],
             "min_confidence": 0.45,
             "max_calls_per_hour": 30,
-            "monthly_budget_usd": 3,
+
             "temperature": 0.2,
             "timeout_sec": 5,
             "decision_schema_version": 2,

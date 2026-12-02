@@ -218,62 +218,103 @@ onMounted(() => {
     </div>
 
     <div class="panel">
-      <div class="panel-hd"><span class="panel-title">参数</span></div>
-      <div class="panel-body" style="padding: 14px 20px">
-        <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end">
-          <label class="field" style="min-width: 220px"><span>标的（逗号分隔）</span><input v-model="symbols" class="input mono" /></label>
-          <label class="field"><span>开始日期</span><input v-model="startDate" type="date" class="input" /></label>
-          <label class="field"><span>结束日期</span><input v-model="endDate" type="date" class="input" /></label>
-          <label class="field"><span>周期</span>
-            <select v-model="timeframe" class="input">
-              <option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option>
-              <option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
-            </select>
-          </label>
-          <label class="field"><span>模型版本</span>
-            <select v-model="modelVersion" class="input mono">
-              <option v-for="version in modelVersions" :key="version" :value="version">{{ version }}</option>
-            </select>
-          </label>
-          <label class="field"><span>决策周期 / bar</span><input v-model.number="decisionInterval" type="number" min="1" class="input mono" /></label>
-          <label class="field" style="min-width: 180px"><span>历史 universe</span>
-            <select v-model="allowPartialUniverse" class="input">
-              <option :value="false">严格（覆盖不足拒绝）</option>
-              <option :value="true">允许（标记幸存者偏差）</option>
-            </select>
-          </label>
-          <label class="field"><span>初始权益</span><input v-model.number="equity" type="number" class="input mono" /></label>
-          <label class="field"><span>单仓保证金 %</span><input v-model.number="marginPct" type="number" class="input mono" /></label>
-          <label class="field"><span>杠杆</span><input v-model.number="leverage" type="number" class="input mono" /></label>
-          <label class="field"><span>最大仓位数</span><input v-model.number="maxPositions" type="number" class="input mono" /></label>
-          <label class="field"><span>同向上限</span><input v-model.number="maxSame" type="number" class="input mono" /></label>
-          <label class="field"><span>最长持仓 bar（0=关）</span><input v-model.number="maxHoldBars" type="number" class="input mono" /></label>
-          <label class="field"><span>强制止损 %（0=模型）</span><input v-model.number="stopPct" type="number" class="input mono" /></label>
-          <label class="field"><span>固定止盈 %（0=关）</span><input v-model.number="tpPct" type="number" class="input mono" /></label>
-          <label class="field"><span>taker bps</span><input v-model.number="takerBps" type="number" class="input mono" /></label>
-          <label class="field"><span>滑点 bps</span><input v-model.number="slippageBps" type="number" class="input mono" /></label>
-          <label class="field"><span>点差 bps</span><input v-model.number="spreadBps" type="number" class="input mono" /></label>
-          <label class="field"><span>模式</span>
-            <select v-model="mode" class="input">
-              <option value="single">单次</option>
-              <option value="walkforward">Walk-forward</option>
-              <option value="grid">参数/成本扫描</option>
-            </select>
-          </label>
-          <template v-if="mode === 'walkforward'">
-            <label class="field"><span>训练/预热 bars</span><input v-model.number="trainBars" type="number" class="input mono" /></label>
-            <label class="field"><span>样本外 bars</span><input v-model.number="testBars" type="number" class="input mono" /></label>
-            <label class="field"><span>隔离 bars</span><input v-model.number="embargoBars" type="number" class="input mono" /></label>
-          </template>
-          <template v-if="mode === 'grid'">
-            <label class="field"><span>保证金 % 列表</span><input v-model="gridMargins" class="input mono" /></label>
-            <label class="field"><span>杠杆列表</span><input v-model="gridLeverages" class="input mono" /></label>
-            <label class="field"><span>滑点 bps 列表</span><input v-model="gridSlippages" class="input mono" /></label>
-          </template>
+      <div class="panel-hd">
+        <span class="panel-title">回测参数</span>
+        <div class="right">
+          <span class="tag tag-dim">{{ mode === 'walkforward' ? 'Walk-forward' : mode === 'grid' ? '参数/成本扫描' : '单次回测' }}</span>
+          <span class="tag tag-dim">{{ modelVersion }}</span>
+        </div>
+      </div>
+      <div class="panel-body section-gap">
+        <section class="bt-group">
+          <div class="bt-group-hd">
+            <span class="bt-group-title">范围与模型</span>
+            <span class="bt-group-hint">信号只在收盘后生成，下一根 bar 开盘成交</span>
+          </div>
+          <div class="field-grid">
+            <label class="field bt-symbols"><span class="label">标的（逗号分隔）</span><input v-model="symbols" class="input mono" /></label>
+            <label class="field"><span class="label">开始日期</span><input v-model="startDate" type="date" class="input" /></label>
+            <label class="field"><span class="label">结束日期</span><input v-model="endDate" type="date" class="input" /></label>
+            <label class="field"><span class="label">K 线周期</span>
+              <select v-model="timeframe" class="input">
+                <option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option>
+                <option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">模型版本</span>
+              <select v-model="modelVersion" class="input mono">
+                <option v-for="version in modelVersions" :key="version" :value="version">{{ version }}</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">决策周期 / bar</span><input v-model.number="decisionInterval" type="number" min="1" class="input mono" /></label>
+            <label class="field"><span class="label">历史 universe</span>
+              <select v-model="allowPartialUniverse" class="input">
+                <option :value="false">严格（覆盖不足拒绝）</option>
+                <option :value="true">允许（标记幸存者偏差）</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">回测模式</span>
+              <select v-model="mode" class="input">
+                <option value="single">单次</option>
+                <option value="walkforward">Walk-forward</option>
+                <option value="grid">参数/成本扫描</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <section class="bt-group">
+          <div class="bt-group-hd">
+            <span class="bt-group-title">资金与仓位</span>
+            <span class="bt-group-hint">止损/止盈填 0 表示交给模型或关闭</span>
+          </div>
+          <div class="field-grid">
+            <label class="field"><span class="label">初始权益</span><input v-model.number="equity" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">单仓保证金 %</span><input v-model.number="marginPct" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">杠杆</span><input v-model.number="leverage" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">最大仓位数</span><input v-model.number="maxPositions" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">同向上限</span><input v-model.number="maxSame" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">最长持仓 bar（0=关）</span><input v-model.number="maxHoldBars" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">强制止损 %（0=模型）</span><input v-model.number="stopPct" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">固定止盈 %（0=关）</span><input v-model.number="tpPct" type="number" class="input mono" /></label>
+          </div>
+        </section>
+
+        <section class="bt-group">
+          <div class="bt-group-hd">
+            <span class="bt-group-title">执行成本</span>
+            <span class="bt-group-hint">bps = 万分之一；成本直接扣减净收益</span>
+          </div>
+          <div class="field-grid">
+            <label class="field"><span class="label">taker 手续费 bps</span><input v-model.number="takerBps" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">滑点 bps</span><input v-model.number="slippageBps" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">点差 bps</span><input v-model.number="spreadBps" type="number" class="input mono" /></label>
+          </div>
+        </section>
+
+        <section v-if="mode === 'walkforward' || mode === 'grid'" class="bt-group">
+          <div class="bt-group-hd">
+            <span class="bt-group-title">{{ mode === 'walkforward' ? 'Walk-forward 切分' : '网格取值' }}</span>
+            <span class="bt-group-hint">{{ mode === 'walkforward' ? '隔离 embargo 防止训练段与样本段泄漏' : '逗号分隔，最多 12 组组合' }}</span>
+          </div>
+          <div class="field-grid">
+            <template v-if="mode === 'walkforward'">
+              <label class="field"><span class="label">训练/预热 bars</span><input v-model.number="trainBars" type="number" class="input mono" /></label>
+              <label class="field"><span class="label">样本外 bars</span><input v-model.number="testBars" type="number" class="input mono" /></label>
+              <label class="field"><span class="label">隔离 bars</span><input v-model.number="embargoBars" type="number" class="input mono" /></label>
+            </template>
+            <label class="field"><span class="label">保证金 % 列表</span><input v-model="gridMargins" class="input mono" placeholder="10,20,30" /></label>
+            <label class="field"><span class="label">杠杆列表</span><input v-model="gridLeverages" class="input mono" placeholder="2,3,5" /></label>
+            <label class="field"><span class="label">滑点 bps 列表</span><input v-model="gridSlippages" class="input mono" placeholder="0,1,2" /></label>
+          </div>
+        </section>
+
+        <div class="row bt-actions" style="gap: 8px; flex-wrap: wrap">
           <button class="btn btn-primary" :disabled="running" @click="runBacktest">
-            {{ running ? '回测中…' : mode === 'walkforward' ? '运行 Walk-forward' : '运行回测' }}
+            {{ running ? '回测中…' : mode === 'walkforward' ? '运行 Walk-forward' : mode === 'grid' ? '运行参数扫描' : '运行回测' }}
           </button>
           <button v-if="running" class="btn" @click="cancelBacktest">取消</button>
+          <span class="hint">同步执行，结果落库后可导出 CSV；模型不可用时回测失败，不回退旧策略。</span>
         </div>
       </div>
     </div>
@@ -381,3 +422,41 @@ onMounted(() => {
     </div>
   </div>
 </template>
+<style scoped>
+.bt-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 32%, transparent);
+}
+.bt-group-hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.bt-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.bt-group-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.bt-symbols {
+  grid-column: span 2;
+}
+.bt-actions {
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+@media (max-width: 860px) {
+  .bt-symbols {
+    grid-column: auto;
+  }
+}
+</style>

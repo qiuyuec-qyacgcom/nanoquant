@@ -365,6 +365,7 @@ onMounted(loadPool)
             <template v-else>尚未扫描（等待首轮）</template>
           </span>
           <span v-if="scanError" class="scan-error">{{ scanError }}</span>
+          <router-link to="/admin/settings/params?group=symbol_scan" class="btn btn-sm">换池参数</router-link>
           <button class="btn btn-sm" :disabled="scanning" @click="runScan(false)">
             {{ scanning ? '扫描中…' : '立即扫描' }}
           </button>

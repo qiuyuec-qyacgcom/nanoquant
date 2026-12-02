@@ -2274,7 +2274,7 @@ mod tests {
              CREATE TABLE evolution_runs(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, input_count INTEGER, \
              produced INTEGER, replaced INTEGER, ok INTEGER, summary TEXT, raw TEXT); \
              INSERT INTO app_settings VALUES('evolution','{{\"enabled\":true,\"start_time\":\"\",\"min_lesson_sample\":2,\"min_health_sample\":10,\"min_confidence\":0.5,\"guard_strict\":true,\"max_active_mantras\":40,\"ttl_days\":7,\"max_rule_chars\":420}}',0); \
-             INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"monthly_budget_usd\":3,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
+             INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO engine_state VALUES('mode','demo',0); \
              INSERT INTO mantras VALUES(1,'追高','当突破前高时追多','[]','entry','manual',0.8,0.7,0,0,0,1,1,1,0,'{{}}',100,100,0); \
              {provider_sql}"

@@ -225,6 +225,7 @@ pub async fn rtt_probe(target: &str, seconds: u64, rate: f64, path: &str) -> Res
     let base = rtt_base(target)?;
     let interval = Duration::from_secs_f64(1.0 / rate.max(0.1));
     let client = reqwest::Client::builder()
+        .user_agent(crate::USER_AGENT)
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))?;

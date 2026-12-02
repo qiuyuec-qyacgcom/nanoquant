@@ -2,12 +2,10 @@
 defineProps<{
   credentials: any
   credForms: any
-  proxyForm: string
   credSaving: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:proxyForm', value: string): void
   (e: 'save', env: 'demo' | 'live'): void
   (e: 'clear', env: 'demo' | 'live'): void
 }>()
@@ -57,18 +55,9 @@ const emit = defineEmits<{
         </div>
       </div>
     </div>
-    <div class="field" style="margin-top: 10px; max-width: 420px">
-      <span class="label">HTTP 代理（可选）</span>
-      <input
-        :value="proxyForm"
-        class="input mono"
-        placeholder="http://127.0.0.1:7890"
-        @input="emit('update:proxyForm', ($event.target as HTMLInputElement).value)"
-      />
-    </div>
     <div class="hint">
       只需要合约交易权限，建议绑定 IP 并关闭提币。模拟盘使用币安测试网（testnet.binancefuture.com），
-      实盘使用主网（fapi.binance.com）。
+      实盘使用主网（fapi.binance.com）。HTTP 代理在下方「交易所网络」区块统一配置。
     </div>
     <div class="hint">
       密钥类型两种都支持：<b>HMAC</b>（Key/Secret 均为币安生成）与 <b>Ed25519</b>。
@@ -109,7 +98,7 @@ const emit = defineEmits<{
 .env-card {
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(10, 18, 32, 0.55);
+  border-radius: 10px;
+  background: var(--panel-2);
 }
 </style>

@@ -897,7 +897,7 @@ pub struct AiConfig {
     pub fallback_provider_ids: Vec<i64>,
     pub min_confidence: f64,
     pub max_calls_per_hour: i64,
-    pub monthly_budget_usd: f64,
+
     pub timeout_sec: i64,
     pub temperature: f64,
     pub decision_schema_version: i64,
@@ -935,7 +935,7 @@ impl Default for AiConfig {
             fallback_provider_ids: Vec::new(),
             min_confidence: 0.45,
             max_calls_per_hour: 30,
-            monthly_budget_usd: 3.0,
+
             timeout_sec: 45,
             temperature: 0.2,
             decision_schema_version: 2,
@@ -995,9 +995,7 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     if let Some(item) = value.get("max_calls_per_hour").and_then(Value::as_i64) {
         cfg.max_calls_per_hour = item;
     }
-    if let Some(item) = value.get("monthly_budget_usd").and_then(Value::as_f64) {
-        cfg.monthly_budget_usd = item;
-    }
+
     if let Some(item) = value.get("timeout_sec").and_then(Value::as_i64) {
         cfg.timeout_sec = item;
     }
@@ -1090,21 +1088,7 @@ pub fn budget_blocked(conn: &rusqlite::Connection, cfg: &AiConfig, now: i64) -> 
     if cfg.max_calls_per_hour > 0 && count >= cfg.max_calls_per_hour {
         return Some(format!("本小时 AI 调用已达上限 {}", cfg.max_calls_per_hour));
     }
-    if cfg.monthly_budget_usd > 0.0 {
-        let spent: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_call_logs WHERE ts >= ?1",
-                [now - 30 * 86400],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
-        if spent >= cfg.monthly_budget_usd {
-            return Some(format!(
-                "本月 AI 预算已用尽 ({spent:.4} / {:.4} USD)",
-                cfg.monthly_budget_usd
-            ));
-        }
-    }
+
     None
 }
 
@@ -1853,7 +1837,7 @@ mod tests {
              CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
              CREATE TABLE ai_call_logs(id INTEGER PRIMARY KEY, ts INTEGER, provider TEXT, model TEXT, purpose TEXT, \
              ok INTEGER, latency_ms INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd REAL, error TEXT, raw_text TEXT); \
-             INSERT INTO app_settings VALUES('ai','{\"max_calls_per_hour\":2,\"monthly_budget_usd\":5,\"timeout_sec\":5}',0);",
+             INSERT INTO app_settings VALUES('ai','{\"max_calls_per_hour\":2,\"timeout_sec\":5}',0);",
         )
         .unwrap();
         drop(conn);
@@ -2053,7 +2037,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_blocks_hourly_rate_and_monthly_spend() {
+    fn budget_blocks_hourly_rate() {
         let path = std::env::temp_dir().join("nq-ai-budget.db");
         let db = fixture_db(&path);
         let cfg = read_ai_config(&db);
@@ -2065,16 +2049,6 @@ mod tests {
         assert!(budget_blocked(&conn, &cfg, 10_000)
             .unwrap()
             .contains("本小时"));
-        set_state_i64(&conn, "ai_calls_hour_count", 0);
-        conn.execute(
-            "INSERT INTO ai_call_logs(ts, provider, model, purpose, ok, latency_ms, prompt_tokens, completion_tokens, cost_usd, error, raw_text) \
-             VALUES(?1, 'a', 'm', 'decision', 1, 1, 1, 1, 9.0, '', '')",
-            [10_000],
-        )
-        .unwrap();
-        assert!(budget_blocked(&conn, &cfg, 10_000)
-            .unwrap()
-            .contains("预算"));
         drop(conn);
         let _ = std::fs::remove_file(&path);
     }

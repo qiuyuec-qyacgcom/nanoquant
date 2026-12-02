@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SettingsField from './SettingsField.vue'
-import type { SectionGroup } from './types'
+import type { ModelOption, SectionGroup } from './types'
 
 defineProps<{
   section: SectionGroup
@@ -8,57 +8,83 @@ defineProps<{
   changedKeys: string[]
   focusKey: string
   groupId: string
+  defaults?: Record<string, any>
+  models?: ModelOption[]
+  selectedModelId?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'update', key: string, value: any): void
+  (e: 'select-model', value: ModelOption): void
 }>()
 </script>
 
 <template>
-  <div class="section">
-    <div class="section-hd">
-      <span class="section-title">{{ section.title }}</span>
-      <span v-if="section.hint" class="section-hint">{{ section.hint }}</span>
-    </div>
+  <section class="settings-section panel">
+    <header class="panel-hd settings-section-hd">
+      <div class="settings-section-copy">
+        <span class="panel-title">{{ section.title }}</span>
+        <span v-if="section.hint" class="settings-section-hint">{{ section.hint }}</span>
+      </div>
+      <span v-if="section.rows.length" class="tag tag-dim">{{ section.rows.length }} 项</span>
+    </header>
 
-    <SettingsField
-      v-for="f in section.rows"
-      :key="f.key"
-      :field="f"
-      :model-value="draft[f.key]"
-      :field-id="`fld-${groupId}-${f.key}`"
-      :focus="focusKey === f.key"
-      :changed="changedKeys.includes(f.key)"
-      @update:model-value="(v) => emit('update', f.key, v)"
-    />
-  </div>
+    <div v-if="section.rows.length" class="panel-body">
+      <div class="field-grid">
+        <SettingsField
+          v-for="f in section.rows"
+          :key="f.key"
+          :field="f"
+          :model-value="draft[f.key]"
+          :field-id="`fld-${groupId}-${f.key}`"
+          :focus="focusKey === f.key"
+          :changed="changedKeys.includes(f.key) || (f.widget === 'model' && changedKeys.includes('model_id'))"
+          :default-value="f.defaultValue"
+          :models="models"
+          :selected-model-id="selectedModelId"
+          @update:model-value="(v) => emit('update', f.key, v)"
+          @select-model="(m) => emit('select-model', m)"
+        />
+      </div>
+    </div>
+    <div v-else class="panel-body settings-section-empty">
+      <span class="hint">该区块当前无需配置字段，状态与入口见上方说明。</span>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.section {
+.settings-section {
+  overflow: hidden;
+}
+.settings-section-hd {
+  align-items: flex-start;
+  gap: 12px;
+}
+.settings-section-copy {
   display: flex;
   flex-direction: column;
-  padding: 2px 0 4px;
+  gap: 3px;
+  min-width: 0;
 }
-.section + .section {
-  border-top: 1px solid var(--line-soft);
-  padding-top: 14px;
-}
-.section-hd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.section-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-.section-hint {
+.settings-section-hint {
   font-size: 10.5px;
   color: var(--muted);
+  line-height: 1.6;
+  max-width: 920px;
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.settings-section-empty {
+  padding-top: 10px;
+  padding-bottom: 12px;
+}
+@media (max-width: 980px) {
+  .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

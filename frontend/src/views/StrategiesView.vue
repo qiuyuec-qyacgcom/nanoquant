@@ -184,12 +184,23 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="note">
-      全局策略是 <b>AI 开仓分析指令</b>：引擎照常扫描全部标的，决策前按「优先级 + 适用范围」命中一条策略，把它的正文交给模型，由模型判断是否开仓、方向与节奏。
-      一条都没启用、或标的不在适用范围时，AI 按通用铁律分析（默认行为）。<b>这里改不了杠杆、止损与仓位</b>——杠杆由本地风控规则按 ATR 与评分计算，AI 只能否决或降仓。
-      开仓分析链路分工：<b>全局策略</b>管「模型怎么想」→
-      <router-link to="/admin/ai/models">AI 供应商</router-link>管「用哪家供应商、什么决策协议」→
-      <router-link to="/admin/settings/params?group=strategy">参数配置 → 策略</router-link>管「机器实际执行的周期/杠杆/止损止盈」。
+    <div class="panel">
+      <div class="panel-body strategy-intro">
+        <div class="strategy-intro-copy">
+          <div class="strategy-intro-title">全局策略负责「模型怎么想」</div>
+          <div class="hint" style="margin-top: 5px; line-height: 1.75">
+            引擎照常扫描全部标的，决策前按「优先级 + 适用范围」命中一条策略，把正文交给模型判断是否开仓、方向与节奏。
+            一条都没启用、或标的不在适用范围时，AI 按通用铁律分析。这里改不了杠杆、止损与仓位——杠杆由本地风控按 ATR 与评分计算，AI 只能否决或降仓。
+          </div>
+        </div>
+        <div class="strategy-chain">
+          <router-link to="/admin/research/strategies" class="strategy-chain-node">全局策略 · 怎么想</router-link>
+          <span class="strategy-chain-arrow">→</span>
+          <router-link to="/admin/ai/models" class="strategy-chain-node">AI 供应商 · 用哪家</router-link>
+          <span class="strategy-chain-arrow">→</span>
+          <router-link to="/admin/settings/params?group=strategy" class="strategy-chain-node">参数配置 · 怎么做</router-link>
+        </div>
+      </div>
     </div>
 
     <div class="panel">
@@ -325,3 +336,46 @@ onMounted(load)
     </Modal>
   </div>
 </template>
+<style scoped>
+.strategy-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.strategy-intro-copy {
+  flex: 1;
+  min-width: 280px;
+}
+.strategy-intro-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.strategy-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.strategy-chain-node {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.strategy-chain-node:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.strategy-chain-arrow {
+  color: var(--muted);
+  font-size: 10px;
+}
+</style>

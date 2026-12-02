@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -180,6 +182,39 @@ fn shared_http_client() -> reqwest::Client {
                 .unwrap_or_else(|_| reqwest::Client::new())
         })
         .clone()
+}
+
+/// 币安 HTTP 418 是 IP/WAF 级别的限流，不是单次请求参数错误。
+/// 按域名记录冷却截止时间，避免 live 被封时连累 demo/备份域名。
+static EXCHANGE_COOLDOWN_UNTIL: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+const EXCHANGE_418_COOLDOWN_SEC: i64 = 900;
+
+fn exchange_cooldowns() -> &'static Mutex<HashMap<String, i64>> {
+    EXCHANGE_COOLDOWN_UNTIL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cooldown_seconds(retry_after_sec: Option<i64>) -> i64 {
+    retry_after_sec
+        .unwrap_or(EXCHANGE_418_COOLDOWN_SEC)
+        .clamp(60, 6 * 3600)
+}
+
+fn exchange_cooldown_remaining(host: &str, now_ms: i64) -> i64 {
+    let cooldowns = match exchange_cooldowns().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let until = cooldowns.get(host).copied().unwrap_or(0);
+    (until - now_ms).max(0) / 1000
+}
+
+fn note_exchange_ban(host: &str, now_ms: i64, retry_after_sec: Option<i64>) -> i64 {
+    let seconds = cooldown_seconds(retry_after_sec);
+    if let Ok(mut cooldowns) = exchange_cooldowns().lock() {
+        let until = cooldowns.entry(host.to_string()).or_insert(0);
+        *until = (*until).max(now_ms + seconds * 1000);
+    }
+    seconds
 }
 
 #[cfg(test)]
@@ -895,6 +930,7 @@ impl BinanceProvider {
         params: &[(String, String)],
         signed: bool,
     ) -> Result<Value, ProviderError> {
+
         if signed && (self.api_key.trim().is_empty() || self.secret.trim().is_empty()) {
             return Err(ProviderError::Unavailable(
                 "未配置交易所 API 凭证，公开 provider 不支持签名接口".into(),
@@ -929,6 +965,12 @@ impl BinanceProvider {
         signed: bool,
     ) -> Result<Value, FetchError> {
         let timestamp = crate::now_millis();
+        let cooldown = exchange_cooldown_remaining(host, timestamp);
+        if cooldown > 0 {
+            return Err(FetchError::Retryable(ProviderError::Unavailable(format!(
+                "{host} 限流冷却中（剩余 {cooldown}s）"
+            ))));
+        }
         let query = if signed {
             let refs: Vec<(&str, &str)> = params
                 .iter()
@@ -958,6 +1000,17 @@ impl BinanceProvider {
         };
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status();
+        if status.as_u16() == 418 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<i64>().ok());
+            let seconds = note_exchange_ban(host, crate::now_millis(), retry_after);
+            return Err(FetchError::Retryable(ProviderError::Unavailable(format!(
+                "交易所 IP 被限流（HTTP 418，{host}），{seconds}s 内暂停对外请求"
+            ))));
+        }
         if status.is_client_error() {
             return Err(FetchError::Fatal(ProviderError::Unavailable(format!(
                 "交易所请求失败 ({path}, HTTP {status})"
@@ -1025,19 +1078,41 @@ impl SnapshotProvider for BinanceProvider {
     ) -> Pin<Box<dyn Future<Output = Result<TradingSnapshot, ProviderError>> + Send + '_>> {
         Box::pin(async move {
             use futures_util::StreamExt;
-            let mut indexed: Vec<(usize, Result<MarketSnapshot, ProviderError>)> =
+            let mut indexed: Vec<(usize, String, Result<MarketSnapshot, ProviderError>)> =
                 futures_util::stream::iter(self.symbols.iter().cloned().enumerate().map(
-                    |(index, symbol)| async move { (index, self.market_snapshot(&symbol).await) },
+                    |(index, symbol)| async move {
+                        let result = self.market_snapshot(&symbol).await;
+                        (index, symbol, result)
+                    },
                 ))
                 .buffer_unordered(SNAPSHOT_SYMBOL_CONCURRENCY)
                 .collect()
                 .await;
             // 并发完成顺序不稳定：按配置顺序还原，保持快照可复现。
-            indexed.sort_by_key(|(index, _)| *index);
-            let markets = indexed
-                .into_iter()
-                .map(|(_, result)| result)
-                .collect::<Result<Vec<_>, _>>()?;
+            indexed.sort_by_key(|(index, _, _)| *index);
+            // 单个标的的行情源失败不应拖垮整轮：能拿到 WS 缓存的标的继续用，
+            // 缺数据的标的跳过并在日志里保留原因，避免一个 418 让引擎整轮停摆。
+            let mut markets = Vec::with_capacity(indexed.len());
+            let mut failures = Vec::new();
+            for (_, symbol, result) in indexed {
+                match result {
+                    Ok(market) => markets.push(market),
+                    Err(error) => failures.push(format!("{symbol}: {error:?}")),
+                }
+            }
+            if markets.is_empty() {
+                return Err(ProviderError::Unavailable(format!(
+                    "全部标的行情不可用：{}",
+                    failures.join("；")
+                )));
+            }
+            if !failures.is_empty() {
+                tracing::warn!(
+                    skipped = failures.len(),
+                    details = %failures.join("；"),
+                    "部分标的行情快照不可用，本轮跳过"
+                );
+            }
             if self.public_book.is_some() {
                 let (account, positions, open_orders) = self.local_book("demo")?;
                 return Ok(TradingSnapshot {
@@ -2192,6 +2267,18 @@ mod tests {
             vec!["https://demo-backup.example".to_string()]
         );
         assert!(configured_backup_urls(&serde_json::json!({}), "live").is_empty());
+    }
+
+    #[test]
+    fn http_418_cooldown_respects_retry_after_and_bounds() {
+        assert_eq!(cooldown_seconds(None), 900, "缺省冷却 15 分钟");
+        assert_eq!(cooldown_seconds(Some(1)), 60, "过短的 Retry-After 抬到 60s");
+        assert_eq!(cooldown_seconds(Some(120)), 120);
+        assert_eq!(
+            cooldown_seconds(Some(86_400)),
+            21_600,
+            "最长冷却 6 小时，避免永久锁死"
+        );
     }
 
     }

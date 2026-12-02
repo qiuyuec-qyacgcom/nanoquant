@@ -6,6 +6,7 @@ import { useAppStore } from '../stores/app'
 import type { Mantra, Trade } from '../types'
 import { CATEGORY_LABELS, EXIT_LABELS, timeStr, usdt } from '../utils/format'
 import { resolveEvolutionStatus } from '../utils/evolutionStatus'
+import { fromDateTimeLocal, toDateTimeLocal } from '../utils/timeFields'
 
 const app = useAppStore()
 const mantras = ref<Mantra[]>([])
@@ -33,6 +34,14 @@ const showForm = ref(false)
 const editing = ref<Mantra | null>(null)
 const reviewResult = ref<any>(null)
 const form = reactive({ title: '', rule: '', category: 'entry', confidence: 0.55 })
+
+/** 复盘开始时间：原生 datetime-local，写回后端需要的 "YYYY-MM-DD HH:MM:SS"。 */
+const evoStartLocal = computed({
+  get: () => toDateTimeLocal(evoConfig.value.evolution_start_time || ''),
+  set: (value: string) => {
+    evoConfig.value.evolution_start_time = fromDateTimeLocal(value)
+  },
+})
 
 const filtered = computed(() => (category.value ? mantras.value.filter((m) => m.category === category.value) : mantras.value))
 const perMantra = computed(() => effect.value?.per_mantra || [])
@@ -83,7 +92,7 @@ async function saveEvolutionConfig() {
   testModelText.value = ''
   try {
     const res = await http.put('/evolution/config', {
-      model_id: evoConfig.value.model_id,
+
       reasoning_effort: evoConfig.value.reasoning_effort,
       thinking_timeout: Number(evoConfig.value.thinking_timeout) || 300,
       analysis_depth: evoConfig.value.analysis_depth,
@@ -352,26 +361,25 @@ onMounted(load)
 
     <div class="panel">
       <div class="panel-hd">
-        <span class="panel-title">自进化模型与时间窗</span>
+        <span class="panel-title">复盘模型参数与时间窗</span>
         <div class="right"><span class="tag tag-dim">{{ evoConfig.effective_model_id || 'auto' }}</span></div>
       </div>
       <div class="panel-body grid g2" style="gap: 12px">
         <div class="field">
-          <span class="label">模型</span>
-          <select v-model="evoConfig.model_id" class="select">
-            <option value="auto">auto（跟随交易主脑）</option>
-            <option v-for="model in evoConfig.available_models || []" :key="model.id" :value="model.model">
-              {{ model.name || model.model }} · {{ model.model }}
-            </option>
-          </select>
+          <span class="label">自进化模型</span>
+          <div class="row" style="gap: 8px; flex-wrap: wrap">
+            <span class="mono">{{ evoConfig.effective_model_id || 'auto' }}</span>
+            <router-link to="/admin/ai/runtime" class="btn btn-xs">在「运行模型」中选择</router-link>
+          </div>
+          <span class="hint">模型选择已统一到运行模型面板；本页只展示当前生效模型，避免两处切换漂移。</span>
         </div>
         <div class="field">
           <span class="label">推理档位</span>
           <select v-model="evoConfig.reasoning_effort" class="select">
-            <option value="low">low</option>
+            <option value="low">low · 速度优先</option>
             <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="max">max</option>
+            <option value="high">high · 推荐</option>
+            <option value="max">max · 最深入</option>
           </select>
         </div>
         <div class="field">
@@ -381,13 +389,14 @@ onMounted(load)
         <div class="field">
           <span class="label">分析深度</span>
           <select v-model="evoConfig.analysis_depth" class="select">
-            <option value="standard">standard</option>
-            <option value="deep">deep</option>
+            <option value="standard">standard · 常规复盘</option>
+            <option value="deep">deep · 证据与离场归因</option>
           </select>
         </div>
         <div class="field">
           <span class="label">复盘开始时间</span>
-          <input v-model="evoConfig.evolution_start_time" class="input mono" placeholder="2026-09-01 00:00:00" />
+          <input v-model="evoStartLocal" type="datetime-local" step="1" class="input mono" />
+          <span class="hint">早于此时间的历史人工订单会被过滤；留空=不限制</span>
         </div>
         <div class="field" style="display: flex; align-items: flex-end; gap: 6px">
           <button class="btn btn-sm btn-primary" :disabled="configBusy" @click="saveEvolutionConfig">保存配置</button>
@@ -518,7 +527,7 @@ onMounted(load)
         </div>
       </div>
       <div class="panel-body flush table-scroll" style="max-height: 560px">
-        <table class="table">
+        <table class="table mantra-table">
           <thead>
             <tr><th>标题 / 规则</th><th>分类</th><th>置信</th><th>健康</th><th>命中/胜负</th><th>版本</th><th>来源</th><th>状态</th><th>操作</th></tr>
           </thead>
@@ -602,7 +611,13 @@ onMounted(load)
       <template #footer>
         <button class="btn" @click="showForm = false">取消</button>
         <button class="btn btn-primary" @click="save">保存</button>
-      </template>
+</template>
+
+<style scoped>
+.mantra-table {
+  min-width: 1080px;
+}
+</style>
     </Modal>
 
     <Modal v-if="reviewResult" :title="reviewResult.title || '全局复盘结果'" wide @close="reviewResult = null">

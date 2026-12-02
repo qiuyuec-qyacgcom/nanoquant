@@ -171,38 +171,44 @@ onMounted(load)
       <div class="panel">
         <div class="panel-hd">
           <span class="panel-title">信号流水</span>
-          <div class="right" style="gap: 8px">
-            <input v-model="symbolFilter" class="input mono" style="width: 120px" placeholder="标的，如 BTC" @keyup.enter="load" />
-            <select v-model="directionFilter" class="input" style="width: 88px" @change="load">
-              <option value="">方向</option>
-              <option value="long">多</option>
-              <option value="short">空</option>
-              <option value="flat">平</option>
-            </select>
-            <select v-model="decisionFilter" class="input" style="width: 100px" @change="load">
-              <option value="">裁决</option>
-              <option value="opened">已开仓</option>
-              <option value="rejected">被拒</option>
-              <option value="flat">平盘</option>
-              <option value="pending">挂单中</option>
-            </select>
-            <button class="btn btn-sm" :disabled="loading" @click="load">筛选</button>
+          <div class="right">
+            <span class="tag tag-dim">最近 {{ items.length }} 条</span>
+            <button class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
           </div>
         </div>
-        <div class="panel-body" style="padding: 0">
+        <div class="table-toolbar">
+          <input v-model="symbolFilter" class="input mono" style="width: 140px" placeholder="标的，如 BTC" @keyup.enter="load" />
+          <select v-model="directionFilter" class="input" style="width: 96px" @change="load">
+            <option value="">全部方向</option>
+            <option value="long">做多</option>
+            <option value="short">做空</option>
+            <option value="flat">平盘</option>
+          </select>
+          <select v-model="decisionFilter" class="input" style="width: 110px" @change="load">
+            <option value="">全部裁决</option>
+            <option value="opened">已开仓</option>
+            <option value="rejected">被拒</option>
+            <option value="flat">平盘</option>
+            <option value="pending">挂单中</option>
+          </select>
+          <button class="btn btn-sm btn-primary" :disabled="loading" @click="load">应用筛选</button>
+          <span class="spacer" />
+          <span class="hint">特征读数与拒绝原因完整保留，用来回答「为什么开 / 为什么没开」</span>
+        </div>
+        <div class="panel-body flush table-scroll">
           <div v-if="loading" class="empty" style="padding: 40px">加载中…</div>
           <div v-else-if="!items.length" class="empty" style="padding: 40px">暂无信号记录</div>
-          <table v-else class="table">
+          <table v-else class="table audit-table">
             <thead>
               <tr>
                 <th style="width: 118px">时间</th>
-                <th style="width: 84px">标的</th>
-                <th style="width: 40px">方向</th>
-                <th style="width: 64px">评分</th>
-                <th>特征读数</th>
+                <th style="width: 92px">标的</th>
+                <th style="width: 60px">方向</th>
+                <th style="width: 70px">评分</th>
+                <th class="wrap">特征读数</th>
                 <th style="width: 108px">AI</th>
-                <th style="width: 64px">裁决</th>
-                <th>拒绝原因</th>
+                <th style="width: 84px">裁决</th>
+                <th class="wrap" style="width: 280px">拒绝原因</th>
               </tr>
             </thead>
             <tbody>
@@ -216,7 +222,7 @@ onMounted(load)
                   {{ displayDirection(row).text }}
                 </td>
                 <td class="mono" :class="displayScore(row).cls">{{ displayScore(row).text }}</td>
-                <td class="mono muted" style="font-size: 10.5px">{{ featureLine(row) }}</td>
+                <td class="mono muted feature-cell">{{ featureLine(row) }}</td>
                 <td>
                   <span v-if="isGate(row)" class="muted" style="font-size: 10.5px">— 未进入</span>
                   <div v-else class="stack" style="gap: 2px">
@@ -229,14 +235,14 @@ onMounted(load)
                 <td>
                   <span class="tag" :class="decisionLabel(row).cls">{{ decisionLabel(row).text }}</span>
                 </td>
-                <td class="muted" style="font-size: 11px">{{ row.reject_reason || '—' }}</td>
+                <td class="muted reason-cell">{{ row.reject_reason || '—' }}</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <aside class="panel" style="align-self: start">
+      <aside class="panel audit-aside" style="align-self: start">
         <div class="panel-hd"><span class="panel-title">拒绝原因 Top</span></div>
         <div class="panel-body stack" style="gap: 10px">
           <div v-if="!topReasons.length" class="empty" style="padding: 20px 0">暂无被拒信号</div>
@@ -299,7 +305,7 @@ onMounted(load)
 .bar {
   height: 4px;
   border-radius: 2px;
-  background: rgba(148, 170, 200, 0.12);
+  background: var(--panel-3);
   overflow: hidden;
 }
 .bar-fill {
@@ -307,30 +313,35 @@ onMounted(load)
   background: linear-gradient(90deg, #e0b155, #f0c674);
   border-radius: 2px;
 }
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
+.audit-table {
+  min-width: 940px;
 }
-.table th,
-.table td {
-  padding: 8px 10px;
-  text-align: left;
-  border-bottom: 1px solid rgba(148, 170, 200, 0.07);
-  vertical-align: top;
+.feature-cell {
+  font-size: 10.5px;
+  white-space: normal;
+  word-break: break-word;
+  min-width: 220px;
+  line-height: 1.6;
 }
-.table th {
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 500;
-  white-space: nowrap;
+.reason-cell {
+  font-size: 11px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.6;
 }
-.table tbody tr:hover {
-  background: rgba(148, 170, 200, 0.04);
+.audit-aside {
+  position: sticky;
+  top: 70px;
+  max-height: calc(100vh - 90px);
+  overflow: auto;
 }
 @media (max-width: 960px) {
   .grid {
     grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .audit-aside {
+    position: static;
+    max-height: none;
   }
 }
 </style>

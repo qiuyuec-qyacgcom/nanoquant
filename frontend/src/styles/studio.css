@@ -248,24 +248,26 @@
 .studio-grid[data-preset="monitor"] [data-card="engine"] { order: 3; }
 .studio-grid[data-preset="monitor"] [data-card="execution"] { order: 4; }
 .studio-grid[data-preset="monitor"] [data-card="halfai"] { order: 5; }
-.studio-grid[data-preset="monitor"] [data-card="protection"] { order: 6; }
-.studio-grid[data-preset="monitor"] [data-card="maker"] { order: 7; }
-.studio-grid[data-preset="monitor"] [data-card="trades"] { order: 8; }
-.studio-grid[data-preset="monitor"] [data-card="events"] { order: 9; }
-.studio-grid[data-preset="monitor"] [data-card="orderflow"] { order: 10; }
-.studio-grid[data-preset="monitor"] [data-card="signals"] { order: 11; }
+.studio-grid[data-preset="monitor"] [data-card="evolution"] { order: 6; }
+.studio-grid[data-preset="monitor"] [data-card="protection"] { order: 7; }
+.studio-grid[data-preset="monitor"] [data-card="maker"] { order: 8; }
+.studio-grid[data-preset="monitor"] [data-card="trades"] { order: 9; }
+.studio-grid[data-preset="monitor"] [data-card="events"] { order: 10; }
+.studio-grid[data-preset="monitor"] [data-card="orderflow"] { order: 11; }
+.studio-grid[data-preset="monitor"] [data-card="signals"] { order: 12; }
 
 .studio-grid[data-preset="research"] [data-card="equity"] { order: 1; }
 .studio-grid[data-preset="research"] [data-card="halfai"] { order: 2; }
 .studio-grid[data-preset="research"] [data-card="trades"] { order: 3; }
 .studio-grid[data-preset="research"] [data-card="signals"] { order: 4; }
-.studio-grid[data-preset="research"] [data-card="events"] { order: 5; }
-.studio-grid[data-preset="research"] [data-card="execution"] { order: 6; }
-.studio-grid[data-preset="research"] [data-card="positions"] { order: 7; }
-.studio-grid[data-preset="research"] [data-card="engine"] { order: 8; }
-.studio-grid[data-preset="research"] [data-card="protection"] { order: 9; }
-.studio-grid[data-preset="research"] [data-card="maker"] { order: 10; }
-.studio-grid[data-preset="research"] [data-card="orderflow"] { order: 11; }
+.studio-grid[data-preset="research"] [data-card="evolution"] { order: 5; }
+.studio-grid[data-preset="research"] [data-card="events"] { order: 6; }
+.studio-grid[data-preset="research"] [data-card="execution"] { order: 7; }
+.studio-grid[data-preset="research"] [data-card="positions"] { order: 8; }
+.studio-grid[data-preset="research"] [data-card="engine"] { order: 9; }
+.studio-grid[data-preset="research"] [data-card="protection"] { order: 10; }
+.studio-grid[data-preset="research"] [data-card="maker"] { order: 11; }
+.studio-grid[data-preset="research"] [data-card="orderflow"] { order: 12; }
 
 .studio-grid[data-preset="ops"] [data-card="engine"] { order: 1; }
 .studio-grid[data-preset="ops"] [data-card="protection"] { order: 2; }
@@ -275,9 +277,10 @@
 .studio-grid[data-preset="ops"] [data-card="equity"] { order: 6; }
 .studio-grid[data-preset="ops"] [data-card="execution"] { order: 7; }
 .studio-grid[data-preset="ops"] [data-card="halfai"] { order: 8; }
-.studio-grid[data-preset="ops"] [data-card="trades"] { order: 9; }
-.studio-grid[data-preset="ops"] [data-card="events"] { order: 10; }
-.studio-grid[data-preset="ops"] [data-card="signals"] { order: 11; }
+.studio-grid[data-preset="ops"] [data-card="evolution"] { order: 9; }
+.studio-grid[data-preset="ops"] [data-card="trades"] { order: 10; }
+.studio-grid[data-preset="ops"] [data-card="events"] { order: 11; }
+.studio-grid[data-preset="ops"] [data-card="signals"] { order: 12; }
 
 /* 持仓列表 */
 .pos-list { display: flex; flex-direction: column; }

@@ -68,6 +68,7 @@ export const WORKSPACES: readonly Workspace[] = [
     root: '/admin/ai',
     tabs: [
       { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
+      { path: '/admin/ai/runtime', name: 'ai-runtime', label: '运行模型' },
       { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
       { path: '/admin/ai/tuning', name: 'ai-tuning', label: '调参记录' },
 

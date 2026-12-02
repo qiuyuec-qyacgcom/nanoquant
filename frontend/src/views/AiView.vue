@@ -17,7 +17,6 @@ interface AiCallLogLike {
   latency_ms: number
   prompt_tokens: number
   completion_tokens: number
-  cost_usd: number
   error: string
 }
 
@@ -29,8 +28,6 @@ const showForm = ref(false)
 const editing = ref<AiProvider | null>(null)
 const diagnoseResult = ref<any>(null)
 const diagnosing = ref(false)
-const testResult = ref<any>(null)
-const testingId = ref(0)
 
 const aiCfg = reactive<any>({
   enabled: true,
@@ -41,18 +38,17 @@ const aiCfg = reactive<any>({
   fail_open_scale: 0.5,
   prompt_profile: 'full',
   max_calls_per_hour: 30,
-  monthly_budget_usd: 3,
   inject_news: true,
   inject_mantras: true,
   decision_schema_version: 2,
 })
 
-const enabledProviders = computed(() => providers.value.filter((provider) => provider.enabled))
 const availableModels = computed(() =>
-  enabledProviders.value.flatMap((provider) =>
+  providers.value.flatMap((provider) =>
     (provider.models || []).map((model) => ({
       ...model,
       providerName: provider.name,
+      providerEnabled: provider.enabled,
       protocol: provider.protocol,
       base_url: provider.base_url,
     })),
@@ -89,6 +85,8 @@ const probePage = ref<{
 const picking = ref(0)
 
 const modelEditor = ref<AiModel | null>(null)
+const modelProbeResults = reactive<Record<number, any>>({})
+const modelProbing = ref(0)
 const modelForm = reactive({
   temperature: 0.2,
   max_tokens: 3000,
@@ -136,14 +134,14 @@ const usageOption = computed(() => {
   }
 })
 
-const budgetPct = computed(() => {
-  const used = usage.value?.budget?.used_usd || 0
-  const total = usage.value?.budget?.monthly_usd || 1
-  return Math.min(100, (used / total) * 100)
-})
+async function refreshSettings() {
+  await app.loadSettings()
+  await loadAll()
+}
 
 async function loadAll() {
   let activeModelId = 0
+  let activeProviderId = 0
   const [providerResponse, usageResponse, logResponse, reasoningResponse] = await Promise.allSettled([
     http.get('/ai/providers'),
     http.get('/ai/usage'),
@@ -152,7 +150,8 @@ async function loadAll() {
   ])
   if (providerResponse.status === 'fulfilled') {
     providers.value = providerResponse.value.items
-    activeModelId = providerResponse.value.active?.model_id || 0
+    activeModelId = Number(providerResponse.value.active?.model_id || 0)
+    activeProviderId = Number(providerResponse.value.active?.provider_id || 0)
   }
   if (usageResponse.status === 'fulfilled') usage.value = usageResponse.value
   if (logResponse.status === 'fulfilled') logs.value = logResponse.value.items
@@ -162,10 +161,12 @@ async function loadAll() {
   if (cfg) Object.assign(aiCfg, cfg)
   const available = availableModels.value
   if (!available.some((model) => model.id === aiCfg.model_id)) {
-    aiCfg.model_id = activeModelId || available[0]?.id || 0
+    const activeModels = available.filter((model) => model.provider_id === activeProviderId)
+    aiCfg.model_id = activeModels[0]?.id || activeModelId || available[0]?.id || 0
   }
   const selected = available.find((model) => model.id === aiCfg.model_id)
   if (selected) aiCfg.provider_id = selected.provider_id
+  else if (activeProviderId) aiCfg.provider_id = activeProviderId
 }
 
 function openCreate() {
@@ -218,7 +219,7 @@ async function save() {
     }
     showForm.value = false
     app.notify('供应商已保存', 'ok')
-    await loadAll()
+    await refreshSettings()
   } catch (error: any) {
     app.notify(error.message, 'error')
   }
@@ -229,7 +230,7 @@ async function removeProvider(provider: AiProvider) {
   try {
     await http.del(`/ai/providers/${provider.id}`)
     app.notify('已删除供应商', 'ok')
-    await loadAll()
+    await refreshSettings()
   } catch (error: any) {
     app.notify(error.message, 'error')
   }
@@ -238,7 +239,7 @@ async function removeProvider(provider: AiProvider) {
 async function toggleProvider(provider: AiProvider) {
   try {
     await http.patch(`/ai/providers/${provider.id}`, { enabled: !provider.enabled })
-    await loadAll()
+    await refreshSettings()
   } catch (error: any) {
     app.notify(error.message, 'error')
   }
@@ -266,7 +267,7 @@ async function addModel(provider: AiProvider, model: any) {
   try {
     await http.post(`/ai/providers/${provider.id}/models`, { model: model.id })
     app.notify(`已添加模型 ${model.id}`, 'ok')
-    await loadAll()
+    await refreshSettings()
   } catch (error: any) {
     app.notify(error?.message || '添加模型失败', 'error')
   }
@@ -278,7 +279,7 @@ async function deleteModel(model: AiModel) {
     await http.del(`/ai/models/${model.id}`)
     if (aiCfg.model_id === model.id) aiCfg.model_id = 0
     app.notify('已删除模型', 'ok')
-    await loadAll()
+    await refreshSettings()
   } catch (error: any) {
     app.notify(error?.message || '删除模型失败', 'error')
   }
@@ -306,15 +307,18 @@ async function saveModel() {
   }
 }
 
-async function testProvider(provider: AiProvider) {
-  testingId.value = provider.id
-  testResult.value = null
+async function probeModel(provider: AiProvider, model: AiModel) {
+  modelProbing.value = model.id
+  modelProbeResults[model.id] = null
   try {
-    testResult.value = await http.post(`/ai/providers/${provider.id}/test`, { prompt: '用一句话说明你是哪个模型' })
+    modelProbeResults[model.id] = await http.post(
+      `/ai/providers/${provider.id}/test`,
+      { prompt: '用一句话说明你是哪个模型', model_id: model.id },
+    )
   } catch (error: any) {
-    testResult.value = { ok: false, error: error.message }
+    modelProbeResults[model.id] = { ok: false, error: error?.message || '探测失败' }
   } finally {
-    testingId.value = 0
+    modelProbing.value = 0
   }
 }
 
@@ -332,16 +336,18 @@ async function diagnose(provider: AiProvider) {
 
 async function saveAiConfig() {
   try {
-    if (!aiCfg.model_id && availableModels.value.length) {
-      aiCfg.model_id = availableModels.value[0].id
-    }
     const selected = availableModels.value.find((model) => model.id === aiCfg.model_id)
     if (!selected) {
-      app.notify('请先在模型接入中探测并添加模型', 'error')
+      app.notify('请先在模型接入中添加模型，并在「当前模型」中选择', 'error')
       return
+    }
+    const provider = providers.value.find((item) => item.id === selected.provider_id)
+    if (provider && !provider.enabled) {
+      await http.patch(`/ai/providers/${provider.id}`, { enabled: true })
     }
     aiCfg.provider_id = selected.provider_id
     await app.saveGroup('ai', { ...aiCfg })
+    await refreshSettings()
     app.notify('AI 决策配置已保存', 'ok')
   } catch (error: any) {
     app.notify(error.message, 'error')
@@ -365,60 +371,71 @@ onMounted(loadAll)
         </div>
       </div>
       <div class="panel-body stack">
-        <div class="grid g4" style="gap: 12px">
-          <div class="field">
-            <span class="label">当前模型</span>
-            <select v-model.number="aiCfg.model_id" class="select">
-              <option :value="0">未选择</option>
-              <option v-for="model in availableModels" :key="model.id" :value="model.id">
-                {{ model.model }} · {{ model.providerName }}
-              </option>
-            </select>
-            <span class="hint">模型从下方模型接入区块添加和选择；同一时间只允许开启一家供应商。</span>
-          </div>
-          <div class="field">
-            <span class="label">最低置信度</span>
-            <input v-model.number="aiCfg.min_confidence" type="number" step="0.05" min="0" max="1" class="input mono" />
-          </div>
-          <div class="field">
-            <span class="label">每小时调用上限</span>
-            <input v-model.number="aiCfg.max_calls_per_hour" type="number" min="0" max="600" class="input mono" />
-          </div>
-          <div class="field">
-            <span class="label">月度预算 (USD)</span>
-            <input v-model.number="aiCfg.monthly_budget_usd" type="number" step="0.5" min="0" class="input mono" />
-          </div>
-          <div class="field">
-            <span class="label">决策协议</span>
-            <select v-model.number="aiCfg.decision_schema_version" class="select">
-              <option :value="2">v2 紧凑英文 · 后台转中文</option>
-              <option :value="1">v1 中文详细 JSON</option>
-            </select>
-          </div>
-          <div class="field">
-            <span class="label">提示词档位</span>
-            <select v-model="aiCfg.prompt_profile" class="select">
-              <option value="full">完整上下文</option>
-              <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
-            </select>
+        <div class="config-section">
+          <div class="config-section-title">模型与协议</div>
+          <div class="field-grid">
+            <div class="field">
+              <span class="label">当前模型</span>
+              <select v-model.number="aiCfg.model_id" class="select">
+                <option :value="0">未选择</option>
+                <option v-for="model in availableModels" :key="model.id" :value="model.id">
+                  {{ model.model }} · {{ model.providerName }}{{ model.providerEnabled ? '' : '（供应商未启用）' }}
+                </option>
+              </select>
+              <span class="hint">模型从下方模型接入区块添加；选择未启用供应商的模型时，保存会自动启用该供应商。</span>
+            </div>
+            <div class="field">
+              <span class="label">决策协议</span>
+              <select v-model.number="aiCfg.decision_schema_version" class="select">
+                <option :value="2">v2 紧凑英文 · 后台转中文</option>
+                <option :value="1">v1 中文详细 JSON</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="label">提示词档位</span>
+              <select v-model="aiCfg.prompt_profile" class="select">
+                <option value="full">完整上下文</option>
+                <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="label">最低置信度</span>
+              <input v-model.number="aiCfg.min_confidence" type="number" step="0.05" min="0" max="1" class="input mono" />
+              <span class="hint">低于该值的模型裁决不采纳</span>
+            </div>
           </div>
         </div>
-        <div class="row row-wrap" style="gap: 18px">
-          <div class="row" style="gap: 6px">
-            <div class="switch" :class="{ on: aiCfg.scale_on_confidence }" @click="aiCfg.scale_on_confidence = !aiCfg.scale_on_confidence" />
-            <span class="label">按置信度缩放仓位</span>
+
+        <div class="config-section">
+          <div class="config-section-title">调用限制</div>
+          <div class="field-grid">
+            <div class="field">
+              <span class="label">每小时调用上限</span>
+              <input v-model.number="aiCfg.max_calls_per_hour" type="number" min="0" max="600" class="input mono" />
+              <span class="hint">只限制调用次数，不涉及费用或预算</span>
+            </div>
           </div>
-          <div class="field" style="min-width: 150px">
-            <span class="label">AI 不可用降仓系数</span>
-            <input v-model.number="aiCfg.fail_open_scale" type="number" step="0.05" min="0" max="1" class="input mono" />
-          </div>
-          <div class="row" style="gap: 6px">
-            <div class="switch" :class="{ on: aiCfg.inject_mantras }" @click="aiCfg.inject_mantras = !aiCfg.inject_mantras" />
-            <span class="label">注入分析心法</span>
-          </div>
-          <div class="row" style="gap: 6px">
-            <div class="switch" :class="{ on: aiCfg.inject_news }" @click="aiCfg.inject_news = !aiCfg.inject_news" />
-            <span class="label">注入 1ms.news 资讯</span>
+        </div>
+
+        <div class="config-section">
+          <div class="config-section-title">复核行为</div>
+          <div class="row row-wrap" style="gap: 18px">
+            <div class="row" style="gap: 6px">
+              <div class="switch" :class="{ on: aiCfg.scale_on_confidence }" @click="aiCfg.scale_on_confidence = !aiCfg.scale_on_confidence" />
+              <span class="label">按置信度缩放仓位</span>
+            </div>
+            <div class="field" style="min-width: 150px">
+              <span class="label">AI 不可用降仓系数</span>
+              <input v-model.number="aiCfg.fail_open_scale" type="number" step="0.05" min="0" max="1" class="input mono" />
+            </div>
+            <div class="row" style="gap: 6px">
+              <div class="switch" :class="{ on: aiCfg.inject_mantras }" @click="aiCfg.inject_mantras = !aiCfg.inject_mantras" />
+              <span class="label">注入分析心法</span>
+            </div>
+            <div class="row" style="gap: 6px">
+              <div class="switch" :class="{ on: aiCfg.inject_news }" @click="aiCfg.inject_news = !aiCfg.inject_news" />
+              <span class="label">注入 1ms.news 资讯</span>
+            </div>
           </div>
         </div>
       </div>
@@ -445,10 +462,7 @@ onMounted(loadAll)
               <td><div class="switch" :class="{ on: provider.enabled }" @click="toggleProvider(provider)" /></td>
               <td>
                 <div class="row" style="gap: 5px">
-                  <button class="btn btn-xs" :disabled="testingId === provider.id" @click="testProvider(provider)">
-                    {{ testingId === provider.id ? '…' : '测试' }}
-                  </button>
-                  <button class="btn btn-xs" :disabled="diagnosing" @click="diagnose(provider)">诊断</button>
+                  <button class="btn btn-xs" :disabled="diagnosing" @click="diagnose(provider)">诊断连通</button>
                   <button class="btn btn-xs" @click="openEdit(provider)">编辑</button>
                   <button class="btn btn-xs btn-danger" @click="removeProvider(provider)">删</button>
                 </div>
@@ -460,40 +474,45 @@ onMounted(loadAll)
           </tbody>
         </table>
       </div>
-      <div v-if="testResult" class="panel-body">
-        <div class="note" :class="testResult.ok ? 'ok' : 'error'">
-          <div class="row" style="gap: 8px; margin-bottom: 4px">
-            <span class="tag" :class="testResult.ok ? 'tag-long' : 'tag-short'">{{ testResult.ok ? '连通正常' : '调用失败' }}</span>
-            <span class="muted">{{ testResult.latency_ms }}ms · {{ testResult.model }}</span>
-            <span class="muted" v-if="testResult.cost_usd">${{ testResult.cost_usd.toFixed(6) }}</span>
-          </div>
-          <div class="mono" style="font-size: 11px; white-space: pre-wrap">{{ testResult.ok ? testResult.text : testResult.error }}</div>
-        </div>
-      </div>
     </div>
 
     <div class="panel">
       <div class="panel-hd"><span class="panel-title">模型接入</span></div>
       <div class="panel-body stack">
         <div v-if="!providers.length" class="empty" style="padding: 16px">
-          请先在上方「供应商接入」添加供应商，再在此探测并添加模型。
+          请先在上方「供应商接入」添加供应商，再在此添加模型。
         </div>
-        <div v-for="provider in providers" :key="provider.id" class="probe" style="padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06)">
+        <div v-for="provider in providers" :key="provider.id" class="probe model-provider">
           <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
             <button class="btn btn-xs" :disabled="picking === provider.id" @click="probeProvider(provider)">
-              {{ picking === provider.id ? '探测中…' : '探测模型' }}
+              {{ picking === provider.id ? '读取中…' : '+ 添加模型' }}
             </button>
             <span class="muted" style="font-size: 11px">{{ provider.name }}</span>
+            <span v-if="provider.enabled" class="tag tag-long">当前启用</span>
           </div>
-          <div v-if="!provider.models?.length" class="muted" style="font-size: 12px; margin-top: 6px">尚未添加模型，点击「探测模型」从供应商模型列表添加。</div>
-          <div v-for="model in provider.models" :key="model.id" class="row" style="gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 0">
-            <div style="min-width: 220px">
-              <b>{{ model.model }}</b>
-              <div class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</div>
+          <div v-if="!provider.models?.length" class="muted" style="font-size: 12px; margin-top: 6px">尚未添加模型，点击「+ 添加模型」从供应商模型列表添加。</div>
+          <div v-for="model in provider.models" :key="model.id" class="model-item">
+            <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 0">
+              <div style="min-width: 220px">
+                <b>{{ model.model }}</b>
+                <div class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</div>
+              </div>
+              <div class="spacer" />
+              <button class="btn btn-xs" :disabled="modelProbing === model.id" @click="probeModel(provider, model)">
+                {{ modelProbing === model.id ? '探测中…' : '探测' }}
+              </button>
+              <button class="btn btn-xs" @click="openModelEdit(model)">编辑</button>
+              <button class="btn btn-xs btn-danger" @click="deleteModel(model)">删除</button>
             </div>
-            <div class="spacer" />
-            <button class="btn btn-xs" @click="openModelEdit(model)">编辑</button>
-            <button class="btn btn-xs btn-danger" @click="deleteModel(model)">删除</button>
+            <div v-if="modelProbeResults[model.id]" class="model-probe-result">
+              <span class="tag" :class="modelProbeResults[model.id].ok ? 'tag-long' : 'tag-short'">
+                {{ modelProbeResults[model.id].ok ? '连通正常' : '调用失败' }}
+              </span>
+              <span class="muted">{{ modelProbeResults[model.id].latency_ms }}ms · {{ modelProbeResults[model.id].model || model.model }}</span>
+              <span class="mono model-probe-text" :class="{ down: !modelProbeResults[model.id].ok }">
+                {{ modelProbeResults[model.id].ok ? modelProbeResults[model.id].text : modelProbeResults[model.id].error }}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -503,33 +522,25 @@ onMounted(loadAll)
       <div class="panel">
         <div class="panel-hd">
           <span class="panel-title">调用用量 · 30 天</span>
-          <div class="right"><span class="tag tag-dim">总计 {{ usage?.total_30d?.calls ?? 0 }} 次 / ${{ (usage?.total_30d?.cost_usd || 0).toFixed(4) }}</span></div>
+          <div class="right"><span class="tag tag-dim">总计 {{ usage?.total_30d?.calls ?? 0 }} 次</span></div>
         </div>
         <div class="panel-body">
           <EChart v-if="usage?.by_day?.length" :option="usageOption" height="200px" />
           <div v-else class="empty">暂无调用记录</div>
-          <div style="margin-top: 10px">
-            <div class="row" style="justify-content: space-between; font-size: 11px">
-              <span class="muted">月度预算</span>
-              <span class="mono">${{ (usage?.budget?.used_usd || 0).toFixed(4) }} / ${{ usage?.budget?.monthly_usd }}</span>
-            </div>
-            <div class="bar-track" style="margin-top: 5px"><div class="bar-fill" :style="{ width: budgetPct + '%' }" /></div>
-          </div>
         </div>
       </div>
       <div class="panel">
         <div class="panel-hd"><span class="panel-title">按供应商</span></div>
         <div class="panel-body flush table-scroll" style="max-height: 260px">
           <table class="table">
-            <thead><tr><th>供应商</th><th>调用</th><th>失败</th><th>成本</th></tr></thead>
+            <thead><tr><th>供应商</th><th>调用</th><th>失败</th></tr></thead>
             <tbody>
               <tr v-for="row in usage?.by_provider || []" :key="row.provider">
                 <td>{{ row.provider }}</td>
                 <td class="mono">{{ row.calls }}</td>
                 <td class="mono" :class="{ down: row.errors }">{{ row.errors }}</td>
-                <td class="mono">${{ (row.cost || 0).toFixed(5) }}</td>
               </tr>
-              <tr v-if="!usage?.by_provider?.length"><td colspan="4" class="empty">暂无数据</td></tr>
+              <tr v-if="!usage?.by_provider?.length"><td colspan="3" class="empty">暂无数据</td></tr>
             </tbody>
           </table>
         </div>
@@ -543,7 +554,7 @@ onMounted(loadAll)
       </div>
       <div class="panel-body flush table-scroll" style="max-height: 340px">
         <table class="table">
-          <thead><tr><th>时间</th><th>供应商</th><th>用途</th><th>结果</th><th>耗时</th><th>Tokens</th><th>成本</th><th>错误</th></tr></thead>
+          <thead><tr><th>时间</th><th>供应商</th><th>用途</th><th>结果</th><th>耗时</th><th>Tokens</th><th>错误</th></tr></thead>
           <tbody>
             <tr v-for="log in logs" :key="log.id">
               <td class="mono muted">{{ timeStr(log.ts) }}</td>
@@ -552,10 +563,9 @@ onMounted(loadAll)
               <td><span class="tag" :class="log.ok ? 'tag-long' : 'tag-short'">{{ log.ok ? '成功' : '失败' }}</span></td>
               <td class="mono">{{ log.latency_ms }}ms</td>
               <td class="mono muted">{{ log.prompt_tokens }}/{{ log.completion_tokens }}</td>
-              <td class="mono">${{ (log.cost_usd || 0).toFixed(5) }}</td>
               <td class="muted ellipsis" style="max-width: 300px" :title="log.error">{{ log.error || '—' }}</td>
             </tr>
-            <tr v-if="!logs.length"><td colspan="8" class="empty">暂无调用日志</td></tr>
+            <tr v-if="!logs.length"><td colspan="7" class="empty">暂无调用日志</td></tr>
           </tbody>
         </table>
       </div>
@@ -589,10 +599,10 @@ onMounted(loadAll)
           </div>
           <div class="row" style="gap: 6px">
             <div class="switch" :class="{ on: form.enabled }" @click="form.enabled = !form.enabled" />
-            <span class="label">保存后启用（需先添加模型）</span>
+            <span class="label">保存后启用</span>
           </div>
         </div>
-        <div class="hint">Key 使用 Fernet 加密后落库；供应商只负责接入，模型请在下方「模型接入」区块探测添加。</div>
+        <div class="hint">Key 使用 Fernet 加密后落库；供应商只负责接入，模型请在下方「模型接入」区块添加。</div>
       </div>
       <template #footer>
         <button class="btn" @click="showForm = false">取消</button>
@@ -687,3 +697,54 @@ onMounted(loadAll)
     </Modal>
   </div>
 </template>
+<style scoped>
+.config-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 32%, transparent);
+}
+.config-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.config-section-title::before {
+  content: '';
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.model-provider {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.model-provider:last-child {
+  border-bottom: none;
+}
+.model-item {
+  border-top: 1px dashed var(--line-soft);
+}
+.model-probe-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 8px;
+  font-size: 11px;
+}
+.model-probe-text {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: normal;
+  word-break: break-word;
+  max-width: 880px;
+}
+</style>

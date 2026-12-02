@@ -24,7 +24,7 @@ import SettingsAudit from './settings/SettingsAudit.vue'
 import { BASE_META, GROUP_META, PLAIN_HINTS } from './settings/meta'
 import SettingsSection from './settings/SettingsSection.vue'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, visibleSettingKeys } from './settingsCatalog'
-import type { FieldMeta, Widget } from './settings/types'
+import type { FieldMeta, ModelOption, Widget } from './settings/types'
 import { normalizeNumericPayload } from '../utils/paramSets'
 
 
@@ -32,6 +32,7 @@ interface Row extends FieldMeta {
   key: string
   value: any
   widget: Widget
+  defaultValue?: unknown
 }
 
 const groups = SETTINGS_GROUPS
@@ -47,8 +48,12 @@ const SKIP: Record<string, string[]> = {
   // 运行开关三项已由页面顶部环境切换、引擎启停和「交易模式」卡片接管，
   // 不再出现在参数表的搜索、计数与表单中。
   engine: ['enabled', 'mode', 'isolated'],
-  // 单供应商模式不再提供备用供应商列表与供应商排序。
-  ai: ['fallback_provider_ids', 'provider_order_mode', 'model_id'],
+  // 单供应商模式不再提供备用供应商列表与供应商排序；月度费用预算已下线。
+  ai: ['fallback_provider_ids', 'provider_order_mode', 'model_id', 'monthly_budget_usd'],
+  // 自进化模型选择已迁到「AI 治理 → 运行模型」，参数页只保留复盘推理参数。
+  evolution: ['model_id'],
+  // 只读安全状态，不允许在表单里改。
+  security: ['password_is_default'],
 }
 
 // 只读/敏感字段: 不渲染、不回写; 否则「保存」会用页面加载时的旧密文覆盖刚更新的密钥
@@ -79,12 +84,59 @@ const credForms = reactive({
   demo: { api_key: '', api_secret: '' },
   live: { api_key: '', api_secret: '' },
 })
-const proxyForm = ref('')
+
 const credSaving = ref<'' | 'demo' | 'live'>('')
 const pwd = reactive({ old_password: '', new_password: '' })
 
 const engineBusy = ref(false)
 
+// ---------------------------------------------------- 主模型选择
+/**
+ * 主模型（AI 复核当前模型）仍在参数配置原位，只把「数字 ID 输入」升级成
+ * 已添加模型下拉；模型接入与探测统一复用 AI 治理页的模型区块。
+ */
+const modelOptions = ref<ModelOption[]>([])
+const selectedModelId = computed(() => {
+  const explicit = Number(draft.value.model_id || 0)
+  if (explicit) return explicit
+  const providerId = Number(draft.value.provider_id || 0)
+  if (!providerId) return 0
+  // 后端在 model_id=0 时使用该供应商的第一个模型，这里按同一口径回显。
+  return modelOptions.value.find((model) => model.providerId === providerId)?.id || 0
+})
+
+async function loadModels() {
+  try {
+    const res: any = await http.get('/ai/providers')
+    const list: ModelOption[] = []
+    for (const provider of res.items || []) {
+      for (const model of provider.models || []) {
+        list.push({
+          id: Number(model.id),
+          model: model.model,
+          providerId: Number(provider.id),
+          providerName: provider.name,
+          protocol: provider.protocol,
+          baseUrl: provider.base_url,
+          enabled: Boolean(provider.enabled),
+        })
+      }
+    }
+    modelOptions.value = list
+  } catch {
+    modelOptions.value = []
+  }
+}
+
+function selectPrimaryModel(model: ModelOption) {
+  if (!model?.id) {
+    draft.value.provider_id = 0
+    draft.value.model_id = 0
+    return
+  }
+  draft.value.provider_id = model.providerId
+  draft.value.model_id = model.id
+}
 
 const currentGroup = computed(() => groups.find((g) => g.id === current.value))
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(baseline.value))
@@ -112,7 +164,19 @@ function widgetOf(value: any, meta: FieldMeta): Widget {
 
 function rowOf(group: string, key: string, value: any): Row {
   const meta = metaOf(group, key)
-  return { key, value, widget: widgetOf(value, meta), label: meta.label, hint: meta.hint || '', unit: meta.unit || '', options: meta.options, min: meta.min, max: meta.max, step: meta.step }
+  return {
+    key,
+    value,
+    widget: widgetOf(value, meta),
+    label: meta.label,
+    hint: meta.hint || '',
+    unit: meta.unit || '',
+    options: meta.options,
+    min: meta.min,
+    max: meta.max,
+    step: meta.step,
+    defaultValue: (app.defaults as Record<string, any>)[group]?.[key],
+  }
 }
 
 function skippedKeys(): Set<string> {
@@ -243,9 +307,9 @@ async function jumpTo(group: string, key: string) {
   }, 2200)
 }
 
-/** 当前分组里相对"已保存值"有哪些改动 */
+/** 当前分组里相对"已保存值"有哪些改动（含已迁移到运行模型的 model_id） */
 const changedKeys = computed(() => {
-  const skip = skippedKeys()
+  const skip = new Set([...PROTECTED, 'symbols'])
   return Object.keys(draft.value || {}).filter(
     (k) => !skip.has(k) && JSON.stringify(draft.value[k]) !== JSON.stringify((baseline.value as any)[k]),
   )
@@ -276,7 +340,11 @@ const currentSections = computed(() => {
   const rows = new Map<string, Row>()
   for (const [key, value] of Object.entries(draft.value || {})) {
     if (!allowed.has(key)) continue
-    if (keep && !keep.has(key)) continue
+    if (keep && !keep.has(key)) {
+      // 主模型换同一供应商下的另一个模型时只有 model_id 变化，仍需保留当前模型行。
+      const keepPrimaryModel = current.value === 'ai' && key === 'provider_id' && keep.has('model_id')
+      if (!keepPrimaryModel) continue
+    }
     rows.set(key, rowOf(current.value, key, value))
   }
   const out: { title: string; hint: string; rows: Row[] }[] = []
@@ -352,6 +420,7 @@ function loadGroup(id: string) {
 
   if (id === 'engine') loadTradeMode()
   if (id === 'risk') loadUnprotected()
+  if (id === 'ai' && !modelOptions.value.length) void loadModels()
   loadAudit()
 }
 
@@ -372,6 +441,14 @@ async function save() {
     if (current.value === 'engine') {
       delete payload.mode
       delete payload.enabled
+    }
+    // 自进化模型已迁到「运行模型」，参数页不再回写，避免覆盖运行模型面板的选择。
+    if (current.value === 'evolution') {
+      delete payload.model_id
+    }
+    // 月度费用预算已下线；老库字段不随表单回写。
+    if (current.value === 'ai') {
+      delete payload.monthly_budget_usd
     }
     const normalized = normalizeNumericPayload(
       current.value,
@@ -570,7 +647,7 @@ async function onEnvChanged() {
 async function loadCredentials() {
   try {
     credentials.value = await http.get('/settings/credentials/exchange')
-    proxyForm.value = credentials.value?.proxy || ''
+
   } catch {
     credentials.value = null
   }
@@ -587,7 +664,7 @@ async function saveCredentials(env: 'demo' | 'live') {
     const payload: any = { env }
     if (form.api_key) payload.api_key = form.api_key
     if (form.api_secret) payload.api_secret = form.api_secret
-    if (proxyForm.value !== '') payload.proxy = proxyForm.value
+
     await http.post('/settings/credentials/exchange', payload)
     form.api_key = ''
     form.api_secret = ''
@@ -641,7 +718,7 @@ watch(current, (id) => {
 onMounted(async () => {
   window.addEventListener('keydown', onHotkey)
   if (!Object.keys(app.settings).length) await app.loadSettings()
-  await Promise.all([app.loadStatus(), paramCatalog.load()])
+  await Promise.all([app.loadStatus(), paramCatalog.load(), loadModels()])
   const wanted = String(route.query.group || '')
   const group = groups.some((g) => g.id === wanted) ? wanted : 'engine'
   loadGroup(group)
@@ -753,7 +830,7 @@ onUnmounted(() => {
         </button>
       </aside>
 
-      <div class="stack">
+      <div class="stack settings-main">
         <div class="panel">
           <div class="panel-hd">
             <div class="stack" style="gap: 2px">
@@ -777,42 +854,80 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
+          <div class="panel-body">
+            <div class="settings-summary">
+              <div class="settings-summary-item">
+                <span class="muted">可编辑字段</span>
+                <b class="mono">{{ groupCounts[current] ?? 0 }}</b>
+              </div>
+              <div class="settings-summary-item">
+                <span class="muted">本组改动</span>
+                <b class="mono" :class="{ up: changedKeys.length }">{{ changedKeys.length }}</b>
+              </div>
+              <div class="settings-summary-item">
+                <span class="muted">保存状态</span>
+                <b :class="dirty ? 'down' : 'up'">{{ dirty ? '有未保存修改' : '已同步' }}</b>
+              </div>
+              <span class="spacer" />
+              <span class="hint">字段按语义分组；支持搜索、只看改动与悬浮保存</span>
+            </div>
+          </div>
+        </div>
 
-          <div class="panel-body stack" style="gap: 16px">
-            <!-- 引擎: 交易模式（双向持仓 + 逐仓） -->
+        <div v-if="current === 'ai'" class="note">
+          这里是 <b>AI 复核主模型</b> 与复核参数，主模型字段保持在「模块与供应商」原位；
+          信号生成、AI 复核、风险判断、执行优化和自进化模型统一在
+          <router-link to="/admin/ai/runtime">运行模型</router-link> 面板查看与切换。
+        </div>
+
+        <div v-if="current === 'evolution'" class="note">
+          自进化模型选择已迁到 <router-link to="/admin/ai/runtime">运行模型</router-link>；
+          本页只保留复盘开关、心法库与推理参数。
+        </div>
+
+        <!-- 引擎: 交易模式（双向持仓 + 逐仓） -->
+        <div v-if="current === 'engine'" class="panel">
+          <div class="panel-body">
             <EngineTab
-              v-if="current === 'engine'"
               :trade-mode="tradeMode"
               :trade-mode-error="tradeModeError"
               :isolated-only="isolatedOnly"
               :isolated-busy="isolatedBusy"
               @toggle="toggleIsolated"
             />
+          </div>
+        </div>
 
-            <!-- 数据源: 两套环境凭证 (模拟盘=测试网 / 实盘=主网) -->
+        <!-- 数据源: 两套环境凭证 (模拟盘=测试网 / 实盘=主网) -->
+        <div v-if="current === 'data'" class="panel">
+          <div class="panel-body">
             <DataTab
-              v-if="current === 'data'"
               :credentials="credentials"
               :cred-forms="credForms"
-              :proxy-form="proxyForm"
               :cred-saving="credSaving"
-              @update:proxy-form="proxyForm = $event"
               @save="saveCredentials"
               @clear="clearCredentials"
             />
+          </div>
+        </div>
 
-            <!-- 安全: 改密 -->
-            <SecurityTab v-if="current === 'security'" :pwd="pwd" @change="changePassword" />
+        <!-- 安全: 改密 -->
+        <div v-if="current === 'security'" class="panel">
+          <div class="panel-body">
+            <SecurityTab :pwd="pwd" @change="changePassword" />
+          </div>
+        </div>
 
-            <div v-if="current === 'strategy'" class="note">
-              这里是<b>机器真正执行的策略参数</b>：模式、周期、杠杆区间、准入闸门、止损止盈，改完直接影响下单。
-              想改「AI 怎么分析」的文本指令，去
-              <router-link to="/admin/research/strategies">全局策略</router-link>。
-            </div>
+        <div v-if="current === 'strategy'" class="note">
+          这里是<b>机器真正执行的策略参数</b>：周期、准入闸门、止损止盈，改完直接影响下单。
+          想改「AI 怎么分析」的文本指令，去
+          <router-link to="/admin/research/strategies">全局策略</router-link>。
+        </div>
 
-            <!-- 风控: 日亏基准（充值/重置资金后必须对齐，否则会算出假 -99%） -->
+        <!-- 风控: 日亏基准（充值/重置资金后必须对齐，否则会算出假 -99%） -->
+        <div v-if="current === 'risk'" class="panel">
+          <div class="panel-body">
             <RiskTab
-              v-if="current === 'risk'"
               :app="app"
               :unprotected="unprotected"
               :anchor-busy="anchorBusy"
@@ -820,31 +935,40 @@ onUnmounted(() => {
               @reset-anchors="resetAnchors"
               @protect-all="protectAll"
             />
+          </div>
+        </div>
 
-            <SettingsSection
-              v-for="sec in currentSections"
-              :key="sec.title"
-              :section="sec"
-              :draft="draft"
-              :changed-keys="changedKeys"
-              :focus-key="focusKey"
-              :group-id="current"
-              @update="(key, value) => draft[key] = value"
-            />
+        <SettingsSection
+          v-for="sec in currentSections"
+          :key="sec.title"
+          :section="sec"
+          :draft="draft"
+          :changed-keys="changedKeys"
+          :focus-key="focusKey"
+          :group-id="current"
+          :defaults="app.defaults[current] || {}"
+          :models="modelOptions"
+          :selected-model-id="selectedModelId"
+          @update="(key, value) => draft[key] = value"
+          @select-model="selectPrimaryModel"
+        />
 
-
+        <div v-if="auditRows.length" class="panel">
+          <div class="panel-body">
             <SettingsAudit
-              v-if="auditRows.length"
               :rows="auditRows"
               :field-label="fieldLabel"
               :ts-text="tsText"
               :short-value="shortValue"
             />
-
-            <div v-if="!currentSections.length && current !== 'engine' && current !== 'data' && current !== 'security'" class="empty">
-               该分组暂无可编辑字段
-            </div>
           </div>
+        </div>
+
+        <div
+          v-if="!currentSections.length && current !== 'engine' && current !== 'data' && current !== 'security'"
+          class="panel"
+        >
+          <div class="panel-body empty">该分组暂无可编辑字段</div>
         </div>
       </div>
     </div>
@@ -1062,6 +1186,27 @@ onUnmounted(() => {
 .nav-item.on .nav-count {
   color: var(--accent);
   border-color: rgba(59, 130, 246, 0.4);
+}
+
+.settings-main {
+  min-width: 0;
+}
+.settings-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 22px;
+}
+.settings-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+}
+.settings-summary-item b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 

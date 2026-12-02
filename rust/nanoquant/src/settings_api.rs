@@ -480,6 +480,8 @@ fn migrate(name: &str, raw: &Value) -> Value {
             // 决策模式与多席位议会已彻底移除；清掉旧库残留字段，避免参数页/API 再出现。
             out.remove("mode");
             out.remove("personas");
+            // 费用/月度预算已移除；老库残留键不再透出或参与运行时。
+            out.remove("monthly_budget_usd");
         }
         _ => {}
     }
@@ -522,6 +524,7 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
             object.remove("require_agreement");
             object.remove("veto_only");
             object.remove("allow_ai_override");
+            object.remove("monthly_budget_usd");
         }
     }
     if group == "evolution" {

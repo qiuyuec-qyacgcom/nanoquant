@@ -44,10 +44,10 @@ const symbols = computed<SymbolRow[]>(() => data.value?.symbols || [])
 
 const CHAIN = [
   { key: 'channel', label: '交易通道', desc: '凭证 + 接口' },
-  { key: 'signal', label: '信号', desc: '5 因子评分' },
+  { key: 'signal', label: '信号', desc: '模型方向与评分' },
   { key: 'gates', label: '风控闸门', desc: '敞口/回撤/冷却' },
   { key: 'size', label: '仓位计算', desc: '风险预算→数量' },
-  { key: 'ai', label: 'AI 复核', desc: '否决/定杠杆' },
+  { key: 'ai', label: 'AI 复核', desc: '否决/降仓' },
   { key: 'order', label: '下单', desc: '市价 + 保护单' },
   { key: 'manage', label: '持仓管理', desc: '止损/移动/超时' },
 ]

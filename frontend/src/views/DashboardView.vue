@@ -447,7 +447,7 @@ useSilentRefresh(load, 3000)
       <div class="kpi">
         <div class="kpi-label">AI 用量 (30 天)</div>
         <div class="kpi-value">{{ usage?.total_30d?.calls ?? 0 }} <span class="muted" style="font-size: 14px">次</span></div>
-        <div class="kpi-foot">花费 ${{ (usage?.total_30d?.cost_usd || 0).toFixed(4) }} / 预算 ${{ usage?.budget?.monthly_usd ?? 0 }}</div>
+        <div class="kpi-foot">近 24h {{ usage?.total_30d?.calls_24h ?? 0 }} 次 · 只统计调用次数</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">信号模型</div>
@@ -486,26 +486,40 @@ useSilentRefresh(load, 3000)
             <div class="spacer" />
             <button class="btn btn-sm" :disabled="busy" @click="cycleNow">立即执行一轮</button>
           </div>
-          <div class="note" style="margin: 0">
-            交易环境:
-            <b>{{ status?.env_label || (status?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网') }}</b>
-            · 账户 {{ (status?.account as any)?.error ? '不可用：' + (status?.account as any)?.error : '已同步' }}
-            · 心跳 {{ (status?.heartbeat_age ?? -1) >= 0 ? status?.heartbeat_age + 's 前' : '无' }}
-            <template v-if="status?.liveness_threshold_sec">
-              （判活阈值 {{ status.liveness_threshold_sec }}s · 扫描周期 {{ status.cycle_interval_sec }}s）
-            </template>
-            · 数据延迟 {{ status?.last_cycle_ms }}ms
-            <template v-if="status?.rate_limit?.banned">
-              · <span class="down">
-                <template v-if="(status.rate_limit.declared_remaining ?? 0) > 0">
-                  交易所封禁至 {{ status.rate_limit.declared_label }}（还需约
-                  {{ Math.ceil((status.rate_limit.declared_remaining ?? 0) / 60) }} 分钟），
-                  本地 {{ status.rate_limit.ban_remaining }}s 后试探
-                </template>
-                <template v-else>交易所限频冷却 {{ status.rate_limit.ban_remaining }}s</template>
-                （权重 {{ status.rate_limit.used_weight }}/{{ status.rate_limit.capacity }}）
+          <div class="engine-status-grid">
+            <div class="kv">
+              <span>交易环境</span>
+              <span>{{ status?.env_label || (status?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网') }}</span>
+            </div>
+            <div class="kv">
+              <span>账户同步</span>
+              <span :class="{ down: (status?.account as any)?.error }">
+                {{ (status?.account as any)?.error ? '不可用：' + (status?.account as any)?.error : '已同步' }}
               </span>
-            </template>
+            </div>
+            <div class="kv">
+              <span>心跳</span>
+              <span>{{ (status?.heartbeat_age ?? -1) >= 0 ? status?.heartbeat_age + 's 前' : '无心跳' }}</span>
+            </div>
+            <div class="kv">
+              <span>上一轮耗时</span>
+              <span>{{ status?.last_cycle_ms ?? 0 }}ms</span>
+            </div>
+            <div v-if="status?.liveness_threshold_sec" class="kv">
+              <span>判活阈值 / 扫描周期</span>
+              <span>{{ status.liveness_threshold_sec }}s / {{ status.cycle_interval_sec }}s</span>
+            </div>
+          </div>
+          <div v-if="status?.rate_limit?.banned" class="note warn" style="margin: 0">
+            <span class="down">
+              <template v-if="(status.rate_limit.declared_remaining ?? 0) > 0">
+                交易所封禁至 {{ status.rate_limit.declared_label }}（还需约
+                {{ Math.ceil((status.rate_limit.declared_remaining ?? 0) / 60) }} 分钟），
+                本地 {{ status.rate_limit.ban_remaining }}s 后试探
+              </template>
+              <template v-else>交易所限频冷却 {{ status.rate_limit.ban_remaining }}s</template>
+              （权重 {{ status.rate_limit.used_weight }}/{{ status.rate_limit.capacity }}）
+            </span>
           </div>
           <div v-if="status?.trade_mode?.need_hedge" class="note warn" style="margin: 0">
             账户为单向持仓，系统按双向逐仓设计。
@@ -542,6 +556,7 @@ useSilentRefresh(load, 3000)
         </div>
       </div>
       <div class="panel-body stack" style="gap: 12px">
+        <div class="metric-group-title">超短线指标</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
             <span>点差闸门</span>
@@ -562,6 +577,7 @@ useSilentRefresh(load, 3000)
             </span>
           </div>
         </div>
+        <div class="metric-group-title">执行质量</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
             <span>下单延迟 P50</span>
@@ -584,6 +600,7 @@ useSilentRefresh(load, 3000)
             </span>
           </div>
         </div>
+        <div class="metric-group-title">延迟分段</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
             <span title="下单请求到回报的端到端延迟，最近 500 笔订单的 p50 / p95 / p99">下单 RTT</span>
@@ -627,6 +644,7 @@ useSilentRefresh(load, 3000)
         </div>
       </div>
       <div class="panel-body stack" style="gap: 12px">
+        <div class="metric-group-title">复核概览</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
             <span>AI 否决率</span>
@@ -649,16 +667,19 @@ useSilentRefresh(load, 3000)
             <span class="mono">{{ halfAi.topGate }}</span>
           </div>
         </div>
+        <div class="metric-group-title">仓位缩放分布</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric"><span>scale 0.5</span><span class="mono">{{ halfAi.scale05 }}</span></div>
           <div class="metric"><span>scale 0.75</span><span class="mono">{{ halfAi.scale075 }}</span></div>
           <div class="metric"><span>scale 0.9~1</span><span class="mono">{{ halfAi.scale09 }}</span></div>
           <div class="metric"><span>scale 无</span><span class="mono muted">{{ halfAi.scaleNone }}</span></div>
         </div>
+        <div class="metric-group-title">提示词档位</div>
         <div class="grid g2" style="gap: 10px">
           <div class="metric"><span>提示词 完整</span><span class="mono">{{ halfAi.promptFull }}</span></div>
           <div class="metric"><span>提示词 瘦身</span><span class="mono">{{ halfAi.promptSlim }}</span></div>
         </div>
+        <div class="metric-group-title">延迟分位</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
             <span>AI 延迟 P50</span>
@@ -1131,3 +1152,31 @@ useSilentRefresh(load, 3000)
     </template>
   </div>
 </template>
+<style scoped>
+.engine-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 42%, transparent);
+}
+.metric-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+.metric-group-title::before {
+  content: '';
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+</style>

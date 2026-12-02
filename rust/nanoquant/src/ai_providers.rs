@@ -583,9 +583,7 @@ async fn create_provider(
     if base_url.is_empty() {
         return Err(bad_request("base_url 不能为空"));
     }
-    if body.enabled && body.model.trim().is_empty() {
-        return Err(bad_request("启用供应商前请先探测并选择模型"));
-    }
+
     let effort = reasoning::normalize_effort(&body.reasoning_effort).to_string();
     let key = state.key_text().map_err(bad_request)?;
     let encrypted = secret::encrypt_secret(&key, &body.api_key).map_err(bad_request)?;
@@ -756,10 +754,7 @@ async fn patch_provider(
         let key = state.key_text().map_err(bad_request)?;
         row.api_key_enc = secret::encrypt_secret(&key, &api_key).map_err(bad_request)?;
     }
-    let has_model = !row.model.trim().is_empty() || !load_models(&conn, id).is_empty();
-    if row.enabled && !has_model {
-        return Err(bad_request("启用供应商前请先探测并添加模型"));
-    }
+
     let now = crate::now();
     conn.execute(
         "UPDATE ai_providers SET name=?1, protocol=?2, base_url=?3, api_key_enc=?4, model=?5, \
@@ -880,6 +875,9 @@ async fn fetch_models(
 struct TestProviderIn {
     #[serde(default = "default_test_prompt")]
     prompt: String,
+    /// 指定要探测的已添加模型；为空时沿用当前模型/供应商默认模型。
+    #[serde(default)]
+    model_id: Option<i64>,
 }
 
 fn default_test_prompt() -> String {
@@ -896,8 +894,18 @@ async fn test_provider(
         let Some(row) = load_provider(&conn, id) else {
             return Err(not_found());
         };
+        let requested = body.model_id.filter(|model_id| *model_id > 0);
+        if let Some(model_id) = requested {
+            let Some(model) = load_model(&conn, model_id) else {
+                return Err(bad_request("模型不存在"));
+            };
+            if model.provider_id != id {
+                return Err(bad_request("模型不属于该供应商"));
+            }
+        }
         let cfg = ai_client::read_ai_config_conn(&conn);
-        let model = selected_model(&conn, id, cfg.model_id);
+        let model_id = requested.unwrap_or(cfg.model_id);
+        let model = selected_model(&conn, id, model_id);
         provider_config_with_model(&row, &state.master_key, model.as_ref())
     };
     let messages = vec![ChatMessage::new("user", &body.prompt)];
@@ -905,7 +913,7 @@ async fn test_provider(
     call.json_mode = Some(false);
     call.retries = 0;
     let outcome = ai_client::chat(state.transport.as_ref(), &state.db, &provider, call).await;
-    let mut payload = json!({
+    Ok(json!({
         "ok": outcome.ok,
         "text": outcome.text.chars().take(2000).collect::<String>(),
         "error": outcome.error,
@@ -913,11 +921,9 @@ async fn test_provider(
         "model": outcome.model,
         "prompt_tokens": outcome.prompt_tokens,
         "completion_tokens": outcome.completion_tokens,
-        "cost_usd": outcome.cost_usd,
         "attempts": outcome.attempts,
-    });
-    payload["attempts"] = json!(payload["attempts"]);
-    Ok(payload.into())
+    })
+    .into())
 }
 
 #[derive(Deserialize)]
@@ -986,54 +992,7 @@ async fn diagnose_provider(
             "latency_ms": latency,
             "hint": if outcome.ok { "" } else { "检查网络/代理、模型名与余额" },
         }));
-        if outcome.ok {
-            let json_messages = vec![ChatMessage::new(
-                "user",
-                "只输出这个 JSON，不要任何其他文字：{\"ok\":true}",
-            )];
-            let mut json_call = ChatCall::new(&json_messages, "diagnose");
-            json_call.max_tokens = Some(4096);
-            json_call.temperature = Some(0.0);
-            json_call.json_mode = Some(true);
-            json_call.retries = 0;
-            let json_started = std::time::Instant::now();
-            let json_outcome =
-                ai_client::chat(state.transport.as_ref(), &state.db, &provider, json_call).await;
-            let json_latency = json_started.elapsed().as_millis() as i64;
-            let structured_ok =
-                json_outcome.ok && ai_client::extract_json(&json_outcome.text).is_ok();
-            checks.push(json!({
-                "name": "JSON 结构化输出",
-                "ok": structured_ok,
-                "detail": if structured_ok { "支持 response_format=json_object".to_string() } else { truncate_text(if json_outcome.error.is_empty() { "返回内容不是合法 JSON" } else { &json_outcome.error }, 160) },
-                "latency_ms": json_latency,
-                "hint": if structured_ok { "" } else { "系统会自动降级为纯文本 + 容错解析" },
-            }));
-        }
-        let models = ai_client::fetch_remote_models(
-            state.transport.as_ref(),
-            &provider.base_url,
-            &provider.api_key,
-            &provider.protocol,
-            12,
-        )
-        .await;
-        let models_ok = models["ok"].as_bool().unwrap_or(false);
-        let total = models["total"].as_i64().unwrap_or(0);
-        checks.push(json!({
-            "name": "/models 列表",
-            "ok": models_ok,
-            "detail": if models_ok { format!("发现 {total} 个模型") } else { truncate_text(models["error"].as_str().unwrap_or("未取到模型列表"), 160) },
-            "latency_ms": 0,
-            "hint": if models_ok { "" } else { "部分服务商不提供该接口, 不影响调用" },
-        }));
-        checks.push(json!({
-            "name": "用量估算",
-            "ok": true,
-            "detail": format!("单次决策约 {} prompt tokens (按 4.2K 字符上下文估算)", ai_client::estimate_tokens(&"x".repeat(4200))),
-            "latency_ms": 0,
-            "hint": "",
-        }));
+
     }
 
     let required = ["凭据", "接口地址", "模型", "基础对话"];
@@ -1331,7 +1290,7 @@ mod tests {
         let db = crate::test_support::temp_db(path, crate::test_support::AI_SCHEMA);
         db.lock()
             .execute_batch(
-                r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":0,"fallback_provider_ids":[],"max_calls_per_hour":30,"monthly_budget_usd":3}',0);"#,
+                r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":0,"fallback_provider_ids":[],"max_calls_per_hour":30}',0);"#,
             )
             .unwrap();
         db
@@ -1577,6 +1536,90 @@ mod tests {
         assert_eq!(models["ok"], true);
         assert_eq!(models["models"][0]["id"], "m1");
         assert_eq!(models["endpoint"], "https://api.example.com/v1/models");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn provider_can_be_enabled_without_model_and_model_probe_accepts_model_id() {
+        let path = std::env::temp_dir().join("nq-ai-providers-enable-empty.db");
+        let db = fixture(&path);
+        let transport: Arc<dyn AiTransport> = Arc::new(FakeTransport::http(
+            vec![HttpReply {
+                status: 200,
+                body: "{\"choices\":[{\"message\":{\"content\":\"正常\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}".to_string(),
+            }],
+            vec![],
+        ));
+        let router = app(db.clone(), transport);
+        let created = body(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/ai/providers")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"name":"empty","base_url":"https://api.example.com/v1","api_key":"k"}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let id = created["id"].as_i64().unwrap();
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/ai/providers/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "没有模型的供应商也应允许启用"
+        );
+
+        let model = body(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/ai/providers/{id}/models"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"model":"m1"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let model_id = model["model"]["id"].as_i64().unwrap();
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/ai/providers/{id}/test"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"prompt":"只回答两个字: 正常","model_id":{model_id}}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tested = body(response).await;
+        assert_eq!(tested["ok"], true, "{}", tested);
+        assert_eq!(tested["model"], "m1", "探测必须使用指定的模型");
         let _ = std::fs::remove_file(&path);
     }
 

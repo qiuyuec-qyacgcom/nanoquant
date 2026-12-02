@@ -307,6 +307,7 @@ a {
   font-size: 11px;
   color: var(--muted);
   margin-top: 5px;
+  line-height: 1.5;
 }
 
 /* ------------------------------------------------------------------ grid */
@@ -338,6 +339,78 @@ a {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* ------------------------------------------------------- 页面通用排版 */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar .input,
+.toolbar .select {
+  width: auto;
+  min-width: 110px;
+}
+.toolbar-label {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--panel-2) 35%, transparent);
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 16px;
+}
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.kv > span:first-child {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.kv > span:last-child {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 12px;
+}
+.field-grid .field {
+  min-width: 0;
+}
+.table td.wrap,
+.table th.wrap {
+  white-space: normal;
+  word-break: break-word;
+}
+.table td .subline {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.section-gap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 @media (max-width: 1180px) {

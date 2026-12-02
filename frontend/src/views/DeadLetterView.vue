@@ -132,31 +132,33 @@ useSilentRefresh(load, 20000)
         <div v-if="!items.length" class="empty" style="padding: 40px">
           {{ loading ? '加载中…' : '没有待补偿的记录' }}
         </div>
-        <table v-else class="table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>类型</th>
-              <th>client_order_id</th>
-              <th>错误</th>
-              <th>尝试</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in items" :key="row.id">
-              <td class="mono muted">{{ timeStr(row.ts) }}</td>
-              <td>{{ KIND_LABEL[row.kind] || row.kind }}</td>
-              <td class="mono muted">{{ cid(row) || '—' }}</td>
-              <td class="mono down" style="white-space: normal; max-width: 420px">{{ row.error }}</td>
-              <td class="mono">{{ row.attempts }}</td>
-              <td class="row" style="gap: 6px">
-                <button class="btn btn-xs" :disabled="busyId === row.id" @click="replay(row)">重放</button>
-                <button class="btn btn-xs" :disabled="busyId === row.id" @click="ignore(row)">忽略</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-else class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>类型</th>
+                <th>client_order_id</th>
+                <th>错误</th>
+                <th>尝试</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in items" :key="row.id">
+                <td class="mono muted">{{ timeStr(row.ts) }}</td>
+                <td>{{ KIND_LABEL[row.kind] || row.kind }}</td>
+                <td class="mono muted">{{ cid(row) || '—' }}</td>
+                <td class="mono down" style="white-space: normal; max-width: 420px">{{ row.error }}</td>
+                <td class="mono">{{ row.attempts }}</td>
+                <td class="row" style="gap: 6px">
+                  <button class="btn btn-xs" :disabled="busyId === row.id" @click="replay(row)">重放</button>
+                  <button class="btn btn-xs" :disabled="busyId === row.id" @click="ignore(row)">忽略</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -164,25 +166,7 @@ useSilentRefresh(load, 20000)
 
 <style scoped>
 .table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-}
-.table th,
-.table td {
-  padding: 7px 10px;
-  text-align: left;
-  border-bottom: 1px solid rgba(148, 170, 200, 0.07);
-  vertical-align: top;
-}
-.table th {
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.table tbody tr:hover {
-  background: rgba(148, 170, 200, 0.04);
+  min-width: 860px;
 }
 code {
   font-size: 11px;

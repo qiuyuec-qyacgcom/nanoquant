@@ -163,8 +163,8 @@ useSilentRefresh(load, 15000)
       </div>
       <div class="panel-body">
         <div class="grid g3" style="gap: 10px">
-          <div v-for="c in diag?.checks || []" :key="c.name" class="panel" style="background: rgba(10,18,32,0.6)">
-            <div class="panel-body" style="padding: 12px">
+          <div v-for="c in diag?.checks || []" :key="c.name" class="panel panel-flat diag-card">
+            <div class="panel-body diag-card-body">
               <div class="row">
                 <span class="dot" :class="c.ok ? 'on' : 'err'" />
                 <span style="font-weight: 600; font-size: 12px">{{ c.name }}</span>
@@ -366,7 +366,7 @@ useSilentRefresh(load, 15000)
             </tr>
           </tbody>
         </table>
-        <div v-if="archivePreview" class="panel-body stack" style="gap: 8px; border-top: 1px solid rgba(148,170,200,0.08)">
+        <div v-if="archivePreview" class="panel-body stack" style="gap: 8px; border-top: 1px solid var(--line-soft)">
           <div class="row" style="gap: 8px">
             <span class="mono" style="font-size: 11px">{{ archivePreview.name }}</span>
             <span class="tag tag-dim">{{ archivePreview.rows.length }} 行</span>
@@ -397,16 +397,15 @@ useSilentRefresh(load, 15000)
       <div class="panel">
         <div class="panel-hd"><span class="panel-title">运行环境</span></div>
         <div class="panel-body">
-          <table class="table">
-            <tbody>
-              <tr><td class="muted" style="width: 120px">版本</td><td class="mono">{{ info?.app }} v{{ info?.version }} · 构建 {{ buildTimeText }}</td></tr>
-              <tr><td class="muted">平台</td><td class="mono" style="white-space: normal">{{ info?.platform }}</td></tr>
-              <tr><td class="muted">启动时间</td><td class="mono">{{ timeStr(info?.started_at || 0) }}</td></tr>
-              <tr><td class="muted">运行时长</td><td class="mono">{{ Math.floor((info?.uptime || 0) / 60) }} 分钟</td></tr>
-              <tr><td class="muted">数据目录</td><td class="mono muted" style="white-space: normal">{{ info?.paths?.data }}</td></tr>
-              <tr><td class="muted">交易环境</td><td class="mono">{{ info?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网' }}</td></tr>
-            </tbody>
-          </table>
+          <div class="kv-grid">
+            <div class="kv"><span>版本</span><span>{{ info?.app }} v{{ info?.version }}</span></div>
+            <div class="kv"><span>构建时间</span><span>{{ buildTimeText }}</span></div>
+            <div class="kv"><span>平台</span><span>{{ info?.platform || '—' }}</span></div>
+            <div class="kv"><span>启动时间</span><span>{{ timeStr(info?.started_at || 0) }}</span></div>
+            <div class="kv"><span>运行时长</span><span>{{ Math.floor((info?.uptime || 0) / 60) }} 分钟</span></div>
+            <div class="kv"><span>交易环境</span><span>{{ info?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网' }}</span></div>
+            <div class="kv" style="grid-column: 1 / -1"><span>数据目录</span><span :title="info?.paths?.data">{{ info?.paths?.data || '—' }}</span></div>
+          </div>
         </div>
       </div>
 
@@ -431,13 +430,28 @@ useSilentRefresh(load, 15000)
       <div class="panel-hd">
         <span class="panel-title">服务日志</span>
         <div class="right">
-          <input v-model="keyword" class="input" placeholder="关键字过滤" style="width: 160px; padding: 5px 9px" @keyup.enter="loadLogs" />
+          <input v-model="keyword" class="input" placeholder="关键字过滤" style="width: 180px; padding: 5px 9px" @keyup.enter="loadLogs" />
           <button class="btn btn-sm" @click="loadLogs">刷新</button>
         </div>
       </div>
       <div class="panel-body">
-        <pre class="code" style="max-height: 420px">{{ (logs || []).join('\n') || '暂无日志' }}</pre>
+        <pre class="code log-pre">{{ (logs || []).join('\n') || '暂无日志' }}</pre>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.diag-card {
+  min-width: 0;
+}
+.diag-card-body {
+  padding: 12px;
+}
+.log-pre {
+  max-height: 460px;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+</style>

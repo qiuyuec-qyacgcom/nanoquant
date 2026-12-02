@@ -4,6 +4,7 @@
  * 权限沿用后台登录鉴权；构建耗时较长，按钮期间禁用并展示后端日志。
  */
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { getToken, http } from '../api/client'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { timeStr } from '../utils/format'
@@ -55,13 +56,15 @@ const error = ref('')
 const notice = ref('')
 const versionInput = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
-const role = ref('signal_generation')
+const route = useRoute()
 const ROLES = [
   { value: 'signal_generation', label: '信号生成' },
   { value: 'ai_review', label: 'AI 复核' },
   { value: 'risk_judgement', label: '风险判断' },
   { value: 'execution_optimization', label: '执行优化' },
 ]
+const wantedRole = String(route.query.role || '')
+const role = ref(ROLES.some((item) => item.value === wantedRole) ? wantedRole : 'signal_generation')
 
 const candidates = computed(() => versions.value.filter((item) => item.status === 'candidate').length)
 const activeVersion = computed(() => status.value?.active || versions.value.find((item) => item.is_active) || null)
@@ -302,8 +305,8 @@ useSilentRefresh(() => load(true), 30_000)
         <span class="panel-title">版本列表</span>
         <span class="muted" style="font-size: 11px">{{ versions.length }} 个版本</span>
       </div>
-      <div class="panel-body" style="padding: 0">
-        <table class="table">
+      <div class="panel-body flush table-scroll">
+        <table class="table version-table">
           <thead>
             <tr>
               <th style="width: 160px">版本</th>
@@ -396,3 +399,8 @@ useSilentRefresh(() => load(true), 30_000)
     </div>
   </div>
 </template>
+<style scoped>
+.version-table {
+  min-width: 1040px;
+}
+</style>

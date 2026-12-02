@@ -334,6 +334,7 @@ pub(crate) async fn exchange_contracts(db: &Db) -> Result<Vec<Value>, (StatusCod
     static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
         std::sync::LazyLock::new(|| {
             reqwest::Client::builder()
+                .user_agent(crate::USER_AGENT)
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
         });

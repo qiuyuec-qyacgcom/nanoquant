@@ -59,8 +59,12 @@ export const BASE_META: Record<string, FieldMeta> = {
   },
   max_symbols_per_cycle: { label: '每轮扫描标的', unit: '个', hint: '按信号分从标的池取前 N 个' },
   scan_concurrency: { label: '扫描并发', unit: '路', hint: '串行时 12 个标的约 2.2s；并发只降延迟，不增加权重' },
-  max_positions: { label: '最大同时持仓', unit: '个' },
-  trading_windows: { label: '交易时段', widget: 'tags', hint: 'HH:MM-HH:MM，可多个；00:00-24:00 表示全天' },
+  max_positions: { label: '最大同时持仓', unit: '个', hint: '同时持有的最大仓位数；与「同向持仓上限」同时生效，取更小值' },
+  trading_windows: {
+    label: '交易时段',
+    widget: 'time-windows',
+    hint: '只在时段内开新仓，持仓管理不受限；勾选「全天」即 00:00-24:00，支持跨夜与多段',
+  },
   timezone_offset: { label: '时区偏移', unit: '小时', hint: '交易时段所用时区，中国为 +8；仅此一处生效' },
   order_type: {
     label: '下单类型',
@@ -167,7 +171,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   volume_ratio_min: { label: '最小量比', hint: '低于该值的信号被过滤' },
   atr_pct_min: { label: 'ATR 下限', unit: '%', hint: '波动太小不足以覆盖手续费' },
   atr_pct_max: { label: 'ATR 上限', unit: '%', hint: '波动过大不参与' },
-  min_24h_quote_volume: { label: '24H 最小成交额', unit: 'USDT' },
+  min_24h_quote_volume: { label: '24H 最小成交额', unit: 'USDT', hint: '24 小时成交额低于该值的标的不参与本轮扫描' },
 
   trailing_pct: { label: '移动止损回撤', unit: '%', hint: '保证金收益率回撤；价格回撤 = 该值 ÷ 杠杆，0 表示关闭' },
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },
@@ -194,7 +198,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   proxy: { label: 'HTTP 代理', hint: '形如 http://127.0.0.1:7890，留空不使用' },
   kline_limit: { label: 'K 线长度', unit: '根', hint: '引擎内部取价使用，不作为对外行情接口' },
   ticker_ttl_sec: { label: '行情缓存', unit: '秒', hint: '引擎内部 ticker 缓存，减少 API 权重' },
-  kline_ttl_sec: { label: 'K 线缓存', unit: '秒' },
+  kline_ttl_sec: { label: 'K 线缓存', unit: '秒', hint: '引擎内部 K 线缓存时长，减少重复拉取与 API 权重' },
   book_ws_enabled: { label: '本地盘口', hint: '开启后用 bookTicker WebSocket 维护买一/卖一；关闭则完全走 REST' },
   book_stale_ms: { label: '盘口过期', unit: '毫秒', hint: '本地盘口超过该时长未更新就回退 REST' },
 
@@ -207,8 +211,8 @@ export const BASE_META: Record<string, FieldMeta> = {
   min_confidence: { label: '心法最低置信度', hint: '低于该置信度的复盘结论不进入心法库' },
   global_review_every_trades: { label: '全局复盘间隔', unit: '笔', hint: '闭环交易累计每多少笔做一次全局复盘；0=关闭自动触发' },
   guard_strict: { label: '严格防污染', hint: '拦截放宽风控类结论' },
-  auto_disable_negative: { label: '负向心法自动降权' },
-  max_rule_chars: { label: '心法最大字数', unit: '字' },
+  auto_disable_negative: { label: '负向心法自动降权', hint: '命中后表现持续为负的心法自动降低注入权重，避免反复污染决策' },
+  max_rule_chars: { label: '心法最大字数', unit: '字', hint: '单条心法正文的最大字数，超出会在保存时截断，避免挤占上下文预算' },
 
   retention: { label: '备份保留份数', unit: '份', hint: '只保留最近几份备份' },
   encrypt: { label: '备份加密', hint: 'Fernet 对称加密' },
@@ -254,7 +258,11 @@ export const BASE_META: Record<string, FieldMeta> = {
   alert_telegram_token: { label: 'Telegram Bot Token', hint: '向 BotFather 申请；留空则不发 Telegram' },
   alert_telegram_chat_id: { label: 'Telegram Chat ID', hint: '接收告警的会话或群组 ID' },
   alert_cooldown_sec: { label: '同类告警冷却', unit: '秒', hint: '同一类别在窗口内只发一次' },
-  alert_quiet_hours: { label: '静默时段', hint: '如 23:00-07:00，期间只放行 error；留空=不静默' },
+  alert_quiet_hours: {
+    label: '静默时段',
+    widget: 'time-range',
+    hint: '静默期间只放行 error 级告警；开始晚于结束表示跨夜，留空=不静默',
+  },
   alert_template: { label: '消息模板', hint: '支持 {level} {category} {message} {time}；留空=默认格式' },
   alert_digest_enabled: { label: '摘要模式', hint: '开启后 warn 攒到间隔合并成一条，error 仍然即时' },
   alert_digest_minutes: { label: '摘要间隔', unit: '分钟', hint: 'warn 级告警合并成一条的间隔' },
@@ -319,7 +327,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       label: 'AI 不可用时仓位',
       unit: '×',
       min: 0, max: 1, step: 0.05,
-      hint: 'AI 超时、报错或预算耗尽时仍按量化信号开仓，但仓位乘该系数；0.5=半仓；AI 明确否决/观望仍不开仓',
+      hint: 'AI 超时、报错或复核时限耗尽时仍按量化信号开仓，但仓位乘该系数；0.5=半仓；AI 明确否决/观望仍不开仓',
     },
     high_score_threshold: {
       label: '高分免复核线',
@@ -350,26 +358,21 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       hint: '单次 AI 复核的最长等待；超时按 AI 不可用降仓处理',
     },
     review_budget_sec: {
-      label: '每轮复核预算',
+      label: '每轮复核时限',
       unit: '秒',
       min: 5, max: 120, step: 1,
-      hint: '一轮扫描的 AI 复核总预算；耗尽后剩余候选不再调用 AI，直接降仓执行',
+      hint: '一轮扫描里 AI 复核的总时长；耗尽后剩余候选不再调用 AI，直接降仓执行',
     },
     provider_id: {
       label: '当前模型',
-      hint: 'AI 复核使用的模型（由其供应商决定）；同一时间只允许开启并选择一家供应商',
+      widget: 'model',
+      hint: 'AI 复核使用的主模型；从已添加模型中选择，选择后自动同步供应商。模型管理入口在「AI 治理 → AI 供应商」',
     },
     max_calls_per_hour: {
       label: '每小时调用上限',
       unit: '次',
       min: 1, max: 10000, step: 1,
-      hint: 'AI 调用的小时预算；仍需受每轮复核预算约束',
-    },
-    monthly_budget_usd: {
-      label: '每月费用上限',
-      unit: 'USD',
-      min: 0, max: 1000000, step: 0.1,
-      hint: '估算调用费用达到该值后停止 AI 复核；0=不限制',
+      hint: '每小时最多调用多少次 AI；只限制调用次数，不涉及费用',
     },
     timeout_sec: {
       label: '模型请求超时',
@@ -387,7 +390,12 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
 
     decision_schema_version: {
       label: '决策协议版本',
-      hint: 'AI 输出协议版本；当前为 2，通常不要修改',
+      widget: 'seg',
+      options: [
+        [2, 'v2 紧凑'],
+        [1, 'v1 详细'],
+      ],
+      hint: 'AI 输出协议版本；建议保持 v2，切换前确认模型提示词兼容',
     },
 
     min_confidence: { label: 'AI 最低置信度', hint: '低于该值的模型裁决不采纳' },
@@ -417,11 +425,33 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   },
   evolution: {
     min_confidence: { label: '心法最低置信度', hint: '低于该值的复盘结论不进入心法库' },
-    model_id: { label: '自进化模型', hint: 'auto=跟随供应商链，也可指定某个已启用的模型' },
-    reasoning_effort: { label: '推理强度', hint: 'low / medium / high / max；越高思考越深、耗时越长' },
+    model_id: { label: '自进化模型', widget: 'model', hint: 'auto=跟随启用的供应商，也可指定某个已添加模型；选择入口已迁到「AI 治理 → 运行模型」' },
+    reasoning_effort: {
+      label: '推理强度',
+      widget: 'select',
+      options: [
+        ['low', '低 · 速度优先'],
+        ['medium', '中'],
+        ['high', '高 · 推荐'],
+        ['max', '极值 · 最慢最深入'],
+      ],
+      hint: '越高思考越深、耗时越长；复盘建议 high',
+    },
     thinking_timeout: { label: '思考超时', unit: '秒', min: 60, max: 600, step: 10, hint: '单次自进化复盘思考的最长等待；范围 60–600 秒' },
-    analysis_depth: { label: '分析深度', hint: 'standard=常规复盘，deep=更深层的证据与离场归因分析' },
-    start_time: { label: '复盘开始时间', hint: '早于此时间的历史人工订单将被过滤，仅复盘之后的量化实盘单' },
+    analysis_depth: {
+      label: '分析深度',
+      widget: 'select',
+      options: [
+        ['standard', '常规复盘'],
+        ['deep', '深度复盘 · 含证据与离场归因'],
+      ],
+      hint: 'deep 会分析证据链与离场机制，token 消耗更高',
+    },
+    start_time: {
+      label: '复盘开始时间',
+      widget: 'datetime',
+      hint: '早于此时间的历史人工订单将被过滤，仅复盘之后的量化实盘单；留空=不限制',
+    },
     scheduler_enabled: { label: '定时复盘（默认关闭）', hint: '开启后进程内每 60 秒检查一次，到期自动跑批量复盘；关闭时仅保留手动执行' },
     scheduler_interval_min: { label: '定时复盘间隔（分钟）', unit: '分钟', hint: '范围 5–1440 分钟；两次自动批量复盘的最小间隔' },
   },
@@ -438,7 +468,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     realtime_enabled: { label: 'SSE 实时', hint: '配置 API Key 后启用；断线自动用 since_id 重连' },
     veto_enabled: { label: '负面否决', hint: '利空且命中交易对时否决同向开多' },
     veto_window_min: { label: '否决回看窗口', unit: '分钟', hint: '范围 5–240' },
-    veto_min_importance: { label: '最低重要度', hint: '0–3，低于该等级的利空不触发否决' },
+    veto_min_importance: { label: '最低重要度', min: 0, max: 3, step: 1, hint: '0–3，低于该等级的利空不触发否决' },
     veto_max_items: { label: '否决引用条数', unit: '条', hint: '范围 1–10' },
   },
   data: {

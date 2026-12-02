@@ -434,6 +434,14 @@ impl crate::review::AiReviewer for CachedAnswerReviewer<'_> {
 /// 低分分流拒绝的原因前缀。事件文案按这个前缀区分「分流拒绝」与「AI 不可用」。
 const SCORE_SPLIT_LOW_PREFIX: &str = "评分低于 AI 分流下限";
 
+/// 交易所 IP 级限流不是引擎逻辑故障，事件降为 warn，避免实时事件持续报「引擎循环异常」。
+fn is_exchange_rate_limit(error: &str) -> bool {
+    error.contains("HTTP 418")
+        || error.contains("I'm a teapot")
+        || error.contains("IP 被限流")
+        || error.contains("限流冷却中")
+}
+
 /// 缓存键：mode + symbol + 方向 + 0.05 粒度评分桶。
 /// mode 必须参与，避免 demo 与 live 同标的同桶复用 AI 结论。
 fn review_cache_key(mode: &str, symbol: &str, side: &str, score: f64) -> String {
@@ -3781,12 +3789,12 @@ fn managed_positions(
     }
 
     /// 复核失败的引擎事件文案：低分分流拒绝与 AI 不可用要分开，便于排查。
+    /// 事件只保留简短标题，详细原因仍写 payload 与信号审计，避免实时事件被长文淹没。
     fn review_event_message(reason: &str) -> String {
         if reason.starts_with(SCORE_SPLIT_LOW_PREFIX) {
             "评分分流拒绝（低评分）".to_string()
         } else {
-            let detail: String = reason.chars().take(160).collect();
-            format!("AI 复核跳过开仓: {detail}")
+            "AI 复核跳过开仓".to_string()
         }
     }
 
@@ -7424,10 +7432,15 @@ fn managed_positions(
             );
         }
         if let Err(error) = &result {
+            let rate_limited = is_exchange_rate_limit(error);
             self.events.record(
-                "error",
+                if rate_limited { "warn" } else { "error" },
                 "engine",
-                &format!("引擎循环异常: {error}"),
+                &if rate_limited {
+                    format!("交易所限流，本轮暂停：{error}")
+                } else {
+                    format!("引擎循环异常: {error}")
+                },
                 serde_json::json!({"detail": error}),
             );
         }
@@ -10891,9 +10904,20 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
         assert_eq!(
             EngineRuntime::review_event_message("AI 复核失败，按 fail-open 降仓: timeout"),
-            "AI 复核跳过开仓: AI 复核失败，按 fail-open 降仓: timeout",
-            "其他复核失败要保留真实原因"
+            "AI 复核跳过开仓",
+            "其他复核失败保持简短事件标题，详细原因在 payload"
         );
+    }
+
+    #[test]
+    fn exchange_rate_limit_is_not_reported_as_engine_panic() {
+        assert!(is_exchange_rate_limit(
+            "全部标的行情不可用：BTCUSDT: Unavailable(\"交易所 IP 被限流（HTTP 418，https://fapi.binance.com），900s 内暂停对外请求\")"
+        ));
+        assert!(is_exchange_rate_limit(
+            "交易所请求失败 (/fapi/v1/premiumIndex, HTTP 418 I'm a teapot)"
+        ));
+        assert!(!is_exchange_rate_limit("交易所快照超时"));
     }
 
     struct ScaleReviewer {

@@ -115,7 +115,7 @@ onMounted(load)
 
 <template>
   <div class="stack">
-    <div class="hint">{{ loopHint }}</div>
+    <div class="note">{{ loopHint }}</div>
     <div class="kpi-grid">
       <div class="kpi">
         <div class="kpi-label">决策总数</div>

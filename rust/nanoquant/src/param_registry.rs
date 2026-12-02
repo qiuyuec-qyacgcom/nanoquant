@@ -131,7 +131,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("ai", "min_confidence", 0.0, 1.0, 0.01),
     ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
-    ("ai", "monthly_budget_usd", 0.0, 1.0e6, 0.1),
+
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
     ("ai", "decision_schema_version", 1.0, 10.0, 1.0),
