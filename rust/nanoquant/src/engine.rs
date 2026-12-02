@@ -825,6 +825,8 @@ struct ControlIn {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    reverse_entry: Option<bool>,
+    #[serde(default)]
     confirm: String,
 }
 
@@ -847,6 +849,13 @@ async fn control(State(db): State<Db>, Json(body): Json<ControlIn>) -> (StatusCo
     }
     if let Some(enabled) = body.enabled {
         write_state(&db, "enabled", if enabled { "true" } else { "false" });
+    }
+    if let Some(reverse_entry) = body.reverse_entry {
+        write_state(
+            &db,
+            "reverse_entry",
+            if reverse_entry { "true" } else { "false" },
+        );
     }
     (
         StatusCode::OK,
@@ -1734,6 +1743,7 @@ fn read_status(db: &Db) -> Value {
     let Ok(conn) = db.read() else {
         return json!({
             "enabled": false,
+            "reverse_entry": false,
             "mode": "demo",
             "env": "demo",
             "env_label": "模拟盘 · 币安测试网",
@@ -1790,6 +1800,7 @@ fn read_status(db: &Db) -> Value {
     let started_at = get("service_started_at").parse::<i64>().unwrap_or(0);
     json!({
         "enabled": get("enabled") == "true",
+        "reverse_entry": get("reverse_entry") == "true",
         "mode": mode,
         "env": mode,
         "env_label": if mode == "live" { "实盘 · 币安主网" } else { "模拟盘 · 币安测试网" },

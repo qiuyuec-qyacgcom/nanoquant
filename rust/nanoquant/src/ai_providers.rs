@@ -70,7 +70,14 @@ pub fn routes() -> Router<AiState> {
         )
         .route("/ai/providers/{id}/test", post(test_provider))
         .route("/ai/providers/{id}/diagnose", get(diagnose_provider))
-        .route("/ai/providers/{id}/models", get(provider_models))
+        .route(
+            "/ai/providers/{id}/models",
+            get(provider_models).post(add_provider_model),
+        )
+        .route(
+            "/ai/models/{id}",
+            axum::routing::patch(patch_model).delete(delete_model),
+        )
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +104,117 @@ struct ProviderRow {
 const PROVIDER_COLUMNS: &str = "id, name, protocol, base_url, api_key_enc, model, temperature, \
      max_tokens, reasoning_effort, timeout_sec, json_mode, enabled, priority, role, extra, \
      created_at, updated_at";
+
+#[derive(Debug, Clone)]
+struct ModelRow {
+    id: i64,
+    provider_id: i64,
+    model: String,
+    temperature: f64,
+    max_tokens: i64,
+    reasoning_effort: String,
+    timeout_sec: i64,
+    created_at: i64,
+    updated_at: i64,
+}
+
+const MODEL_COLUMNS: &str = "id, provider_id, model, temperature, max_tokens, reasoning_effort, \
+     timeout_sec, created_at, updated_at";
+
+fn load_models(conn: &rusqlite::Connection, provider_id: i64) -> Vec<ModelRow> {
+    let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT {MODEL_COLUMNS} FROM ai_models WHERE provider_id=?1 ORDER BY id ASC"
+    )) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([provider_id], |row| {
+        Ok(ModelRow {
+            id: row.get(0)?,
+            provider_id: row.get(1)?,
+            model: row.get(2)?,
+            temperature: row.get(3)?,
+            max_tokens: row.get(4)?,
+            reasoning_effort: row.get(5)?,
+            timeout_sec: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        })
+    });
+    match rows {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn load_model(conn: &rusqlite::Connection, id: i64) -> Option<ModelRow> {
+    conn.query_row(
+        &format!("SELECT {MODEL_COLUMNS} FROM ai_models WHERE id=?1"),
+        [id],
+        |row| {
+            Ok(ModelRow {
+                id: row.get(0)?,
+                provider_id: row.get(1)?,
+                model: row.get(2)?,
+                temperature: row.get(3)?,
+                max_tokens: row.get(4)?,
+                reasoning_effort: row.get(5)?,
+                timeout_sec: row.get(6)?,
+                created_at: row.get(7)?,
+                updated_at: row.get(8)?,
+            })
+        },
+    )
+    .ok()
+}
+
+fn serialize_model(row: &ModelRow) -> Value {
+    json!({
+        "id": row.id,
+        "provider_id": row.provider_id,
+        "model": row.model,
+        "temperature": row.temperature,
+        "max_tokens": row.max_tokens,
+        "reasoning_effort": if row.reasoning_effort.is_empty() { "auto".to_string() } else { row.reasoning_effort.clone() },
+        "timeout_sec": row.timeout_sec,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    })
+}
+
+fn provider_config_with_model(
+    row: &ProviderRow,
+    master_key: &[u8],
+    model: Option<&ModelRow>,
+) -> ProviderConfig {
+    let mut config = provider_config(row, master_key);
+    if let Some(model) = model {
+        config.model = model.model.clone();
+        config.temperature = model.temperature;
+        config.max_tokens = model.max_tokens;
+        config.reasoning_effort = if model.reasoning_effort.is_empty() {
+            "auto".to_string()
+        } else {
+            model.reasoning_effort.clone()
+        };
+        config.timeout_sec = model.timeout_sec;
+    }
+    config
+}
+
+fn selected_model(
+    conn: &rusqlite::Connection,
+    provider_id: i64,
+    model_id: i64,
+) -> Option<ModelRow> {
+    if model_id > 0 {
+        if let Some(model) = load_model(conn, model_id) {
+            if model.provider_id == provider_id {
+                return Some(model);
+            }
+        }
+    }
+    load_models(conn, provider_id).into_iter().next()
+}
 
 fn load_providers(conn: &rusqlite::Connection) -> Vec<ProviderRow> {
     let sql = format!("SELECT {PROVIDER_COLUMNS} FROM ai_providers ORDER BY priority ASC, id ASC");
@@ -222,6 +340,10 @@ pub fn provider_chain(state: &AiState) -> (ai_client::AiConfig, Vec<ProviderConf
     let conn = state.db.lock();
     let cfg = ai_client::read_ai_config_conn(&conn);
     let rows = load_providers(&conn);
+    let models: HashMap<i64, Vec<ModelRow>> = rows
+        .iter()
+        .map(|row| (row.id, load_models(&conn, row.id)))
+        .collect();
     let p95 = if cfg.provider_order_mode == "fastest" {
         provider_p95_latency(&conn, crate::now() - 86400, 5)
     } else {
@@ -231,8 +353,22 @@ pub fn provider_chain(state: &AiState) -> (ai_client::AiConfig, Vec<ProviderConf
     let enabled: Vec<ProviderConfig> = rows
         .iter()
         .filter(|row| row.enabled)
-        .map(|row| provider_config(row, &state.master_key))
-        .filter(|provider| !provider.api_key.is_empty())
+        .filter_map(|row| {
+            let provider_models = models.get(&row.id);
+            let selected = provider_models.and_then(|items| {
+                if cfg.model_id > 0 {
+                    items.iter().find(|model| model.id == cfg.model_id)
+                } else {
+                    items.first()
+                }
+            });
+            let provider = provider_config_with_model(row, &state.master_key, selected);
+            if provider.api_key.is_empty() || provider.model.trim().is_empty() {
+                None
+            } else {
+                Some(provider)
+            }
+        })
         .collect();
     let find = |id: i64| enabled.iter().find(|provider| provider.id == id).cloned();
     let mut chain: Vec<ProviderConfig> = Vec::new();
@@ -342,7 +478,16 @@ async fn list_providers(State(state): State<AiState>) -> Json<Value> {
     let conn = state.db.lock();
     let items: Vec<Value> = load_providers(&conn)
         .iter()
-        .map(|row| serialize(row, &state.master_key))
+        .map(|row| {
+            let mut item = serialize(row, &state.master_key);
+            item["models"] = Value::Array(
+                load_models(&conn, row.id)
+                    .iter()
+                    .map(serialize_model)
+                    .collect(),
+            );
+            item
+        })
         .collect();
     let cfg = ai_client::read_ai_config_conn(&conn);
     json!({
@@ -350,6 +495,7 @@ async fn list_providers(State(state): State<AiState>) -> Json<Value> {
         "active": {
 
             "provider_id": cfg.provider_id,
+            "model_id": cfg.model_id,
             "fallbacks": cfg.fallback_provider_ids,
             "enabled": cfg.enabled,
         }
@@ -482,6 +628,23 @@ async fn create_provider(
     )
     .map_err(|error| bad_request(format!("写入模型配置失败: {error}")))?;
     let provider_id = conn.last_insert_rowid();
+    if !body.model.trim().is_empty() {
+        conn.execute(
+            "INSERT OR IGNORE INTO ai_models(provider_id,model,temperature,max_tokens,reasoning_effort,timeout_sec,created_at,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            (
+                provider_id,
+                body.model.trim(),
+                clamp_temperature(Some(body.temperature)),
+                clamp_max_tokens(Some(body.max_tokens)),
+                reasoning::normalize_effort(&body.reasoning_effort),
+                clamp_timeout(Some(body.timeout_sec)),
+                now,
+                now,
+            ),
+        )
+        .map_err(|error| bad_request(format!("写入模型失败: {error}")))?;
+    }
     if body.enabled {
         // 供应商单活：启用新供应商时关闭其余供应商，并把它设为当前供应商。
         conn.execute(
@@ -593,8 +756,9 @@ async fn patch_provider(
         let key = state.key_text().map_err(bad_request)?;
         row.api_key_enc = secret::encrypt_secret(&key, &api_key).map_err(bad_request)?;
     }
-    if row.enabled && row.model.trim().is_empty() {
-        return Err(bad_request("启用供应商前请先探测并选择模型"));
+    let has_model = !row.model.trim().is_empty() || !load_models(&conn, id).is_empty();
+    if row.enabled && !has_model {
+        return Err(bad_request("启用供应商前请先探测并添加模型"));
     }
     let now = crate::now();
     conn.execute(
@@ -651,6 +815,8 @@ async fn delete_provider(
     if load_provider(&conn, id).is_none() {
         return Err(not_found());
     }
+    conn.execute("DELETE FROM ai_models WHERE provider_id = ?1", [id])
+        .map_err(|error| bad_request(format!("删除供应商模型失败: {error}")))?;
     conn.execute("DELETE FROM ai_providers WHERE id = ?1", [id])
         .map_err(|error| bad_request(format!("删除模型配置失败: {error}")))?;
     let cfg = ai_client::read_ai_config_conn(&conn);
@@ -730,7 +896,9 @@ async fn test_provider(
         let Some(row) = load_provider(&conn, id) else {
             return Err(not_found());
         };
-        provider_config(&row, &state.master_key)
+        let cfg = ai_client::read_ai_config_conn(&conn);
+        let model = selected_model(&conn, id, cfg.model_id);
+        provider_config_with_model(&row, &state.master_key, model.as_ref())
     };
     let messages = vec![ChatMessage::new("user", &body.prompt)];
     let mut call = ChatCall::new(&messages, "test");
@@ -763,14 +931,16 @@ async fn diagnose_provider(
     Path(id): Path<i64>,
     Query(query): Query<DiagnoseQuery>,
 ) -> Json<Value> {
-    let row = {
+    let (row, model) = {
         let conn = state.db.lock();
-        load_provider(&conn, id)
+        let Some(row) = load_provider(&conn, id) else {
+            return json!({ "ok": false, "error": "模型配置不存在" }).into();
+        };
+        let cfg = ai_client::read_ai_config_conn(&conn);
+        let model = selected_model(&conn, id, cfg.model_id);
+        (row, model)
     };
-    let Some(row) = row else {
-        return json!({ "ok": false, "error": "模型配置不存在" }).into();
-    };
-    let provider = provider_config(&row, &state.master_key);
+    let provider = provider_config_with_model(&row, &state.master_key, model.as_ref());
     let mut checks: Vec<Value> = Vec::new();
     checks.push(json!({
         "name": "凭据",
@@ -913,6 +1083,152 @@ async fn provider_models(
         "error": result["error"],
     })
     .into())
+}
+
+#[derive(Deserialize)]
+struct ModelIn {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    temperature: Option<f64>,
+    #[serde(default)]
+    max_tokens: Option<i64>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    timeout_sec: Option<i64>,
+}
+
+fn clamp_temperature(value: Option<f64>) -> f64 {
+    value
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.2)
+        .clamp(0.0, 2.0)
+}
+
+fn clamp_max_tokens(value: Option<i64>) -> i64 {
+    value.unwrap_or(3000).clamp(64, 16000)
+}
+
+fn clamp_timeout(value: Option<i64>) -> i64 {
+    value.unwrap_or(45).clamp(5, 300)
+}
+
+async fn add_provider_model(
+    State(state): State<AiState>,
+    Path(provider_id): Path<i64>,
+    Json(body): Json<ModelIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let name = body.model.trim();
+    if name.is_empty() {
+        return Err(bad_request("model 不能为空"));
+    }
+    let conn = state.db.lock();
+    if load_provider(&conn, provider_id).is_none() {
+        return Err(not_found());
+    }
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM ai_models WHERE provider_id=?1 AND model=?2",
+            (provider_id, name),
+            |row| row.get(0),
+        )
+        .ok();
+    if let Some(id) = existing {
+        let row = load_model(&conn, id).ok_or_else(not_found)?;
+        return Ok(json!({"ok": true, "model": serialize_model(&row)}).into());
+    }
+    let now = crate::now();
+    conn.execute(
+        "INSERT INTO ai_models(provider_id,model,temperature,max_tokens,reasoning_effort,timeout_sec,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        (
+            provider_id,
+            name,
+            clamp_temperature(body.temperature),
+            clamp_max_tokens(body.max_tokens),
+            reasoning::normalize_effort(body.reasoning_effort.as_deref().unwrap_or("auto")),
+            clamp_timeout(body.timeout_sec),
+            now,
+            now,
+        ),
+    )
+    .map_err(|error| bad_request(format!("添加模型失败: {error}")))?;
+    let id = conn.last_insert_rowid();
+    let row = load_model(&conn, id).ok_or_else(not_found)?;
+    Ok(json!({"ok": true, "model": serialize_model(&row)}).into())
+}
+
+#[derive(Deserialize)]
+struct ModelPatch {
+    #[serde(default)]
+    temperature: Option<f64>,
+    #[serde(default)]
+    max_tokens: Option<i64>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    timeout_sec: Option<i64>,
+}
+
+async fn patch_model(
+    State(state): State<AiState>,
+    Path(id): Path<i64>,
+    Json(body): Json<ModelPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let conn = state.db.lock();
+    let Some(mut row) = load_model(&conn, id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "模型不存在"})),
+        ));
+    };
+    if let Some(value) = body.temperature {
+        row.temperature = clamp_temperature(Some(value));
+    }
+    if let Some(value) = body.max_tokens {
+        row.max_tokens = clamp_max_tokens(Some(value));
+    }
+    if let Some(value) = body.reasoning_effort {
+        row.reasoning_effort = reasoning::normalize_effort(&value).to_string();
+    }
+    if let Some(value) = body.timeout_sec {
+        row.timeout_sec = clamp_timeout(Some(value));
+    }
+    row.updated_at = crate::now();
+    conn.execute(
+        "UPDATE ai_models SET temperature=?1,max_tokens=?2,reasoning_effort=?3,timeout_sec=?4,updated_at=?5 WHERE id=?6",
+        (
+            row.temperature,
+            row.max_tokens,
+            &row.reasoning_effort,
+            row.timeout_sec,
+            row.updated_at,
+            id,
+        ),
+    )
+    .map_err(|error| bad_request(format!("更新模型失败: {error}")))?;
+    Ok(json!({"ok": true, "model": serialize_model(&row)}).into())
+}
+
+async fn delete_model(
+    State(state): State<AiState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let conn = state.db.lock();
+    if load_model(&conn, id).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "模型不存在"})),
+        ));
+    }
+    conn.execute("DELETE FROM ai_models WHERE id=?1", [id])
+        .map_err(|error| bad_request(format!("删除模型失败: {error}")))?;
+    let cfg = ai_client::read_ai_config_conn(&conn);
+    if cfg.model_id == id {
+        update_ai_group(&conn, json!({"model_id": 0}));
+    }
+    Ok(json!({"ok": true}).into())
 }
 
 fn truncate_text(value: &str, limit: usize) -> String {

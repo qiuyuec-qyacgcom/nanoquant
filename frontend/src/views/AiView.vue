@@ -4,7 +4,7 @@ import { http } from '../api/client'
 import EChart from '../components/EChart.vue'
 import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
-import type { AiProvider } from '../types'
+import type { AiModel, AiProvider } from '../types'
 import { timeStr } from '../utils/format'
 
 interface AiCallLogLike {
@@ -35,31 +35,35 @@ const testingId = ref(0)
 const aiCfg = reactive<any>({
   enabled: true,
   provider_id: 0,
+  model_id: 0,
   min_confidence: 0.45,
   scale_on_confidence: true,
   fail_open_scale: 0.5,
   prompt_profile: 'full',
   max_calls_per_hour: 30,
   monthly_budget_usd: 3,
-  timeout_sec: 45,
-  temperature: 0.2,
   inject_news: true,
   inject_mantras: true,
   decision_schema_version: 2,
 })
 
 const enabledProviders = computed(() => providers.value.filter((provider) => provider.enabled))
+const availableModels = computed(() =>
+  enabledProviders.value.flatMap((provider) =>
+    (provider.models || []).map((model) => ({
+      ...model,
+      providerName: provider.name,
+      protocol: provider.protocol,
+      base_url: provider.base_url,
+    })),
+  ),
+)
 
 const form = reactive<any>({
   name: '',
   protocol: 'openai_chat',
   base_url: 'https://api.deepseek.com/v1',
   api_key: '',
-  model: '',
-  temperature: 0.2,
-  max_tokens: 3000,
-  reasoning_effort: 'auto',
-  timeout_sec: 45,
   json_mode: true,
   enabled: false,
   priority: 100,
@@ -75,14 +79,27 @@ const presets = [
   { label: '本地 vLLM', base: 'http://127.0.0.1:8000/v1' },
 ]
 
-
-const modelPicker = ref<{ provider: AiProvider; ok: boolean; endpoint: string; error?: string; models: any[] } | null>(null)
+const probePage = ref<{
+  provider: AiProvider
+  ok: boolean
+  endpoint: string
+  error?: string
+  models: any[]
+} | null>(null)
 const picking = ref(0)
+
+const modelEditor = ref<AiModel | null>(null)
+const modelForm = reactive({
+  temperature: 0.2,
+  max_tokens: 3000,
+  reasoning_effort: 'auto',
+  timeout_sec: 45,
+})
 
 const reasoningLib = ref<any>(null)
 const modelFamily = computed(() => {
   const lib = reasoningLib.value
-  const model = (form.model || '').toLowerCase()
+  const model = (modelEditor.value?.model || '').toLowerCase()
   if (!lib || !model) return null
   if ((lib.non_reasoning_hints || []).some((hint: string) => model.includes(hint))) return null
   return (lib.families || []).find((family: any) => (family.hints || []).some((hint: string) => model.includes(hint))) || null
@@ -126,6 +143,7 @@ const budgetPct = computed(() => {
 })
 
 async function loadAll() {
+  let activeModelId = 0
   const [providerResponse, usageResponse, logResponse, reasoningResponse] = await Promise.allSettled([
     http.get('/ai/providers'),
     http.get('/ai/usage'),
@@ -134,10 +152,7 @@ async function loadAll() {
   ])
   if (providerResponse.status === 'fulfilled') {
     providers.value = providerResponse.value.items
-    const activeId = providerResponse.value.active?.provider_id || 0
-    if (!providers.value.some((provider) => provider.enabled && provider.id === aiCfg.provider_id)) {
-      aiCfg.provider_id = activeId || enabledProviders.value[0]?.id || 0
-    }
+    activeModelId = providerResponse.value.active?.model_id || 0
   }
   if (usageResponse.status === 'fulfilled') usage.value = usageResponse.value
   if (logResponse.status === 'fulfilled') logs.value = logResponse.value.items
@@ -145,9 +160,12 @@ async function loadAll() {
   if (!Object.keys(app.settings).length) await app.loadSettings()
   const cfg = app.settings.ai
   if (cfg) Object.assign(aiCfg, cfg)
-  // 开启的供应商没有模型时，自动探测其模型；有模型则不打扰。
-  const missingModel = providers.value.find((provider) => provider.enabled && !provider.model)
-  if (missingModel && !modelPicker.value) await probeProvider(missingModel)
+  const available = availableModels.value
+  if (!available.some((model) => model.id === aiCfg.model_id)) {
+    aiCfg.model_id = activeModelId || available[0]?.id || 0
+  }
+  const selected = available.find((model) => model.id === aiCfg.model_id)
+  if (selected) aiCfg.provider_id = selected.provider_id
 }
 
 function openCreate() {
@@ -157,17 +175,11 @@ function openCreate() {
     protocol: 'openai_chat',
     base_url: 'https://api.deepseek.com/v1',
     api_key: '',
-    model: '',
-    temperature: 0.2,
-    max_tokens: 3000,
-    reasoning_effort: 'auto',
-    timeout_sec: 45,
     json_mode: true,
-    enabled: providers.value.length === 0,
+    enabled: false,
     priority: 100,
     role: 'primary',
   })
-
   showForm.value = true
 }
 
@@ -178,17 +190,11 @@ function openEdit(provider: AiProvider) {
     protocol: provider.protocol,
     base_url: provider.base_url,
     api_key: '',
-    model: provider.model,
-    temperature: provider.temperature,
-    max_tokens: provider.max_tokens,
-    reasoning_effort: provider.reasoning_effort || 'auto',
-    timeout_sec: provider.timeout_sec,
     json_mode: provider.json_mode,
     enabled: provider.enabled,
     priority: provider.priority,
     role: provider.role,
   })
-
   showForm.value = true
 }
 
@@ -207,7 +213,8 @@ async function save() {
       if (!patch.api_key) delete patch.api_key
       await http.patch(`/ai/providers/${editing.value.id}`, patch)
     } else {
-      await http.post('/ai/providers', form)
+      // 供应商只接入供应商；模型由下方模型接入区块探测添加。
+      await http.post('/ai/providers', { ...form, model: '' })
     }
     showForm.value = false
     app.notify('供应商已保存', 'ok')
@@ -241,7 +248,7 @@ async function probeProvider(provider: AiProvider) {
   picking.value = provider.id
   try {
     const response: any = await http.get(`/ai/providers/${provider.id}/models`)
-    modelPicker.value = { provider, ok: response.ok, endpoint: response.endpoint || '', error: response.error, models: response.models || [] }
+    probePage.value = { provider, ok: response.ok, endpoint: response.endpoint || '', error: response.error, models: response.models || [] }
     if (!response.ok) app.notify(response.error || '探测失败', 'error')
   } catch (error: any) {
     app.notify(error?.message || '探测失败', 'error')
@@ -250,15 +257,52 @@ async function probeProvider(provider: AiProvider) {
   }
 }
 
-async function pickModel(model: any) {
-  if (!modelPicker.value) return
+function isAdded(provider: AiProvider, modelId: string) {
+  const current = providers.value.find((item) => item.id === provider.id) || provider
+  return (current.models || []).some((model) => model.model === modelId)
+}
+
+async function addModel(provider: AiProvider, model: any) {
   try {
-    await http.patch(`/ai/providers/${modelPicker.value.provider.id}`, { model: model.id })
-    modelPicker.value = null
-    app.notify(`已选择模型 ${model.id}`, 'ok')
+    await http.post(`/ai/providers/${provider.id}/models`, { model: model.id })
+    app.notify(`已添加模型 ${model.id}`, 'ok')
     await loadAll()
   } catch (error: any) {
-    app.notify(error?.message || '选择模型失败', 'error')
+    app.notify(error?.message || '添加模型失败', 'error')
+  }
+}
+
+async function deleteModel(model: AiModel) {
+  if (!confirm(`删除模型 ${model.model}?`)) return
+  try {
+    await http.del(`/ai/models/${model.id}`)
+    if (aiCfg.model_id === model.id) aiCfg.model_id = 0
+    app.notify('已删除模型', 'ok')
+    await loadAll()
+  } catch (error: any) {
+    app.notify(error?.message || '删除模型失败', 'error')
+  }
+}
+
+function openModelEdit(model: AiModel) {
+  modelEditor.value = model
+  Object.assign(modelForm, {
+    temperature: model.temperature,
+    max_tokens: model.max_tokens,
+    reasoning_effort: model.reasoning_effort || 'auto',
+    timeout_sec: model.timeout_sec,
+  })
+}
+
+async function saveModel() {
+  if (!modelEditor.value) return
+  try {
+    await http.patch(`/ai/models/${modelEditor.value.id}`, { ...modelForm })
+    modelEditor.value = null
+    app.notify('模型参数已保存', 'ok')
+    await loadAll()
+  } catch (error: any) {
+    app.notify(error?.message || '保存模型失败', 'error')
   }
 }
 
@@ -288,9 +332,15 @@ async function diagnose(provider: AiProvider) {
 
 async function saveAiConfig() {
   try {
-    if (!aiCfg.provider_id && enabledProviders.value.length) {
-      aiCfg.provider_id = enabledProviders.value[0].id
+    if (!aiCfg.model_id && availableModels.value.length) {
+      aiCfg.model_id = availableModels.value[0].id
     }
+    const selected = availableModels.value.find((model) => model.id === aiCfg.model_id)
+    if (!selected) {
+      app.notify('请先在模型接入中探测并添加模型', 'error')
+      return
+    }
+    aiCfg.provider_id = selected.provider_id
     await app.saveGroup('ai', { ...aiCfg })
     app.notify('AI 决策配置已保存', 'ok')
   } catch (error: any) {
@@ -318,13 +368,13 @@ onMounted(loadAll)
         <div class="grid g4" style="gap: 12px">
           <div class="field">
             <span class="label">当前模型</span>
-            <select v-model.number="aiCfg.provider_id" class="select">
+            <select v-model.number="aiCfg.model_id" class="select">
               <option :value="0">未选择</option>
-              <option v-for="provider in enabledProviders" :key="provider.id" :value="provider.id">
-                {{ provider.model || '待探测模型' }} · {{ provider.name }}
+              <option v-for="model in availableModels" :key="model.id" :value="model.id">
+                {{ model.model }} · {{ model.providerName }}
               </option>
             </select>
-            <span class="hint">当前模型由供应商决定；同一时间只允许开启一家供应商，在下方模型接入区块探测和选择。</span>
+            <span class="hint">模型从下方模型接入区块添加和选择；同一时间只允许开启一家供应商。</span>
           </div>
           <div class="field">
             <span class="label">最低置信度</span>
@@ -337,14 +387,6 @@ onMounted(loadAll)
           <div class="field">
             <span class="label">月度预算 (USD)</span>
             <input v-model.number="aiCfg.monthly_budget_usd" type="number" step="0.5" min="0" class="input mono" />
-          </div>
-          <div class="field">
-            <span class="label">单次超时 (秒)</span>
-            <input v-model.number="aiCfg.timeout_sec" type="number" min="5" max="300" class="input mono" />
-          </div>
-          <div class="field">
-            <span class="label">温度</span>
-            <input v-model.number="aiCfg.temperature" type="number" step="0.1" min="0" max="2" class="input mono" />
           </div>
           <div class="field">
             <span class="label">决策协议</span>
@@ -379,9 +421,6 @@ onMounted(loadAll)
             <span class="label">注入 1ms.news 资讯</span>
           </div>
         </div>
-        <div class="hint">
-          已开启供应商 {{ enabledProviders.length }} 家（最多 1 家）。供应商的模型通过“探测模型”自动发现，不再手工添加模型。
-        </div>
       </div>
     </div>
 
@@ -389,7 +428,6 @@ onMounted(loadAll)
       <div class="panel-hd">
         <span class="panel-title">供应商接入</span>
         <div class="right">
-          <span class="tag tag-dim">{{ providers.length }} 家供应商</span>
           <button class="btn btn-sm btn-primary" @click="openCreate">+ 添加供应商</button>
         </div>
       </div>
@@ -404,16 +442,13 @@ onMounted(loadAll)
               <td class="muted">{{ provider.protocol }}</td>
               <td class="mono muted ellipsis" style="max-width: 260px" :title="provider.base_url">{{ provider.base_url }}</td>
               <td class="mono muted">{{ provider.has_key ? provider.api_key_masked : '未配置' }}</td>
-              <td>
-                <div class="switch" :class="{ on: provider.enabled }" @click="toggleProvider(provider)" />
-              </td>
+              <td><div class="switch" :class="{ on: provider.enabled }" @click="toggleProvider(provider)" /></td>
               <td>
                 <div class="row" style="gap: 5px">
                   <button class="btn btn-xs" :disabled="testingId === provider.id" @click="testProvider(provider)">
                     {{ testingId === provider.id ? '…' : '测试' }}
                   </button>
                   <button class="btn btn-xs" :disabled="diagnosing" @click="diagnose(provider)">诊断</button>
-
                   <button class="btn btn-xs" @click="openEdit(provider)">编辑</button>
                   <button class="btn btn-xs btn-danger" @click="removeProvider(provider)">删</button>
                 </div>
@@ -438,54 +473,27 @@ onMounted(loadAll)
     </div>
 
     <div class="panel">
-      <div class="panel-hd">
-        <span class="panel-title">模型接入</span>
-        <div class="right"><span class="tag tag-dim">按供应商探测</span></div>
-      </div>
+      <div class="panel-hd"><span class="panel-title">模型接入</span></div>
       <div class="panel-body stack">
         <div v-if="!providers.length" class="empty" style="padding: 16px">
-          请先在上方「供应商接入」添加供应商，再在此探测并选择模型。
+          请先在上方「供应商接入」添加供应商，再在此探测并添加模型。
         </div>
-        <div
-          v-for="provider in providers"
-          :key="provider.id"
-          class="probe"
-          style="padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06)"
-        >
+        <div v-for="provider in providers" :key="provider.id" class="probe" style="padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06)">
           <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
-            <b>{{ provider.name }}</b>
-            <span class="tag" :class="provider.model ? 'tag-long' : 'tag-warn'">
-              {{ provider.model || '尚未选择模型' }}
-            </span>
-            <span class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</span>
-            <div class="spacer" />
             <button class="btn btn-xs" :disabled="picking === provider.id" @click="probeProvider(provider)">
               {{ picking === provider.id ? '探测中…' : '探测模型' }}
             </button>
+            <span class="muted" style="font-size: 11px">{{ provider.name }}</span>
           </div>
-          <div v-if="modelPicker && modelPicker.provider.id === provider.id" class="probe" style="margin-top: 8px">
-            <div class="row" style="gap: 8px; font-size: 11px; flex-wrap: wrap">
-              <span class="muted">探测地址</span>
-              <span class="mono" style="word-break: break-all">{{ modelPicker.endpoint || '—' }}</span>
-              <span class="tag" :class="modelPicker.ok ? 'tag-long' : 'tag-warn'">
-                {{ modelPicker.ok ? `${modelPicker.models.length} 个模型` : '探测失败' }}
-              </span>
+          <div v-if="!provider.models?.length" class="muted" style="font-size: 12px; margin-top: 6px">尚未添加模型，点击「探测模型」从供应商模型列表添加。</div>
+          <div v-for="model in provider.models" :key="model.id" class="row" style="gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 0">
+            <div style="min-width: 220px">
+              <b>{{ model.model }}</b>
+              <div class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</div>
             </div>
-            <div v-if="!modelPicker.ok" class="muted" style="color: var(--down); font-size: 12px">{{ modelPicker.error }}</div>
-            <template v-else>
-              <div class="row" style="gap: 6px; flex-wrap: wrap; margin-top: 8px">
-                <button
-                  v-for="model in modelPicker.models"
-                  :key="model.id"
-                  class="btn btn-xs"
-                  :class="{ 'btn-primary': model.id === provider.model }"
-                  @click="pickModel(model)"
-                >
-                  {{ model.id }}
-                </button>
-              </div>
-              <div class="hint">点击模型立即保存到该供应商；所有模型选择都在此区块完成。</div>
-            </template>
+            <div class="spacer" />
+            <button class="btn btn-xs" @click="openModelEdit(model)">编辑</button>
+            <button class="btn btn-xs btn-danger" @click="deleteModel(model)">删除</button>
           </div>
         </div>
       </div>
@@ -509,7 +517,6 @@ onMounted(loadAll)
           </div>
         </div>
       </div>
-
       <div class="panel">
         <div class="panel-hd"><span class="panel-title">按供应商</span></div>
         <div class="panel-body flush table-scroll" style="max-height: 260px">
@@ -574,28 +581,6 @@ onMounted(loadAll)
             <span class="label">API Key {{ editing ? '(留空则不修改)' : '' }}</span>
             <input v-model="form.api_key" class="input mono" type="password" placeholder="sk-..." />
           </div>
-
-          <div class="field"><span class="label">温度</span><input v-model.number="form.temperature" type="number" step="0.1" min="0" max="2" class="input mono" /></div>
-          <div class="field">
-            <span class="label">最大输出 tokens</span>
-            <input v-model.number="form.max_tokens" type="number" min="64" max="8000" class="input mono" />
-            <span class="hint">推理型模型建议 ≥3000；过小会因 finish_reason=length 截断 JSON。</span>
-          </div>
-          <div class="field">
-            <span class="label">思考强度</span>
-            <select v-model="form.reasoning_effort" class="select">
-              <option value="auto">自动</option>
-              <option value="none">关闭</option>
-              <option value="minimal">极简</option>
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-              <option value="xhigh">超高</option>
-              <option value="max">极值</option>
-            </select>
-            <span class="hint" v-if="modelFamily">已识别：{{ modelFamily.label }}</span>
-          </div>
-          <div class="field"><span class="label">超时 (秒)</span><input v-model.number="form.timeout_sec" type="number" min="5" max="300" class="input mono" /></div>
         </div>
         <div class="row" style="gap: 18px">
           <div class="row" style="gap: 6px">
@@ -604,10 +589,10 @@ onMounted(loadAll)
           </div>
           <div class="row" style="gap: 6px">
             <div class="switch" :class="{ on: form.enabled }" @click="form.enabled = !form.enabled" />
-            <span class="label">保存后启用（将关闭其他供应商）</span>
+            <span class="label">保存后启用（需先添加模型）</span>
           </div>
         </div>
-        <div class="hint">Key 使用 Fernet 加密后落库，接口只返回掩码；供应商只负责接入，模型请在下方「模型接入」区块探测和选择。</div>
+        <div class="hint">Key 使用 Fernet 加密后落库；供应商只负责接入，模型请在下方「模型接入」区块探测添加。</div>
       </div>
       <template #footer>
         <button class="btn" @click="showForm = false">取消</button>
@@ -615,6 +600,67 @@ onMounted(loadAll)
       </template>
     </Modal>
 
+    <Modal v-if="probePage" :title="`探测模型 · ${probePage.provider.name}`" wide @close="probePage = null">
+      <div class="stack" style="gap: 10px">
+        <div class="row" style="gap: 8px; font-size: 11px; flex-wrap: wrap">
+          <span class="muted">探测地址</span>
+          <span class="mono" style="word-break: break-all">{{ probePage.endpoint || '—' }}</span>
+          <span class="tag" :class="probePage.ok ? 'tag-long' : 'tag-warn'">
+            {{ probePage.ok ? `${probePage.models.length} 个模型` : '探测失败' }}
+          </span>
+        </div>
+        <div v-if="!probePage.ok" class="muted" style="color: var(--down); font-size: 12px">{{ probePage.error }}</div>
+        <div v-else class="stack">
+          <div v-for="model in probePage.models" :key="model.id" class="row" style="gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06)">
+            <div style="min-width: 240px">
+              <b class="mono">{{ model.id }}</b>
+              <div class="muted" style="font-size: 11px">{{ model.name || model.id }}</div>
+            </div>
+            <div class="spacer" />
+            <button v-if="!isAdded(probePage.provider, model.id)" class="btn btn-xs btn-primary" @click="addModel(probePage.provider, model)">＋ 添加</button>
+            <span v-else class="tag tag-long">已添加</span>
+          </div>
+        </div>
+        <div class="hint">点击「＋ 添加」把模型加入模型接入区块；已添加模型在模型接入区块编辑参数或删除。</div>
+      </div>
+      <template #footer><button class="btn" @click="probePage = null">关闭</button></template>
+    </Modal>
+
+    <Modal v-if="modelEditor" :title="`编辑模型 · ${modelEditor.model}`" @close="modelEditor = null">
+      <div class="grid g2" style="gap: 12px">
+        <div class="field">
+          <span class="label">温度</span>
+          <input v-model.number="modelForm.temperature" type="number" step="0.1" min="0" max="2" class="input mono" />
+        </div>
+        <div class="field">
+          <span class="label">最大输出 tokens</span>
+          <input v-model.number="modelForm.max_tokens" type="number" min="64" max="16000" class="input mono" />
+          <span class="hint">推理型模型建议 ≥3000；过小会因 finish_reason=length 截断 JSON。</span>
+        </div>
+        <div class="field">
+          <span class="label">思考强度</span>
+          <select v-model="modelForm.reasoning_effort" class="select">
+            <option value="auto">自动</option>
+            <option value="none">关闭</option>
+            <option value="minimal">极简</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+            <option value="xhigh">超高</option>
+            <option value="max">极值</option>
+          </select>
+          <span class="hint" v-if="modelFamily">已识别：{{ modelFamily.label }}</span>
+        </div>
+        <div class="field">
+          <span class="label">超时 (秒)</span>
+          <input v-model.number="modelForm.timeout_sec" type="number" min="5" max="300" class="input mono" />
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" @click="modelEditor = null">取消</button>
+        <button class="btn btn-primary" @click="saveModel">保存</button>
+      </template>
+    </Modal>
 
     <Modal v-if="diagnoseResult" :title="`接口诊断 · ${diagnoseResult.provider || ''}`" wide @close="diagnoseResult = null">
       <div v-if="diagnosing" class="empty">诊断中…</div>

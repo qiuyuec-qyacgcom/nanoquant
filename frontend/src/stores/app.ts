@@ -43,7 +43,7 @@ export const useAppStore = defineStore('app', {
       const res = await http.get(`/system/events?limit=${limit}`)
       this.events = res.items
     },
-    async control(payload: { enabled?: boolean; mode?: string; confirm?: string }) {
+    async control(payload: { enabled?: boolean; mode?: string; reverse_entry?: boolean; confirm?: string }) {
       const res = await http.post('/engine/control', payload)
       this.status = res.status
       return res

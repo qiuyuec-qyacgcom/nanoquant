@@ -100,6 +100,17 @@ async function toggleEngine() {
   }
 }
 
+async function toggleReverseEntry() {
+  if (!status.value) return
+  try {
+    const next = !status.value.reverse_entry
+    await app.control({ reverse_entry: next })
+    app.notify(next ? '反向开仓已开启' : '反向开仓已关闭', 'ok')
+  } catch (err: any) {
+    app.notify(err.message || '操作失败', 'error')
+  }
+}
+
 function connectWs() {
   try {
     ws = new WebSocket(wsUrl())
@@ -210,6 +221,10 @@ onBeforeUnmount(() => {
             <span class="mono" style="font-size: 10.5px" :class="pnl >= 0 ? 'up' : 'down'">
               浮盈亏 {{ pnl >= 0 ? '+' : '' }}{{ fmt(pnl, 4) }}
             </span>
+          </div>
+          <div class="row hide-sm" style="gap: 6px" title="开启后新开仓方向与信号相反，止盈止损自动按反向仓位镜像计算">
+            <span class="muted" style="font-size: 10.5px">反向开仓</span>
+            <div class="switch" :class="{ on: status?.reverse_entry }" @click="toggleReverseEntry" />
           </div>
           <button class="btn" :class="status?.enabled ? 'btn-danger' : 'btn-primary'" :disabled="!status" @click="toggleEngine">
             {{ status?.enabled ? '停止引擎' : '启动引擎' }}

@@ -893,6 +893,7 @@ async fn sleep_backoff(attempt: usize) {
 pub struct AiConfig {
     pub enabled: bool,
     pub provider_id: i64,
+    pub model_id: i64,
     pub fallback_provider_ids: Vec<i64>,
     pub min_confidence: f64,
     pub max_calls_per_hour: i64,
@@ -930,6 +931,7 @@ impl Default for AiConfig {
             enabled: true,
 
             provider_id: 0,
+            model_id: 0,
             fallback_provider_ids: Vec::new(),
             min_confidence: 0.45,
             max_calls_per_hour: 30,
@@ -980,6 +982,9 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
 
     if let Some(item) = value.get("provider_id").and_then(Value::as_i64) {
         cfg.provider_id = item;
+    }
+    if let Some(item) = value.get("model_id").and_then(Value::as_i64) {
+        cfg.model_id = item;
     }
     if let Some(items) = value.get("fallback_provider_ids").and_then(Value::as_array) {
         cfg.fallback_provider_ids = items.iter().filter_map(Value::as_i64).collect();

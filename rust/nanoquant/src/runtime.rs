@@ -60,6 +60,41 @@ fn journal_target_pct(entry_price: f64, take_profit: f64) -> f64 {
     }
 }
 
+/// 反向开仓的止盈止损镜像：以标记价为轴翻转价格，
+/// 保证反向后止损仍在亏损侧、止盈仍在盈利侧。
+fn reverse_entry_terms(
+    side: &str,
+    mark: f64,
+    stop_price: f64,
+    take_profit: f64,
+) -> (String, f64, f64) {
+    let reverse = match side {
+        "long" => "short",
+        "short" => "long",
+        _ => return (side.to_string(), stop_price, take_profit),
+    };
+    let mirror = |price: f64| {
+        if price.is_finite() && price > 0.0 && mark.is_finite() && mark > 0.0 {
+            (2.0 * mark - price).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    (reverse.to_string(), mirror(stop_price), mirror(take_profit))
+}
+
+fn reverse_entry_enabled(tx: &rusqlite::Transaction<'_>) -> Result<bool, String> {
+    let value: Option<String> = tx
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='reverse_entry'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(value.as_deref() == Some("true"))
+}
+
 /// 当前扫描周期（秒）。读不到配置就用最小值。
 pub(crate) fn cycle_interval_sec(conn: &rusqlite::Connection) -> u64 {
     conn.query_row(
@@ -3780,6 +3815,7 @@ fn managed_positions(
         let now = crate::now();
         let mut audit: Vec<crate::signal_audit::AuditSignal> = Vec::new();
         let mut reported_ai = std::collections::HashSet::new();
+        let reverse_entry = reverse_entry_enabled(tx)?;
         for ReviewedDraft { mut draft, result } in reviewed {
             let reviewed = match result {
                 Ok(reviewed) => reviewed,
@@ -3807,18 +3843,36 @@ fn managed_positions(
                     continue;
                 }
             };
-            let final_side = if reviewed.side.is_empty() {
+            let mut final_side = if reviewed.side.is_empty() {
                 draft.side.clone()
             } else {
                 reviewed.side.clone()
             };
-            let take_profit = if reviewed.take_profit > 0.0 {
+            let mut take_profit = if reviewed.take_profit > 0.0 {
                 reviewed.take_profit
             } else {
                 draft.take_profit
             };
             let leverage = reviewed.leverage;
-            let stop_price = reviewed.stop_price;
+            let mut stop_price = reviewed.stop_price;
+            let original_side = final_side.clone();
+            let original_stop_price = stop_price;
+            let original_take_profit = take_profit;
+            let mut invalidation_price = reviewed.invalidation_price;
+            if reverse_entry {
+                let (reverse_side, reverse_stop, reverse_take_profit) =
+                    reverse_entry_terms(&final_side, draft.mark_price, stop_price, take_profit);
+                final_side = reverse_side;
+                stop_price = reverse_stop;
+                take_profit = reverse_take_profit;
+                invalidation_price = reviewed.invalidation_price.map(|price| {
+                    if price.is_finite() && price > 0.0 {
+                        (2.0 * draft.mark_price - price).max(0.0)
+                    } else {
+                        0.0
+                    }
+                });
+            }
             // 保证金 = 量化中枢 × ATR 波动缩放；AI 的 scale 只作用于下单数量。
             let margin_pct = (draft.margin_pct * draft.scale.clamp(0.25, 2.0)).clamp(0.0, 100.0);
             let mut features_value: Value = serde_json::from_str(&draft.features_text)
@@ -3834,7 +3888,12 @@ fn managed_positions(
                         "confidence": reviewed.confidence,
                         "leverage": reviewed.leverage,
                         "margin_pct": margin_pct,
-                        "stop_price": reviewed.stop_price,
+                        "stop_price": stop_price,
+                        "take_profit": take_profit,
+                        "reverse_entry": reverse_entry,
+                        "original_side": if reverse_entry { Some(original_side) } else { None },
+                        "original_stop_price": if reverse_entry { Some(original_stop_price) } else { None },
+                        "original_take_profit": if reverse_entry { Some(original_take_profit) } else { None },
                         "scale": reviewed.scale,
                         "provider": reviewed.provider,
                         "model": reviewed.model,
@@ -3977,7 +4036,7 @@ fn managed_positions(
                 stop: stop_price,
                 take_profit,
                 score: draft.score,
-                invalidation_price: reviewed.invalidation_price,
+                invalidation_price,
             };
             if mode == "live" {
                 // 上一轮挂出去的开仓单还没结论时，绝不能再发第二张；
@@ -7889,6 +7948,27 @@ mod tests {
         assert_eq!(
             EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(99.55), 0.1),
             Some(99.5)
+        );
+    }
+
+    #[test]
+    fn reverse_entry_terms_mirror_stop_and_take_profit() {
+        assert_eq!(
+            reverse_entry_terms("long", 100.0, 98.0, 110.0),
+            ("short".to_string(), 102.0, 90.0)
+        );
+        assert_eq!(
+            reverse_entry_terms("short", 100.0, 102.0, 90.0),
+            ("long".to_string(), 98.0, 110.0)
+        );
+        assert_eq!(
+            reverse_entry_terms("long", 100.0, 98.0, 0.0),
+            ("short".to_string(), 102.0, 0.0),
+            "趋势仓没有止盈时必须保持 0，不能伪造目标价"
+        );
+        assert_eq!(
+            reverse_entry_terms("flat", 100.0, 98.0, 110.0),
+            ("flat".to_string(), 98.0, 110.0)
         );
     }
 

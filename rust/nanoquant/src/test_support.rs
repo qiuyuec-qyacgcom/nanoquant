@@ -24,6 +24,11 @@ CREATE TABLE ai_providers(id INTEGER PRIMARY KEY, name TEXT, protocol TEXT, base
   api_key_enc TEXT, model TEXT, temperature REAL, max_tokens INTEGER, reasoning_effort TEXT,
   timeout_sec INTEGER, json_mode INTEGER, enabled INTEGER, priority INTEGER, role TEXT,
   extra TEXT, created_at INTEGER, updated_at INTEGER);
+CREATE TABLE ai_models(id INTEGER PRIMARY KEY, provider_id INTEGER NOT NULL, model TEXT NOT NULL,
+  temperature REAL NOT NULL, max_tokens INTEGER NOT NULL, reasoning_effort TEXT NOT NULL,
+  timeout_sec INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  UNIQUE(provider_id, model));
+CREATE INDEX ix_ai_models_provider ON ai_models(provider_id);
 CREATE TABLE strategy_profiles(id INTEGER PRIMARY KEY, name TEXT UNIQUE, description TEXT, rule TEXT,
   enabled INTEGER, priority INTEGER, filters TEXT, created_at INTEGER, updated_at INTEGER);
 CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT,

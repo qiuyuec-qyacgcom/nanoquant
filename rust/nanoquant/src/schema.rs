@@ -141,6 +141,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_signal_model(conn)?;
         ensure_position_entry_fee(conn)?;
         ensure_ai_metadata(conn)?;
+        ensure_ai_provider_models(conn)?;
         ensure_ai_single_provider(conn)?;
         ensure_position_context(conn)?;
         normalize_ai_tuning_interval(conn)?;
@@ -153,6 +154,30 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
     outcome?;
     Ok(report)
+}
+
+/// 供应商下的模型快照：模型参数从供应商表迁出，支持一家供应商挂多个模型。
+pub(crate) fn ensure_ai_provider_models(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_models(\
+         id INTEGER PRIMARY KEY, provider_id INTEGER NOT NULL, model VARCHAR(128) NOT NULL, \
+         temperature FLOAT NOT NULL DEFAULT 0.2, max_tokens INTEGER NOT NULL DEFAULT 3000, \
+         reasoning_effort VARCHAR(16) NOT NULL DEFAULT 'auto', timeout_sec INTEGER NOT NULL DEFAULT 45, \
+         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+         UNIQUE(provider_id, model)); \
+         CREATE INDEX IF NOT EXISTS ix_ai_models_provider ON ai_models(provider_id);",
+    )
+    .map_err(|e| format!("建表 ai_models 失败: {e}"))?;
+    // 旧库每个供应商只有一个 model；启动时迁入 ai_models，保持原参数。
+    conn.execute(
+        "INSERT OR IGNORE INTO ai_models(provider_id, model, temperature, max_tokens, \
+         reasoning_effort, timeout_sec, created_at, updated_at) \
+         SELECT id, model, temperature, max_tokens, reasoning_effort, timeout_sec, created_at, updated_at \
+         FROM ai_providers WHERE TRIM(model) <> ''",
+        [],
+    )
+    .map_err(|e| format!("迁移旧供应商模型失败: {e}"))?;
+    Ok(())
 }
 
 /// AI 供应商单活迁移：旧库可能同时启用多家供应商，统一只保留一家。
@@ -608,7 +633,7 @@ mod tests {
         assert_eq!(report.created_tables.len(), 29);
         // 29 张基线表 + 6 张迁移期内部表（parameter_changes / ai_tuning_*）；
         // 模型与调参表已并入基线，不再由 ensure_signal_model 额外计数。
-        assert_eq!(table_count(&conn), 35);
+        assert_eq!(table_count(&conn), 36);
     }
 
     #[test]
@@ -619,7 +644,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 35);
+        assert_eq!(table_count(&conn), 36);
     }
 
     #[test]

@@ -48,7 +48,7 @@ const SKIP: Record<string, string[]> = {
   // 不再出现在参数表的搜索、计数与表单中。
   engine: ['enabled', 'mode', 'isolated'],
   // 单供应商模式不再提供备用供应商列表与供应商排序。
-  ai: ['fallback_provider_ids', 'provider_order_mode'],
+  ai: ['fallback_provider_ids', 'provider_order_mode', 'model_id'],
 }
 
 // 只读/敏感字段: 不渲染、不回写; 否则「保存」会用页面加载时的旧密文覆盖刚更新的密钥

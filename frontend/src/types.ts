@@ -50,6 +50,8 @@ interface Position {
 
 export interface EngineStatus {
   enabled: boolean
+  /** 开启后新开仓方向与信号相反，止盈止损按反向仓位镜像 */
+  reverse_entry?: boolean
   /** demo=模拟盘(币安测试网), live=实盘(币安主网) */
   mode: 'demo' | 'live'
   env?: string
@@ -194,6 +196,18 @@ export interface Mantra {
   evidence: Record<string, any>
 }
 
+export interface AiModel {
+  id: number
+  provider_id: number
+  model: string
+  temperature: number
+  max_tokens: number
+  reasoning_effort?: 'auto' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  timeout_sec: number
+  created_at: number
+  updated_at: number
+}
+
 export interface AiProvider {
   id: number
   name: string
@@ -211,6 +225,7 @@ export interface AiProvider {
   api_key_masked: string
   has_key: boolean
   extra: Record<string, any>
+  models: AiModel[]
 }
 
 export interface Trade {
