@@ -1,7 +1,8 @@
 //! 系统参数域每小时调参：只对具备明确目标函数的运维参数做有界调整。
 //!
 //! 不再对仓位姿态、交易节奏、资讯轮询或自进化行为做随机游走；当前只覆盖：
-//! - 数据库保留天数：目标数据库体积不超过 512MB；
+//! - 数据库保留天数：仅在数据库超过 512MB 时自动缩短；低于目标时不自动放宽，
+//!   避免低流量环境下保留天数被每小时无限推高；
 //! - 告警冷却/摘要间隔：目标 24 小时告警不超过 20 条。
 //!
 //! 每次变更都写入 tuning_records，changes_json 内含 before/after 与目标指标，
@@ -15,7 +16,7 @@ use crate::db::Db;
 
 /// 只允许系统通知/保留参数参与自动调参；交易姿态由代码层固定，不进入任何调参域。
 const SYSTEM_GROUPS: &[&str] = &["system"];
-/// 数据库体积目标：超过则缩短保留天数，低于 75% 目标则逐步放宽。
+/// 数据库体积目标：只作为自动缩短保留天数的上限；低于该值不自动放宽。
 const DB_SIZE_TARGET_BYTES: u64 = 512 * 1024 * 1024;
 /// 24 小时告警条数目标：超过则拉长冷却，低于 5 条则允许缩短。
 const ALERT_COUNT_TARGET: i64 = 20;
@@ -145,15 +146,9 @@ fn objective_for(
                         DB_SIZE_TARGET_BYTES / 1024 / 1024
                     ),
                 })
-            } else if db_bytes * 4 < DB_SIZE_TARGET_BYTES * 3 {
-                Some(Objective {
-                    direction: 1.0,
-                    reason: format!(
-                        "数据库 {} MB 低于目标 75%，放宽保留天数",
-                        db_bytes / 1024 / 1024
-                    ),
-                })
             } else {
+                // 保留天数属于数据治理配置：低于目标不自动放宽，避免低流量时
+                // 每小时 +1 天无限增长；需要更长保留期由用户手动设置。
                 None
             }
         }
@@ -249,23 +244,28 @@ mod tests {
         )
         .expect("超限应缩短");
         assert_eq!(over.direction, -1.0);
-        let under = objective_for(
-            "system",
-            "event_retention_days",
-            DB_SIZE_TARGET_BYTES / 2,
-            0,
-            false,
-        )
-        .expect("有容量余量应放宽");
-        assert_eq!(under.direction, 1.0);
-        let within = objective_for(
-            "system",
-            "event_retention_days",
-            DB_SIZE_TARGET_BYTES,
-            0,
-            false,
+        assert!(
+            objective_for(
+                "system",
+                "event_retention_days",
+                DB_SIZE_TARGET_BYTES / 2,
+                0,
+                false
+            )
+            .is_none(),
+            "低于目标不应自动放宽保留天数"
         );
-        assert!(within.is_none());
+        assert!(
+            objective_for(
+                "system",
+                "event_retention_days",
+                DB_SIZE_TARGET_BYTES,
+                0,
+                false
+            )
+            .is_none(),
+            "达到目标应停止调整"
+        );
     }
 
     #[test]
