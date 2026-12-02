@@ -22,6 +22,8 @@ pub mod adapter;
 
 pub mod builtin;
 pub mod client;
+pub mod execution_client;
+pub mod execution_model;
 pub mod feature_store;
 pub mod features;
 pub mod forge;

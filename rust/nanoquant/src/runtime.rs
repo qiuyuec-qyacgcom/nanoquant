@@ -3637,6 +3637,11 @@ fn managed_positions(
             tx,
             tokio::runtime::Handle::try_current().ok(),
         );
+        let execution_gate =
+            crate::signal_model::execution_model::ModelExecutionGate::from_connection(
+                tx,
+                tokio::runtime::Handle::try_current().ok(),
+            );
         let mut plans = Vec::new();
         let mut available = snapshot.account.available_balance;
         let now = crate::now();
@@ -3898,17 +3903,130 @@ fn managed_positions(
                 } else {
                     crate::rl_exec::RlAction::Market
                 };
-                let resolved = crate::rl_exec::resolve_execution(
-                    rl_cfg.enabled,
-                    match entry_order_type {
-                        LiveOrderType::Market => crate::rl_exec::OrderKind::Market,
-                        LiveOrderType::LimitPostOnly => crate::rl_exec::OrderKind::Limit,
-                    },
-                    Some(configured_limit),
-                    action,
-                    side,
-                    rl_cfg.max_wait_ms,
-                );
+                let default_kind = match entry_order_type {
+                    LiveOrderType::Market => crate::rl_exec::OrderKind::Market,
+                    LiveOrderType::LimitPostOnly => crate::rl_exec::OrderKind::Limit,
+                };
+                let resolved = if let Some(gate) = &execution_gate {
+                    let quote = crate::book_stream::quote(&draft.symbol);
+                    let (bid_qty, ask_qty) = quote
+                        .map(|book| (book.bid_qty, book.ask_qty))
+                        .unwrap_or((0.0, 0.0));
+                    let spread_bps = book.map(|market| market.spread_bps).unwrap_or(0.0);
+                    let atr_pct = features_value
+                        .get("atr_pct")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let request = nanoquant_model_sdk::ExecutionRequest {
+                        symbol: draft.symbol.clone(),
+                        side: side.to_string(),
+                        qty,
+                        price: draft.mark_price,
+                        notional: qty * draft.mark_price,
+                        bid,
+                        ask,
+                        bid_qty,
+                        ask_qty,
+                        spread_bps,
+                        atr_pct,
+                        equity: snapshot.account.equity,
+                        default_kind: match entry_order_type {
+                            LiveOrderType::Market => "market",
+                            LiveOrderType::LimitPostOnly => "limit",
+                        }
+                        .into(),
+                        max_wait_ms: rl_cfg.max_wait_ms,
+                    };
+                    match gate.decide(&request) {
+                        Ok(reply) => {
+                            let note = Some(reply.reason.clone());
+                            match reply.action.as_str() {
+                                "market" | "default" => crate::rl_exec::ResolvedExecution {
+                                    kind: default_kind,
+                                    price: None,
+                                    action_key: "model:market".into(),
+                                    degraded: false,
+                                    note,
+                                    parts: 1,
+                                },
+                                "limit" | "post_only" | "maker" => crate::rl_exec::ResolvedExecution {
+                                    kind: crate::rl_exec::OrderKind::Limit,
+                                    price: reply.price.or(Some(configured_limit)),
+                                    action_key: "model:limit".into(),
+                                    degraded: false,
+                                    note,
+                                    parts: 1,
+                                },
+                                "wait" => crate::rl_exec::ResolvedExecution {
+                                    kind: crate::rl_exec::OrderKind::Wait,
+                                    price: None,
+                                    action_key: "model:wait".into(),
+                                    degraded: false,
+                                    note,
+                                    parts: 1,
+                                },
+                                "split" => {
+                                    let parts = reply.parts.unwrap_or(2).clamp(2, 3);
+                                    crate::rl_exec::ResolvedExecution {
+                                        kind: default_kind,
+                                        price: if matches!(
+                                            default_kind,
+                                            crate::rl_exec::OrderKind::Limit
+                                        ) {
+                                            Some(configured_limit)
+                                        } else {
+                                            None
+                                        },
+                                        action_key: format!("model:split:{parts}"),
+                                        degraded: false,
+                                        note,
+                                        parts,
+                                    }
+                                }
+                                _ => crate::rl_exec::resolve_execution(
+                                    rl_cfg.enabled,
+                                    default_kind,
+                                    Some(configured_limit),
+                                    action,
+                                    side,
+                                    rl_cfg.max_wait_ms,
+                                ),
+                            }
+                        }
+                        Err(error) => {
+                            let _ = tx.execute(
+                                "INSERT INTO engine_events(ts,level,category,message,payload) \
+                                 VALUES(?1,'warn','execution','执行优化模型失败，回退内置执行',?2)",
+                                rusqlite::params![
+                                    now,
+                                    serde_json::json!({
+                                        "symbol": draft.symbol,
+                                        "error": error,
+                                        "model": gate.version(),
+                                    })
+                                    .to_string()
+                                ],
+                            );
+                            crate::rl_exec::resolve_execution(
+                                rl_cfg.enabled,
+                                default_kind,
+                                Some(configured_limit),
+                                action,
+                                side,
+                                rl_cfg.max_wait_ms,
+                            )
+                        }
+                    }
+                } else {
+                    crate::rl_exec::resolve_execution(
+                        rl_cfg.enabled,
+                        default_kind,
+                        Some(configured_limit),
+                        action,
+                        side,
+                        rl_cfg.max_wait_ms,
+                    )
+                };
                 // Wait：上限内本轮不生成订单，候选留待下一轮重新评估。
                 if matches!(resolved.kind, crate::rl_exec::OrderKind::Wait) {
                     let mut row = draft
