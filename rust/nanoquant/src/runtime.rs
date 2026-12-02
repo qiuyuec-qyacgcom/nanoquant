@@ -6484,11 +6484,28 @@ fn managed_positions(
         }
         let db = self.db.clone();
         let mode = mode.to_string();
+        let roles = {
+            let Ok(conn) = self.db.conn.lock() else {
+                return;
+            };
+            crate::signal_model::MODEL_ROLES
+                .iter()
+                .filter(|role| {
+                    crate::signal_model::registry::active_role(&conn, role)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                })
+                .map(|role| (*role).to_string())
+                .collect::<Vec<_>>()
+        };
         tokio::spawn(async move {
-            if let Err(error) =
-                crate::signal_model::forge::generate_hourly(&db, &mode)
-            {
-                tracing::warn!(%error, "每小时调参失败");
+            for role in roles {
+                if let Err(error) =
+                    crate::signal_model::forge::generate_hourly_role(&db, &role, &mode)
+                {
+                    tracing::warn!(%error, role, "每小时调参失败");
+                }
             }
         });
     }

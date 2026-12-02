@@ -472,20 +472,25 @@ fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Resul
         .map_err(|error| format!("完成压缩源码包失败: {error}"))
 }
 
+
 /// 每小时强制调参：不跑回测门禁，复用当前版本的二进制与源码，只生成新的参数快照并激活。
 /// 有样本时走在线学习；样本不足时在参数范围内做 ±1% 小步探索。
-pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
+pub fn generate_hourly_role(db: &Db, role: &str, mode: &str) -> Result<i64, String> {
     let (active, baseline) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let active = registry::active(&conn, crate::signal_model::MODEL_NAME)?
+        let active = registry::active_role(&conn, role)?
             .map(|(version, _)| version)
-            .ok_or_else(|| "没有 active 模型版本，无法调参".to_string())?;
+            .ok_or_else(|| format!("职责 {role} 没有 active 模型版本，无法调参"))?;
         let manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
             .map_err(|error| format!("active manifest 非法: {error}"))?;
         let baseline = if manifest.parameters.is_empty() {
-            nq_qxqy::meta::MetaParams::default().to_map()
+            if role == crate::signal_model::MODEL_ROLE_SIGNAL {
+                nq_qxqy::meta::MetaParams::default().to_map()
+            } else {
+                return Err(format!("职责 {role} 的模型没有可调参数"));
+            }
         } else {
-            nq_qxqy::meta::MetaParams::from_map(&manifest.parameters).to_map()
+            manifest.parameters.clone()
         };
         (active, baseline)
     };
@@ -500,7 +505,7 @@ pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
     let mut manifest: ModelManifest = serde_json::from_str(&active.manifest_json)
         .map_err(|error| format!("active manifest 非法: {error}"))?;
     manifest.version = next_version.clone();
-    manifest.role = crate::signal_model::MODEL_ROLE_SIGNAL.to_string();
+    manifest.role = role.to_string();
     manifest.parameters = params.clone();
     let manifest_text = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("序列化调参 manifest 失败: {error}"))?;
@@ -518,12 +523,13 @@ pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
     if changes.is_empty() {
         return Err("参数没有变化".into());
     }
+    let model_name = active.model_name.clone();
     let id = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
         let id = registry::register_candidate_role(
             &conn,
-            crate::signal_model::MODEL_NAME,
-            crate::signal_model::MODEL_ROLE_SIGNAL,
+            &model_name,
+            role,
             &next_version,
             &active.source_sha256,
             &active.source_path,
@@ -531,16 +537,13 @@ pub fn generate_hourly(db: &Db, mode: &str) -> Result<i64, String> {
             &manifest_text,
             "hourly",
         )?;
-        registry::activate_role(
-            &conn,
-            crate::signal_model::MODEL_ROLE_SIGNAL,
-            id,
-            "hourly",
-        )?;
+        registry::activate_role(&conn, role, id, "hourly")?;
         id
     };
-    record_evolution_event(
+    record_tuning_event(
         db,
+        role,
+        &model_name,
         "activated",
         "每小时调参已激活",
         json!({
@@ -891,6 +894,24 @@ fn gate_symbols(conn: &rusqlite::Connection, mode: &str) -> Vec<String> {
 }
 
 fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_json::Value) {
+    record_tuning_event(
+        db,
+        crate::signal_model::MODEL_ROLE_SIGNAL,
+        crate::signal_model::MODEL_NAME,
+        level,
+        message,
+        payload,
+    );
+}
+
+fn record_tuning_event(
+    db: &Db,
+    domain: &str,
+    model_name: &str,
+    level: &str,
+    message: &str,
+    payload: serde_json::Value,
+) {
     if let Ok(conn) = db.conn.lock() {
         let status = match level {
             "activated" => "activated",
@@ -913,9 +934,11 @@ fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_js
         let _ = conn.execute(
             "INSERT INTO tuning_records(ts, domain, model_name, from_version, to_version, \
              trigger, status, reason, changes_json, error, created_at) \
-             VALUES(?1, 'signal_generation', 'nq-qxqy', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 now,
+                domain,
+                model_name,
                 from_version,
                 to_version,
                 trigger,
