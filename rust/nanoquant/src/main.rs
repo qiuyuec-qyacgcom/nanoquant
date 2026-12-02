@@ -94,6 +94,7 @@ mod signal_audit;
 mod signal_model;
 mod signal_model_api;
 mod tuning_api;
+mod tuning_engine;
 
 mod strategies;
 mod submit;

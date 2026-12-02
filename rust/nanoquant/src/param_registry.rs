@@ -418,6 +418,38 @@ fn range_of(group: &str, key: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
         .unwrap_or((None, None, None))
 }
 
+/// 自动调参可用的数值边界；未注册的字段不参与自动调参。
+pub(crate) fn tuning_range(group: &str, key: &str) -> Option<(f64, f64, f64)> {
+    RANGES
+        .iter()
+        .find(|(name, field, ..)| *name == group && *field == key)
+        .map(|(_, _, min, max, step)| (*min, *max, *step))
+}
+
+/// 自动调参保护项：安全/凭证、杠杆上下限、运行开关、告警与网络端点。
+pub(crate) fn is_tuning_protected(group: &str, key: &str) -> bool {
+    is_sensitive(group, key)
+        || AI_BLOCKED_KEYS.contains(&(group, key))
+        || matches!(
+            (group, key),
+            ("engine", "mode")
+                | ("engine", "enabled")
+                | ("engine", "isolated")
+                | ("engine", "close_on_halt")
+                | ("engine", "timezone_offset")
+                | ("backup", "encrypt")
+                | ("risk", "min_leverage")
+                | ("risk", "max_leverage")
+        )
+        || key.ends_with("_enabled")
+        || key.ends_with("_mode")
+        || key.contains("alert_")
+        || key.contains("webhook")
+        || key.contains("api_key")
+        || key.contains("secret")
+        || key.contains("token")
+}
+
 pub(crate) fn catalog() -> Value {
     let mut groups = Map::new();
     for (group, object) in defaults().as_object().unwrap() {

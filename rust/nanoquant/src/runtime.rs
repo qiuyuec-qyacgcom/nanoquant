@@ -6507,6 +6507,9 @@ fn managed_positions(
                     tracing::warn!(%error, role, "每小时调参失败");
                 }
             }
+            if let Err(error) = crate::tuning_engine::tune_hourly(&db) {
+                tracing::warn!(%error, "系统参数每小时调参失败");
+            }
         });
     }
 
