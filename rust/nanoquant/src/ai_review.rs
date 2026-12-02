@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::ai_client::{self, ChatCall};
-use crate::ai_providers::{provider_chain, AiState};
+use crate::ai_providers::{provider_chain, provider_chain_for_model, AiState};
 use crate::review::{AiLatency, AiReviewer, EntryProposal, ReviewAction, ReviewDecision};
 
 pub(crate) struct EngineAiReviewer {
@@ -9,11 +9,26 @@ pub(crate) struct EngineAiReviewer {
     /// 执行复核的 Tokio 句柄。并发复核跑在普通线程上时，线程内拿不到
     /// `Handle::try_current()`，必须预先保存句柄才能驱动异步复核。
     handle: Option<tokio::runtime::Handle>,
+    /// 运行模型页为 AI 复核指定的 LLM；None/auto 时沿用主模型供应商链。
+    model: Option<String>,
 }
 
 impl EngineAiReviewer {
     pub(crate) fn new(state: AiState, handle: Option<tokio::runtime::Handle>) -> Self {
-        Self { state, handle }
+        Self {
+            state,
+            handle,
+            model: None,
+        }
+    }
+
+    pub(crate) fn with_model(mut self, model: String) -> Self {
+        self.model = if model.trim().is_empty() || model.trim() == "auto" {
+            None
+        } else {
+            Some(model.trim().to_string())
+        };
+        self
     }
 }
 
@@ -27,10 +42,11 @@ impl AiReviewer for EngineAiReviewer {
         let state = self.state.clone();
         let conn = state.db.conn.clone();
         let proposal = proposal.clone();
+        let model = self.model.clone();
         let run = move || {
             wait_for_lock(&conn, std::time::Duration::from_millis(2000))?;
             let timeout = review_timeout(&state);
-            handle.block_on(review_entry_with_timeout(state, proposal, timeout))
+            handle.block_on(review_entry_with_timeout(state, proposal, timeout, model))
         };
         // 当前线程已在运行时里时必须 block_in_place，否则 block_on 会 panic；
         // 普通线程（并发复核的子线程）直接 block_on 即可。
@@ -65,8 +81,9 @@ async fn review_entry_with_timeout(
     state: AiState,
     proposal: EntryProposal,
     timeout: std::time::Duration,
+    model: Option<String>,
 ) -> Result<ReviewDecision, String> {
-    tokio::time::timeout(timeout, review_entry(state, proposal))
+    tokio::time::timeout(timeout, review_entry(state, proposal, model))
         .await
         .map_err(|_| "AI 复核超时".to_string())?
 }
@@ -94,7 +111,11 @@ fn wait_for_lock<T>(
     }
 }
 
-async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewDecision, String> {
+async fn review_entry(
+    state: AiState,
+    proposal: EntryProposal,
+    model: Option<String>,
+) -> Result<ReviewDecision, String> {
     let strategy_cfg = match state.db.setting("strategy") {
         Ok(value) => value.unwrap_or(Value::Null),
         Err(error) => {
@@ -145,7 +166,10 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         .ok()
         .flatten()
         .unwrap_or(Value::Null);
-    let (cfg, chain) = provider_chain(&state);
+    let (cfg, chain) = match model.as_deref() {
+        Some(name) if !name.is_empty() && name != "auto" => provider_chain_for_model(&state, name),
+        _ => provider_chain(&state),
+    };
     if !cfg.enabled {
         return Err("AI 已禁用".to_string());
     }

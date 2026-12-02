@@ -78,6 +78,42 @@ pub fn routes() -> Router<AiState> {
             "/ai/models/{id}",
             axum::routing::patch(patch_model).delete(delete_model),
         )
+        .route("/ai/role-models", get(role_models))
+        .route(
+            "/ai/role-models/{role}",
+            axum::routing::put(set_role_model),
+        )
+}
+
+async fn role_models(State(state): State<AiState>) -> Json<Value> {
+    let conn = state.db.lock();
+    let items: Vec<Value> = crate::ai_role_models::list(&conn)
+        .into_iter()
+        .map(|row| row.json())
+        .collect();
+    Json(json!({"ok": true, "items": items}))
+}
+
+#[derive(Deserialize)]
+struct RoleModelIn {
+    #[serde(default)]
+    model_id: i64,
+}
+
+async fn set_role_model(
+    State(state): State<AiState>,
+    Path(role): Path<String>,
+    Json(body): Json<RoleModelIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !crate::ai_role_models::valid_role(&role) {
+        return Err(bad_request("职责非法"));
+    }
+    let conn = state.db.lock();
+    let item = crate::ai_role_models::set(&conn, &role, body.model_id).map_err(bad_request)?;
+    Ok(Json(json!({
+        "ok": true,
+        "item": item.map(|row| row.json()),
+    })))
 }
 
 #[derive(Debug, Clone)]
@@ -854,6 +890,8 @@ async fn delete_provider(
     if load_provider(&conn, id).is_none() {
         return Err(not_found());
     }
+    conn.execute("DELETE FROM ai_role_models WHERE provider_id = ?1", [id])
+        .map_err(|error| bad_request(format!("删除职责模型选择失败: {error}")))?;
     conn.execute("DELETE FROM ai_models WHERE provider_id = ?1", [id])
         .map_err(|error| bad_request(format!("删除供应商模型失败: {error}")))?;
     conn.execute("DELETE FROM ai_providers WHERE id = ?1", [id])
@@ -1225,6 +1263,8 @@ async fn delete_model(
             Json(json!({"detail": "模型不存在"})),
         ));
     }
+    conn.execute("DELETE FROM ai_role_models WHERE model_id=?1", [id])
+        .map_err(|error| bad_request(format!("删除职责模型选择失败: {error}")))?;
     conn.execute("DELETE FROM ai_models WHERE id=?1", [id])
         .map_err(|error| bad_request(format!("删除模型失败: {error}")))?;
     let cfg = ai_client::read_ai_config_conn(&conn);
@@ -1879,6 +1919,140 @@ mod tests {
         assert_eq!(chain[0].max_tokens, 2048);
         let (_, missing) = provider_chain_for_model(&state, "not-exist");
         assert_eq!(missing[0].model, "flash", "模型不存在时回退通用链");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn role_models_can_be_selected_cleared_and_are_cleaned_with_model() {
+        let path = std::env::temp_dir().join("nq-ai-role-models.db");
+        let db = fixture(&path);
+        let router = app(
+            db.clone(),
+            Arc::new(FakeTransport::http(vec![], vec![])),
+        );
+        let created = body(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/ai/providers")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"name":"wb","base_url":"https://api.example.com/v1","api_key":"k","enabled":true}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let provider_id = created["id"].as_i64().unwrap();
+        let model = body(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/ai/providers/{provider_id}/models"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"model":"flash"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let model_id = model["model"]["id"].as_i64().unwrap();
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/ai/role-models/ai_review")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"model_id":{model_id}}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let selected = body(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/ai/role-models")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(selected["items"][0]["role"], "ai_review");
+        assert_eq!(selected["items"][0]["model_id"], model_id);
+        assert_eq!(selected["items"][0]["model"], "flash");
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/ai/role-models/signal_generation")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"model_id":{model_id}}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/ai/role-models/ai_review")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model_id":0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // 重新指定后删除模型：不能留下指向已删除模型的职责选择。
+        let _ = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/ai/role-models/risk_judgement")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"model_id":{model_id}}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/ai/models/{model_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let conn = db.lock();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ai_role_models", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "删除模型时必须清理职责模型选择");
+        drop(conn);
         let _ = std::fs::remove_file(&path);
     }
 }

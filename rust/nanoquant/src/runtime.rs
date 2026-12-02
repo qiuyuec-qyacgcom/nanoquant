@@ -485,11 +485,11 @@ pub(crate) struct EngineRuntime {
     reviewer: Option<Arc<dyn crate::review::AiReviewer>>,
     /// AI 复核职责模型缓存：active 版本 key + 长驻客户端；版本或参数变化时重建。
     role_reviewer: std::sync::Mutex<Option<(String, Option<Arc<dyn crate::review::AiReviewer>>)>>,
-    /// 风险判断职责模型缓存：同一 active 版本跨周期复用长驻进程。
-    risk_gate: std::sync::Mutex<Option<Arc<crate::signal_model::risk_model::ModelRiskGate>>>,
-    /// 执行优化职责模型缓存：同一 active 版本跨周期复用长驻进程。
+    /// 风险判断职责缓存：AI 指定模型或职责版本模型二选一。
+    risk_gate: std::sync::Mutex<Option<Arc<crate::signal_model::risk_model::RiskGate>>>,
+    /// 执行优化职责缓存：AI 指定模型或职责版本模型二选一。
     execution_gate:
-        std::sync::Mutex<Option<Arc<crate::signal_model::execution_model::ModelExecutionGate>>>,
+        std::sync::Mutex<Option<Arc<crate::signal_model::execution_model::ExecutionGate>>>,
     /// 平仓后自进化复盘用；与 HTTP 层共用同一套供应商选择逻辑。
     ai: Option<crate::ai_providers::AiState>,
     /// 同一笔成交的复盘可能被平仓与补扫同时命中，进程内去重。
@@ -1627,6 +1627,9 @@ impl EngineRuntime {
     /// 每轮比对 active 版本；版本或参数变化后重建长驻客户端，保证每小时调参能生效。
     fn resolve_role_reviewer(&self) -> Option<Arc<dyn crate::review::AiReviewer>> {
         let handle = tokio::runtime::Handle::try_current().ok();
+        let selected = self.db.conn.lock().ok().and_then(|conn| {
+            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_AI_REVIEW)
+        });
         let active = self.db.conn.lock().ok().and_then(|conn| {
             crate::signal_model::registry::active_role(
                 &conn,
@@ -1635,10 +1638,14 @@ impl EngineRuntime {
             .ok()
             .flatten()
         });
-        let key = active
-            .as_ref()
-            .map(|(version, _)| format!("model:{}:{}", version.id, version.version))
-            .unwrap_or_else(|| "fallback".to_string());
+        let key = if let Some(row) = &selected {
+            format!("ai:{}", row.model)
+        } else {
+            active
+                .as_ref()
+                .map(|(version, _)| format!("model:{}:{}", version.id, version.version))
+                .unwrap_or_else(|| "fallback".to_string())
+        };
         let mut cache = match self.role_reviewer.lock() {
             Ok(cache) => cache,
             Err(_) => return None,
@@ -1648,44 +1655,66 @@ impl EngineRuntime {
                 return reviewer.clone();
             }
         }
-        let reviewer = match active {
-            Some((version, _))
-                if handle.is_some()
-                    && std::path::Path::new(&version.binary_path).is_file() =>
-            {
-                let params_json = crate::signal_model::role_client::manifest_params_json(
-                    &version.manifest_json,
-                );
-                Some(Arc::new(crate::signal_model::reviewer::ModelAiReviewer::new(
-                    version.binary_path,
-                    version.version,
-                    params_json,
-                    handle,
-                )) as Arc<dyn crate::review::AiReviewer>)
+        let reviewer = if let Some(row) = selected {
+            match &self.ai {
+                Some(state) => Some(Arc::new(
+                    crate::ai_review::EngineAiReviewer::new(state.clone(), handle)
+                        .with_model(row.model),
+                ) as Arc<dyn crate::review::AiReviewer>),
+                None => None,
             }
-            _ => match (&self.ai, handle) {
-                (Some(state), Some(handle)) => Some(Arc::new(
-                    crate::ai_review::EngineAiReviewer::new(state.clone(), Some(handle)),
-                )
-                    as Arc<dyn crate::review::AiReviewer>),
-                _ => None,
-            },
+        } else {
+            match active {
+                Some((version, _))
+                    if handle.is_some()
+                        && std::path::Path::new(&version.binary_path).is_file() =>
+                {
+                    let params_json = crate::signal_model::role_client::manifest_params_json(
+                        &version.manifest_json,
+                    );
+                    Some(Arc::new(crate::signal_model::reviewer::ModelAiReviewer::new(
+                        version.binary_path,
+                        version.version,
+                        params_json,
+                        handle,
+                    )) as Arc<dyn crate::review::AiReviewer>)
+                }
+                _ => match (&self.ai, handle) {
+                    (Some(state), Some(handle)) => Some(Arc::new(
+                        crate::ai_review::EngineAiReviewer::new(state.clone(), Some(handle)),
+                    )
+                        as Arc<dyn crate::review::AiReviewer>),
+                    _ => None,
+                },
+            }
         };
         *cache = Some((key, reviewer.clone()));
         reviewer
     }
 
-    /// 按 active 版本缓存风险判断职责模型；无模型或二进制缺失时返回 None。
-    fn cached_risk_gate(&self) -> Option<Arc<crate::signal_model::risk_model::ModelRiskGate>> {
+    /// 风险判断：运行模型指定 AI 模型优先；未指定时沿用 ACTIVE 职责版本。
+    fn cached_risk_gate(&self) -> Option<Arc<crate::signal_model::risk_model::RiskGate>> {
         let handle = tokio::runtime::Handle::try_current().ok();
-        let gate = self
-            .db
-            .conn
-            .lock()
-            .ok()
-            .and_then(|conn| {
-                crate::signal_model::risk_model::ModelRiskGate::from_connection(&conn, handle)
-            });
+        let selected = self.db.conn.lock().ok().and_then(|conn| {
+            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_RISK)
+        });
+        let ai_gate = selected.and_then(|row| {
+            self.ai.clone().map(|state| {
+                crate::signal_model::risk_model::RiskGate::Ai(
+                    crate::ai_role_gate::AiRiskGate::new(state, row.model, handle.clone()),
+                )
+            })
+        });
+        let gate = ai_gate.or_else(|| {
+            self.db
+                .conn
+                .lock()
+                .ok()
+                .and_then(|conn| {
+                    crate::signal_model::risk_model::ModelRiskGate::from_connection(&conn, handle)
+                })
+                .map(crate::signal_model::risk_model::RiskGate::Role)
+        });
         let mut cache = self.risk_gate.lock().ok()?;
         match gate {
             Some(gate) if cache.as_ref().is_some_and(|old| old.version() == gate.version()) => {
@@ -1703,21 +1732,33 @@ impl EngineRuntime {
         }
     }
 
-    /// 按 active 版本缓存执行优化职责模型；无模型或二进制缺失时返回 None。
+    /// 执行优化：运行模型指定 AI 模型优先；未指定时沿用 ACTIVE 职责版本。
     fn cached_execution_gate(
         &self,
-    ) -> Option<Arc<crate::signal_model::execution_model::ModelExecutionGate>> {
+    ) -> Option<Arc<crate::signal_model::execution_model::ExecutionGate>> {
         let handle = tokio::runtime::Handle::try_current().ok();
-        let gate = self
-            .db
-            .conn
-            .lock()
-            .ok()
-            .and_then(|conn| {
-                crate::signal_model::execution_model::ModelExecutionGate::from_connection(
-                    &conn, handle,
+        let selected = self.db.conn.lock().ok().and_then(|conn| {
+            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_EXECUTION)
+        });
+        let ai_gate = selected.and_then(|row| {
+            self.ai.clone().map(|state| {
+                crate::signal_model::execution_model::ExecutionGate::Ai(
+                    crate::ai_role_gate::AiExecutionGate::new(state, row.model, handle.clone()),
                 )
-            });
+            })
+        });
+        let gate = ai_gate.or_else(|| {
+            self.db
+                .conn
+                .lock()
+                .ok()
+                .and_then(|conn| {
+                    crate::signal_model::execution_model::ModelExecutionGate::from_connection(
+                        &conn, handle,
+                    )
+                })
+                .map(crate::signal_model::execution_model::ExecutionGate::Role)
+        });
         let mut cache = self.execution_gate.lock().ok()?;
         match gate {
             Some(gate) if cache.as_ref().is_some_and(|old| old.version() == gate.version()) => {
@@ -3805,8 +3846,8 @@ fn managed_positions(
         snapshot: &crate::providers::TradingSnapshot,
         reviewed: Vec<ReviewedDraft>,
         executed: &mut Vec<Value>,
-        risk_gate: Option<&crate::signal_model::risk_model::ModelRiskGate>,
-        execution_gate: Option<&crate::signal_model::execution_model::ModelExecutionGate>,
+        risk_gate: Option<&crate::signal_model::risk_model::RiskGate>,
+        execution_gate: Option<&crate::signal_model::execution_model::ExecutionGate>,
     ) -> Result<Vec<LivePlan>, String> {
         let cfg = Self::risk_settings(tx)?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(tx);

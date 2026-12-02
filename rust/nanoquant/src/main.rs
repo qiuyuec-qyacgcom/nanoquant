@@ -28,6 +28,8 @@ mod ai_client;
 mod ai_market;
 mod ai_providers;
 mod ai_review;
+mod ai_role_gate;
+mod ai_role_models;
 
 mod ai_value;
 mod app_state;

@@ -11,6 +11,28 @@ pub struct ModelExecutionGate {
     handle: Option<tokio::runtime::Handle>,
 }
 
+/// 执行优化来源：明确的 AI 模型优先；未指定时使用职责版本模型。
+pub enum ExecutionGate {
+    Role(ModelExecutionGate),
+    Ai(crate::ai_role_gate::AiExecutionGate),
+}
+
+impl ExecutionGate {
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Role(gate) => gate.version(),
+            Self::Ai(gate) => gate.version(),
+        }
+    }
+
+    pub fn decide(&self, request: &ExecutionRequest) -> Result<ExecutionReply, String> {
+        match self {
+            Self::Role(gate) => gate.decide(request),
+            Self::Ai(gate) => gate.decide(request),
+        }
+    }
+}
+
 impl ModelExecutionGate {
     pub fn from_connection(
         conn: &rusqlite::Connection,

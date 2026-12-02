@@ -29,6 +29,8 @@ CREATE TABLE ai_models(id INTEGER PRIMARY KEY, provider_id INTEGER NOT NULL, mod
   timeout_sec INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   UNIQUE(provider_id, model));
 CREATE INDEX ix_ai_models_provider ON ai_models(provider_id);
+CREATE TABLE ai_role_models(role TEXT PRIMARY KEY, provider_id INTEGER NOT NULL, model_id INTEGER NOT NULL,
+  model TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE strategy_profiles(id INTEGER PRIMARY KEY, name TEXT UNIQUE, description TEXT, rule TEXT,
   enabled INTEGER, priority INTEGER, filters TEXT, created_at INTEGER, updated_at INTEGER);
 CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT,
