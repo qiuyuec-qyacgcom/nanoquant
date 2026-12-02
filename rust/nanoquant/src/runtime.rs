@@ -3633,6 +3633,10 @@ fn managed_positions(
         } else {
             crate::rl_exec::QTable::new()
         };
+        let risk_gate = crate::signal_model::risk_model::ModelRiskGate::from_connection(
+            tx,
+            tokio::runtime::Handle::try_current().ok(),
+        );
         let mut plans = Vec::new();
         let mut available = snapshot.account.available_balance;
         let now = crate::now();
@@ -3734,6 +3738,59 @@ fn managed_positions(
                     .max(draft.filter.ceil_qty(need / draft.mark_price));
                 if qty < min_qty {
                     qty = min_qty;
+                }
+            }
+            if let Some(gate) = &risk_gate {
+                let request = nanoquant_model_sdk::RiskRequest {
+                    symbol: draft.symbol.clone(),
+                    side: final_side.clone(),
+                    qty,
+                    price: draft.mark_price,
+                    notional: qty * draft.mark_price,
+                    leverage,
+                    margin_pct,
+                    equity: snapshot.account.equity,
+                    available,
+                    stop_price,
+                    take_profit,
+                    score: draft.score,
+                    regime: draft.regime.clone(),
+                    strategy_type: draft.strategy_type.clone(),
+                };
+                match gate.review(&request) {
+                    Ok(reply)
+                        if matches!(
+                            reply.action.as_str(),
+                            "reject" | "deny" | "veto" | "block"
+                        ) =>
+                    {
+                        audit.push(draft.audit_row(
+                            "rejected",
+                            draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
+                            &reply.reason,
+                            &reviewed.action,
+                            reviewed.confidence,
+                            &reviewed.reason,
+                            Some(&crate::review::AiMeta::from(&reviewed)),
+                        ));
+                        continue;
+                    }
+                    Ok(reply) => {
+                        if let Some(scale) = reply.scale {
+                            qty = draft.filter.floor_qty(qty * scale.clamp(0.0, 1.0));
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.execute(
+                            "INSERT INTO engine_events(ts,level,category,message,payload) \
+                             VALUES(?1,'warn','risk','风险判断模型失败，回退内置风控',?2)",
+                            rusqlite::params![
+                                now,
+                                serde_json::json!({"symbol": draft.symbol, "error": error, "model": gate.version()})
+                                    .to_string()
+                            ],
+                        );
+                    }
                 }
             }
             let target_margin = snapshot.account.equity * margin_pct / 100.0;

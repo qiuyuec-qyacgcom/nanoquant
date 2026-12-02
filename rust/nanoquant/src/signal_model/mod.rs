@@ -32,4 +32,6 @@ pub mod protocol;
 pub mod registry;
 pub mod review_client;
 pub mod reviewer;
+pub mod risk_client;
+pub mod risk_model;
 pub mod universe;
