@@ -889,18 +889,9 @@ async fn sleep_backoff(attempt: usize) {
     tokio::time::sleep(Duration::from_millis(millis)).await;
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct AiPersona {
-    pub name: String,
-    pub weight: f64,
-    pub focus: String,
-    pub enabled: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct AiConfig {
     pub enabled: bool,
-    pub mode: String,
     pub provider_id: i64,
     pub fallback_provider_ids: Vec<i64>,
     pub min_confidence: f64,
@@ -930,14 +921,14 @@ pub struct AiConfig {
     // AI 新协议字段：是否在复核出口透传失效价与入场价，默认关闭以保持旧行为。
     pub use_invalidation_price: bool,
     pub use_entry_price: bool,
-    pub personas: Vec<AiPersona>,
+
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: "single".to_string(),
+
             provider_id: 0,
             fallback_provider_ids: Vec::new(),
             min_confidence: 0.45,
@@ -958,7 +949,7 @@ impl Default for AiConfig {
             circuit_breaker_sec: 60,
             use_invalidation_price: false,
             use_entry_price: false,
-            personas: Vec::new(),
+
         }
     }
 }
@@ -986,9 +977,7 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     if let Some(item) = value.get("enabled").and_then(Value::as_bool) {
         cfg.enabled = item;
     }
-    if let Some(item) = value.get("mode").and_then(Value::as_str) {
-        cfg.mode = item.to_string();
-    }
+
     if let Some(item) = value.get("provider_id").and_then(Value::as_i64) {
         cfg.provider_id = item;
     }
@@ -1061,24 +1050,6 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
         cfg.circuit_breaker_sec = item.clamp(10, 600);
     }
 
-    if let Some(items) = value.get("personas").and_then(Value::as_array) {
-        cfg.personas = items
-            .iter()
-            .filter_map(|item| {
-                let name = item.get("name").and_then(Value::as_str)?;
-                Some(AiPersona {
-                    name: name.to_string(),
-                    weight: item.get("weight").and_then(Value::as_f64).unwrap_or(0.0),
-                    focus: item
-                        .get("focus")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                })
-            })
-            .collect();
-    }
     cfg
 }
 

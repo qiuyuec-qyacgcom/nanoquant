@@ -29,7 +29,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
 
 export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   engine: [
-    { title: '运行开关', fields: ['enabled', 'mode', 'isolated'] },
+
     { title: '运行节奏', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
     { title: '交易时段', hint: '只在窗口内开新仓，持仓管理不受限', fields: ['trading_windows', 'timezone_offset'] },
     { title: '下单', fields: ['order_type', 'close_on_halt', 'recv_window_ms'] },
@@ -63,14 +63,14 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   ai: [
-    { title: '模块与供应商', fields: ['enabled', 'mode', 'provider_id', 'fallback_provider_ids', 'min_confidence', 'decision_schema_version'] },
+    { title: '模块与供应商', fields: ['enabled', 'provider_id', 'min_confidence', 'decision_schema_version'] },
     { title: '自动调参', hint: '总开关关闭后停止每小时模型调参与系统参数调参；信号模型调参仍必须通过回测门禁，连续失败会自动暂停 24 小时', fields: ['allow_param_tuning', 'param_tuning_min_interval_sec'] },
     { title: '复核行为', hint: '受 AI 总开关控制；开启后生效于下一轮开仓复核；复核超时独立于模型请求超时，预算耗尽后剩余候选直接降级为量化', fields: ['use_invalidation_price', 'use_entry_price', 'review_timeout_sec', 'review_budget_sec'] },
     { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['scale_on_confidence', 'fail_open_scale'] },
     { title: '评分分流与缓存', hint: '高分直接放行、低分直接拒绝，仅中间区调用 AI；中间区结论按标的+方向+评分桶缓存；中间区复核按并发上限并行执行', fields: ['high_score_threshold', 'low_score_threshold', 'review_cache_ttl_sec', 'review_concurrency'] },
-    { title: '供应商编排与熔断', hint: '按最近 24h P95 延迟升序选择供应商；连续失败达到阈值后短路一段时间，避免反复打 503/超时', fields: ['provider_order_mode', 'circuit_breaker_failures', 'circuit_breaker_sec'] },
+    { title: '供应商熔断', hint: '单个供应商连续失败达到阈值后暂停调用，避免反复打 503/超时', fields: ['circuit_breaker_failures', 'circuit_breaker_sec'] },
     { title: '调用限制', fields: ['max_calls_per_hour', 'monthly_budget_usd', 'timeout_sec', 'temperature'] },
-    { title: '上下文注入', fields: ['inject_news', 'inject_mantras', 'personas'] },
+    { title: '上下文注入', fields: ['inject_news', 'inject_mantras'] },
     { title: '提示词档位', hint: '完整=14 根 K 线/全部经验与心法；瘦身=8 根/3 条，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
   ],
   rl_exec: [

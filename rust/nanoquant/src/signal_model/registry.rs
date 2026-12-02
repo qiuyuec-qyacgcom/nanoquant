@@ -46,7 +46,11 @@ fn row_to_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelVersion> {
     Ok(ModelVersion {
         id: row.get(0)?,
         model_name: row.get(1)?,
-        role: row.get(2)?,
+        // 兼容早期迁移留下的 NULL/空 role，避免状态页和 runtime 因脏数据整体失败。
+        role: row
+            .get::<_, Option<String>>(2)?
+            .filter(|role| !role.trim().is_empty())
+            .unwrap_or_else(|| crate::signal_model::MODEL_ROLE_SIGNAL.to_string()),
         version: row.get(3)?,
         source_sha256: row.get(4)?,
         source_path: row.get(5)?,
@@ -873,5 +877,24 @@ mod tests {
         let root = std::env::temp_dir().join("nq-model-delete-builtin-test");
         assert!(delete(&conn, "nq-qxqy", builtin, &root).is_err());
         assert!(get(&conn, builtin).unwrap().is_some());
+    }
+
+    #[test]
+    fn null_role_is_read_as_signal_generation() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, \
+             role TEXT, version TEXT NOT NULL, source_sha256 TEXT NOT NULL, \
+             source_path TEXT NOT NULL, binary_path TEXT NOT NULL, manifest_json TEXT NOT NULL, \
+             status TEXT NOT NULL, created_at INTEGER NOT NULL, activated_at INTEGER, \
+             retired_at INTEGER, rollback_reason TEXT, build_log TEXT NOT NULL DEFAULT '', \
+             trigger TEXT NOT NULL, metrics_json TEXT NOT NULL DEFAULT '{}'); \
+             INSERT INTO model_versions(id, model_name, role, version, source_sha256, \
+             source_path, binary_path, manifest_json, status, created_at, trigger) \
+             VALUES(1, 'nq-qxqy', NULL, '1.0.0', 'sha', 'src', 'bin', '{}', 'active', 1, 'builtin');",
+        )
+        .unwrap();
+        let version = get(&conn, 1).unwrap().expect("版本应存在");
+        assert_eq!(version.role, "signal_generation");
     }
 }

@@ -291,25 +291,16 @@ export const BASE_META: Record<string, FieldMeta> = {
 }
 
 // BASE_META 是按"字段名"索引的扁平表，但有些 key 在多个分组里语义不同。
-// 这里按分组覆盖，避免以后把 engine.mode / ai.min_confidence 加进参数页时
-// 串成"信号模型 trend/meanrev"这种完全不对的标签和选项。
+// 这里按分组覆盖，避免 ai.min_confidence 等字段串成
+// "信号模型 trend/meanrev"这种完全不对的标签和选项。
 export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
-  engine: {
-    mode: {
-      label: '交易环境', widget: 'select',
-      options: [['demo', 'demo 模拟盘（测试网）'], ['live', 'live 实盘（主网）']],
-      hint: '与「策略 → 信号模型」的 mode 不是一回事；切换前先确认对应环境的 API 凭证',
-    },
-    isolated: { label: '逐仓模式', hint: '开启后引擎会把标的保证金模式切为逐仓；需与交易所账户设置一致' },
-  },
   strategy: {
-
     valid_bars: { label: '信号有效期', unit: '根 K 线', min: 1, max: 24, step: 1, hint: 'AI 给出的判断有效期（K 线根数）；1 根 = 1 个当前 K 线周期，仅供审计展示，不改变开仓行为' },
     min_entry_rr: { label: '最低开仓盈亏比', unit: 'R', min: 0, max: 10, step: 0.1, hint: 'AI 预期盈亏比低于该值时不开仓' },
     higher_timeframe: { label: '高周期过滤', hint: '趋势仓只在该周期处于趋势时开仓；留空 = 关闭。高周期必须严格大于 K 线周期，1d 已是最高周期只能留空。启用后若聚合 K 线不足（如 15m 基础周期配 4h，需约 480 根原始 K 线），本轮会在特征里标记 insufficient_htf_data 并放行' },
   },
   ai: {
-    mode: { label: '模型编排', hint: 'single=单模型；多模型编排由供应商列表决定' },
+
     allow_param_tuning: {
       label: '自动调参总开关',
       hint: '关闭后立即停止每小时模型调参与系统参数调参；不影响在模型管理页人工激活版本',
@@ -365,12 +356,8 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       hint: '一轮扫描的 AI 复核总预算；耗尽后剩余候选不再调用 AI，直接降仓执行',
     },
     provider_id: {
-      label: '默认模型',
-      hint: 'AI 复核优先使用的供应商 ID；0=按供应商编排自动选择',
-    },
-    fallback_provider_ids: {
-      label: '备用模型',
-      hint: '主模型失败时按顺序尝试的供应商 ID 列表',
+      label: '当前供应商',
+      hint: 'AI 复核使用的供应商 ID；同一时间只允许开启并选择一家供应商',
     },
     max_calls_per_hour: {
       label: '每小时调用上限',
@@ -397,10 +384,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
 
     inject_news: { label: '注入资讯', hint: '把 1ms.news 最近资讯与情绪放进 AI 复核上下文' },
     inject_mantras: { label: '注入心法', hint: '把自进化心法放进 AI 复核上下文' },
-    personas: {
-      label: '评审角色',
-      hint: '多角色权重配置（名称 / 权重 / 关注点 / 是否启用）；单次调用按权重综合，不拆多次请求',
-    },
+
     decision_schema_version: {
       label: '决策协议版本',
       hint: 'AI 输出协议版本；当前为 2，通常不要修改',

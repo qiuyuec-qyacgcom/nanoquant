@@ -1315,8 +1315,8 @@ impl EngineControl {
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
         conn.execute(
-            "INSERT OR REPLACE INTO engine_state(key,value) VALUES('account.live',?1)",
-            [payload.to_string()],
+            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('account.live',?1,?2)",
+            rusqlite::params![payload.to_string(), crate::now()],
         )
         .map(|_| ())
         .map_err(|error| error.to_string())

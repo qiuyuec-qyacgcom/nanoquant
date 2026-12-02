@@ -348,7 +348,7 @@ async fn list_providers(State(state): State<AiState>) -> Json<Value> {
     json!({
         "items": items,
         "active": {
-            "mode": cfg.mode,
+
             "provider_id": cfg.provider_id,
             "fallbacks": cfg.fallback_provider_ids,
             "enabled": cfg.enabled,
@@ -437,6 +437,9 @@ async fn create_provider(
     if base_url.is_empty() {
         return Err(bad_request("base_url 不能为空"));
     }
+    if body.enabled && body.model.trim().is_empty() {
+        return Err(bad_request("启用供应商前请先探测并选择模型"));
+    }
     let effort = reasoning::normalize_effort(&body.reasoning_effort).to_string();
     let key = state.key_text().map_err(bad_request)?;
     let encrypted = secret::encrypt_secret(&key, &body.api_key).map_err(bad_request)?;
@@ -479,8 +482,13 @@ async fn create_provider(
     )
     .map_err(|error| bad_request(format!("写入模型配置失败: {error}")))?;
     let provider_id = conn.last_insert_rowid();
-    let cfg = ai_client::read_ai_config_conn(&conn);
-    if cfg.provider_id == 0 {
+    if body.enabled {
+        // 供应商单活：启用新供应商时关闭其余供应商，并把它设为当前供应商。
+        conn.execute(
+            "UPDATE ai_providers SET enabled=0 WHERE id<>?1",
+            [provider_id],
+        )
+        .map_err(|error| bad_request(format!("关闭其他供应商失败: {error}")))?;
         update_ai_group(&conn, json!({"provider_id": provider_id}));
     }
     tracing::info!(provider_id, %name, "新增 AI 模型配置");
@@ -585,6 +593,9 @@ async fn patch_provider(
         let key = state.key_text().map_err(bad_request)?;
         row.api_key_enc = secret::encrypt_secret(&key, &api_key).map_err(bad_request)?;
     }
+    if row.enabled && row.model.trim().is_empty() {
+        return Err(bad_request("启用供应商前请先探测并选择模型"));
+    }
     let now = crate::now();
     conn.execute(
         "UPDATE ai_providers SET name=?1, protocol=?2, base_url=?3, api_key_enc=?4, model=?5, \
@@ -610,6 +621,24 @@ async fn patch_provider(
         ),
     )
     .map_err(|error| bad_request(format!("更新模型配置失败: {error}")))?;
+    if row.enabled {
+        // 供应商单活：只允许一个 enabled，并同步当前供应商。
+        conn.execute("UPDATE ai_providers SET enabled=0 WHERE id<>?1", [id])
+            .map_err(|error| bad_request(format!("关闭其他供应商失败: {error}")))?;
+        update_ai_group(&conn, json!({"provider_id": id}));
+    } else {
+        let cfg = ai_client::read_ai_config_conn(&conn);
+        if cfg.provider_id == id {
+            let next_enabled: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM ai_providers WHERE enabled<>0 ORDER BY priority ASC, id ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok();
+            update_ai_group(&conn, json!({"provider_id": next_enabled.unwrap_or(0)}));
+        }
+    }
     tracing::info!(provider_id = id, "更新 AI 模型配置");
     Ok(json!({ "ok": true }).into())
 }

@@ -1,5 +1,4 @@
-//! AI 单币分析与决策预览。对齐 legacy 内核（已退役） `api/routes/ai.py` 的 `analyze` / `decision_preview`：
-//! 只读行情 + 预算控制 + fail-closed，绝不在预览路径下单。
+//! AI 单币分析：只读行情 + 预算控制 + fail-closed，绝不在分析路径下单。
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -8,7 +7,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::ai_client::{self, AiPersona, ChatCall, ChatMessage};
+use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain, AiState};
 use crate::providers::{candle_metrics, CandleSnapshot, MarketSnapshot};
 
@@ -33,7 +32,6 @@ fn ema(values: &[f64], period: usize) -> Option<f64> {
 pub fn routes() -> Router<AiState> {
     Router::new()
         .route("/ai/analyze", post(analyze))
-        .route("/ai/decision-preview", post(decision_preview))
 }
 
 #[derive(Deserialize)]
@@ -255,36 +253,6 @@ pub(crate) fn recent_bars(candles: &[CandleSnapshot], limit: usize) -> Vec<Value
 }
 
 
-pub(crate) fn top_mantras(state: &AiState, limit: i64) -> Vec<Value> {
-    let Ok(conn) = state.db.conn.lock() else {
-        return Vec::new();
-    };
-    let Ok(mut statement) = conn.prepare(
-        "SELECT title, rule FROM mantras WHERE enabled = 1 AND superseded_by = 0 \
-         ORDER BY health DESC, confidence DESC LIMIT ?1",
-    ) else {
-        return Vec::new();
-    };
-    let rows = statement.query_map([limit], |row| {
-        Ok(json!({
-            "title": row.get::<_, String>(0)?,
-            "rule": row.get::<_, String>(1)?,
-        }))
-    });
-    match rows {
-        Ok(rows) => rows.filter_map(Result::ok).collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-fn risk_config(state: &AiState) -> Value {
-    state
-        .db
-        .setting("risk")
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null)
-}
 
 fn strategy_config(state: &AiState) -> Value {
     state
@@ -315,35 +283,18 @@ fn analyze_messages(symbol: &str, snapshot: &Value) -> Vec<ChatMessage> {
 
 #[cfg(test)]
 pub(crate) fn decision_messages(compact: &Value) -> Vec<ChatMessage> {
-    decision_messages_with_personas(compact, &[])
-}
-
-#[cfg(test)]
-pub(crate) fn decision_messages_with_personas(
-    compact: &Value,
-    personas: &[AiPersona],
-) -> Vec<ChatMessage> {
-    decision_messages_for_mode(compact, personas)
+    decision_messages_for_mode(compact)
 }
 
 /// 复核提示词固定为否决版：只要求同意/否决/降仓与审计字段，不要求方向、杠杆、保证金、止损、止盈。
-pub(crate) fn decision_messages_for_mode(
-    compact: &Value,
-    personas: &[AiPersona],
-) -> Vec<ChatMessage> {
-    let system = decision_system_prompt();
-    let mut messages = vec![
-        ChatMessage::new("system", &system),
+pub(crate) fn decision_messages_for_mode(compact: &Value) -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::new("system", &decision_system_prompt()),
         ChatMessage::new(
             "user",
             &serde_json::to_string(compact).unwrap_or_else(|_| "{}".to_string()),
         ),
-    ];
-    if let Some(hint) = persona_system_hint(personas) {
-        messages[0].content.push(' ');
-        messages[0].content.push_str(&hint);
-    }
-    messages
+    ]
 }
 
 fn decision_system_prompt() -> String {
@@ -373,33 +324,6 @@ fn decision_system_prompt() -> String {
     .concat()
 }
 
-/// 把启用的 persona 拼成一段附加系统提示：单次调用按权重综合判断，不拆多次模型调用。
-pub(crate) fn persona_system_hint(personas: &[AiPersona]) -> Option<String> {
-    let enabled: Vec<&AiPersona> = personas
-        .iter()
-        .filter(|persona| persona.enabled && !persona.name.trim().is_empty())
-        .collect();
-    if enabled.is_empty() {
-        return None;
-    }
-    let panel = enabled
-        .iter()
-        .map(|persona| {
-            format!(
-                "{} (weight {:.2}): {}",
-                persona.name.trim(),
-                persona.weight,
-                persona.focus.trim()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    Some(format!(
-        "Persona panel (single call, weighted): {panel}. \
-         Weigh these perspectives by their weights and produce one final judgement; \
-         do not role-play or emit per-persona answers."
-    ))
-}
 
 /// 按开关移除上下文中不应注入的资讯/心法字段；字段缺失时保持原样。
 pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool, inject_mantras: bool) {
@@ -511,212 +435,6 @@ async fn analyze(
         "news": news,
     })
     .into())
-}
-
-async fn decision_preview(
-    State(state): State<AiState>,
-    Json(body): Json<AnalyzeIn>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let symbol = body.symbol.trim().to_uppercase();
-    if symbol.is_empty() {
-        return Err(bad_request("symbol 不能为空"));
-    }
-    let strategy_profile = {
-        let conn = state.db.lock();
-        let profile = crate::strategies::profile_for(&conn, &symbol);
-        if let Some(profile) = &profile {
-            crate::strategies::mark_applied(&conn, profile);
-        }
-        profile
-    };
-    let strategy_st = strategy_profile
-        .as_ref()
-        .map(crate::strategies::compact)
-        .unwrap_or(Value::Null);
-    let strategy = strategy_config(&state);
-    let strategy_timeframe = strategy
-        .get("timeframe")
-        .and_then(Value::as_str)
-        .unwrap_or("15m");
-    let interval = if matches!(body.interval.as_str(), "15m" | "30m" | "1h") {
-        body.interval.clone()
-    } else {
-        strategy_timeframe.to_string()
-    };
-    let snapshot = state
-        .market
-        .snapshot(&symbol, &interval)
-        .await
-        .map_err(|error| unavailable(format!("币安行情不可用: {error}")))?;
-    let market = market_of(&snapshot, &symbol)
-        .ok_or_else(|| bad_request("行情不可用"))?
-        .clone();
-    if market.candles.len() < 30 {
-        return Err(bad_request("K 线数据不足"));
-    }
-    let features = feature_snapshot(
-        &market,
-        &interval,
-        rsi_period_of(&strategy),
-        atr_period_of(&strategy),
-        ema_periods_of(&strategy),
-    );
-    let ema_gap = features["ema_gap_pct"].as_f64().unwrap_or(0.0);
-    let fast = features["ema_fast"].as_f64().unwrap_or(0.0);
-    let slow = features["ema_slow"].as_f64().unwrap_or(0.0);
-    let risk = risk_config(&state);
-    let (cfg, chain) = provider_chain(&state);
-    let mut context = json!({
-        "symbol": symbol,
-        "price": market.mark_price,
-        "score": round4(ema_gap / 0.22),
-        "side_hint": if fast > slow { "long" } else { "short" },
-        "strategy": strategy_profile,
-        "st": strategy_st,
-        "quant_reasons": ["ema_gap_pct", "rsi", "vol_ratio", "funding", "oi_change_pct", "oi_regime", "atr_pct"],
-        "features": features,
-        "oi_regime": features["oi_regime"].clone(),
-        "oi_regime_hint": "价涨+OI增=上升趋势确认；价涨+OI减=反弹不牢；价跌+OI增=下降趋势确认；价跌+OI减=趋势可能尾声",
-        "klines": recent_bars(&market.candles, 14)
-            .iter()
-            .map(|bar| json!({"o": bar["o"], "h": bar["h"], "l": bar["l"], "c": bar["c"]}))
-            .collect::<Vec<_>>(),
-        "funding": market.funding_rate,
-        "change_24h": features["change_24h"],
-        "quote_volume": market.quote_volume,
-        "account": {
-            "equity": snapshot.account.equity,
-            "available": snapshot.account.available_balance,
-            "open_positions": snapshot.positions.len(),
-        },
-        "constraints": {
-            "max_leverage": risk.get("max_leverage").and_then(Value::as_f64).unwrap_or(50.0),
-            "min_leverage": risk.get("min_leverage").and_then(Value::as_f64).unwrap_or(1.0),
-            "margin_pct": risk.get("margin_pct").and_then(Value::as_f64).unwrap_or(20.0),
-            "margin_min_pct": (risk.get("margin_pct").and_then(Value::as_f64).unwrap_or(20.0) - 5.0).max(0.0),
-            "margin_max_pct": (risk.get("margin_pct").and_then(Value::as_f64).unwrap_or(20.0) + 5.0).min(100.0),
-            "min_confidence": cfg.min_confidence,
-        },
-
-        "news": if body.include_news { news_digest(&state, Some(&symbol), 6) } else { Vec::new() },
-        "mantras": top_mantras(&state, 5),
-    });
-    gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
-    let messages = decision_messages_for_mode(&context, &cfg.personas);
-    let prompt_tokens_est = ai_client::estimate_tokens(
-        &messages
-            .iter()
-            .map(|message| message.content.clone())
-            .collect::<Vec<_>>()
-            .join(""),
-    );
-    let prompt_preview: String = messages[1].content.chars().take(4000).collect();
-
-    if chain.is_empty() {
-        return Ok(fail_closed(
-            &symbol,
-            &context,
-            prompt_tokens_est,
-            &prompt_preview,
-            "未配置可用的 AI 模型, 请先在「AI 模型」中接入并启用",
-            cfg.decision_schema_version,
-        ));
-    }
-    let mut call = ChatCall::new(&messages, "preview");
-    call.max_tokens = Some(16000);
-    call.min_max_tokens = true;
-    call.temperature = Some(cfg.temperature);
-    let outcome =
-        ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
-            .await;
-    if !outcome.ok {
-        return Ok(fail_closed(
-            &symbol,
-            &context,
-            prompt_tokens_est,
-            &prompt_preview,
-            &outcome.error,
-            cfg.decision_schema_version,
-        ));
-    }
-    let decision = match ai_client::parse_decision(&outcome.text, Some(&context)) {
-        Ok(decision) => decision,
-        Err(error) => {
-            return Ok(fail_closed(
-                &symbol,
-                &context,
-                prompt_tokens_est,
-                &prompt_preview,
-                &error,
-                cfg.decision_schema_version,
-            ))
-        }
-    };
-    Ok(json!({
-        "symbol": symbol,
-        "context_score": round4(ema_gap / 0.22),
-        "prompt_tokens_est": prompt_tokens_est,
-        "prompt_preview": prompt_preview,
-        "schema_version": cfg.decision_schema_version,
-        "raw_text": outcome.raw_text,
-        "ok": true,
-        "action": decision.action,
-        "confidence": decision.confidence,
-
-        "reason": decision.reason,
-        "risk_flags": decision.risk_flags,
-        "invalidation": decision.invalidation,
-        "provider": outcome.provider,
-        "model": outcome.model,
-        "latency_ms": outcome.latency_ms,
-        "cost_usd": outcome.cost_usd,
-        "agreement": 1.0,
-        "error": "",
-        "votes": [{"persona": "single", "action": decision.action, "confidence": decision.confidence}],
-    })
-    .into())
-}
-
-fn fail_closed(
-    symbol: &str,
-    context: &Value,
-    prompt_tokens_est: i64,
-    prompt_preview: &str,
-    error: &str,
-    schema_version: i64,
-) -> Json<Value> {
-    let hold = ai_client::Decision {
-        action: "hold".to_string(),
-        reason: "AI 调用失败, 按 fail-closed 处理".to_string(),
-        ..Default::default()
-    };
-    json!({
-        "symbol": symbol,
-        "context_score": context
-            .get("score")
-            .and_then(Value::as_f64)
-            .map(round4)
-            .unwrap_or(0.0),
-        "prompt_tokens_est": prompt_tokens_est,
-        "prompt_preview": prompt_preview,
-        "schema_version": schema_version,
-        "raw_text": "",
-        "ok": false,
-        "action": hold.action,
-        "confidence": hold.confidence,
-
-        "reason": hold.reason,
-        "risk_flags": hold.risk_flags,
-        "invalidation": hold.invalidation,
-        "provider": "",
-        "model": "",
-        "latency_ms": 0,
-        "cost_usd": 0.0,
-        "agreement": 0.0,
-        "error": error,
-        "votes": [{"error": error}],
-    })
-    .into()
 }
 
 #[cfg(test)]
@@ -1042,7 +760,7 @@ mod tests {
 
     #[test]
     fn decision_prompt_excludes_position_fields() {
-        let messages = decision_messages_for_mode(&json!({"symbol":"BTCUSDT","price":100.0}), &[]);
+        let messages = decision_messages_for_mode(&json!({"symbol":"BTCUSDT","price":100.0}));
         let system = &messages[0].content;
         for key in ["\"l\":", "\"m\":", "\"s\":", "\"t\":"] {
             assert!(
@@ -1057,7 +775,7 @@ mod tests {
     #[test]
     fn review_prompt_omits_leverage_and_stop_fields() {
         let context = json!({"symbol":"BTCUSDT","price":100.0});
-        let messages = decision_messages_for_mode(&context, &[]);
+        let messages = decision_messages_for_mode(&context);
         let system = &messages[0].content;
         assert!(system.contains("\"dq\""), "否决模式仍要求数据质量分");
         assert!(system.contains("\"rr\""), "否决模式仍要求盈亏比");
@@ -1081,7 +799,7 @@ mod tests {
     #[test]
     fn decision_prompt_lists_extended_fields() {
         let context = json!({"symbol":"BTCUSDT","price":100.0});
-        let messages = decision_messages_with_personas(&context, &[]);
+        let messages = decision_messages_for_mode(&context);
         let system = &messages[0].content;
         for key in ["why", "risk", "inv", "ip", "vb", "dq", "rr", "ep"] {
             assert!(system.contains(key), "prompt 缺少字段 {key}");
@@ -1091,44 +809,6 @@ mod tests {
         }
     }
 
-    fn persona(name: &str, weight: f64, focus: &str, enabled: bool) -> AiPersona {
-        AiPersona {
-            name: name.to_string(),
-            weight,
-            focus: focus.to_string(),
-            enabled,
-        }
-    }
-
-    #[test]
-    fn personas_prompt_only_includes_enabled_entries() {
-        let messages = decision_messages_with_personas(
-            &json!({}),
-            &[
-                persona("趋势研判官", 0.35, "多周期趋势与关键价位", true),
-                persona("风险审计官", 0.3, "回撤与流动性风险", false),
-            ],
-        );
-        let system = &messages[0].content;
-        assert!(system.contains("趋势研判官"));
-        assert!(system.contains("0.35"));
-        assert!(system.contains("多周期趋势与关键价位"));
-        assert!(system.contains("Persona panel"));
-        assert!(!system.contains("风险审计官"), "禁用的 persona 不应注入");
-    }
-
-    #[test]
-    fn personas_prompt_is_absent_when_disabled_or_empty() {
-        let base = decision_messages(&json!({}));
-        let empty = decision_messages_with_personas(&json!({}), &[]);
-        assert_eq!(base[0].content, empty[0].content);
-        assert!(!empty[0].content.contains("Persona panel"));
-
-        let disabled =
-            decision_messages_with_personas(&json!({}), &[persona("风险审计官", 0.3, "", false)]);
-        assert!(!disabled[0].content.contains("Persona panel"));
-        assert!(!disabled[0].content.contains("风险审计官"));
-    }
 
     #[test]
     fn inject_mantras_gates_context_fields() {
@@ -1360,73 +1040,4 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[tokio::test]
-    async fn decision_preview_parses_v2_and_fails_closed_without_ai() {
-        let path = std::env::temp_dir().join("nq-ai-preview.db");
-        let db = fixture(&path, true);
-        encrypt_fixture_key(&db);
-        let transport = Arc::new(FakeTransport {
-            replies: Mutex::new(vec![HttpReply {
-                status: 200,
-                body: "{\"choices\":[{\"message\":{\"content\":\"{\\\"a\\\":\\\"S\\\",\\\"c\\\":0.66,\\\"l\\\":5,\\\"s\\\":1.2,\\\"t\\\":2.4,\\\"r\\\":[1],\\\"k\\\":[9],\\\"x\\\":2}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}".to_string(),
-            }]),
-        });
-        let router = app(
-            db.clone(),
-            Arc::new(StaticMarket { candles: 120 }),
-            transport,
-        );
-        let (status, body) = post_json(
-            router,
-            "/api/v1/ai/decision-preview",
-            r#"{"symbol":"BTCUSDT","interval":"15m"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], true, "{}", body);
-        assert_eq!(body["action"], "open_short");
-        assert_eq!(body["schema_version"], 2);
-        assert!(body.get("leverage").is_none(), "预览输出不得再含杠杆");
-        assert!(body.get("sl_pct").is_none(), "预览输出不得再含止损");
-        assert!(body.get("tp_pct").is_none(), "预览输出不得再含止盈");
-        assert!(body["reason"].as_str().unwrap().contains("趋势结构"));
-        assert_eq!(body["votes"][0]["persona"], "single");
-        assert!(
-            body["prompt_preview"]
-                .as_str()
-                .unwrap()
-                .contains("突破追多"),
-            "决策预览必须把命中的全局策略正文注入 AI 上下文"
-        );
-        assert!(
-            body["prompt_preview"].as_str().unwrap().contains("\"st\""),
-            "紧凑策略 st 字段必须随上下文发给 AI"
-        );
-
-        let no_ai_path = std::env::temp_dir().join("nq-ai-preview-noai.db");
-        let no_ai = fixture(&no_ai_path, false);
-        let empty_transport = Arc::new(FakeTransport {
-            replies: Mutex::new(Vec::new()),
-        });
-        let router = app(
-            no_ai.clone(),
-            Arc::new(StaticMarket { candles: 120 }),
-            empty_transport,
-        );
-        let (status, body) = post_json(
-            router,
-            "/api/v1/ai/decision-preview",
-            r#"{"symbol":"BTCUSDT"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], false);
-        assert_eq!(body["action"], "hold", "AI 不可用必须 fail-closed");
-        assert!(body["error"]
-            .as_str()
-            .unwrap()
-            .contains("未配置可用的 AI 模型"));
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(&no_ai_path);
-    }
 }

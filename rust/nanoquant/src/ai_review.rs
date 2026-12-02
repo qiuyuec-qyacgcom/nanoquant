@@ -279,7 +279,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news, cfg.inject_mantras);
-    let messages = crate::ai_analysis::decision_messages_for_mode(&context, &cfg.personas);
+    let messages = crate::ai_analysis::decision_messages_for_mode(&context);
     let build_call = || {
         let mut call = ChatCall::new(&messages, "engine_review");
         call.max_tokens = Some(16000);

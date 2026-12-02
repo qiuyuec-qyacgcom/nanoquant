@@ -63,11 +63,11 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'ai',
     label: 'AI 治理',
-    hint: '模型接入、复核参数、调参与经验沉淀',
+    hint: '供应商接入、复核参数、调参与经验沉淀',
     ico: '◉',
     root: '/admin/ai',
     tabs: [
-      { path: '/admin/ai/models', name: 'ai-models', label: 'AI 模型' },
+      { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
       { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
       { path: '/admin/ai/tuning', name: 'ai-tuning', label: '调参记录' },
 

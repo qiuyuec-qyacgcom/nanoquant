@@ -477,6 +477,9 @@ fn migrate(name: &str, raw: &Value) -> Value {
         }
         "ai" => {
             out.remove("max_position_leverage");
+            // 决策模式与多席位议会已彻底移除；清掉旧库残留字段，避免参数页/API 再出现。
+            out.remove("mode");
+            out.remove("personas");
         }
         _ => {}
     }

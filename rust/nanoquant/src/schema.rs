@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use rusqlite::{params, Connection};
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -140,6 +141,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_signal_model(conn)?;
         ensure_position_entry_fee(conn)?;
         ensure_ai_metadata(conn)?;
+        ensure_ai_single_provider(conn)?;
         ensure_position_context(conn)?;
         normalize_ai_tuning_interval(conn)?;
         normalize_take_profit_config(conn)?;
@@ -151,6 +153,48 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
     outcome?;
     Ok(report)
+}
+
+/// AI 供应商单活迁移：旧库可能同时启用多家供应商，统一只保留一家。
+/// 优先保留 `ai.provider_id` 指向且仍启用的供应商，否则取优先级最高的一家。
+pub(crate) fn ensure_ai_single_provider(conn: &Connection) -> Result<(), String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='ai'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let configured = raw
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.get("provider_id").and_then(Value::as_i64))
+        .unwrap_or(0);
+    let selected: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM ai_providers WHERE enabled<>0 \
+             ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END, priority ASC, id ASC LIMIT 1",
+            [configured],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(selected) = selected else {
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE ai_providers SET enabled=CASE WHEN id=?1 THEN 1 ELSE 0 END",
+        [selected],
+    )
+    .map_err(|error| format!("规范化 AI 供应商单活失败: {error}"))?;
+    if configured != selected {
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.provider_id',?1) \
+             WHERE key='ai' AND json_valid(value)",
+            [selected],
+        )
+        .map_err(|error| format!("同步当前 AI 供应商失败: {error}"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_parameter_changes(conn: &Connection) -> Result<(), String> {
@@ -255,6 +299,14 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("补列 model_versions.role 失败: {e}"))?;
     }
+    // 旧库可能已有 role 列但列本身允许 NULL（早期迁移遗留）；不补默认值会让
+    // registry::row_to_version 在读取 active 模型时直接报 Invalid column type Null。
+    conn.execute(
+        "UPDATE model_versions SET role='signal_generation' \
+         WHERE role IS NULL OR TRIM(role)=''",
+        [],
+    )
+    .map_err(|e| format!("回填 model_versions.role 失败: {e}"))?;
     if !column_exists(conn, "tuning_records", "category")? {
         conn.execute_batch(
             "ALTER TABLE tuning_records ADD COLUMN category TEXT NOT NULL DEFAULT 'model'",
@@ -884,5 +936,24 @@ mod tests {
             .collect();
             assert_eq!(actual_indexes, expected, "{} 索引集合不一致", table.name);
         }
+    }
+
+    #[test]
+    fn ensure_signal_model_backfills_legacy_null_roles() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, \
+             role TEXT, version TEXT NOT NULL, status TEXT NOT NULL); \
+             INSERT INTO model_versions(id, model_name, role, version, status) \
+             VALUES(1, 'nq-qxqy', NULL, '1.0.0', 'active');",
+        )
+        .unwrap();
+        ensure_signal_model(&conn).unwrap();
+        let role: Option<String> = conn
+            .query_row("SELECT role FROM model_versions WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(role.as_deref(), Some("signal_generation"));
     }
 }

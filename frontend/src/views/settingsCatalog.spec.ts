@@ -30,6 +30,14 @@ describe('参数配置目录', () => {
     expect(groupIds).toContain('public')
   })
 
+  it('交易执行不再展示运行开关及其三个参数', () => {
+    const engineKeys = SETTINGS_SECTIONS.engine.flatMap((section) => section.fields)
+    expect(SETTINGS_SECTIONS.engine.some((section) => section.title === '运行开关')).toBe(false)
+    for (const key of ['enabled', 'mode', 'isolated']) {
+      expect(engineKeys, key).not.toContain(key)
+    }
+  })
+
   it('不再暴露研究实验与内部调参字段', () => {
     const removed = [
       'weight_trend',
@@ -192,7 +200,7 @@ describe('参数配置目录', () => {
       'low_score_threshold',
       'review_timeout_sec',
       'review_budget_sec',
-      'provider_order_mode',
+
       'circuit_breaker_failures',
       'circuit_breaker_sec',
       'prompt_profile',
@@ -201,6 +209,13 @@ describe('参数配置目录', () => {
     ]) {
       expect(keys, key).toContain(key)
     }
+  })
+
+  it('AI 决策配置不再展示决策模式和多席位议会', () => {
+    const keys = [...explicitKeys('ai')]
+    expect(keys).not.toContain('mode')
+    expect(keys).not.toContain('personas')
+    expect(keys).toContain('provider_id')
   })
 
   it('自进化配置字段具备中文标签', () => {

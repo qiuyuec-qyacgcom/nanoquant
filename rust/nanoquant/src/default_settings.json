@@ -117,7 +117,7 @@
   },
   "ai": {
     "enabled": true,
-    "mode": "single",
+
     "provider_id": 0,
     "fallback_provider_ids": [],
     "min_confidence": 0.45,
@@ -141,26 +141,7 @@
     "circuit_breaker_sec": 60,
     "inject_news": true,
     "inject_mantras": true,
-    "personas": [
-      {
-        "name": "趋势研判官",
-        "weight": 0.35,
-        "focus": "多周期趋势与关键价位",
-        "enabled": true
-      },
-      {
-        "name": "动能量化官",
-        "weight": 0.35,
-        "focus": "量价背离、资金费率与持仓量变化",
-        "enabled": true
-      },
-      {
-        "name": "风险审计官",
-        "weight": 0.3,
-        "focus": "回撤、爆仓距离与流动性风险",
-        "enabled": true
-      }
-    ],
+
     "decision_schema_version": 2,
 
     "use_invalidation_price": false,
