@@ -281,6 +281,13 @@ export const BASE_META: Record<string, FieldMeta> = {
   max_wait_ms: { label: '最长等待', unit: '毫秒', min: 0, max: 10000, step: 500, hint: '等待动作的上限；超过上限或执行器不支持时退化为限价挂单' },
   alpha: { label: '学习率 α', min: 0.01, max: 1, step: 0.01, hint: '离线回放更新 Q 值的步长' },
   gamma: { label: '折扣因子 γ', min: 0.5, max: 0.99, step: 0.01, hint: '未来奖励折扣；越接近 1 越看重后续滑点' },
+
+  max_order_rtt_ms: { label: '最大下单 RTT', unit: '毫秒', hint: '下单往返超过该值时暂停开新仓，不阻塞平仓' },
+  request_timeout_sec: { label: '请求超时', unit: '秒', hint: '1ms.news REST/SSE 单次请求的最长等待' },
+  min_lesson_sample: { label: '最少教训样本', unit: '笔', hint: '不足该样本时只记录复盘、不形成教训' },
+  min_health_sample: { label: '心法健康样本', unit: '笔', hint: '心法健康度统计所需的最小样本' },
+  archive_health_threshold: { label: '心法归档阈值', hint: '健康度低于该阈值时归档不再注入' },
+  max_active_mantras: { label: '活跃心法上限', unit: '条', hint: '超过后自动归档低健康度心法' },
 }
 
 // BASE_META 是按"字段名"索引的扁平表，但有些 key 在多个分组里语义不同。
@@ -388,10 +395,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       label: '决策协议版本',
       hint: 'AI 输出协议版本；当前为 2，通常不要修改',
     },
-    allow_param_tuning: {
-      label: '允许 AI 调参',
-      hint: '允许 AI 在参数注册表范围内生成调参候选；候选生成后立即自动激活',
-    },
+
     min_confidence: { label: 'AI 最低置信度', hint: '低于该值的模型裁决不采纳' },
     use_invalidation_price: { label: '启用 AI 失效价平仓', hint: '开启后持仓触及 AI 失效价即平仓' },
     use_entry_price: { label: '启用 AI 建议限价', hint: '仅只做 Maker 模式生效；偏离现价超过 0.5% 或方向不符（BUY 高于现价 / SELL 低于现价）时忽略' },
@@ -415,10 +419,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       label: '熔断冷却时长', unit: '秒', min: 10, max: 600, step: 10,
       hint: '熔断后跳过该供应商的秒数，到期自动恢复',
     },
-    param_tuning_min_interval_sec: {
-      label: '调参最小间隔', unit: '秒', min: 60, max: 604800,
-      hint: '独立调参任务的最小间隔；最低 60 秒，21600=每 6 小时一次',
-    },
+
   },
   evolution: {
     min_confidence: { label: '心法最低置信度', hint: '低于该值的复盘结论不进入心法库' },

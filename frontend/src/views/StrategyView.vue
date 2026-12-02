@@ -43,9 +43,7 @@ const groups = SETTINGS_GROUPS
 
 const SECTIONS = SETTINGS_SECTIONS
 
-const SKIP: Record<string, string[]> = {
-  engine: ['mode', 'enabled'],
-}
+const SKIP: Record<string, string[]> = {}
 
 // 只读/敏感字段: 不渲染、不回写; 否则「保存」会用页面加载时的旧密文覆盖刚更新的密钥
 const PROTECTED = new Set([

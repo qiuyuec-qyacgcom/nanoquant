@@ -161,8 +161,7 @@
       }
     ],
     "decision_schema_version": 2,
-    "allow_param_tuning": true,
-    "param_tuning_min_interval_sec": 21600,
+
     "use_invalidation_price": false,
     "use_entry_price": false
   },

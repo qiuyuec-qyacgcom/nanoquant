@@ -12,20 +12,24 @@ export interface SettingSection {
 
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', label: '交易执行', hint: '运行节奏、交易时段与下单方式' },
-  { id: 'strategy', label: '策略', hint: '结构开关手动配置；方向与参数由 NQ-QXQY 模型版本管理' },
+  { id: 'strategy', label: '策略', hint: '结构开关手动配置；方向与参数由信号模型版本管理' },
   { id: 'ai', label: 'AI 复核', hint: '复核分流、降仓、缓存与失效价/限价开关' },
   { id: 'rl_exec', label: 'RL 执行', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
   { id: 'symbol_scan', label: '自动换池', hint: '按配置的间隔与数量扫描 USDT 永续，自动替换不达标且无持仓的标的' },
   { id: 'risk', label: '风控', hint: '仓位、杠杆、熔断与费用' },
   { id: 'data', label: '交易所', hint: '网络、代理与 API 凭证' },
   { id: 'news', label: '资讯', hint: '1ms.news 实时资讯、情绪与负面否决' },
+  { id: 'evolution', label: '自进化', hint: '平仓复盘、心法库与复盘调度' },
+  { id: 'journal', label: '决策经验', hint: '决策记录、打标与经验注入' },
   { id: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
+  { id: 'public', label: '公开站点', hint: '公开前台展示开关与文案' },
   { id: 'backup', label: '备份', hint: '保留与加密' },
   { id: 'security', label: '安全', hint: '登录与会话' },
 ]
 
 export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   engine: [
+    { title: '运行开关', fields: ['enabled', 'mode', 'isolated'] },
     { title: '运行节奏', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
     { title: '交易时段', hint: '只在窗口内开新仓，持仓管理不受限', fields: ['trading_windows', 'timezone_offset'] },
     { title: '下单', fields: ['order_type', 'close_on_halt', 'recv_window_ms'] },
@@ -46,7 +50,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'breakeven_at_r',
         'partial_tp_at_r',
         'partial_tp_ratio',
-
         'roi_table',
         'roi_min_r',
         'max_data_gaps',
@@ -54,19 +57,21 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
-      title: '信号模型 · NQ-QXQY',
-      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 信号模型」上传、构建、激活与回滚。',
+      title: '信号模型',
+      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 模型管理」上传、构建、激活与回滚。',
       fields: [],
     },
   ],
   ai: [
+    { title: '模块与供应商', fields: ['enabled', 'mode', 'provider_id', 'fallback_provider_ids', 'min_confidence', 'decision_schema_version'] },
     { title: '复核行为', hint: '受 AI 总开关控制；开启后生效于下一轮开仓复核；复核超时独立于模型请求超时，预算耗尽后剩余候选直接降级为量化', fields: ['use_invalidation_price', 'use_entry_price', 'review_timeout_sec', 'review_budget_sec'] },
     { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['scale_on_confidence', 'fail_open_scale'] },
     { title: '评分分流与缓存', hint: '高分直接放行、低分直接拒绝，仅中间区调用 AI；中间区结论按标的+方向+评分桶缓存；中间区复核按并发上限并行执行', fields: ['high_score_threshold', 'low_score_threshold', 'review_cache_ttl_sec', 'review_concurrency'] },
     { title: '供应商编排与熔断', hint: '按最近 24h P95 延迟升序选择供应商；连续失败达到阈值后短路一段时间，避免反复打 503/超时', fields: ['provider_order_mode', 'circuit_breaker_failures', 'circuit_breaker_sec'] },
+    { title: '调用限制', fields: ['max_calls_per_hour', 'monthly_budget_usd', 'timeout_sec', 'temperature'] },
+    { title: '上下文注入', fields: ['inject_news', 'inject_mantras', 'personas'] },
     { title: '提示词档位', hint: '完整=14 根 K 线/全部经验与心法；瘦身=8 根/3 条，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
   ],
-
   rl_exec: [
     {
       title: '开关与探索',
@@ -127,7 +132,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '执行成本',
-      fields: ['min_notional_buffer', 'fee_rate_taker', 'fee_rate_maker'],
+      fields: ['min_notional_buffer', 'fee_rate_taker', 'fee_rate_maker', 'max_order_rtt_ms'],
     },
   ],
   data: [
@@ -139,7 +144,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '行情缓存',
       hint: '只影响引擎内部取价与 API 权重，不改变对外行情接口',
-      fields: ['kline_limit', 'ticker_ttl_sec', 'kline_ttl_sec', 'max_pool_size'],
+      fields: ['kline_limit', 'ticker_ttl_sec', 'kline_ttl_sec', 'max_pool_size', 'keep_days'],
     },
     {
       title: '本地盘口',
@@ -148,8 +153,17 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   news: [
-    { title: '接入', fields: ['enabled', 'base_url', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
+    { title: '接入', fields: ['enabled', 'base_url', 'request_timeout_sec', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
     { title: '负面否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 治理 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
+  ],
+  evolution: [
+    { title: '开关与复盘', fields: ['enabled', 'review_on_close', 'scheduler_enabled', 'scheduler_interval_min', 'global_review_every_trades', 'start_time'] },
+    { title: '心法库', fields: ['max_injected', 'ttl_days', 'min_confidence', 'max_rule_chars', 'guard_strict', 'auto_disable_negative', 'max_active_mantras', 'archive_health_threshold', 'min_lesson_sample', 'min_health_sample'] },
+    { title: '复盘模型', fields: ['model_id', 'reasoning_effort', 'thinking_timeout', 'analysis_depth'] },
+  ],
+  journal: [
+    { title: '记录与打标', fields: ['enabled', 'min_record_confidence', 'label_after_sec', 'correct_threshold_pct'] },
+    { title: '经验注入', fields: ['retrieve_top_k', 'inject_experiences', 'max_experiences', 'min_similarity'] },
   ],
   system: [
     { title: '运行与日志', fields: ['log_level', 'ui_refresh_sec'] },
@@ -177,9 +191,14 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['api_rate_limit_per_min', 'metrics_enabled', 'risk_disclaimer_accepted'],
     },
   ],
+  public: [
+    { title: '站点信息', fields: ['site_enabled', 'site_title', 'site_tagline', 'hero_note'] },
+    { title: '展示项', fields: ['show_engine_status', 'show_mantras', 'show_performance'] },
+  ],
   backup: [{ title: '备份策略', fields: ['retention', 'encrypt', 'auto_daily', 'include_logs'] }],
   security: [{ title: '登录与会话', fields: ['username', 'require_login', 'session_ttl_hours', 'login_fail_limit', 'login_fail_window_sec'] }],
 }
+
 /** section 内显式展示的字段。目录失败时页面只允许显示这些字段。 */
 export function explicitKeys(group: string): Set<string> {
   return new Set((SETTINGS_SECTIONS[group] || []).flatMap((section) => section.fields))

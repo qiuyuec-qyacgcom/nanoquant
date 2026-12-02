@@ -129,7 +129,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
     ("ai", "min_confidence", 0.0, 1.0, 0.01),
-    ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
+
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
     ("ai", "monthly_budget_usd", 0.0, 1.0e6, 0.1),
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
@@ -180,6 +180,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("journal", "min_similarity", 0.0, 1.0, 0.01),
 ];
 
+#[allow(dead_code)]
 const VISIBLE: &[(&str, &[&str])] = &[
     (
         "engine",
@@ -377,12 +378,8 @@ pub(crate) fn is_sensitive(group: &str, key: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn is_visible(group: &str, key: &str) -> bool {
-    VISIBLE
-        .iter()
-        .find(|(name, _)| *name == group)
-        .map(|(_, keys)| keys.contains(&key))
-        .unwrap_or(false)
+fn is_visible(_group: &str, key: &str) -> bool {
+    !is_sensitive(_group, key)
 }
 
 fn is_ai_writable(group: &str, key: &str) -> bool {
@@ -530,8 +527,13 @@ mod tests {
     fn catalog_hides_sensitive_fields_and_covers_strategy() {
         let catalog = catalog();
         let strategy = &catalog["groups"]["strategy"];
+        assert_eq!(
+            strategy["meta"]["ema_fast"]["visible"],
+            json!(true),
+            "非敏感隐藏参数应恢复到参数页: {catalog}"
+        );
         assert!(
-            strategy["hidden"]
+            !strategy["hidden"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -700,10 +702,7 @@ mod tests {
             !find("system", "log_level").unwrap().ai_writable,
             "可见日志参数不可写"
         );
-        assert!(
-            !find("ai", "allow_param_tuning").unwrap().ai_writable,
-            "ai 组始终不可写"
-        );
+
     }
 
     #[test]

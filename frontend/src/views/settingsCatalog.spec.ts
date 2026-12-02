@@ -13,19 +13,21 @@ describe('参数配置目录', () => {
       'engine',
       'strategy',
       'ai',
-
       'rl_exec',
       'symbol_scan',
-'risk',
+      'risk',
       'data',
       'news',
+      'evolution',
+      'journal',
       'system',
+      'public',
       'backup',
       'security',
     ])
-    expect(groupIds).not.toContain('evolution')
-    expect(groupIds).not.toContain('journal')
-    expect(groupIds).not.toContain('public')
+    expect(groupIds).toContain('evolution')
+    expect(groupIds).toContain('journal')
+    expect(groupIds).toContain('public')
   })
 
   it('不再暴露研究实验与内部调参字段', () => {
@@ -35,7 +37,7 @@ describe('参数配置目录', () => {
       'weight_volume',
       'weight_funding',
       'weight_oi',
-      'mode',
+
       'adx_filter',
       'adx_min',
       'mr_window',
@@ -64,7 +66,7 @@ describe('参数配置目录', () => {
   })
 
   it('策略分组展示当前唯一信号模型', () => {
-    const model = SETTINGS_SECTIONS.strategy.find((section) => section.title === '信号模型 · NQ-QXQY')
+    const model = SETTINGS_SECTIONS.strategy.find((section) => section.title.includes('信号模型'))
     expect(model, '策略页必须能直接看到当前信号模型，便于排查').toBeTruthy()
     expect(model?.hint).toContain('统一信号层')
     expect(model?.fields).toEqual([])
@@ -179,23 +181,26 @@ describe('参数配置目录', () => {
   })
 
   it('AI 复核分组覆盖否决与降仓开关', () => {
-    expect([...explicitKeys('ai')].sort()).toEqual([
-      'circuit_breaker_failures',
-      'circuit_breaker_sec',
+    const keys = [...explicitKeys('ai')]
+    for (const key of [
+      'enabled',
+      'provider_id',
+      'min_confidence',
+      'scale_on_confidence',
       'fail_open_scale',
       'high_score_threshold',
       'low_score_threshold',
-      'prompt_profile',
-      'provider_order_mode',
-      'review_budget_sec',
-      'review_cache_ttl_sec',
-      'review_concurrency',
       'review_timeout_sec',
-      'scale_on_confidence',
-      'use_entry_price',
-      'use_invalidation_price',
-
-    ])
+      'review_budget_sec',
+      'provider_order_mode',
+      'circuit_breaker_failures',
+      'circuit_breaker_sec',
+      'prompt_profile',
+    ]) {
+      expect(keys, key).toContain(key)
+    }
+    expect(keys).not.toContain('allow_param_tuning')
+    expect(keys).not.toContain('param_tuning_min_interval_sec')
   })
 
   it('自进化配置字段具备中文标签', () => {

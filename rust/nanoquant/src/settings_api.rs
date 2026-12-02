@@ -925,8 +925,13 @@ mod tests {
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["groups"]["strategy"]["meta"]["ema_fast"]["visible"],
+            json!(true),
+            "{body}"
+        );
         assert!(
-            body["groups"]["strategy"]["hidden"]
+            !body["groups"]["strategy"]["hidden"]
                 .as_array()
                 .unwrap()
                 .iter()
