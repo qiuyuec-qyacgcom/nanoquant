@@ -1542,12 +1542,38 @@ impl EngineRuntime {
                 Arc::new(crate::ai_market::BinanceMarketSource::new(db.clone())),
             ),
         );
-        let reviewer = ai.as_ref().map(|state| {
-            Arc::new(crate::ai_review::EngineAiReviewer::new(
-                state.clone(),
-                tokio::runtime::Handle::try_current().ok(),
-            )) as Arc<dyn crate::review::AiReviewer>
-        });
+        let reviewer = {
+            let handle = tokio::runtime::Handle::try_current().ok();
+            let active = {
+                let conn = db.conn.lock().ok();
+                conn.and_then(|conn| {
+                    crate::signal_model::registry::active_role(
+                        &conn,
+                        crate::signal_model::MODEL_ROLE_AI_REVIEW,
+                    )
+                    .ok()
+                    .flatten()
+                })
+            };
+            match active {
+                Some((version, _))
+                    if handle.is_some()
+                        && std::path::Path::new(&version.binary_path).is_file() =>
+                {
+                    Some(Arc::new(crate::signal_model::reviewer::ModelAiReviewer::new(
+                        version.binary_path,
+                        version.version,
+                        handle,
+                    )) as Arc<dyn crate::review::AiReviewer>)
+                }
+                _ => ai.as_ref().map(|state| {
+                    Arc::new(crate::ai_review::EngineAiReviewer::new(
+                        state.clone(),
+                        handle,
+                    )) as Arc<dyn crate::review::AiReviewer>
+                }),
+            }
+        };
         Self {
             db,
             _lock: lock,

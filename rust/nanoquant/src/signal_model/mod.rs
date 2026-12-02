@@ -30,4 +30,6 @@ pub mod learn;
 pub mod policy;
 pub mod protocol;
 pub mod registry;
+pub mod review_client;
+pub mod reviewer;
 pub mod universe;

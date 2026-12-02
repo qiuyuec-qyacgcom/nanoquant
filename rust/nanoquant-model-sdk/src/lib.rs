@@ -447,6 +447,53 @@ impl SignalBatch {
     }
 }
 
+/// AI 复核模型请求：只包含量化提案与上下文，不包含任何可被模型改写的交易参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRequest {
+    pub symbol: String,
+    pub side: String,
+    pub quant_side: Option<String>,
+    pub quant_score: Option<f64>,
+    pub leverage: f64,
+    pub margin_pct: f64,
+    pub stop_price: f64,
+    pub take_profit: f64,
+    pub mark_price: f64,
+    pub strategy_type: String,
+    pub regime: String,
+    pub sub_regime: String,
+    pub range_low: f64,
+    pub range_high: f64,
+    pub breakout_risk: bool,
+    pub lower_distance: f64,
+    pub upper_distance: f64,
+}
+
+/// AI 复核模型只能返回同意/否决/降仓与审计信息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewReply {
+    pub action: String,
+    pub reason: String,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default)]
+    pub invalidation_price: Option<f64>,
+    #[serde(default)]
+    pub valid_bars: Option<i64>,
+    #[serde(default)]
+    pub data_quality: Option<f64>,
+    #[serde(default)]
+    pub rr_target: Option<f64>,
+    #[serde(default)]
+    pub entry_price: Option<f64>,
+    #[serde(default)]
+    pub invalidation_text: Option<String>,
+    #[serde(default)]
+    pub risk_text: Option<String>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+}
+
 /// 结构化错误码，模型进程与主进程通过 JSON 交换。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
