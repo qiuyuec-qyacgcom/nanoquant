@@ -93,7 +93,7 @@ pub fn apply_market_snapshot(
     timeframe: &str,
 ) {
     match timeframe {
-        "1h" => input.candles_1h = market.candles.clone(),
+        "15m" | "30m" | "1h" => input.candles_1h = market.candles.clone(),
         "4h" => input.candles_4h = market.candles.clone(),
         "1d" => input.candles_1d = market.candles.clone(),
         _ => {}
@@ -368,6 +368,28 @@ mod tests {
         assert_eq!(input.quote_volume_24h, Some(500_000_000.0));
         assert!(input.depth_usd.is_none(), "深度必须由采集层显式提供");
         assert!(input.funding_percentile.is_none(), "缺失特征不得填 0");
+    }
+
+    #[test]
+    fn apply_market_snapshot_maps_intraday_primary_to_candles_1h() {
+        let snapshot = crate::providers::MarketSnapshot {
+            symbol: "ETHUSDT".into(),
+            mark_price: 100.0,
+            timestamp: AS_OF_MS / 1_000,
+            quote_volume: 500_000_000.0,
+            funding_rate: 0.0001,
+            open_interest: 1_000_000.0,
+            open_interest_change_pct: 2.5,
+            bid: 99.9,
+            ask: 100.1,
+            spread_bps: 4.0,
+            candles: vec![candle(-HOUR_MS, 100.0)],
+        };
+        let mut input = SymbolInput::new("ETHUSDT");
+        apply_market_snapshot(&mut input, &snapshot, "15m");
+        assert_eq!(input.candles_1h.len(), 1);
+        assert!(input.candles_4h.is_empty());
+        assert!(input.candles_1d.is_empty());
     }
 
     #[test]

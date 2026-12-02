@@ -36,6 +36,22 @@ fn candles_for<'a>(
     &[]
 }
 
+/// 模型的主周期输入统一放在 `candles_1h` 槽位；15m/30m 也走这里，
+/// 避免策略周期切换后模型仍拿旧的 1h 数据做判断。
+fn primary_candles<'a>(
+    market: &'a MarketSnapshot,
+    timeframe: &str,
+    map: &'a HashMap<String, Vec<CandleSnapshot>>,
+) -> &'a [CandleSnapshot] {
+    if let Some(bars) = map.get(&market.symbol) {
+        return bars;
+    }
+    if crate::history::interval_ms(timeframe).is_some() {
+        return &market.candles;
+    }
+    &[]
+}
+
 fn return_24h(bars: &[CandleSnapshot]) -> Option<f64> {
     if bars.len() < 25 {
         return None;
@@ -77,7 +93,7 @@ pub fn build_frame(
 ) -> Result<FrameBuild, String> {
     let mut returns: BTreeMap<String, f64> = BTreeMap::new();
     for market in markets {
-        if let Some(value) = return_24h(candles_for(market, timeframe, "1h", candles_1h)) {
+        if let Some(value) = return_24h(primary_candles(market, timeframe, candles_1h)) {
             returns.insert(market.symbol.clone(), value);
         }
     }
@@ -90,7 +106,7 @@ pub fn build_frame(
     for market in markets {
         let mut input = SymbolInput::new(&market.symbol);
         feature_store::apply_market_snapshot(&mut input, market, timeframe);
-        input.candles_1h = candles_for(market, timeframe, "1h", candles_1h).to_vec();
+        input.candles_1h = primary_candles(market, timeframe, candles_1h).to_vec();
         input.candles_4h = candles_for(market, timeframe, "4h", candles_4h).to_vec();
         input.candles_1d = candles_for(market, timeframe, "1d", candles_1d).to_vec();
         input.depth_usd = extras.depth_usd.get(&market.symbol).copied();
@@ -186,6 +202,36 @@ mod tests {
             "策略周期为 4h 时直接复用快照 K 线"
         );
         assert!(aaa.candles_1d.is_empty(), "没有 1d 数据时保持为空，不伪造");
+    }
+
+    #[test]
+    fn selected_intraday_timeframe_stays_in_primary_slot() {
+        let markets = vec![market("AAAUSDT")];
+        let extras = SymbolExtras::default();
+        for timeframe in ["15m", "30m"] {
+            let build = build_frame(
+                200 * HOUR_MS,
+                "live",
+                &markets,
+                timeframe,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                "range",
+                0.6,
+                &extras,
+            )
+            .unwrap();
+            assert_eq!(
+                build.frame.symbols[0].candles_1h.len(),
+                120,
+                "{timeframe} 主周期必须使用快照 K 线，不能留空"
+            );
+            assert!(
+                build.frame.symbols[0].candles_4h.is_empty(),
+                "{timeframe} 不再额外拉固定 4h"
+            );
+        }
     }
 
     #[test]

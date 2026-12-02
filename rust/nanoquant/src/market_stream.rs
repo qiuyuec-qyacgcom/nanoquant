@@ -154,11 +154,13 @@ fn configured_intervals(db: &Db) -> Vec<String> {
                 .map(String::from)
         })
         .unwrap_or_else(|| "4h".to_string());
-    let mut intervals = vec!["1h".to_string(), "4h".to_string(), "1d".to_string()];
-    if crate::history::interval_ms(&timeframe).is_some() && !intervals.contains(&timeframe) {
-        intervals.push(timeframe);
+    // 引擎只订阅策略主周期；模型主周期统一走 candles_1h 槽位。
+    // 15m/30m/1h/4h/1d 切换后不再保留旧的 1h/4h/1d 组合订阅。
+    if crate::history::interval_ms(&timeframe).is_some() {
+        vec![timeframe]
+    } else {
+        vec!["1h".to_string()]
     }
-    intervals
 }
 
 fn base_url(db: &Db, mode: &str) -> String {

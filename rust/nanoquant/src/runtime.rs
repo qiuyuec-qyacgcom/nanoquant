@@ -6320,21 +6320,11 @@ fn managed_positions(
         if symbols.is_empty() {
             return model_unavailable("交易池为空");
         }
-        let candles_1h = if timeframe == "1h" {
-            std::collections::HashMap::new()
-        } else {
-            Self::fetch_candles(provider, &symbols, "1h", 200).await
-        };
-        let candles_4h = if timeframe == "4h" {
-            std::collections::HashMap::new()
-        } else {
-            Self::fetch_candles(provider, &symbols, "4h", 200).await
-        };
-        let candles_1d = if timeframe == "1d" {
-            std::collections::HashMap::new()
-        } else {
-            Self::fetch_candles(provider, &symbols, "1d", 120).await
-        };
+        let candles_primary = Self::fetch_candles(provider, &symbols, &timeframe, 200).await;
+        // 策略周期是唯一主周期；模型只用主周期做指标，不再固定拉 1h/4h/1d。
+        // 更高周期由 adapter 在对应字段为空时从 snapshot 复用，不额外发请求。
+        let candles_4h = std::collections::HashMap::new();
+        let candles_1d = std::collections::HashMap::new();
         let extras = self
             .load_universe_extras(mode, provider, &snapshot.markets)
             .await;
@@ -6344,7 +6334,7 @@ fn managed_positions(
             "live",
             &snapshot.markets,
             &timeframe,
-            &candles_1h,
+            &candles_primary,
             &candles_4h,
             &candles_1d,
             "unknown",

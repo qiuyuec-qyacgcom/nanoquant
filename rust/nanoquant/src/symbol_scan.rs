@@ -374,6 +374,16 @@ impl std::fmt::Debug for ScanGates {
     }
 }
 
+/// 每轮实际拉 K 线的候选预算：目标池 × 10，至少 48，且不超过用户配置的 market_limit。
+fn scan_budget(market_limit: usize, target: usize) -> usize {
+    market_limit.min(target.saturating_mul(10).max(48))
+}
+
+/// 每轮实际拉深度的候选预算：目标池 × 5，至少 24，且不超过 market_limit。
+fn depth_budget(market_limit: usize, target: usize) -> usize {
+    market_limit.min(target.saturating_mul(5).max(24))
+}
+
 /// 读取一个配置组；组缺失或不是对象时按空对象处理，让默认值接管。
 fn setting_group(db: &crate::db::Db, name: &str) -> Result<Value, String> {
     let value = db
@@ -418,7 +428,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     // 非法/缺失值回退 4h，避免 provider 初始化直接失败。
     let timeframe = match strategy["timeframe"].as_str() {
         Some("1m" | "3m" | "5m") => "15m".to_string(),
-        Some(tf @ ("15m" | "30m" | "1h" | "4h")) => tf.to_string(),
+        Some(tf @ ("15m" | "30m" | "1h" | "4h" | "1d")) => tf.to_string(),
         _ => "4h".to_string(),
     };
     // 目标池大小同时受每轮上限与手动添加池上限约束，前后端 full 判定必须一致。
@@ -834,9 +844,12 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     // 原池标的即使跌出 Top N 也要扫描，否则会被当作缺行情误删；
     // 但本轮休市标的没有 K 线，入队只会白跑请求，直接跳过。
-    let mut scan_symbols: Vec<String> = Vec::with_capacity(ranked.len() + current.len());
+    // 只对「目标池 × 10」以内的候选拉 K 线，避免 market_limit=300 时
+    // 一次扫描打出数百个 K 线请求；原池标的始终保留。
+    let scan_budget = scan_budget(cfg.market_limit, cfg.target);
+    let mut scan_symbols: Vec<String> = Vec::with_capacity(scan_budget + current.len());
     let mut seen: HashSet<String> = HashSet::new();
-    for ticker in &ranked {
+    for ticker in ranked.iter().take(scan_budget) {
         if seen.insert(ticker.symbol.clone()) {
             scan_symbols.push(ticker.symbol.clone());
         }
@@ -932,9 +945,18 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     }
 
     // 深度只在真正落库的轮次采集：dry-run 不写快照，省掉上百次 REST 请求。
-    let mut depth_map: HashMap<String, Option<f64>> = HashMap::with_capacity(ranked.len());
+    // 深度请求只覆盖原池 + 目标池 × 5 以内的候选，避免 depth 权重随 market_limit 放大。
+    let depth_budget = depth_budget(cfg.market_limit, cfg.target);
+    let mut depth_symbols: Vec<String> = current.clone();
+    for ticker in ranked.iter().take(depth_budget) {
+        if !depth_symbols.iter().any(|symbol| symbol == &ticker.symbol) {
+            depth_symbols.push(ticker.symbol.clone());
+        }
+    }
+    let mut depth_map: HashMap<String, Option<f64>> =
+        HashMap::with_capacity(depth_symbols.len());
     if cfg.min_depth_usd > 0.0 {
-        let mut queue = ranked.iter().map(|ticker| ticker.symbol.clone());
+        let mut queue = depth_symbols.into_iter();
         let mut tasks = tokio::task::JoinSet::new();
         loop {
             while tasks.len() < DEPTH_CONCURRENCY {
@@ -1531,6 +1553,13 @@ mod tests {
         let db = memory_db(&[("strategy", json!({"timeframe": "1h"}))]);
         assert_eq!(load_config(&db).unwrap().timeframe, "1h");
 
+        let db = memory_db(&[("strategy", json!({"timeframe": "1d"}))]);
+        assert_eq!(
+            load_config(&db).unwrap().timeframe,
+            "1d",
+            "1d 主周期不能被回退成 4h"
+        );
+
         let db = memory_db(&[("strategy", json!({"timeframe": "2w"}))]);
         assert_eq!(
             load_config(&db).unwrap().timeframe,
@@ -2061,5 +2090,13 @@ mod tests {
         assert_eq!(plan.keep, owned(&["AAAUSDT"]));
         assert!(plan.delete.is_empty());
         assert!(plan.add.is_empty());
+    }
+
+    #[test]
+    fn scan_and_depth_budgets_are_capped_by_target_pool() {
+        assert_eq!(scan_budget(300, 12), 120);
+        assert_eq!(depth_budget(300, 12), 60);
+        assert_eq!(scan_budget(50, 12), 50);
+        assert_eq!(depth_budget(10, 12), 10);
     }
 }
