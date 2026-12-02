@@ -6,6 +6,18 @@
 /// 当前信号模型名称（版本注册、内置激活与准入检查共用）。
 pub const MODEL_NAME: &str = "nq-qxqy";
 
+/// 模型职责：同一职责只允许一个 active 版本。
+pub const MODEL_ROLE_SIGNAL: &str = "signal_generation";
+pub const MODEL_ROLE_AI_REVIEW: &str = "ai_review";
+pub const MODEL_ROLE_RISK: &str = "risk_judgement";
+pub const MODEL_ROLE_EXECUTION: &str = "execution_optimization";
+pub const MODEL_ROLES: &[&str] = &[
+    MODEL_ROLE_SIGNAL,
+    MODEL_ROLE_AI_REVIEW,
+    MODEL_ROLE_RISK,
+    MODEL_ROLE_EXECUTION,
+];
+
 pub mod adapter;
 
 pub mod builtin;

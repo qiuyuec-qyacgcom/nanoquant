@@ -18,6 +18,7 @@ pub const BUILTIN_VERSION: &str = "1.0.0";
 pub struct ModelVersion {
     pub id: i64,
     pub model_name: String,
+    pub role: String,
     pub version: String,
     pub source_sha256: String,
     pub source_path: String,
@@ -45,30 +46,55 @@ fn row_to_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelVersion> {
     Ok(ModelVersion {
         id: row.get(0)?,
         model_name: row.get(1)?,
-        version: row.get(2)?,
-        source_sha256: row.get(3)?,
-        source_path: row.get(4)?,
-        binary_path: row.get(5)?,
-        manifest_json: row.get(6)?,
-        status: row.get(7)?,
-        created_at: row.get(8)?,
-        activated_at: row.get(9)?,
-        retired_at: row.get(10)?,
-        rollback_reason: row.get(11)?,
-        build_log: row.get(12)?,
-        trigger: row.get(13)?,
-        metrics_json: row.get(14)?,
+        role: row.get(2)?,
+        version: row.get(3)?,
+        source_sha256: row.get(4)?,
+        source_path: row.get(5)?,
+        binary_path: row.get(6)?,
+        manifest_json: row.get(7)?,
+        status: row.get(8)?,
+        created_at: row.get(9)?,
+        activated_at: row.get(10)?,
+        retired_at: row.get(11)?,
+        rollback_reason: row.get(12)?,
+        build_log: row.get(13)?,
+        trigger: row.get(14)?,
+        metrics_json: row.get(15)?,
     })
 }
 
 const VERSION_COLUMNS: &str =
-    "id, model_name, version, source_sha256, source_path, binary_path, manifest_json, status, \
+    "id, model_name, role, version, source_sha256, source_path, binary_path, manifest_json, status, \
      created_at, activated_at, retired_at, rollback_reason, build_log, trigger, metrics_json";
 
 /// 登记候选版本；同名 candidate/failed 允许覆盖源码并重置为 candidate，active/retired 不覆盖。
 pub fn register_candidate(
     conn: &Connection,
     model_name: &str,
+    version: &str,
+    source_sha256: &str,
+    source_path: &str,
+    binary_path: &str,
+    manifest_json: &str,
+    trigger: &str,
+) -> Result<i64, String> {
+    register_candidate_role(
+        conn,
+        model_name,
+        crate::signal_model::MODEL_ROLE_SIGNAL,
+        version,
+        source_sha256,
+        source_path,
+        binary_path,
+        manifest_json,
+        trigger,
+    )
+}
+
+pub fn register_candidate_role(
+    conn: &Connection,
+    model_name: &str,
+    role: &str,
     version: &str,
     source_sha256: &str,
     source_path: &str,
@@ -87,10 +113,11 @@ pub fn register_candidate(
     {
         if status == STATUS_CANDIDATE || status == STATUS_FAILED {
             conn.execute(
-                "UPDATE model_versions SET source_sha256=?1, source_path=?2, binary_path=?3, \
-                 manifest_json=?4, status=?5, build_log='', trigger=?6, metrics_json='{}' \
-                 WHERE id=?7",
+                "UPDATE model_versions SET role=?1, source_sha256=?2, source_path=?3, binary_path=?4, \
+                 manifest_json=?5, status=?6, build_log='', trigger=?7, metrics_json='{}' \
+                 WHERE id=?8",
                 params![
+                    role,
                     source_sha256,
                     source_path,
                     binary_path,
@@ -105,11 +132,12 @@ pub fn register_candidate(
         return Ok(id);
     }
     conn.execute(
-        "INSERT INTO model_versions(model_name, version, source_sha256, source_path, \
+        "INSERT INTO model_versions(model_name, role, version, source_sha256, source_path, \
          binary_path, manifest_json, status, created_at, build_log, trigger, metrics_json) \
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, '{}')",
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, '{}')",
         params![
             model_name,
+            role,
             version,
             source_sha256,
             source_path,

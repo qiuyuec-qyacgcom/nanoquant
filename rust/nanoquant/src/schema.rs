@@ -223,7 +223,7 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
          UNIQUE(as_of, mode, symbol)); \
          CREATE INDEX IF NOT EXISTS ix_feature_snapshots_symbol_ts ON feature_snapshots(symbol, as_of); \
          CREATE TABLE IF NOT EXISTS model_versions(\
-         id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, version TEXT NOT NULL, \
+         id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'signal_generation', version TEXT NOT NULL, \
          source_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \
          manifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \
          activated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \
@@ -233,9 +233,25 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS ix_model_versions_status ON model_versions(status); \
          CREATE TABLE IF NOT EXISTS model_active(\
          model_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
+         previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
+         CREATE TABLE IF NOT EXISTS model_role_active(\
+         role TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
          previous_version_id INTEGER, updated_at INTEGER NOT NULL);",
     )
-    .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))
+    .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))?;
+    if !column_exists(conn, "model_versions", "role")? {
+        conn.execute_batch(
+            "ALTER TABLE model_versions ADD COLUMN role TEXT NOT NULL DEFAULT 'signal_generation'",
+        )
+        .map_err(|e| format!("补列 model_versions.role 失败: {e}"))?;
+    }
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO model_role_active(role, version_id, previous_version_id, updated_at) \
+         SELECT COALESCE(v.role, 'signal_generation'), a.version_id, a.previous_version_id, a.updated_at \
+         FROM model_active a JOIN model_versions v ON v.id = a.version_id;",
+    )
+    .map_err(|e| format!("迁移 model_role_active 失败: {e}"))?;
+    Ok(())
 }
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
@@ -492,7 +508,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.created_tables.len(), 25);
-        assert_eq!(table_count(&conn), 33);
+        assert_eq!(table_count(&conn), 34);
     }
 
     #[test]
@@ -503,7 +519,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 33);
+        assert_eq!(table_count(&conn), 34);
     }
 
     #[test]

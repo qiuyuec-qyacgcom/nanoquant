@@ -79,6 +79,8 @@ fn internal(message: impl Into<String>) -> ApiError {
 struct ListQuery {
     #[serde(default)]
     model_name: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +102,7 @@ fn version_json(version: &ModelVersion, active_id: Option<i64>, previous: Option
     json!({
         "id": version.id,
         "model_name": version.model_name,
+        "role": version.role,
         "version": version.version,
         "source_sha256": version.source_sha256,
         "source_path": version.source_path,
@@ -127,7 +130,13 @@ async fn list_versions(
 ) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock();
     let model = query.model_name.as_deref();
-    let versions = registry::list(&conn, model).map_err(internal)?;
+    let mut versions = registry::list(&conn, model).map_err(internal)?;
+    if let Some(role) = query.role.as_deref() {
+        if !crate::signal_model::MODEL_ROLES.contains(&role) {
+            return Err(bad_request("role 非法"));
+        }
+        versions.retain(|version| version.role == role);
+    }
     let active = model
         .and_then(|name| registry::active(&conn, name).ok().flatten());
     let active_id = active.as_ref().map(|(version, _)| version.id);
@@ -278,6 +287,7 @@ async fn upload(
     let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(&body));
     let mut archive = tar::Archive::new(decoder);
     let mut manifest: Option<Value> = None;
+    let mut manifest_role: Option<String> = None;
     let entries = archive
         .entries()
         .map_err(|error| bad_request(format!("源码包不是合法 tar.gz: {error}")))?;
@@ -316,6 +326,7 @@ async fn upload(
                 )));
             }
             manifest = Some(parsed);
+            manifest_role = Some(parsed_manifest.role);
         }
     }
     let manifest = manifest.ok_or_else(|| bad_request("源码包缺少 manifest.json"))?;
@@ -335,11 +346,13 @@ async fn upload(
         hex::encode(sha2::Sha256::digest(&body))
     };
     let manifest_json = manifest.to_string();
+    let role = manifest_role.unwrap_or_else(|| crate::signal_model::MODEL_ROLE_SIGNAL.to_string());
 
     let conn = state.db.lock();
-    let id = registry::register_candidate(
+    let id = registry::register_candidate_role(
         &conn,
         model_name,
+        &role,
         version,
         &source_sha256,
         &source_path.to_string_lossy(),

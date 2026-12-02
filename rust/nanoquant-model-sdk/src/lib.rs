@@ -517,6 +517,9 @@ impl std::error::Error for ModelError {}
 pub struct ModelManifest {
     /// 模型名，例如 `nq-qxqy`。
     pub model_name: String,
+    /// 模型职责；旧 manifest 缺省为信号生成。
+    #[serde(default = "default_model_role")]
+    pub role: String,
     /// 版本号，例如 `1.0.0`。
     pub version: String,
     /// 编译时使用的 SDK 契约版本。
@@ -536,6 +539,15 @@ impl ModelManifest {
         if self.model_name.trim().is_empty() {
             return Err(ModelError::invalid_output("manifest model_name 为空"));
         }
+        if !matches!(
+            self.role.as_str(),
+            "signal_generation" | "ai_review" | "risk_judgement" | "execution_optimization"
+        ) {
+            return Err(ModelError::invalid_output(format!(
+                "manifest role 非法: {}",
+                self.role
+            )));
+        }
         if self.version.trim().is_empty() {
             return Err(ModelError::invalid_output("manifest version 为空"));
         }
@@ -552,6 +564,11 @@ impl ModelManifest {
         }
         Ok(())
     }
+}
+
+/// 模型职责；旧 manifest 缺省为信号生成。
+fn default_model_role() -> String {
+    "signal_generation".to_string()
 }
 
 /// 模型实现：纯函数，输入一帧，输出该帧所有标的的信号（未出现的标的不交易）。
@@ -684,6 +701,7 @@ mod tests {
     fn manifest_rejects_path_in_entrypoint() {
         let manifest = ModelManifest {
             model_name: "nq-qxqy".into(),
+            role: "signal_generation".into(),
             version: "1.0.0".into(),
             sdk_version: SDK_VERSION.into(),
             description: "test".into(),
