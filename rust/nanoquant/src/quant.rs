@@ -131,6 +131,20 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         upper as f64,
     );
     let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
+    let take_profit_pct = input.risk["global_take_profit_pct"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(0.0);
+    let tp_move_pct = (take_profit_pct / leverage.max(1.0)).clamp(0.1, 50.0);
+    let take_profit = if take_profit_pct > 0.0 {
+        match action {
+            Action::Long => input.mark_price * (1.0 + tp_move_pct / 100.0),
+            Action::Short => input.mark_price * (1.0 - tp_move_pct / 100.0),
+            Action::Flat => 0.0,
+        }
+    } else {
+        0.0
+    };
     // 止损距离硬夹在 0.5%–8%：模型建议超出范围时以风控口径为准。
     let stop_pct = input.signal.stop_distance_pct.clamp(0.5, 8.0);
     let stop_price = match action {
@@ -161,7 +175,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         leverage,
         margin_pct,
         stop_price,
-        take_profit: 0.0,
+        take_profit,
         scale,
         journal_snapshot: json!({
             "model_version": input.model_version,

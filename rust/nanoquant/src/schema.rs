@@ -142,6 +142,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_ai_metadata(conn)?;
         ensure_position_context(conn)?;
         normalize_ai_tuning_interval(conn)?;
+        normalize_take_profit_config(conn)?;
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
         backfill_opened_signals(conn)?;
@@ -308,6 +309,48 @@ pub(crate) fn normalize_ai_tuning_interval(conn: &Connection) -> Result<(), Stri
         [],
     )
     .map_err(|e| format!("迁移 ai.param_tuning_min_interval_sec 失败: {e}"))?;
+    Ok(())
+}
+
+/// 历史线上配置曾被写成「全局止盈 0 + roi_table=[[4320,0]]」，等于所有止盈
+/// 都不触发；只对这对已知坏组合回填 20% 保证金止盈，避免覆盖用户主动配置。
+fn normalize_take_profit_config(conn: &Connection) -> Result<(), String> {
+    let risk_raw: Option<String> = conn
+        .query_row("SELECT value FROM app_settings WHERE key='risk'", [], |r| r.get(0))
+        .ok();
+    let strategy_raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='strategy'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(risk_raw) = risk_raw else {
+        return Ok(());
+    };
+    let Ok(mut risk) = serde_json::from_str::<serde_json::Value>(&risk_raw) else {
+        return Ok(());
+    };
+    let broken_tp = risk["global_take_profit_pct"].as_f64().unwrap_or(0.0) <= 0.0;
+    let broken_roi = strategy_raw
+        .as_ref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .map(|strategy| strategy["roi_table"] == serde_json::json!([[4320, 0]]))
+        .unwrap_or(false);
+    if !(broken_tp && broken_roi) {
+        return Ok(());
+    }
+    if let Some(object) = risk.as_object_mut() {
+        object.insert(
+            "global_take_profit_pct".to_string(),
+            serde_json::json!(20.0),
+        );
+    }
+    conn.execute(
+        "UPDATE app_settings SET value=?1 WHERE key='risk'",
+        [risk.to_string()],
+    )
+    .map_err(|e| format!("修复止盈配置失败: {e}"))?;
     Ok(())
 }
 

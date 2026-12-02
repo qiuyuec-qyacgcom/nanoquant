@@ -345,7 +345,16 @@ impl BinanceProvider {
 
     /// 只拉账户余额（钱包/可用/权益），供 3 秒级账户面板刷新。
     pub async fn account_snapshot(&self) -> Result<AccountSnapshot, ProviderError> {
-        let value = self.get_json("/fapi/v3/account", &[], true).await?;
+        let value = match self.get_json("/fapi/v3/account", &[], true).await {
+            Ok(value) => value,
+            Err(_) => match self.get_json("/fapi/v2/account", &[], true).await {
+                Ok(value) => value,
+                Err(_) => {
+                    let value = self.get_json("/fapi/v2/balance", &[], true).await?;
+                    return parse_balance_snapshot(&value);
+                }
+            },
+        };
         let equity = number(&value, "totalMarginBalance")?;
         let wallet = number(&value, "totalWalletBalance").unwrap_or(equity);
         let available_balance = number(&value, "availableBalance")?;
@@ -1291,6 +1300,31 @@ pub fn parse_book_tops(value: &Value) -> Result<Vec<BookTop>, ProviderError> {
         tracing::warn!(skipped, "全市场盘口存在非法行，已跳过");
     }
     Ok(tops)
+}
+
+fn parse_balance_snapshot(value: &Value) -> Result<AccountSnapshot, ProviderError> {
+    let rows = value
+        .as_array()
+        .ok_or_else(|| ProviderError::InvalidData("账户余额响应不是数组".into()))?;
+    let row = rows
+        .iter()
+        .find(|row| row["asset"].as_str() == Some("USDT"))
+        .or_else(|| rows.first())
+        .ok_or_else(|| ProviderError::InvalidData("账户余额响应为空".into()))?;
+    let wallet = number(row, "balance")?;
+    let available_balance = number(row, "availableBalance").unwrap_or(wallet);
+    let unrealized = number(row, "crossUnPnl").unwrap_or(0.0);
+    let equity = wallet + unrealized;
+    let available_balance = if available_balance.is_finite() && available_balance > 0.0 {
+        available_balance
+    } else {
+        equity.max(0.0)
+    };
+    Ok(AccountSnapshot {
+        equity,
+        wallet,
+        available_balance,
+    })
 }
 
 fn number(value: &Value, key: &str) -> Result<f64, ProviderError> {

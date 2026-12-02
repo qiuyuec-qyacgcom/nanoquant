@@ -281,6 +281,10 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
             where_sql.push_str(&format!(" AND {column} = ?{}", args.len()));
         }
     }
+    if let Some(since) = active_model_activated_at(&conn) {
+        args.push(since.to_string());
+        where_sql.push_str(&format!(" AND ts >= ?{}", args.len()));
+    }
     let summary = signal_summary(&conn, &where_sql, &args);
     if !q.decision.is_empty() {
         args.push(q.decision.clone());
@@ -345,6 +349,21 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
         }
     }
     json!({ "items": items, "summary": summary, "limit": limit }).into()
+}
+
+/// 当前 active 模型开始生效的时间；老库没有模型表或没有 active 时返回 None。
+/// 审计统计只从该时间点开始，避免 legacy NQ-Fusion/MR 历史数据淹没当前模型口径。
+fn active_model_activated_at(conn: &Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT v.activated_at FROM model_active a \
+         JOIN model_versions v ON v.id = a.version_id \
+         WHERE a.model_name = ?1 AND v.status = 'active'",
+        [crate::signal_model::MODEL_NAME],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
+    .filter(|value| *value > 0)
 }
 
 fn signal_summary(conn: &Connection, where_sql: &str, args: &[String]) -> Value {

@@ -1285,11 +1285,11 @@ impl EngineControl {
             return Ok(());
         }
         let account = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(15),
             self.account_snapshot("live"),
         )
         .await
-        .map_err(|_| "账户快照超时（5 秒）".to_string())??;
+        .map_err(|_| "账户快照超时（15 秒）".to_string())??;
         let payload = serde_json::json!({
             "ts": crate::now(),
             "equity": account.equity,
@@ -5509,13 +5509,17 @@ fn managed_positions(
     /// 默认只接管引擎自己开过的仓（本地有 `entry` 委托）；手上手动开的仓
     /// 要等 `risk.auto_protect_external` 打开，否则会替别人的仓位擅自挂单。
     fn protection_targets(&self) -> Result<Vec<(String, String, f64, f64, bool, bool)>, String> {
-        let auto_external = self
+        let risk = self
             .db
             .setting("risk")
             .ok()
             .flatten()
-            .map(|risk| risk["auto_protect_external"].as_bool().unwrap_or(false))
-            .unwrap_or(false);
+            .unwrap_or(Value::Null);
+        let auto_external = risk["auto_protect_external"].as_bool().unwrap_or(false);
+        let global_take_profit_pct = risk["global_take_profit_pct"]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(0.0);
         let ownership = if auto_external {
             ""
         } else {
@@ -5550,6 +5554,16 @@ fn managed_positions(
             .conn
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
+        if global_take_profit_pct > 0.0 {
+            conn.execute(
+                "UPDATE positions SET tp_price = CASE \
+                 WHEN side='long' THEN entry_price * (1.0 + ?1 / 100.0 / MAX(leverage, 1.0)) \
+                 ELSE entry_price * (1.0 - ?1 / 100.0 / MAX(leverage, 1.0)) END \
+                 WHERE mode='live' AND status='open' AND tp_price=0 AND entry_price>0 AND leverage>0",
+                rusqlite::params![global_take_profit_pct],
+            )
+            .map_err(|error| error.to_string())?;
+        }
         let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
         let rows = stmt
             .query_map([], |row| {
