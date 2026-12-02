@@ -515,7 +515,10 @@ async fn delete_version(
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock();
-    registry::delete(&conn, DEFAULT_MODEL, id, &state.models_root).map_err(bad_request)?;
+    let version = registry::get(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?;
+    registry::delete(&conn, &version.model_name, id, &state.models_root).map_err(bad_request)?;
     Ok(Json(json!({"ok": true, "id": id})))
 }
 

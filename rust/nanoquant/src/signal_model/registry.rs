@@ -644,6 +644,19 @@ pub fn delete(
     if active_id == Some(version_id) || previous_id == Some(version_id) {
         return Err("active 或上一版本不能删除".to_string());
     }
+    let role_active: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT version_id, previous_version_id FROM model_role_active WHERE role=?1",
+            params![version.role],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取职责 active 失败: {error}"))?;
+    if role_active.is_some_and(|(current, previous)| {
+        current == version_id || previous == Some(version_id)
+    }) {
+        return Err("职责 active 或上一版本不能删除".to_string());
+    }
     if !matches!(
         version.status.as_str(),
         STATUS_CANDIDATE | STATUS_FAILED | STATUS_RETIRED
