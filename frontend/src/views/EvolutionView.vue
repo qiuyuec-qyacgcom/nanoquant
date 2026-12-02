@@ -43,6 +43,15 @@ const evoStartLocal = computed({
   },
 })
 
+/** 当前保存的模型名不在模型接入列表中时，仍给一个可见占位，避免下拉空白。 */
+const evoModelMissing = computed(() => {
+  const current = String(evoConfig.value.model_id || 'auto')
+  return (
+    current !== 'auto' &&
+    !(evoConfig.value.available_models || []).some((model: any) => model.model === current)
+  )
+})
+
 const filtered = computed(() => (category.value ? mantras.value.filter((m) => m.category === category.value) : mantras.value))
 const perMantra = computed(() => effect.value?.per_mantra || [])
 
@@ -92,7 +101,7 @@ async function saveEvolutionConfig() {
   testModelText.value = ''
   try {
     const res = await http.put('/evolution/config', {
-
+      model_id: evoConfig.value.model_id || 'auto',
       reasoning_effort: evoConfig.value.reasoning_effort,
       thinking_timeout: Number(evoConfig.value.thinking_timeout) || 300,
       analysis_depth: evoConfig.value.analysis_depth,
@@ -367,11 +376,19 @@ onMounted(load)
       <div class="panel-body grid g2" style="gap: 12px">
         <div class="field">
           <span class="label">自进化模型</span>
-          <div class="row" style="gap: 8px; flex-wrap: wrap">
-            <span class="mono">{{ evoConfig.effective_model_id || 'auto' }}</span>
-            <router-link to="/admin/ai/runtime" class="btn btn-xs">在「运行模型」中选择</router-link>
-          </div>
-          <span class="hint">模型选择已统一到运行模型面板；本页只展示当前生效模型，避免两处切换漂移。</span>
+          <select v-model="evoConfig.model_id" class="select">
+            <option value="auto">auto · 跟随已启用的供应商</option>
+            <option v-if="evoModelMissing" :value="evoConfig.model_id">
+              {{ evoConfig.model_id }}（当前选择，未在模型接入中）
+            </option>
+            <option v-for="model in evoConfig.available_models || []" :key="model.id" :value="model.model">
+              {{ model.name || model.model }} · {{ model.model }}{{ model.enabled ? '' : '（已停用）' }}
+            </option>
+          </select>
+          <span class="hint">
+            从「AI 供应商 → 模型接入」已添加的模型中选；保存后下次复盘生效，当前生效
+            <b class="mono">{{ evoConfig.effective_model_id || 'auto' }}</b>。
+          </span>
         </div>
         <div class="field">
           <span class="label">推理档位</span>

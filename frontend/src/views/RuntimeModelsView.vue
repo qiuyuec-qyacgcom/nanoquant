@@ -5,7 +5,7 @@
  * 集中回答「交易链路现在到底用的哪些模型」：
  * - 主模型（AI 复核）仍在参数配置原位，这里只读展示；
  * - 信号生成 / AI 复核 / 风险判断 / 执行优化按职责展示 ACTIVE 版本；
- * - 自进化模型的选择从参数配置迁到这里（后端仍存 evolution.model_id）。
+ * - 自进化不在交易链路内，其模型选择在「自进化心法 → 复盘模型参数」。
  * 模型接入与探测仍统一走「AI 供应商 → 模型接入」，这里不重复添加模型。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -90,18 +90,14 @@ const app = useAppStore()
 const router = useRouter()
 const providers = ref<AiProvider[]>([])
 const activeModelId = ref(0)
+const activeProviderId = ref(0)
 const roleStatuses = reactive<Record<string, RoleStatus | null>>({
   signal_generation: null,
   ai_review: null,
   risk_judgement: null,
   execution_optimization: null,
 })
-const evo = ref<any>(null)
-const evoModel = ref('auto')
 const loading = ref(true)
-const error = ref('')
-const notice = ref('')
-const busy = ref('')
 
 const allModels = computed(() =>
   providers.value.flatMap((provider) =>
@@ -115,14 +111,24 @@ const allModels = computed(() =>
   ),
 )
 
-/** 主模型：优先参数配置里显式选择的 model_id，回退后端 active 模型。 */
+/** 主模型：优先参数配置里显式选择的 model_id，再回退当前供应商的默认模型。 */
 const primaryModel = computed(() => {
   const configured = Number(app.settings.ai?.model_id || 0)
   if (configured) {
     const matched = allModels.value.find((model) => model.id === configured)
     if (matched) return matched
   }
-  return allModels.value.find((model) => model.id === activeModelId.value) || allModels.value[0] || null
+  const providerId = Number(app.settings.ai?.provider_id || activeProviderId.value || 0)
+  const providerModels = providerId
+    ? allModels.value.filter((model) => model.provider_id === providerId)
+    : []
+  return (
+    providerModels.find((model) => model.id === activeModelId.value) ||
+    providerModels[0] ||
+    allModels.value.find((model) => model.id === activeModelId.value) ||
+    allModels.value[0] ||
+    null
+  )
 })
 
 const activeRoleCount = computed(
@@ -131,8 +137,6 @@ const activeRoleCount = computed(
 
 const signalVersion = computed(() => roleStatuses.signal_generation?.active?.version || '未激活')
 
-const evoChoices = computed(() => evo.value?.available_models || [])
-const evoEffective = computed(() => evo.value?.effective_model_id || 'auto')
 
 function roleStatus(role: string): RoleStatus | null {
   return roleStatuses[role] || null
@@ -151,18 +155,14 @@ function openRole(role: string) {
 }
 
 async function load() {
-  const [providerResult, evoResult, ...roleResults] = await Promise.allSettled([
+  const [providerResult, ...roleResults] = await Promise.allSettled([
     http.get('/ai/providers'),
-    http.get('/evolution/config'),
     ...ROLES.map((role) => http.get(`/signal-model/status?role=${role.value}`)),
   ])
   if (providerResult.status === 'fulfilled') {
     providers.value = providerResult.value.items || []
     activeModelId.value = Number(providerResult.value.active?.model_id || 0)
-  }
-  if (evoResult.status === 'fulfilled') {
-    evo.value = evoResult.value
-    evoModel.value = String(evoResult.value.model_id || 'auto')
+    activeProviderId.value = Number(providerResult.value.active?.provider_id || 0)
   }
   roleResults.forEach((result, index) => {
     const role = ROLES[index]?.value
@@ -173,27 +173,10 @@ async function load() {
       roleStatuses[role] = null
     }
   })
-  error.value = ''
   if (!Object.keys(app.settings).length) await app.loadSettings()
   loading.value = false
 }
 
-async function saveEvolutionModel() {
-  busy.value = 'evo'
-  notice.value = ''
-  try {
-    const res = await http.put('/evolution/config', { model_id: evoModel.value })
-    evo.value = { ...evo.value, ...res }
-    evoModel.value = String(res.model_id || evoModel.value)
-    await app.loadSettings()
-    notice.value = `自进化模型已保存：${res.effective_model_id || evoModel.value}`
-    app.notify('自进化模型已保存，下次复盘生效', 'ok')
-  } catch (err: any) {
-    error.value = err?.message || '保存自进化模型失败'
-  } finally {
-    busy.value = ''
-  }
-}
 
 onMounted(async () => {
   if (!Object.keys(app.settings).length) await app.loadSettings()
@@ -217,7 +200,7 @@ useSilentRefresh(load, 30_000)
           </div>
           <div class="hint" style="margin-top: 6px; line-height: 1.7">
             模型以独立进程运行；每个职责只允许一个 ACTIVE 版本，失败会自动回滚上一版本。
-            主模型选择保持不变，仍在「参数配置 → AI 复核」；其余模型选择与版本状态集中在这里。
+            主模型选择保持不变，仍在「参数配置 → AI 复核」；自进化模型选择在「自进化心法 → 复盘模型参数」。
           </div>
         </div>
         <div class="runtime-flow" aria-label="模型调用链">
@@ -250,11 +233,7 @@ useSilentRefresh(load, 30_000)
         <div class="kpi-value runtime-kpi-model">{{ signalVersion }}</div>
         <div class="kpi-foot">{{ roleStatus('signal_generation')?.active?.model_name || 'nq-qxqy' }} · 无信号即不开仓</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">自进化生效模型</div>
-        <div class="kpi-value runtime-kpi-model">{{ evoEffective }}</div>
-        <div class="kpi-foot">选择入口已从参数配置迁到本页</div>
-      </div>
+
     </div>
 
     <div class="runtime-grid">
@@ -290,35 +269,6 @@ useSilentRefresh(load, 30_000)
         </div>
       </div>
 
-      <div class="panel runtime-card span2">
-        <div class="panel-hd">
-          <span class="panel-title">自进化模型</span>
-          <div class="right">
-            <span class="tag tag-dim">下次复盘生效</span>
-          </div>
-        </div>
-        <div class="panel-body stack" style="gap: 10px">
-          <div class="runtime-evo-row">
-            <select v-model="evoModel" class="input">
-              <option value="auto">auto · 跟随已启用的供应商</option>
-              <option v-for="model in evoChoices" :key="model.id" :value="model.model">
-                {{ model.name || model.model }} · {{ model.model }}{{ model.enabled ? '' : '（已停用）' }}
-              </option>
-            </select>
-            <button class="btn btn-sm btn-primary" :disabled="busy === 'evo'" @click="saveEvolutionModel">
-              {{ busy === 'evo' ? '保存中…' : '保存模型' }}
-            </button>
-            <router-link to="/admin/ai/evolution" class="btn btn-sm">自进化面板</router-link>
-          </div>
-          <div class="hint">
-            自进化负责平仓复盘与心法沉淀，不影响实时开仓；当前生效模型
-            <b class="mono">{{ evoEffective }}</b>。推理强度、思考超时与分析深度仍在
-            <router-link to="/admin/settings/params?group=evolution">参数配置 → 自进化</router-link>。
-          </div>
-          <div v-if="notice" class="hint" style="color: var(--up)">{{ notice }}</div>
-          <div v-if="error" class="hint" style="color: var(--warn)">{{ error }}</div>
-        </div>
-      </div>
 
       <div v-for="role in ROLES" :key="role.value" class="panel runtime-card">
         <div class="panel-hd">
@@ -330,7 +280,7 @@ useSilentRefresh(load, 30_000)
         </div>
         <div class="panel-body stack runtime-role-body">
           <div>
-            <div class="runtime-model-name">{{ roleActive(role.value)?.model_name || roleStatus(role.value)?.model_name || '—' }}</div>
+            <div class="runtime-model-name">{{ roleActive(role.value)?.model_name || '—' }}</div>
             <div class="runtime-model-sub">
               {{ roleActive(role.value) ? roleActive(role.value)?.version : '等待激活版本' }}
               <template v-if="roleStatus(role.value)?.previous_version_id">
@@ -499,16 +449,7 @@ useSilentRefresh(load, 30_000)
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 14px;
 }
-.runtime-evo-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.runtime-evo-row .input {
-  flex: 1;
-  min-width: 220px;
-}
+
 .runtime-table td {
   white-space: nowrap;
 }

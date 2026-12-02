@@ -396,6 +396,50 @@ pub fn provider_chain(state: &AiState) -> (ai_client::AiConfig, Vec<ProviderConf
     (cfg, chain)
 }
 
+/// 自进化等场景指定模型名时，优先用该模型所在的供应商，再走原有回退链。
+/// 同名模型会出现于多个供应商：先启用项，再按 priority/id 顺序。
+pub fn provider_chain_for_model(
+    state: &AiState,
+    model_name: &str,
+) -> (ai_client::AiConfig, Vec<ProviderConfig>) {
+    let name = model_name.trim();
+    let (cfg, mut chain) = provider_chain(state);
+    if name.is_empty() || name == "auto" {
+        return (cfg, chain);
+    }
+    let conn = state.db.lock();
+    let rows = load_providers(&conn);
+    let mut chosen = None;
+    for enabled_only in [true, false] {
+        for row in rows.iter().filter(|row| !enabled_only || row.enabled) {
+            let Some(model) = load_models(&conn, row.id)
+                .into_iter()
+                .find(|model| model.model == name)
+            else {
+                continue;
+            };
+            let provider = provider_config_with_model(row, &state.master_key, Some(&model));
+            if !provider.api_key.is_empty() && !provider.model.is_empty() {
+                chosen = Some(provider);
+                break;
+            }
+        }
+        if chosen.is_some() {
+            break;
+        }
+    }
+    drop(conn);
+    if let Some(provider) = chosen {
+        // 指定模型必须排在链首；同供应商的默认模型不能再抢在它前面。
+        chain.retain(|item| item.id != provider.id);
+        chain.insert(0, provider);
+        chain.truncate(5);
+    } else {
+        tracing::warn!(model = name, "指定的自进化模型不存在，回退到通用供应商链");
+    }
+    (cfg, chain)
+}
+
 fn mask_secret(plain: &str) -> String {
     if plain.is_empty() {
         return String::new();
@@ -1797,6 +1841,44 @@ mod tests {
             "第 6 个供应商应因 P95 最低进入前 5 并排第一: {names:?}"
         );
         assert!(names.contains(&"p6"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn provider_chain_for_model_prefers_requested_model() {
+        let path = std::env::temp_dir().join("nq-ai-provider-chain-model.db");
+        let db = fixture(&path);
+        let cipher = secret::encrypt_secret(MASTER_KEY, "k").unwrap();
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO ai_providers(id, name, protocol, base_url, api_key_enc, model, \
+                 temperature, max_tokens, reasoning_effort, timeout_sec, json_mode, enabled, \
+                 priority, role, extra, created_at, updated_at) \
+                 VALUES(1, 'wb', 'openai_chat', 'https://api.example.com/v1', ?1, '', \
+                 0.2, 1024, 'auto', 5, 0, 1, 1, 'primary', '{}', 0, 0)",
+                [cipher.as_str()],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO ai_models(id,provider_id,model,temperature,max_tokens,reasoning_effort,timeout_sec,created_at,updated_at) \
+                 VALUES(10,1,'flash',0.2,1024,'auto',5,0,0),(11,1,'pro',0.3,2048,'high',9,0,0);",
+            )
+            .unwrap();
+        }
+        let state = AiState::with_transport(
+            db.clone(),
+            MASTER_KEY.as_bytes().to_vec(),
+            Arc::new(FakeTransport::http(vec![], vec![])),
+        );
+        let (_, auto_chain) = provider_chain_for_model(&state, "auto");
+        assert_eq!(auto_chain[0].model, "flash", "auto 使用供应商首个模型");
+        let (_, chain) = provider_chain_for_model(&state, "pro");
+        assert_eq!(chain[0].model, "pro", "指定模型必须排到链首");
+        assert_eq!(chain[0].temperature, 0.3, "使用模型级参数");
+        assert_eq!(chain[0].max_tokens, 2048);
+        let (_, missing) = provider_chain_for_model(&state, "not-exist");
+        assert_eq!(missing[0].model, "flash", "模型不存在时回退通用链");
         let _ = std::fs::remove_file(&path);
     }
 }

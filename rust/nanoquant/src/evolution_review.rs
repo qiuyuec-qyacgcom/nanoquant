@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::ai_client::{self, ChatCall, ChatMessage};
-use crate::ai_providers::{provider_chain, AiState};
+use crate::ai_providers::{provider_chain_for_model, AiState};
 use crate::evolution_quality::{
     analyze_exit_quality, audit_snapshot, derive_evidence_coverage, multi_dimensional_breakdown,
     render_exit_quality_brief, render_observability_brief, QualityTrade,
@@ -955,7 +955,15 @@ async fn call_ai(
     messages: &[ChatMessage],
     purpose: &str,
 ) -> Result<Option<Value>, String> {
-    let (cfg, chain) = provider_chain(state);
+    let selected = {
+        let conn = state.db.lock();
+        evolution_setting(&conn)
+            .get("model_id")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string()
+    };
+    let (cfg, chain) = provider_chain_for_model(state, &selected);
     if chain.is_empty() {
         return Ok(None);
     }
@@ -1928,18 +1936,21 @@ fn save_evolution_setting(conn: &rusqlite::Connection, patch: &Value) -> Value {
 }
 
 fn available_models(conn: &rusqlite::Connection) -> Vec<Value> {
-    let Ok(mut statement) =
-        conn.prepare("SELECT id, name, model, enabled, api_key_enc FROM ai_providers ORDER BY id")
-    else {
+    let Ok(mut statement) = conn.prepare(
+        "SELECT m.id, m.provider_id, p.name, m.model, p.enabled, p.api_key_enc \
+         FROM ai_models m JOIN ai_providers p ON p.id = m.provider_id \
+         ORDER BY p.priority ASC, p.id ASC, m.id ASC",
+    ) else {
         return Vec::new();
     };
     let rows = statement.query_map([], |row| {
         Ok(json!({
             "id": row.get::<_, i64>(0)?,
-            "name": row.get::<_, String>(1).unwrap_or_default(),
-            "model": row.get::<_, String>(2).unwrap_or_default(),
-            "enabled": row.get::<_, i64>(3).unwrap_or(0) != 0,
-            "has_key": !row.get::<_, String>(4).unwrap_or_default().is_empty(),
+            "provider_id": row.get::<_, i64>(1)?,
+            "name": row.get::<_, String>(2).unwrap_or_default(),
+            "model": row.get::<_, String>(3).unwrap_or_default(),
+            "enabled": row.get::<_, i64>(4).unwrap_or(0) != 0,
+            "has_key": !row.get::<_, String>(5).unwrap_or_default().is_empty(),
         }))
     });
     match rows {
@@ -3084,6 +3095,37 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM mantras WHERE id=3", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 1, "手动停用的条目不参与物理删除");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn evolution_available_models_lists_all_added_models() {
+        let path = std::env::temp_dir().join("nq-evo-models.db");
+        let db = crate::test_support::temp_db(&path, crate::test_support::AI_SCHEMA);
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO ai_providers(id, name, protocol, base_url, api_key_enc, model, \
+             temperature, max_tokens, reasoning_effort, timeout_sec, json_mode, enabled, \
+             priority, role, extra, created_at, updated_at) \
+             VALUES(1, 'wb', 'openai_chat', 'https://api.example.com/v1', 'cipher', '', \
+             0.2, 1024, 'auto', 5, 0, 1, 1, 'primary', '{}', 0, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO ai_models(id,provider_id,model,temperature,max_tokens,reasoning_effort,timeout_sec,created_at,updated_at) \
+             VALUES(10,1,'flash',0.2,1024,'auto',5,0,0),(11,1,'pro',0.3,2048,'high',9,0,0);",
+        )
+        .unwrap();
+        let models = available_models(&conn);
+        assert_eq!(models.len(), 2, "模型接入里的所有模型都必须可选");
+        assert_eq!(models[0]["id"], 10);
+        assert_eq!(models[0]["provider_id"], 1);
+        assert_eq!(models[0]["name"], "wb");
+        assert_eq!(models[0]["model"], "flash");
+        assert_eq!(models[1]["id"], 11);
+        assert_eq!(models[1]["model"], "pro");
+        drop(conn);
         let _ = std::fs::remove_file(&path);
     }
 }
