@@ -3580,11 +3580,12 @@ fn managed_positions(
     }
 
     /// 复核失败的引擎事件文案：低分分流拒绝与 AI 不可用要分开，便于排查。
-    fn review_event_message(reason: &str) -> &'static str {
+    fn review_event_message(reason: &str) -> String {
         if reason.starts_with(SCORE_SPLIT_LOW_PREFIX) {
-            "评分分流拒绝（低评分）"
+            "评分分流拒绝（低评分）".to_string()
         } else {
-            "AI 复核跳过开仓"
+            let detail: String = reason.chars().take(160).collect();
+            format!("AI 复核跳过开仓: {detail}")
         }
     }
 
@@ -3610,18 +3611,22 @@ fn managed_positions(
         let mut available = snapshot.account.available_balance;
         let now = crate::now();
         let mut audit: Vec<crate::signal_audit::AuditSignal> = Vec::new();
+        let mut reported_ai = std::collections::HashSet::new();
         for ReviewedDraft { mut draft, result } in reviewed {
             let reviewed = match result {
                 Ok(reviewed) => reviewed,
                 Err(error) => {
-                    let _ = tx.execute(
-                        "INSERT INTO engine_events(ts,level,category,message,payload) VALUES(?1,'warn','ai',?2,?3)",
-                        (
-                            now,
-                            Self::review_event_message(&error.reason),
-                            serde_json::json!({"symbol": draft.symbol, "reason": error.reason}).to_string(),
-                        ),
-                    );
+                    let message = Self::review_event_message(&error.reason);
+                    if reported_ai.insert(message.clone()) {
+                        let _ = tx.execute(
+                            "INSERT INTO engine_events(ts,level,category,message,payload) VALUES(?1,'warn','ai',?2,?3)",
+                            (
+                                now,
+                                message,
+                                serde_json::json!({"symbol": draft.symbol, "reason": error.reason}).to_string(),
+                            ),
+                        );
+                    }
                     audit.push(draft.audit_row(
                         "rejected",
                         draft.signal_side().unwrap_or("flat"),
@@ -10129,8 +10134,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
         assert_eq!(
             EngineRuntime::review_event_message("AI 复核失败，按 fail-open 降仓: timeout"),
-            "AI 复核跳过开仓",
-            "其他复核失败保持原文案"
+            "AI 复核跳过开仓: AI 复核失败，按 fail-open 降仓: timeout",
+            "其他复核失败要保留真实原因"
         );
     }
 

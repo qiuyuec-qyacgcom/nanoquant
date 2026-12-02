@@ -325,7 +325,9 @@ impl NewsClient {
 
     /// SSE 长连接；调用方负责逐块读取响应体。
     pub async fn open_stream(&self, since_id: i64) -> Result<reqwest::Response, ClientError> {
-        let mut request = self.request(reqwest::Method::GET, "/v1/stream");
+        let mut request = self
+            .request(reqwest::Method::GET, "/v1/stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
         if since_id > 0 {
             request = request.query(&[("since_id", since_id.to_string())]);
         }

@@ -591,7 +591,7 @@ async fn run_sse(state: NewsState, mut stop: tokio::sync::watch::Receiver<bool>)
                 backoff = 5;
                 if let Err(error) = read_stream(&state, response, &mut stop).await {
                     tracing::warn!(%error, "1ms.news SSE 断开");
-                    write_error(&state, &error);
+
                 }
                 if *stop.borrow() {
                     return;
@@ -657,6 +657,7 @@ fn handle_sse_event(state: &NewsState, event: &str, data: &str) -> Result<(), St
         }
         _ => {}
     }
+    let _ = conn.execute("DELETE FROM engine_state WHERE key='news.last_error'", []);
     Ok(())
 }
 

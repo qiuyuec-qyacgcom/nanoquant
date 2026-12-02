@@ -437,7 +437,7 @@ fn migrate(name: &str, raw: &Value) -> Value {
             ) {
                 out.insert("timeframe".to_string(), json!("15m"));
             }
-            out.insert("mode".to_string(), json!("fusion"));
+            out.remove("mode");
             out.remove("max_hold_minutes");
             out.remove("max_hold_minutes_chop");
             out.remove("ai_review_flat");
@@ -1287,7 +1287,7 @@ mod tests {
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["data"]["mode"], "fusion");
+        assert!(body["data"].get("mode").is_none());
         assert_eq!(body["data"]["timeframe"], "4h");
 
         let stored: String = db
@@ -1299,8 +1299,8 @@ mod tests {
             )
             .unwrap();
         assert!(
-            stored.contains("\"fusion\""),
-            "重置必须真正写回默认值: {stored}"
+            !stored.contains("\"fusion\""),
+            "重置不应再写回旧策略 mode: {stored}"
         );
         assert!(
             !stored.contains("\"mr_z_entry\""),

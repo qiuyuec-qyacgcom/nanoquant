@@ -46,7 +46,7 @@
     "global_take_profit_pct": 20.0
   },
   "strategy": {
-    "mode": "fusion",
+
     "timeframe": "4h",
     "higher_timeframe": "",
     "valid_bars": 6,
