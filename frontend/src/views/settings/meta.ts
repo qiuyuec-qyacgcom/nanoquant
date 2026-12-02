@@ -356,8 +356,8 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       hint: '一轮扫描的 AI 复核总预算；耗尽后剩余候选不再调用 AI，直接降仓执行',
     },
     provider_id: {
-      label: '当前供应商',
-      hint: 'AI 复核使用的供应商 ID；同一时间只允许开启并选择一家供应商',
+      label: '当前模型',
+      hint: 'AI 复核使用的模型（由其供应商决定）；同一时间只允许开启并选择一家供应商',
     },
     max_calls_per_hour: {
       label: '每小时调用上限',

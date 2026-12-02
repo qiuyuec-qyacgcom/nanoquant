@@ -75,9 +75,6 @@ const presets = [
   { label: '本地 vLLM', base: 'http://127.0.0.1:8000/v1' },
 ]
 
-const probing = ref(false)
-const probe = ref<{ ok: boolean; endpoint: string; error?: string; models: { id: string; name: string; context?: number }[] } | null>(null)
-const probeShown = computed(() => (probe.value?.models || []).slice(0, 40))
 
 const modelPicker = ref<{ provider: AiProvider; ok: boolean; endpoint: string; error?: string; models: any[] } | null>(null)
 const picking = ref(0)
@@ -170,7 +167,7 @@ function openCreate() {
     priority: 100,
     role: 'primary',
   })
-  probe.value = null
+
   showForm.value = true
 }
 
@@ -191,7 +188,7 @@ function openEdit(provider: AiProvider) {
     priority: provider.priority,
     role: provider.role,
   })
-  probe.value = null
+
   showForm.value = true
 }
 
@@ -199,42 +196,10 @@ function applyPreset(preset: { base: string }) {
   form.base_url = preset.base
 }
 
-async function probeModels() {
-  if (!form.base_url) {
-    app.notify('先填接口地址再探测', 'error')
-    return
-  }
-  probing.value = true
-  probe.value = null
-  try {
-    const response: any = await http.post('/ai/providers/fetch-models', {
-      base_url: form.base_url,
-      api_key: form.api_key,
-      protocol: form.protocol,
-      provider_id: editing.value?.id || 0,
-    })
-    probe.value = response
-    if (response.ok && response.models?.length && !form.model) {
-      form.model = response.models[0].id
-    }
-    if (response.ok) app.notify(`探测到 ${response.models.length} 个模型`, 'ok')
-    else app.notify(response.error || '探测失败', 'error')
-  } catch (error: any) {
-    app.notify(error?.message || '探测失败', 'error')
-  } finally {
-    probing.value = false
-  }
-}
-
 async function save() {
   try {
     if (!form.name || !form.base_url) {
       app.notify('供应商名称 / 接口地址必填', 'error')
-      return
-    }
-    if (!form.model) await probeModels()
-    if (!form.model) {
-      app.notify('请先探测并选择供应商内的模型', 'error')
       return
     }
     if (editing.value) {
@@ -352,14 +317,14 @@ onMounted(loadAll)
       <div class="panel-body stack">
         <div class="grid g4" style="gap: 12px">
           <div class="field">
-            <span class="label">当前供应商</span>
+            <span class="label">当前模型</span>
             <select v-model.number="aiCfg.provider_id" class="select">
               <option :value="0">未选择</option>
               <option v-for="provider in enabledProviders" :key="provider.id" :value="provider.id">
-                {{ provider.name }} · {{ provider.model || '待探测模型' }}
+                {{ provider.model || '待探测模型' }} · {{ provider.name }}
               </option>
             </select>
-            <span class="hint">同一时间只允许开启一家供应商；在下方供应商列表切换。</span>
+            <span class="hint">当前模型由供应商决定；同一时间只允许开启一家供应商，在下方模型接入区块探测和选择。</span>
           </div>
           <div class="field">
             <span class="label">最低置信度</span>
@@ -431,12 +396,11 @@ onMounted(loadAll)
       <div class="panel-body flush">
         <table class="table">
           <thead>
-            <tr><th>供应商</th><th>当前模型</th><th>协议</th><th>接口地址</th><th>Key</th><th>状态</th><th>操作</th></tr>
+            <tr><th>供应商</th><th>协议</th><th>接口地址</th><th>Key</th><th>状态</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="provider in providers" :key="provider.id">
               <td><b>{{ provider.name }}</b></td>
-              <td class="mono">{{ provider.model || '待探测' }}</td>
               <td class="muted">{{ provider.protocol }}</td>
               <td class="mono muted ellipsis" style="max-width: 260px" :title="provider.base_url">{{ provider.base_url }}</td>
               <td class="mono muted">{{ provider.has_key ? provider.api_key_masked : '未配置' }}</td>
@@ -449,16 +413,14 @@ onMounted(loadAll)
                     {{ testingId === provider.id ? '…' : '测试' }}
                   </button>
                   <button class="btn btn-xs" :disabled="diagnosing" @click="diagnose(provider)">诊断</button>
-                  <button class="btn btn-xs" :disabled="picking === provider.id" @click="probeProvider(provider)">
-                    {{ picking === provider.id ? '探测中…' : '探测模型' }}
-                  </button>
+
                   <button class="btn btn-xs" @click="openEdit(provider)">编辑</button>
                   <button class="btn btn-xs btn-danger" @click="removeProvider(provider)">删</button>
                 </div>
               </td>
             </tr>
             <tr v-if="!providers.length">
-              <td colspan="7" class="empty">还没有供应商 · 支持 OpenAI 兼容接口（DeepSeek / Qwen / GLM / Kimi / vLLM 等）</td>
+              <td colspan="6" class="empty">还没有供应商 · 支持 OpenAI 兼容接口（DeepSeek / Qwen / GLM / Kimi / vLLM 等）</td>
             </tr>
           </tbody>
         </table>
@@ -471,6 +433,60 @@ onMounted(loadAll)
             <span class="muted" v-if="testResult.cost_usd">${{ testResult.cost_usd.toFixed(6) }}</span>
           </div>
           <div class="mono" style="font-size: 11px; white-space: pre-wrap">{{ testResult.ok ? testResult.text : testResult.error }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">模型接入</span>
+        <div class="right"><span class="tag tag-dim">按供应商探测</span></div>
+      </div>
+      <div class="panel-body stack">
+        <div v-if="!providers.length" class="empty" style="padding: 16px">
+          请先在上方「供应商接入」添加供应商，再在此探测并选择模型。
+        </div>
+        <div
+          v-for="provider in providers"
+          :key="provider.id"
+          class="probe"
+          style="padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06)"
+        >
+          <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+            <b>{{ provider.name }}</b>
+            <span class="tag" :class="provider.model ? 'tag-long' : 'tag-warn'">
+              {{ provider.model || '尚未选择模型' }}
+            </span>
+            <span class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</span>
+            <div class="spacer" />
+            <button class="btn btn-xs" :disabled="picking === provider.id" @click="probeProvider(provider)">
+              {{ picking === provider.id ? '探测中…' : '探测模型' }}
+            </button>
+          </div>
+          <div v-if="modelPicker && modelPicker.provider.id === provider.id" class="probe" style="margin-top: 8px">
+            <div class="row" style="gap: 8px; font-size: 11px; flex-wrap: wrap">
+              <span class="muted">探测地址</span>
+              <span class="mono" style="word-break: break-all">{{ modelPicker.endpoint || '—' }}</span>
+              <span class="tag" :class="modelPicker.ok ? 'tag-long' : 'tag-warn'">
+                {{ modelPicker.ok ? `${modelPicker.models.length} 个模型` : '探测失败' }}
+              </span>
+            </div>
+            <div v-if="!modelPicker.ok" class="muted" style="color: var(--down); font-size: 12px">{{ modelPicker.error }}</div>
+            <template v-else>
+              <div class="row" style="gap: 6px; flex-wrap: wrap; margin-top: 8px">
+                <button
+                  v-for="model in modelPicker.models"
+                  :key="model.id"
+                  class="btn btn-xs"
+                  :class="{ 'btn-primary': model.id === provider.model }"
+                  @click="pickModel(model)"
+                >
+                  {{ model.id }}
+                </button>
+              </div>
+              <div class="hint">点击模型立即保存到该供应商；所有模型选择都在此区块完成。</div>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -558,14 +574,7 @@ onMounted(loadAll)
             <span class="label">API Key {{ editing ? '(留空则不修改)' : '' }}</span>
             <input v-model="form.api_key" class="input mono" type="password" placeholder="sk-..." />
           </div>
-          <div class="field">
-            <span class="label">供应商内模型</span>
-            <div class="row" style="gap: 6px">
-              <span class="tag" :class="form.model ? 'tag-long' : 'tag-warn'">{{ form.model || '尚未探测' }}</span>
-              <button class="btn btn-sm" :disabled="probing" @click="probeModels">{{ probing ? '探测中…' : '探测模型' }}</button>
-            </div>
-            <span class="hint">添加/编辑供应商时自动探测其模型，不再手工输入模型名。</span>
-          </div>
+
           <div class="field"><span class="label">温度</span><input v-model.number="form.temperature" type="number" step="0.1" min="0" max="2" class="input mono" /></div>
           <div class="field">
             <span class="label">最大输出 tokens</span>
@@ -598,21 +607,7 @@ onMounted(loadAll)
             <span class="label">保存后启用（将关闭其他供应商）</span>
           </div>
         </div>
-        <div v-if="probe" class="probe">
-          <div class="row" style="gap: 8px; font-size: 11px; flex-wrap: wrap">
-            <span class="muted">探测地址</span>
-            <span class="mono" style="word-break: break-all">{{ probe.endpoint || '—' }}</span>
-            <span class="tag" :class="probe.ok ? 'tag-long' : 'tag-warn'">{{ probe.ok ? `${probe.models.length} 个模型` : '探测失败' }}</span>
-          </div>
-          <div v-if="probe.ok" class="row" style="gap: 6px; flex-wrap: wrap; margin-top: 8px">
-            <button v-for="model in probeShown" :key="model.id" class="btn btn-xs" :class="{ 'btn-primary': model.id === form.model }" :title="model.name" @click="form.model = model.id">
-              {{ model.id }}
-            </button>
-            <span v-if="probe.models.length > probeShown.length" class="muted" style="font-size: 11px">等 {{ probe.models.length }} 个，可继续探测</span>
-          </div>
-          <div v-else class="muted" style="font-size: 11px; color: var(--down); margin-top: 6px">{{ probe.error }}</div>
-        </div>
-        <div class="hint">Key 使用 Fernet 加密后落库，接口只返回掩码；供应商启用状态同时只允许一家。</div>
+        <div class="hint">Key 使用 Fernet 加密后落库，接口只返回掩码；供应商只负责接入，模型请在下方「模型接入」区块探测和选择。</div>
       </div>
       <template #footer>
         <button class="btn" @click="showForm = false">取消</button>
@@ -620,25 +615,6 @@ onMounted(loadAll)
       </template>
     </Modal>
 
-    <Modal v-if="modelPicker" :title="`探测模型 · ${modelPicker.provider.name}`" wide @close="modelPicker = null">
-      <div class="stack" style="gap: 10px">
-        <div class="row" style="gap: 8px; font-size: 11px; flex-wrap: wrap">
-          <span class="muted">探测地址</span>
-          <span class="mono" style="word-break: break-all">{{ modelPicker.endpoint || '—' }}</span>
-          <span class="tag" :class="modelPicker.ok ? 'tag-long' : 'tag-warn'">{{ modelPicker.ok ? `${modelPicker.models.length} 个模型` : '探测失败' }}</span>
-        </div>
-        <div v-if="!modelPicker.ok" class="muted" style="color: var(--down); font-size: 12px">{{ modelPicker.error }}</div>
-        <template v-else>
-          <div class="row" style="gap: 6px; flex-wrap: wrap">
-            <button v-for="model in modelPicker.models" :key="model.id" class="btn btn-xs" :class="{ 'btn-primary': model.id === modelPicker.provider.model }" @click="pickModel(model)">
-              {{ model.id }}
-            </button>
-          </div>
-          <div class="hint">点击任意模型立即切换并保存；当前使用 {{ modelPicker.provider.model || '未选择' }}</div>
-        </template>
-      </div>
-      <template #footer><button class="btn" @click="modelPicker = null">关闭</button></template>
-    </Modal>
 
     <Modal v-if="diagnoseResult" :title="`接口诊断 · ${diagnoseResult.provider || ''}`" wide @close="diagnoseResult = null">
       <div v-if="diagnosing" class="empty">诊断中…</div>
