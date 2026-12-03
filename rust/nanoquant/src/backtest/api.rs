@@ -71,7 +71,7 @@ struct RunRequest {
     #[serde(default)]
     global_stop_pct: f64,
     #[serde(default)]
-    global_take_profit_pct: f64,
+    take_profit_pct: f64,
     #[serde(default)]
     costs: Option<Costs>,
     #[serde(default)]
@@ -310,7 +310,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         max_same_direction: request.max_same_direction,
         max_hold_bars: request.max_hold_bars,
         global_stop_pct: request.global_stop_pct,
-        global_take_profit_pct: request.global_take_profit_pct,
+        take_profit_pct: request.take_profit_pct,
         costs: request.costs.clone().unwrap_or_default(),
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),

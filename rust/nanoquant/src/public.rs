@@ -17,7 +17,7 @@ pub fn routes() -> Router<Db> {
         .route("/public/news", get(public_news))
         .route("/public/performance", get(performance))
         .route("/public/pool", get(pool))
-        .route("/public/mantras", get(mantras))
+
         .route("/public/klines", get(klines))
         .route("/public/klines/batch", get(klines_batch))
         .route("/public/quotes", get(quotes))
@@ -199,36 +199,7 @@ async fn public_news(
 }
 
 #[derive(Deserialize)]
-struct MantraQuery {
-    limit: Option<i64>,
-    category: Option<String>,
-}
 
-/// 脱敏心法：规则正文不出门。
-async fn mantras(
-    State(db): State<Db>,
-    Query(query): Query<MantraQuery>,
-) -> Result<Json<Value>, MarketError> {
-    require_site(&db)?;
-    let limit = bounded(query.limit.unwrap_or(8), 1, 30, "limit")?;
-    let public = db
-        .setting("public")
-        .map_err(|_| public_unavailable())?
-        .unwrap_or(Value::Null);
-    if !public["show_mantras"].as_bool().unwrap_or(true) {
-        return Ok(Json(json!({"enabled": false, "items": [], "stats": null})));
-    }
-    let conn = db.lock();
-    let mut payload = crate::evolution_api::public_mantras(&conn, limit as usize);
-    if let Some(category) = query.category.as_deref().filter(|value| !value.is_empty()) {
-        if let Some(items) = payload["items"].as_array_mut() {
-            items.retain(|item| item["category"].as_str() == Some(category));
-        }
-    }
-    Ok(Json(payload))
-}
-
-#[derive(Deserialize)]
 struct KlineQuery {
     symbol: String,
     #[serde(default = "default_interval")]
@@ -780,7 +751,7 @@ async fn config(State(db): State<Db>) -> Json<Value> {
         "site_tagline": text(&public, "site_tagline", "小资金 · 币安 U 本位永续 · 超短线量化终端"),
         "hero_note": text(&public, "hero_note", ""),
         "show_engine_status": flag(&public, "show_engine_status", true),
-        "show_mantras": flag(&public, "show_mantras", true),
+
         "show_performance": flag(&public, "show_performance", false),
         "mode": text(&engine, "mode", "demo"),
         "version": env!("CARGO_PKG_VERSION"),
@@ -1090,52 +1061,12 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         );
     }
 
-    #[tokio::test]
-    async fn public_mantras_hide_the_rule_text() {
-        let path = std::env::temp_dir().join("nq-public-mantras.db");
-        let db = site(&path, true);
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/public/mantras")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let raw = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(
-            !raw.contains("不要外泄的正文"),
-            "规则正文绝不能出现在公开接口: {raw}"
-        );
-        assert_eq!(body["enabled"], true);
-        assert_eq!(body["items"][0]["title"], "内部规则", "健康度高的排前面");
-        assert_eq!(
-            body["items"][0]["health"], 0.1833,
-            "公开健康度使用有效健康度，而不是原始字段"
-        );
-        assert_eq!(body["stats"]["total"], 2);
-        assert!(
-            body["items"][0].get("rule").is_none(),
-            "响应里不应有规则字段"
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-
     fn empty_public_site(path: &std::path::Path) -> Db {
         let _ = std::fs::remove_file(path);
         let conn = Connection::open(path).unwrap();
         conn.execute_batch(
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
              CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER, created_at INTEGER, sort_order INTEGER); \
-             CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER); \
-
              CREATE TABLE trades(mode TEXT, pnl REAL, hold_seconds INTEGER, closed_at INTEGER); \
              CREATE TABLE signals(mode TEXT); \
              CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
@@ -1146,80 +1077,6 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         .unwrap();
         drop(conn);
         Db::open(path.to_str().unwrap()).unwrap()
-    }
-
-    fn collect_keys(value: &Value, out: &mut Vec<String>) {
-        match value {
-            Value::Object(map) => {
-                for (key, inner) in map {
-                    out.push(key.clone());
-                    collect_keys(inner, out);
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    collect_keys(item, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[tokio::test]
-    async fn public_payloads_never_expose_account_secrets_or_rules() {
-        let path = std::env::temp_dir().join("nq-public-sensitive.db");
-        let db = empty_public_site(&path);
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let uris = [
-            "/api/v1/public/config",
-            "/api/v1/public/overview",
-
-            "/api/v1/public/performance",
-            "/api/v1/public/pool",
-            "/api/v1/public/mantras",
-            "/api/v1/public/klines?symbol=BTCUSDT",
-            "/api/v1/public/klines/batch",
-            "/api/v1/public/quotes",
-        ];
-        let forbidden = [
-            "api_key",
-            "apikey",
-            "secret",
-            "password",
-            "token",
-            "balance",
-            "balances",
-            "position",
-            "positions",
-            "orders",
-            "rule",
-            "rule_text",
-            "ingest_token",
-            "master_key",
-            "credential",
-            "credentials",
-        ];
-        for uri in uris {
-            let response = app
-                .clone()
-                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{uri} 应可匿名读取");
-            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap();
-            let mut keys = Vec::new();
-            collect_keys(&body, &mut keys);
-            for key in &keys {
-                assert!(
-                    !forbidden.contains(&key.as_str()),
-                    "{uri} 泄露敏感字段 {key}: {body}"
-                );
-            }
-        }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

@@ -22,8 +22,6 @@ pub mod adapter;
 
 pub mod builtin;
 pub mod client;
-pub mod execution_client;
-pub mod execution_model;
 pub mod feature_store;
 pub mod features;
 pub mod forge;
@@ -32,9 +30,4 @@ pub mod learn;
 pub mod policy;
 pub mod protocol;
 pub mod registry;
-pub mod review_client;
-pub mod reviewer;
-pub mod risk_client;
-pub mod role_client;
-pub mod risk_model;
 pub mod universe;

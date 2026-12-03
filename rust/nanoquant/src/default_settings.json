@@ -9,6 +9,23 @@
     "trading_windows": [
       "00:00-24:00"
     ],
+    "margin_windows": [
+      {
+        "start": "12:00",
+        "end": "18:00",
+        "multiplier": 1.0
+      },
+      {
+        "start": "00:00",
+        "end": "12:00",
+        "multiplier": 0.5
+      },
+      {
+        "start": "18:00",
+        "end": "24:00",
+        "multiplier": 0.5
+      }
+    ],
     "timezone_offset": 8,
     "close_on_halt": false,
     "order_type": "market",
@@ -20,7 +37,7 @@
     "max_leverage": 100,
     "min_leverage": 1,
     "local_leverage_base": 10,
-    "local_leverage_vol_target": 2.0,
+
     "local_leverage_score_weight": 10,
     "margin_pct": 50.0,
     "max_exposure_pct": 2000.0,
@@ -28,7 +45,7 @@
     "correlation_limit": 2,
     "direction_exposure_limit_pct": 200.0,
     "category_exposure_limit_pct": 500.0,
-    "vol_target_atr_pct": 0.0,
+
     "daily_loss_limit_pct": 25.0,
     "max_drawdown_pct": 50.0,
     "consecutive_loss_limit": 4,
@@ -41,9 +58,7 @@
     "max_order_rtt_ms": 5000,
 
     "auto_protect_external": false,
-    "stop_distance_atr_mult": 1.3,
-    "global_stop_loss_pct": 10.0,
-    "global_take_profit_pct": 20.0
+    "stop_distance_atr_mult": 1.3
   },
   "strategy": {
 
@@ -57,14 +72,14 @@
     "atr_period": 14,
 
     "entry_threshold": 0.3,
-    "min_entry_rr": 0.8,
+
     "exit_threshold": 0.1,
     "volume_ratio_min": 0.8,
     "atr_pct_min": 0.05,
     "atr_pct_max": 4.0,
     "min_24h_quote_volume": 3000000,
 
-    "roi_min_r": 1.0,
+    "take_profit_atr_mult": 2.0,
     "trailing_pct": 0.8,
     "trailing_arm_r": 1.0,
     "breakeven_at_r": 1.0,
@@ -76,28 +91,23 @@
     "max_spread_bps": 8.0,
     "funding_veto_bps": 5,
 
-    "roi_table": [
-      [
-        0,
-        0.8
-      ],
-      [
-        15,
-        0.6
-      ],
-      [
-        30,
-        0.45
-      ],
-      [
-        60,
-        0.3
-      ],
-      [
-        120,
-        0.2
-      ]
-    ]
+    "loss_signature": {
+      "enabled": true,
+      "atr_pct_min": 1.47,
+      "expected_edge_bps_max": 56.0,
+      "chase_distance_pct_max": 0.73,
+      "trend_consistency_max": 0.42,
+      "spread_bps_min": 6.36,
+      "volume_impact_max": 0.72,
+      "vol_ratio_max": 1.02,
+      "check_atr_pct": true,
+      "check_expected_edge": true,
+      "check_chase_distance": true,
+      "check_trend_consistency": true,
+      "check_spread": true,
+      "check_volume_impact": true,
+      "check_vol_ratio": true
+    }
   },
 
   "rl_exec": {
@@ -122,12 +132,7 @@
     "model_id": 0,
     "fallback_provider_ids": [],
 
-    "allow_param_tuning": true,
-    "param_tuning_min_interval_sec": 3600,
 
-    "fail_open_scale": 0.5,
-    "high_score_threshold": 0.75,
-    "low_score_threshold": 0.45,
     "review_cache_ttl_sec": 60,
     "review_concurrency": 8,
     "review_timeout_sec": 30,
@@ -141,7 +146,7 @@
     "circuit_breaker_failures": 3,
     "circuit_breaker_sec": 60,
     "inject_news": true,
-    "inject_mantras": true,
+
 
     "decision_schema_version": 2,
 
@@ -188,26 +193,7 @@
   },
   "evolution": {
     "enabled": true,
-    "review_on_close": true,
-    "max_injected": 8,
-    "ttl_days": 7,
-
-    "global_review_every_trades": 10,
-    "scheduler_enabled": false,
-    "scheduler_interval_min": 60,
-    "guard_strict": true,
-    "auto_disable_negative": true,
-    "max_rule_chars": 420,
-    "min_lesson_sample": 2,
-
-    "min_health_sample": 10,
-    "archive_health_threshold": 0.45,
-    "max_active_mantras": 40,
-    "model_id": "auto",
-    "reasoning_effort": "high",
-    "thinking_timeout": 300,
-    "analysis_depth": "deep",
-    "start_time": "2026-09-01 00:00:00"
+    "review_on_close": true
   },
   "backup": {
     "retention": 10,
@@ -254,18 +240,6 @@
     "site_tagline": "小资金 · 币安 U 本位永续 · 超短线量化终端",
     "hero_note": "",
     "show_engine_status": true,
-    "show_mantras": true,
     "show_performance": false
-  },
-
-  "journal": {
-    "enabled": true,
-
-    "label_after_sec": 3600,
-    "correct_threshold_pct": 0.15,
-    "retrieve_top_k": 5,
-    "inject_experiences": true,
-    "max_experiences": 200,
-    "min_similarity": 0.15
   }
 }

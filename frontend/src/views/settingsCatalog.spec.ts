@@ -19,14 +19,13 @@ describe('参数配置目录', () => {
       'data',
       'news',
       'evolution',
-      'journal',
       'system',
       'public',
       'backup',
       'security',
     ])
     expect(groupIds).toContain('evolution')
-    expect(groupIds).toContain('journal')
+    expect(groupIds).not.toContain('journal')
     expect(groupIds).toContain('public')
   })
 
@@ -104,12 +103,9 @@ describe('参数配置目录', () => {
       'max_exposure_pct',
       'min_equity_usdt',
       'category_exposure_limit_pct',
-      'vol_target_atr_pct',
       'auto_protect_external',
       'daily_loss_limit_pct',
       'max_drawdown_pct',
-      'global_stop_loss_pct',
-      'global_take_profit_pct',
       'consecutive_loss_limit',
       'fee_rate_taker',
       'fee_rate_maker',
@@ -156,8 +152,8 @@ describe('参数配置目录', () => {
   it('风控暴露本地杠杆规则参数', () => {
     const risk = explicitKeys('risk')
     expect(risk.has('local_leverage_base')).toBe(true)
-    expect(risk.has('local_leverage_vol_target')).toBe(true)
     expect(risk.has('local_leverage_score_weight')).toBe(true)
+    expect(risk.has('local_leverage_vol_target')).toBe(false)
   })
 
   it('不再导出前端写死的隐藏清单', async () => {
@@ -183,31 +179,34 @@ describe('参数配置目录', () => {
     expect(fields.slice(0, 3)).toEqual(['timeframe', 'higher_timeframe', 'valid_bars'])
   })
 
-  it('min_entry_rr 出现在策略入场过滤', () => {
+  it('止盈 ATR 倍数与败率特征门禁出现在策略页', () => {
     const filter = SETTINGS_SECTIONS.strategy.find((s) => s.title === '入场过滤')
-    expect(filter?.fields).toContain('min_entry_rr')
+    expect(filter?.fields).not.toContain('min_entry_rr')
+    expect(explicitKeys('strategy').has('take_profit_atr_mult')).toBe(true)
+    expect(explicitKeys('strategy').has('loss_signature')).toBe(true)
   })
 
-  it('AI 复核分组覆盖否决与降仓开关', () => {
+  it('AI 复核分组覆盖复核与缓存开关', () => {
     const keys = [...explicitKeys('ai')]
     for (const key of [
       'enabled',
       'provider_id',
 
-      'fail_open_scale',
-      'high_score_threshold',
-      'low_score_threshold',
       'review_timeout_sec',
       'review_budget_sec',
+      'review_cache_ttl_sec',
+      'review_concurrency',
 
       'circuit_breaker_failures',
       'circuit_breaker_sec',
       'prompt_profile',
-      'allow_param_tuning',
-      'param_tuning_min_interval_sec',
     ]) {
       expect(keys, key).toContain(key)
     }
+    expect(keys).not.toContain('fail_open_scale')
+    expect(keys).not.toContain('high_score_threshold')
+    expect(keys).not.toContain('low_score_threshold')
+    expect(keys).not.toContain('allow_param_tuning')
   })
 
   it('AI 决策配置不再展示决策模式和多席位议会', () => {

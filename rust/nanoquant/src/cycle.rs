@@ -143,12 +143,8 @@ mod tests {
             trailing_arm_r: 1.5,
             exit_threshold: 0.6,
             breakeven_at_r: 1.0,
-            global_stop_loss_pct: 0.0,
-            global_take_profit_pct: 0.0,
             qty_step: 0.001,
             min_qty: 0.001,
-            roi_min_r: 0.0,
-            roi_table: Vec::new(),
         }
     }
 

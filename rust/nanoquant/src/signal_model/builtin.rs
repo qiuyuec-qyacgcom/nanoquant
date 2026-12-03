@@ -73,9 +73,9 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         &manifest_text,
         "builtin",
     )?;
-    registry::activate_role(
+    registry::activate(
         &conn,
-        crate::signal_model::MODEL_ROLE_SIGNAL,
+        crate::signal_model::MODEL_NAME,
         id,
         "builtin",
     )?;

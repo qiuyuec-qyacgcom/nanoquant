@@ -32,7 +32,7 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 14] = [
+pub(crate) const GROUPS: [&str; 13] = [
     "engine",
     "risk",
     "strategy",
@@ -46,7 +46,6 @@ pub(crate) const GROUPS: [&str; 14] = [
     "security",
     "system",
     "public",
-    "journal",
 ];
 
 async fn read_all(State(db): State<Db>) -> Json<Value> {
@@ -855,11 +854,11 @@ mod tests {
     fn effects_are_computed_per_change_window() {
         let conn = test_conn();
         conn.execute_batch(
-            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_confidence,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note) VALUES
-               ('BTCUSDT','LONG',1,1,1,1,1,10,0,0,0,0,150,0,'tp',0,'',0,0,'demo',0,''),
-               ('BTCUSDT','LONG',1,1,1,1,1,-5,0,0,0,0,250,0,'sl',0,'',0,0,'demo',0,''),
-               ('BTCUSDT','LONG',1,1,1,1,1,7,0,0,0,0,350,0,'tp',0,'',0,0,'demo',0,''),
-               ('BTCUSDT','LONG',1,1,1,1,1,99,0,0,0,0,150,0,'tp',0,'',0,0,'live',0,'');
+            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note) VALUES
+               ('BTCUSDT','LONG',1,1,1,1,1,10,0,0,0,0,150,0,'tp','',0,0,'demo',0,''),
+               ('BTCUSDT','LONG',1,1,1,1,1,-5,0,0,0,0,250,0,'sl','',0,0,'demo',0,''),
+               ('BTCUSDT','LONG',1,1,1,1,1,7,0,0,0,0,350,0,'tp','',0,0,'demo',0,''),
+               ('BTCUSDT','LONG',1,1,1,1,1,99,0,0,0,0,150,0,'tp','',0,0,'live',0,'');
              INSERT INTO parameter_changes(ts,group_name,key,old_value,new_value,reason,decision_id,mode,source)
                VALUES(100,'strategy','entry_threshold','0.3','0.35','a',1,'demo','ai'),
                      (200,'strategy','ema_fast','9','12','b',2,'demo','ai'),

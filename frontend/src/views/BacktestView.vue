@@ -84,7 +84,7 @@ async function runBacktest() {
     max_same_direction: maxSame.value,
     max_hold_bars: maxHoldBars.value,
     global_stop_pct: stopPct.value,
-    global_take_profit_pct: tpPct.value,
+    take_profit_pct: tpPct.value,
     costs: {
       taker_bps: takerBps.value,
       maker_bps: 2,

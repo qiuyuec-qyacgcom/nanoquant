@@ -34,11 +34,9 @@ const aiCfg = reactive<any>({
   provider_id: 0,
   model_id: 0,
 
-  fail_open_scale: 0.5,
   prompt_profile: 'full',
   max_calls_per_hour: 30,
   inject_news: true,
-  inject_mantras: true,
   decision_schema_version: 2,
 })
 
@@ -416,14 +414,6 @@ onMounted(loadAll)
           <div class="config-section-title">复核行为</div>
           <div class="row row-wrap" style="gap: 18px">
 
-            <div class="field" style="min-width: 150px">
-              <span class="label">AI 不可用降仓系数</span>
-              <input v-model.number="aiCfg.fail_open_scale" type="number" step="0.05" min="0" max="1" class="input mono" />
-            </div>
-            <div class="row" style="gap: 6px">
-              <div class="switch" :class="{ on: aiCfg.inject_mantras }" @click="aiCfg.inject_mantras = !aiCfg.inject_mantras" />
-              <span class="label">注入分析心法</span>
-            </div>
             <div class="row" style="gap: 6px">
               <div class="switch" :class="{ on: aiCfg.inject_news }" @click="aiCfg.inject_news = !aiCfg.inject_news" />
               <span class="label">注入 1ms.news 资讯</span>

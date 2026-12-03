@@ -65,6 +65,21 @@ export const BASE_META: Record<string, FieldMeta> = {
     widget: 'time-windows',
     hint: '只在时段内开新仓，持仓管理不受限；勾选「全天」即 00:00-24:00，支持跨夜与多段',
   },
+  margin_windows: {
+    label: '时段保证金系数',
+    widget: 'json',
+    hint: '按北京时间配置三项：12:00-18:00=1.0，其余时段=0.5；只调保证金大小，不禁止开仓',
+  },
+  loss_signature: {
+    label: '败率特征门禁',
+    widget: 'json',
+    hint: '7 条败率共同点阈值与单项开关的 JSON 配置；命中任一条即拒绝且不调用 AI，可一键放宽或整组关闭',
+  },
+  take_profit_atr_mult: {
+    label: '止盈 ATR 倍数',
+    unit: '×',
+    hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.0，与止损同源',
+  },
   timezone_offset: { label: '时区偏移', unit: '小时', hint: '交易时段所用时区，中国为 +8；仅此一处生效' },
   order_type: {
     label: '下单类型',
@@ -135,7 +150,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   daily_loss_limit_pct: { label: '日内亏损上限', unit: '%', hint: '触发后当日停止开新仓' },
   max_drawdown_pct: { label: '最大回撤', unit: '%', hint: '基于权益峰值' },
   global_stop_loss_pct: { label: '仓位止损率', unit: '%', hint: '保证金亏损达到该比例就整仓平仓，由 0.5 秒快平任务实时判定；与波动保护止损价先到者生效，0=关闭' },
-  global_take_profit_pct: { label: '仓位止盈率', unit: '%', hint: '保证金盈利达到该比例就整仓平仓，由 0.5 秒快平任务实时判定；趋势仓开仓不预置止盈价，0=关闭' },
   drawdown_peak_window_days: { label: '回撤峰值窗口', unit: '天', hint: '0=历史最高（永不遗忘）；>0 只看最近 N 天，小资金腰斩后不会永久卡死' },
   consecutive_loss_limit: { label: '连亏熔断', unit: '笔', hint: '连续亏损达到该笔数就暂停开新仓' },
   cooldown_minutes: { label: '熔断冷静期', unit: '分钟', hint: '熔断后暂停开新仓的分钟数' },
@@ -282,7 +296,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   site_tagline: { label: '站点副标题', hint: '公开前台顶部显示的副标题' },
   hero_note: { label: '首页备注', hint: '可选，展示在首页英雄区' },
   show_engine_status: { label: '展示引擎状态', hint: '仅开关与模式，不含资金数据' },
-  show_mantras: { label: '展示分析心法', hint: '脱敏展示：仅标题/分类/健康度' },
   show_performance: { label: '展示绩效指标', hint: '胜率/盈亏比等比例数据，不含金额' },
 
   epsilon: { label: '探索率 ε', unit: '', min: 0, max: 0.5, step: 0.01, hint: 'epsilon-greedy 的探索概率；上限 0.5，默认 0.05' },
@@ -295,7 +308,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   min_lesson_sample: { label: '最少教训样本', unit: '笔', hint: '不足该样本时只记录复盘、不形成教训' },
   min_health_sample: { label: '心法健康样本', unit: '笔', hint: '心法健康度统计所需的最小样本' },
   archive_health_threshold: { label: '心法归档阈值', hint: '健康度低于该阈值时归档不再注入' },
-  max_active_mantras: { label: '活跃心法上限', unit: '条', hint: '超过后自动归档低健康度心法' },
 }
 
 // BASE_META 是按"字段名"索引的扁平表，但有些 key 在多个分组里语义不同。
@@ -383,7 +395,6 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
 
     inject_news: { label: '注入资讯', hint: '把 1ms.news 最近资讯与情绪放进 AI 复核上下文' },
-    inject_mantras: { label: '注入心法', hint: '把自进化心法放进 AI 复核上下文' },
 
     decision_schema_version: {
       label: '决策协议版本',

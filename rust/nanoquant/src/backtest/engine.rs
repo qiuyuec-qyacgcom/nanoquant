@@ -136,7 +136,7 @@ pub fn run_with_cancel(
                 Side::Long => opening_price * (1.0 - stop_pct / 100.0),
                 Side::Short => opening_price * (1.0 + stop_pct / 100.0),
             };
-            let tp_pct = config.global_take_profit_pct.max(0.0);
+            let tp_pct = config.take_profit_pct.max(0.0);
             let tp_price = if tp_pct > 0.0 {
                 match side {
                     Side::Long => opening_price * (1.0 + tp_pct / 100.0),

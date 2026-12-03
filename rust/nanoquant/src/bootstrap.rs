@@ -303,11 +303,11 @@ mod tests {
         let report = initialize(&db, &key, Some("test-password")).unwrap();
         assert!(report.created_database);
         assert!(report.created_master_key);
-        assert_eq!(report.tables, 37);
+        assert_eq!(report.tables, 31);
         assert_eq!(report.generated_password, None);
 
         let conn = Connection::open(&db).unwrap();
-        assert_eq!(table_count(&conn), 37);
+        assert_eq!(table_count(&conn), 31);
         let schema_version: String = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key='schema_version'",
@@ -376,7 +376,7 @@ mod tests {
         let report = initialize(&db, &key, Some("second-password")).unwrap();
         assert!(!report.created_database);
         assert!(!report.created_master_key);
-        assert_eq!(report.tables, 37);
+        assert_eq!(report.tables, 31);
         assert_eq!(std::fs::read(&key).unwrap(), first_key);
         let conn = Connection::open(&db).unwrap();
         assert_eq!(
@@ -418,7 +418,7 @@ mod tests {
         let ai = stored_group(&conn, "ai");
         assert_eq!(ai["enabled"], false, "已有值不得被默认值覆盖");
 
-        assert_eq!(ai["fail_open_scale"], serde_json::json!(0.5));
+
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -442,7 +442,7 @@ mod tests {
         let conn = Connection::open(&db).unwrap();
         let ai = stored_group(&conn, "ai");
 
-        assert_eq!(ai["fail_open_scale"], serde_json::json!(0.5));
+        assert_eq!(ai["enabled"], true);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

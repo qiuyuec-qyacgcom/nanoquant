@@ -25,9 +25,6 @@ const modelStats = ref<any[]>([])
 const usage = ref<any>(null)
 const stages = ref<any>(null)
 const halfAiRaw = ref<any>(null)
-const aiValueRaw = ref<any>(null)
-const evoStats = ref<any>(null)
-const evoReport = ref<any>(null)
 const protection = ref<any[]>([])
 const orders = ref<any[]>([])
 const busy = ref(false)
@@ -202,33 +199,6 @@ const HALF_AI_GATE_LABELS: Record<string, string> = {
   none: '无闸门',
 }
 
-const aiHorizons = computed(() => {
-  const horizons = aiValueRaw.value?.horizons || {}
-  return ['4h', '8h', '24h'].map((label) => {
-    const row: any = horizons[label] || {}
-    const veto = row.veto || {}
-    const adopt = row.adopt || {}
-    return {
-      label,
-      veto: {
-        samples: Number(veto.samples || 0),
-        net: Number(veto.avg_net_pct || 0),
-        win: Number(veto.win_rate_pct || 0),
-      },
-      adopt: {
-        samples: Number(adopt.samples || 0),
-        net: Number(adopt.avg_net_pct || 0),
-        win: Number(adopt.win_rate_pct || 0),
-      },
-      advantage: Number(row.adopt_advantage_pp || 0),
-      meetsGate: Boolean(row.meets_gate),
-    }
-  })
-})
-const aiHasSamples = computed(() =>
-  aiHorizons.value.some((row) => row.veto.samples > 0 || row.adopt.samples > 0),
-)
-
 
 const halfAi = computed(() => {
   const h: any = halfAiRaw.value?.half_ai || {}
@@ -277,9 +247,6 @@ const halfAi = computed(() => {
     bookQueries: Number(h.book?.queries || 0),
   }
 })
-
-/** 自进化最近复盘状态徽章：复用统一状态解析，区分 EVOLVED / NO_CHANGE / FAILED。 */
-const evoStatus = computed(() => resolveEvolutionStatus(evoReport.value?.change_status, evoReport.value?.llm_error))
 
 /** 图表配色统一读取全局 CSS 变量。 */
 function cssVar(name: string, fallback: string) {
@@ -333,7 +300,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs, av, evs, evr, ms, mstat] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs, evs, ms, mstat] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -343,9 +310,7 @@ async function load() {
     http.get('/engine/protection'),
     http.get('/engine/orders?limit=30'),
     http.get('/engine/stats'),
-    http.get('/engine/ai-value'),
     http.get('/evolution/stats'),
-    http.get('/evolution/report'),
     http.get('/signal-model/status'),
     http.get('/signal-model/stats'),
   ])
@@ -357,9 +322,7 @@ async function load() {
   if (pr.status === 'fulfilled') protection.value = pr.value.items || []
   if (od.status === 'fulfilled') orders.value = od.value.items || []
   if (hs.status === 'fulfilled') halfAiRaw.value = hs.value
-  if (av.status === 'fulfilled') aiValueRaw.value = av.value
-  if (evs.status === 'fulfilled') evoStats.value = evs.value
-  if (evr.status === 'fulfilled') evoReport.value = evr.value.report
+
   if (ms.status === 'fulfilled') modelStatus.value = ms.value
   if (mstat.status === 'fulfilled') modelStats.value = mstat.value.versions || []
   initialLoading.value = false
@@ -739,81 +702,10 @@ useSilentRefresh(load, 3000)
             <span class="mono muted">{{ halfAi.bookQueries }} 次</span>
           </div>
         </div>
-        <div class="stack" style="gap: 6px">
-          <div class="panel-hd" style="padding: 0">
-            <span class="panel-title" style="font-size: 12px">否决组 vs 采纳组 · 反事实净收益</span>
-            <span class="tag tag-dim">已扣双边费 + 滑点</span>
-          </div>
-          <table class="table">
-            <thead>
-              <tr><th>窗口</th><th>否决样本</th><th>否决净收益</th><th>否决胜率</th><th>采纳样本</th><th>采纳净收益</th><th>采纳胜率</th><th>采纳优势</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in aiHorizons" :key="row.label">
-                <td class="mono">{{ row.label }}</td>
-                <td class="mono">{{ row.veto.samples }}</td>
-                <td class="mono" :class="row.veto.net >= 0 ? 'up' : 'down'">{{ row.veto.net.toFixed(2) }}%</td>
-                <td class="mono">{{ row.veto.win.toFixed(0) }}%</td>
-                <td class="mono">{{ row.adopt.samples }}</td>
-                <td class="mono" :class="row.adopt.net >= 0 ? 'up' : 'down'">{{ row.adopt.net.toFixed(2) }}%</td>
-                <td class="mono">{{ row.adopt.win.toFixed(0) }}%</td>
-                <td class="mono" :class="row.advantage >= 1 ? 'up' : 'flat'">
-                  {{ row.advantage.toFixed(2) }}pp
-                  <span v-if="row.meetsGate" class="tag tag-long" style="margin-left: 4px">达标</span>
-                </td>
-              </tr>
-              <tr v-if="!aiHasSamples"><td colspan="8" class="empty">窗口内没有满窗口的真实 AI 复核样本</td></tr>
-            </tbody>
-          </table>
-
-          <div class="hint">
-            只统计真实 AI 复核（排除低分量化拒绝与 fail-open）；净收益已扣 2×taker 手续费与滑点，资金费按信号快照估算。
-            采纳优势 = 采纳组净收益 - 否决组净收益；≥1pp 且两组样本各 ≥20 才算通过 AI 去留门。
-          </div>
-        </div>
-        <div class="hint">
-          最近 24 小时口径：AI 否决率 = AI 复核信号中否决占比（数据质量、盈亏比、方向，
-          或 AI 明确 reject/hold）；fail-open 为 AI 复核失败后放行；
-          排队 = 总耗时 - 供应商耗时 - 解析耗时，下限 0；
-          盘口 stale 为本地 WebSocket 盘口过期并回退 REST 的进程累计比例。
-        </div>
-      </div>
+              </div>
     </div>
 
-    <div class="panel studio-card" data-card="evolution">
-      <div class="panel-hd">
-        <span class="panel-title">自进化 · 最近复盘</span>
-        <div class="right">
-          <span class="tag" :class="evoStatus.adminBadgeClass">{{ evoStatus.key || 'EMPTY' }}</span>
-          <span class="muted" style="font-size: 11px">{{ timeStr(evoReport?.timestamp) }}</span>
-        </div>
-      </div>
-      <div class="panel-body stack" style="gap: 12px">
-        <div class="grid g4" style="gap: 10px">
-          <div class="metric">
-            <span>心法</span>
-            <span class="mono">{{ evoStats?.mantras ? `${evoStats.mantras.active}/${evoStats.mantras.total}` : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>证据评分</span>
-            <span class="mono">{{ evoStats?.mantras ? `${evoStats.mantras.evidence_scored}/${evoStats.mantras.total}` : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>开仓证据覆盖</span>
-            <span class="mono">{{ evoReport?.evidence_coverage_pct != null ? evoReport.evidence_coverage_pct + '%' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>离场机制确认</span>
-            <span class="mono">{{ evoReport?.exit_cause_coverage_pct != null ? evoReport.exit_cause_coverage_pct + '%' : '--' }}</span>
-          </div>
-        </div>
-        <div class="hint">
-          最近复盘 {{ evoReport?.total_trades ?? '--' }} 笔<template v-if="evoStats?.pending != null"> · 待复盘 {{ evoStats.pending }}</template>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel studio-card span2" data-card="positions">
+<div class="panel studio-card span2" data-card="positions">
       <div class="panel-hd">
         <span class="panel-title">当前持仓</span>
         <div class="right">

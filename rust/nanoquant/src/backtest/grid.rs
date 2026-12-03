@@ -41,7 +41,7 @@ pub fn run(
     let margin = non_empty(&spec.margin_pct, base.margin_pct);
     let leverage = non_empty(&spec.leverage, base.leverage);
     let stop = non_empty(&spec.stop_pct, base.global_stop_pct);
-    let take_profit = non_empty(&spec.take_profit_pct, base.global_take_profit_pct);
+    let take_profit = non_empty(&spec.take_profit_pct, base.take_profit_pct);
     let slippage = non_empty(&spec.slippage_bps, base.costs.slippage_bps);
     let mut combos: Vec<Value> = Vec::new();
     for m in &margin {
@@ -73,9 +73,9 @@ pub fn run(
         config.margin_pct = params["margin_pct"].as_f64().unwrap_or(base.margin_pct);
         config.leverage = params["leverage"].as_f64().unwrap_or(base.leverage);
         config.global_stop_pct = params["stop_pct"].as_f64().unwrap_or(base.global_stop_pct);
-        config.global_take_profit_pct = params["take_profit_pct"]
+        config.take_profit_pct = params["take_profit_pct"]
             .as_f64()
-            .unwrap_or(base.global_take_profit_pct);
+            .unwrap_or(base.take_profit_pct);
         config.costs.slippage_bps = params["slippage_bps"]
             .as_f64()
             .unwrap_or(base.costs.slippage_bps);

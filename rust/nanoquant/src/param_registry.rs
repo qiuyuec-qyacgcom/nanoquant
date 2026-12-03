@@ -27,7 +27,7 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("engine", "enabled"),
     ("engine", "close_on_halt"),
     ("backup", "encrypt"),
-    ("strategy", "min_entry_rr"),
+
     ("strategy", "valid_bars"),
 
 ];
@@ -65,7 +65,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_leverage", 1.0, 100.0, 1.0),
     ("risk", "min_leverage", 1.0, 100.0, 1.0),
     ("risk", "local_leverage_base", 1.0, 25.0, 1.0),
-    ("risk", "local_leverage_vol_target", 0.5, 10.0, 0.1),
+
     ("risk", "local_leverage_score_weight", 0.0, 20.0, 1.0),
     ("risk", "margin_pct", 1.0, 100.0, 1.0),
     ("risk", "max_exposure_pct", 1.0, 10000.0, 10.0),
@@ -73,7 +73,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "correlation_limit", 1.0, 5.0, 1.0),
     ("risk", "direction_exposure_limit_pct", 100.0, 1000.0, 10.0),
     ("risk", "category_exposure_limit_pct", 0.0, 10000.0, 10.0),
-    ("risk", "vol_target_atr_pct", 0.0, 10.0, 0.1),
+
     ("risk", "daily_loss_limit_pct", 0.01, 100.0, 1.0),
     ("risk", "max_drawdown_pct", 0.0, 100.0, 1.0),
     ("risk", "consecutive_loss_limit", 1.0, 100.0, 1.0),
@@ -85,8 +85,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "min_equity_usdt", 0.0, 100000.0, 0.1),
     ("risk", "fee_rate_taker", 0.0, 0.01, 0.0001),
     ("risk", "fee_rate_maker", 0.0, 0.01, 0.0001),
-    ("risk", "global_stop_loss_pct", 0.0, 100.0, 0.1),
-    ("risk", "global_take_profit_pct", 0.0, 100.0, 0.1),
+
     // 下单 RTT 超过该阈值时暂停开仓（不阻塞平仓），单位毫秒。
     ("risk", "max_order_rtt_ms", 100.0, 60000.0, 100.0),
     ("strategy", "ema_fast", 1.0, 200.0, 1.0),
@@ -100,7 +99,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
     ("strategy", "atr_pct_max", 0.1, 20.0, 0.1),
     ("strategy", "min_24h_quote_volume", 0.0, 1.0e12, 100000.0),
-    ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
+    // 止盈价差 = 该倍数 × ATR%，与杠杆无关。
+    ("strategy", "take_profit_atr_mult", 0.5, 10.0, 0.1),
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),
     ("strategy", "trailing_arm_r", 0.0, 20.0, 0.1),
     ("strategy", "breakeven_at_r", 0.0, 20.0, 0.1),
@@ -111,8 +111,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "max_spread_bps", 0.0, 1000.0, 0.5),
     ("strategy", "funding_veto_bps", 0.0, 50.0, 0.5),
 
-    // v2 开仓盈亏比门槛：默认 0.8，低于此值的信号不开仓；1 步 = 0.1 R。
-    ("strategy", "min_entry_rr", 0.0, 10.0, 0.1),
+
     // v2 信号有效期：AI 未给出有效期时使用的 K 线根数，默认 6；整数语义。
     ("strategy", "valid_bars", 1.0, 24.0, 1.0),
 
@@ -129,15 +128,13 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
 
-    ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
+
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
 
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
     ("ai", "decision_schema_version", 1.0, 10.0, 1.0),
-    ("ai", "fail_open_scale", 0.0, 1.0, 0.05),
-    ("ai", "high_score_threshold", 0.5, 1.0, 0.01),
-    ("ai", "low_score_threshold", 0.0, 0.7, 0.01),
+
     ("ai", "review_cache_ttl_sec", 0.0, 600.0, 1.0),
     ("ai", "review_concurrency", 1.0, 16.0, 1.0),
     ("ai", "review_timeout_sec", 5.0, 120.0, 1.0),
@@ -152,19 +149,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("data", "max_pool_size", 1.0, 500.0, 1.0),
     ("data", "book_stale_ms", 500.0, 30000.0, 500.0),
 
-    ("evolution", "max_injected", 0.0, 100.0, 1.0),
-    ("evolution", "ttl_days", 1.0, 365.0, 1.0),
 
-    ("evolution", "global_review_every_trades", 0.0, 1000.0, 1.0),
-    ("evolution", "scheduler_interval_min", 5.0, 1440.0, 5.0),
-    ("evolution", "max_rule_chars", 10.0, 10000.0, 10.0),
-    ("evolution", "min_lesson_sample", 1.0, 1000.0, 1.0),
-
-    ("evolution", "min_health_sample", 1.0, 1000.0, 1.0),
-    ("evolution", "archive_health_threshold", 0.0, 1.0, 0.01),
-    ("evolution", "max_active_mantras", 1.0, 1000.0, 1.0),
-    // 自进化思考超时：单位秒，默认 300；读写侧同样夹在 60–600。
-    ("evolution", "thinking_timeout", 60.0, 600.0, 10.0),
     ("backup", "retention", 1.0, 200.0, 1.0),
     ("system", "event_retention_days", 1.0, 3650.0, 1.0),
     ("system", "signal_retention_days", 1.0, 3650.0, 1.0),
@@ -173,11 +158,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("system", "alert_digest_minutes", 1.0, 1440.0, 1.0),
     ("system", "api_rate_limit_per_min", 0.0, 100000.0, 1.0),
 
-    ("journal", "label_after_sec", 1.0, 2592000.0, 3600.0),
-    ("journal", "correct_threshold_pct", 0.0, 100.0, 0.01),
-    ("journal", "retrieve_top_k", 1.0, 100.0, 1.0),
-    ("journal", "max_experiences", 1.0, 10000.0, 1.0),
-    ("journal", "min_similarity", 0.0, 1.0, 0.01),
 ];
 
 
@@ -574,7 +554,7 @@ mod tests {
             "可见日志参数不可写"
         );
         assert!(
-            !is_ai_writable("ai", "allow_param_tuning"),
+            !is_ai_writable("ai", "enabled"),
             "调参总开关必须由人工维护，AI 不可写"
         );
     }
@@ -663,15 +643,12 @@ mod tests {
     #[test]
     fn v2_threshold_params_are_registered() {
         let d = defaults();
-        assert_eq!(d["strategy"]["min_entry_rr"], json!(0.8));
         assert_eq!(d["strategy"]["valid_bars"], json!(6));
         assert_eq!(d["ai"]["use_invalidation_price"], json!(false));
         assert_eq!(d["ai"]["use_entry_price"], json!(false));
         assert!(is_visible("strategy", "valid_bars"));
-        assert!(is_visible("strategy", "min_entry_rr"));
         assert!(is_visible("ai", "use_invalidation_price"));
         assert!(is_visible("ai", "use_entry_price"));
-        assert!(!find("strategy", "min_entry_rr").unwrap().ai_writable);
         assert!(!find("strategy", "valid_bars").unwrap().ai_writable);
     }
 
@@ -711,35 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn evolution_config_fields_are_registered() {
-        let d = defaults();
-        assert_eq!(d["evolution"]["model_id"], json!("auto"));
-        assert_eq!(d["evolution"]["reasoning_effort"], json!("high"));
-        assert_eq!(d["evolution"]["thinking_timeout"], json!(300));
-        assert_eq!(d["evolution"]["analysis_depth"], json!("deep"));
-        assert_eq!(d["evolution"]["start_time"], json!("2026-09-01 00:00:00"));
-        for (key, kind) in [
-            ("model_id", "string"),
-            ("reasoning_effort", "string"),
-            ("thinking_timeout", "number"),
-            ("analysis_depth", "string"),
-            ("start_time", "string"),
-        ] {
-            let meta = find("evolution", key).unwrap_or_else(|| panic!("evolution.{key} 未注册"));
-            assert_eq!(meta.kind, kind, "evolution.{key}");
-            assert!(
-                is_visible("evolution", key),
-                "evolution.{key} 应在参数页可见"
-            );
-        }
-        let meta = find("evolution", "thinking_timeout").unwrap();
-        assert_eq!(meta.min, Some(60.0));
-        assert_eq!(meta.max, Some(600.0));
-        assert_eq!(meta.step, Some(10.0));
-        assert!(!meta.ai_writable, "自进化配置由人工维护");
-    }
 
-    #[test]
     fn prompt_profile_param_is_registered() {
         assert_eq!(defaults()["ai"]["prompt_profile"], json!("full"));
         assert!(is_visible("ai", "prompt_profile"), "档位应在 AI 参数页可见");

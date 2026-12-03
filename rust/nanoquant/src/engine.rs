@@ -16,7 +16,7 @@ pub fn routes() -> Router<Db> {
         .route("/engine/control", post(control))
         .route("/engine/status", get(status))
         .route("/engine/stats", get(stats))
-        .route("/engine/ai-value", get(ai_value))
+
         .route("/engine/positions", get(positions))
         .route("/engine/orders", get(orders))
         .route("/engine/decisions", get(decisions))
@@ -66,7 +66,7 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
     let sql = format!(
         "SELECT id, symbol, side, qty, entry_price, exit_price, leverage, notional, pnl, pnl_pct, roi_pct, \
          fees, opened_at, closed_at, hold_seconds, exit_reason, ai_reason, signal_score, \
-         mode, reviewed, review_note, mantra_ids, ai_action, ai_scale, ai_reviewed, ai_provider, \
+         mode, reviewed, review_note, ai_action, ai_scale, ai_reviewed, ai_provider, \
          ai_model, ai_prompt_profile, ai_latency_ms, regime, sub_regime, strategy_type, regime_metrics \
          FROM trades {where_sql} ORDER BY closed_at DESC LIMIT ?{}",
         args.len()
@@ -80,9 +80,7 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
     };
     let params = rusqlite::params_from_iter(args.iter());
     let rows = match stmt.query_map(params, |r| {
-        // mantra_ids 是历史遗留的可空列，旧成交没有注入记录，
-        // 不能因为一行 NULL 让整个成交接口 panic 成 502。
-        let mantra_raw: Option<String> = r.get(21)?;
+
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
             "symbol": r.get::<_, String>(1)?,
@@ -105,30 +103,27 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
             "mode": r.get::<_, String>(18)?,
             "reviewed": r.get::<_, i64>(19)? != 0,
             "review_note": r.get::<_, Option<String>>(20)?.unwrap_or_default(),
-            "mantra_ids": mantra_raw
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| json!([])),
-            "ai_action": r.get::<_, Option<String>>(22)?.unwrap_or_default(),
-            "ai_scale": r.get::<_, Option<f64>>(23)?.unwrap_or(0.0),
-            "ai_reviewed": r.get::<_, Option<i64>>(24)?.unwrap_or(0) != 0,
-            "ai_provider": r.get::<_, Option<String>>(25)?.unwrap_or_default(),
-            "ai_model": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
-            "ai_prompt_profile": r.get::<_, Option<String>>(27)?.unwrap_or_default(),
-            "ai_latency_ms": r.get::<_, Option<i64>>(28)?.unwrap_or(0),
+            "ai_action": r.get::<_, Option<String>>(21)?.unwrap_or_default(),
+            "ai_scale": r.get::<_, Option<f64>>(22)?.unwrap_or(0.0),
+            "ai_reviewed": r.get::<_, Option<i64>>(23)?.unwrap_or(0) != 0,
+            "ai_provider": r.get::<_, Option<String>>(24)?.unwrap_or_default(),
+            "ai_model": r.get::<_, Option<String>>(25)?.unwrap_or_default(),
+            "ai_prompt_profile": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
+            "ai_latency_ms": r.get::<_, Option<i64>>(27)?.unwrap_or(0),
             "regime": r
-                .get::<_, Option<String>>(29)?
+                .get::<_, Option<String>>(28)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "sub_regime": r
-                .get::<_, Option<String>>(30)?
+                .get::<_, Option<String>>(29)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "strategy_type": r
-                .get::<_, Option<String>>(31)?
+                .get::<_, Option<String>>(30)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "regime_metrics": r
-                .get::<_, Option<String>>(32)?
+                .get::<_, Option<String>>(31)?
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .unwrap_or(json!({})),
         }))
@@ -982,18 +977,6 @@ fn cached_value(key: String, ttl_sec: i64, compute: impl FnOnce() -> Value) -> V
     value
 }
 
-/// AI 增量价值：否决信号的反事实收益、成本/延迟对比。
-async fn ai_value(State(db): State<Db>) -> Json<Value> {
-    let mode = current_mode(&db);
-    let Ok(conn) = db.read() else {
-        return json!({"error": "数据库不可用"}).into();
-    };
-    // 看板轮询频率高，聚合结果缓存 10 秒。
-    let value = cached_value(format!("ai_value:{}:{mode}", db.path), 10, || {
-        crate::ai_value::stats(&conn, &mode, crate::now(), 86_400)
-    });
-    Json(value)
-}
 
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
@@ -1445,8 +1428,22 @@ fn evaluate_admission(db: &Db) -> Value {
         .as_f64()
         .unwrap_or(100.0)
         .max(leverage_floor);
-    let allocatable_low = equity * margin_pct / 100.0 * leverage_floor;
-    let allocatable_high = equity * margin_pct / 100.0 * leverage_cap;
+    let margin_minutes = {
+        let offset = engine["timezone_offset"]
+            .as_i64()
+            .unwrap_or(8)
+            .clamp(-12, 14);
+        (crate::now() + offset * 3600).rem_euclid(86_400) / 60
+    };
+    let margin_mult = crate::risk::margin_window_multiplier(
+        engine["margin_windows"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        margin_minutes,
+    );
+    let allocatable_low = equity * margin_pct / 100.0 * leverage_floor * margin_mult;
+    let allocatable_high = equity * margin_pct / 100.0 * leverage_cap * margin_mult;
     let min_equity = risk["min_equity_usdt"].as_f64().unwrap_or(0.5);
     steps.push(step(
         "funds",
@@ -2526,43 +2523,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ai_value_endpoint_returns_counterfactual_and_cost() {
-        let path = std::env::temp_dir().join("nq-ai-value.db");
-        let db = seed(&path);
-        db.lock()
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS signals(ts INTEGER, symbol TEXT, direction TEXT, \
-                   score REAL, features TEXT, ai_action TEXT, ai_confidence REAL, ai_reason TEXT, \
-                   decision TEXT, reject_reason TEXT, mode TEXT, repeats INTEGER); \
-                 CREATE TABLE IF NOT EXISTS ai_call_logs(ts INTEGER, provider TEXT, model TEXT, \
-                   purpose TEXT, ok INTEGER, latency_ms INTEGER, prompt_tokens INTEGER, \
-                   completion_tokens INTEGER, cost_usd REAL, error TEXT, raw_text TEXT); \
-                 INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence, \
-                   ai_reason,decision,reject_reason,mode,repeats) \
-                 VALUES(1,'BTCUSDT','long',0.5,'{\"insight\":{\"vetoed_by\":\"ai_veto\"}}', \
-                   'hold',0.8,'','rejected','AI 置信度低','demo',1); \
-                 INSERT INTO trades(symbol,pnl,hold_seconds,exit_reason,mode,closed_at,ai_confidence,notional) \
-                 VALUES('BTCUSDT',-1,10,'sl','demo',2,0.8,100); \
-                 INSERT INTO ai_call_logs(ts,provider,model,purpose,ok,latency_ms,prompt_tokens, \
-                   completion_tokens,cost_usd,error,raw_text) \
-                 VALUES(1,'p','m','review',1,120,1,1,0.01,'','');",
-            )
-            .unwrap();
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let (status, body) = get(app, "/api/v1/engine/ai-value").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["mode"], "demo");
-        assert!(
-            body["counterfactual"]["vetoed_signals"].is_number(),
-            "{body}"
-        );
 
-        assert_eq!(body["cost"]["scope"], "all_modes");
-        assert!(body["value"]["net_usd"].is_number(), "{body}");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[tokio::test]
     async fn engine_stats_cover_only_the_current_mode() {
         let path = std::env::temp_dir().join("nq-stats.db");
         let db = seed(&path);
@@ -2817,53 +2778,9 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
         assert_eq!(items.len(), 2, "实盘成交不能混进模拟盘");
         assert_eq!(items[0]["closed_at"], 2100, "应按平仓时间倒序");
         assert_eq!(items[0]["reviewed"], true);
-        assert_eq!(items[0]["mantra_ids"][0], 1);
         assert_eq!(body["stats"]["trades"], 2);
         assert_eq!(body["stats"]["wins"], 1);
         assert_eq!(body["stats"]["pnl"], 5.0);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[tokio::test]
-    async fn trades_tolerates_null_mantra_ids_on_legacy_rows() {
-        let path = std::env::temp_dir().join("nq-trades-null-mantras.db");
-        let db = ledger(&path);
-        {
-            let conn = db.lock();
-            conn.execute(
-                "INSERT INTO trades(id,symbol,side,qty,entry_price,exit_price,leverage,notional,\
-                 pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,\
-                 ai_confidence,ai_reason,signal_score,mode,reviewed,review_note,mantra_ids) \
-                 VALUES(4,'SOLUSDT','long',1,10,11,5,50,5,10,50,0,1000,2200,1200,'take_profit',\
-                 0.8,'ok',0.7,'demo',0,'',NULL)",
-                [],
-            )
-            .unwrap();
-        }
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/engine/trades?limit=10")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let items = body["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3, "旧行 NULL mantra_ids 不能丢行或 panic");
-        let legacy = items.iter().find(|item| item["id"] == 4).unwrap();
-        assert_eq!(
-            legacy["mantra_ids"],
-            json!([]),
-            "NULL mantra_ids 回退为空数组"
-        );
-        assert_eq!(body["stats"]["trades"], 3);
         let _ = std::fs::remove_file(&path);
     }
 

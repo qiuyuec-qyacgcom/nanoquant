@@ -29,6 +29,8 @@ impl AiLatency {
 pub(crate) struct ReviewDecision {
     pub action: ReviewAction,
     pub reason: String,
+    /// AI 给出的最终开仓方向；None 表示沿用提案方向。
+    pub side: Option<String>,
 
     /// AI 给出的失效价（ip）；用于持仓失效平仓。
     pub invalidation_price: Option<f64>,
@@ -371,7 +373,7 @@ pub(crate) fn apply_review(
         });
     };
     let decision = reviewer.review(proposal).map_err(|error| {
-        ReviewError::new(format!("AI 复核失败，按 fail-open 降仓: {error}"), "error")
+        ReviewError::new(format!("AI 不可用：复核失败（fail-closed）: {error}"), "error")
     })?;
     apply_decision(proposal, decision)
 }
@@ -394,7 +396,10 @@ fn apply_decision(
     }
     match decision.action {
         ReviewAction::Agree => Ok(ReviewedEntry {
-            side: proposal.side.clone(),
+            side: decision
+                .side
+                .clone()
+                .unwrap_or_else(|| proposal.side.clone()),
             leverage: proposal.leverage,
 
             stop_price: proposal.stop_price,
@@ -408,7 +413,12 @@ fn apply_decision(
             risk_text: decision.risk_text,
             reason: decision.reason,
             reviewed: true,
-            action: action_for(&proposal.side),
+            action: action_for(
+                decision
+                    .side
+                    .as_deref()
+                    .unwrap_or(&proposal.side),
+            ),
 
             scale,
             latency,
@@ -494,6 +504,7 @@ mod tests {
     fn decision(action: ReviewAction) -> ReviewDecision {
         ReviewDecision {
             action,
+            side: None,
             reason: String::new(),
 
             invalidation_price: None,
@@ -562,6 +573,7 @@ mod tests {
     fn reject_timeout_and_missing_reviewer_are_fail_closed() {
         let reject = FakeReviewer(Ok(ReviewDecision {
             action: ReviewAction::Reject,
+            side: None,
             reason: "行情不匹配".to_string(),
 
             invalidation_price: None,
@@ -588,6 +600,7 @@ mod tests {
     fn hold_returns_reason_without_an_entry() {
         let hold = FakeReviewer(Ok(ReviewDecision {
             action: ReviewAction::Hold,
+            side: None,
             reason: "观望".to_string(),
             invalidation_price: None,
             valid_bars: None,

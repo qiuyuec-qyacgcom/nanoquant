@@ -45,7 +45,7 @@ fn frame(as_of: i64, bars: Vec<Bar>) -> FeatureFrame {
         }],
         market: MarketContext {
             regime: "range".into(),
-            regime_confidence: 0.5,
+
             btc_return_24h: None,
             universe_size: 1,
             median_spread_bps: None,

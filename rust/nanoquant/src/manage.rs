@@ -65,43 +65,17 @@ pub struct ManageConfig {
     pub exit_threshold: f64,
     /// 浮盈达到多少个 R 时把止损上移到保本，0 表示关闭。
     pub breakeven_at_r: f64,
-    /// 全局止损：保证金亏损达到该百分比就整仓平仓（ROI 口径），0 表示关闭。
-    pub global_stop_loss_pct: f64,
-    /// 全局止盈：保证金盈利达到该百分比就整仓平仓（ROI 口径），0 表示关闭。
-    pub global_take_profit_pct: f64,
     pub qty_step: f64,
     pub min_qty: f64,
-    /// 时间阶梯止盈的 R 门槛：浮盈达到该 R 倍数后才启用 roi_table，0 表示关闭门槛。
-    pub roi_min_r: f64,
-    /// 时间阶梯止盈 [[分钟, 收益率%]]。
-    pub roi_table: Vec<(f64, f64)>,
 }
 
 pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     let direction = if pos.side == "long" { 1.0 } else { -1.0 };
-    let price_pct = if pos.entry_price > 0.0 {
-        (pos.mark_price - pos.entry_price) * direction / pos.entry_price * 100.0
-    } else {
-        0.0
-    };
-    // ATR 保护价优先于 ROI 兜底：止损距离由波动决定，不能被保证金收益率抢先。
+
+    // ATR 保护价优先：止损距离由波动决定，不能被保证金收益率抢先。
     if pos.sl_price > 0.0 && hit(direction, pos.mark_price, pos.sl_price, true) {
         return ManageAction::Close {
             reason: ExitReason::StopLoss.as_str().to_string(),
-        };
-    }
-    // 全局止盈止损按保证金收益率判断：价格变动 × 杠杆。
-    let (stop_loss_pct, take_profit_pct) =
-        (cfg.global_stop_loss_pct, cfg.global_take_profit_pct);
-    let margin_pct = price_pct * pos.leverage.max(1.0);
-    if stop_loss_pct > 0.0 && margin_pct <= -stop_loss_pct {
-        return ManageAction::Close {
-            reason: ExitReason::GlobalStopLoss.as_str().to_string(),
-        };
-    }
-    if take_profit_pct > 0.0 && margin_pct >= take_profit_pct {
-        return ManageAction::Close {
-            reason: ExitReason::GlobalTakeProfit.as_str().to_string(),
         };
     }
 
@@ -121,18 +95,6 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
         };
     }
 
-    if let Some(target) = roi_target(&cfg.roi_table, pos.held_minutes) {
-        // ROI 阶梯同样按保证金收益率，和仓位表的 roi_pct 口径一致。
-        let roi_pct = price_pct * pos.leverage.max(1.0);
-        let r_ok = cfg.roi_min_r <= 0.0
-            || partial_tp_r(&pos.side, pos.entry_price, pos.initial_sl, pos.mark_price)
-                >= cfg.roi_min_r;
-        if r_ok && roi_pct >= target {
-            return ManageAction::Close {
-                reason: ExitReason::RoiTarget.as_str().to_string(),
-            };
-        }
-    }
 
     if cfg.trailing_pct > 0.0 && pos.peak_price > 0.0 && pos.entry_price > 0.0 {
         let risk = if pos.sl_price > 0.0 {
@@ -183,13 +145,6 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     ManageAction::Hold
 }
 
-pub(crate) fn roi_target(table: &[(f64, f64)], minutes: f64) -> Option<f64> {
-    table
-        .iter()
-        .filter(|(at, _)| minutes >= *at)
-        .max_by(|left, right| left.0.total_cmp(&right.0))
-        .map(|(_, pct)| *pct)
-}
 
 fn hit(direction: f64, mark: f64, level: f64, is_stop: bool) -> bool {
     if direction > 0.0 {
@@ -263,12 +218,8 @@ mod tests {
             trailing_arm_r: 1.5,
             exit_threshold: 0.6,
             breakeven_at_r: 1.0,
-            global_stop_loss_pct: 0.0,
-            global_take_profit_pct: 0.0,
             qty_step: 0.001,
             min_qty: 0.001,
-            roi_min_r: 0.0,
-            roi_table: Vec::new(),
         }
     }
 
@@ -384,158 +335,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn atr_stop_precedes_roi_budget_in_manage() {
-        let mut pos = long_pos();
-        pos.sl_price = 95.0;
-        pos.initial_sl = 95.0;
-        pos.tp_price = 0.0;
-        // 价格 -6% × 10x = 保证金 -60%，同时跌破 ATR 保护价。
-        pos.mark_price = 94.0;
-        let mut config = cfg();
-        config.global_stop_loss_pct = 10.0;
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::StopLoss.as_str().to_string()
-            },
-            "ATR 保护价必须先于 ROI 兜底，否则周期任务与快平任务口径不一致"
-        );
-    }
-
-    #[test]
-    fn global_stop_loss_closes_at_margin_percentage() {
-        let mut pos = long_pos();
-        pos.sl_price = 0.0;
-        pos.tp_price = 0.0;
-        pos.mark_price = 98.0; // 价格 -2% × 10x = 保证金 -20%
-        let mut config = cfg();
-        config.global_stop_loss_pct = 20.0;
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::GlobalStopLoss.as_str().to_string()
-            }
-        );
-    }
-
-    #[test]
-
-    fn global_take_profit_closes_short_at_margin_percentage() {
-        let mut pos = long_pos();
-        pos.side = "short".to_string();
-        pos.sl_price = 0.0;
-        pos.tp_price = 0.0;
-        pos.mark_price = 97.5; // 价格 +2.5% × 10x = 保证金 +25%
-        let mut config = cfg();
-        config.global_take_profit_pct = 25.0;
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::GlobalTakeProfit.as_str().to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn global_take_profit_takes_priority_over_per_position_tp() {
-        let mut pos = long_pos();
-        pos.tp_price = 101.0;
-        pos.mark_price = 105.0; // 价格 +5% × 10x = 保证金 +50%
-        let mut config = cfg();
-        config.global_take_profit_pct = 30.0;
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::GlobalTakeProfit.as_str().to_string()
-            },
-            "全局止盈先于持仓自身的止盈价"
-        );
-    }
-
-    #[test]
-    fn zero_global_rate_disables_the_rule() {
-        let mut pos = long_pos();
-        pos.sl_price = 0.0;
-        pos.tp_price = 0.0;
-        pos.mark_price = 98.0;
-        assert_eq!(manage(&pos, &cfg()), ManageAction::Hold);
-    }
-
-    #[test]
-    fn time_ladder_closes_when_roi_reaches_threshold() {
-        let mut pos = long_pos();
-        pos.mark_price = 100.5;
-        pos.held_minutes = 31.0;
-        let mut config = cfg();
-        config.roi_table = vec![
-            (0.0, 0.8),
-            (15.0, 0.6),
-            (30.0, 0.45),
-            (60.0, 0.3),
-            (120.0, 0.2),
-        ];
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::RoiTarget.as_str().to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn time_ladder_holds_below_threshold() {
-        let mut pos = long_pos();
-        pos.mark_price = 100.05; // 价格 +0.05% × 10x = 保证金 +0.5% < 0.8%
-        pos.held_minutes = 10.0;
-        let mut config = cfg();
-        config.roi_table = vec![(0.0, 0.8), (15.0, 0.6), (30.0, 0.45)];
-        assert_eq!(manage(&pos, &config), ManageAction::Hold);
-    }
-
-    #[test]
-    fn roi_min_r_gates_the_time_ladder() {
-        let mut pos = long_pos();
-        pos.sl_price = 0.0;
-        pos.tp_price = 0.0;
-        pos.held_minutes = 31.0;
-        let mut config = cfg();
-        config.roi_table = vec![(0.0, 0.3)];
-        config.roi_min_r = 1.0;
-
-        pos.mark_price = 101.6; // 0.8R，收益 1.6% 已超过 0.3%，但 R 门槛未到
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Hold,
-            "r < roi_min_r 时不得触发时间阶梯止盈"
-        );
-
-        pos.mark_price = 102.0; // 1.0R
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::RoiTarget.as_str().to_string()
-            },
-            "r >= roi_min_r 后按 roi_table 继续执行"
-        );
-    }
-
-    #[test]
-    fn roi_min_r_zero_disables_the_gate() {
-        let mut pos = long_pos();
-        pos.sl_price = 0.0;
-        pos.tp_price = 0.0;
-        pos.held_minutes = 31.0;
-        pos.mark_price = 100.6; // 0.3R，收益 0.6% ≥ 0.3%
-        let mut config = cfg();
-        config.roi_table = vec![(0.0, 0.3)];
-        config.roi_min_r = 0.0;
-        assert_eq!(
-            manage(&pos, &config),
-            ManageAction::Close {
-                reason: ExitReason::RoiTarget.as_str().to_string()
-            },
-            "roi_min_r <= 0 视为关闭门槛"
-        );
-    }
 }

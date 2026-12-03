@@ -67,9 +67,7 @@ export const routes: RouteRecordRaw[] = [
           { path: 'runtime', name: 'ai-runtime', component: () => import('../views/RuntimeModelsView.vue') },
 
           { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
-          { path: 'tuning', name: 'ai-tuning', component: () => import('../views/TuningView.vue') },
-          { path: 'evolution', name: 'ai-evolution', component: () => import('../views/EvolutionView.vue') },
-          { path: 'journal', name: 'ai-journal', component: () => import('../views/JournalView.vue') },
+          { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },
         ],
       },
       {
@@ -95,8 +93,7 @@ export const routes: RouteRecordRaw[] = [
 
       { path: 'news', redirect: legacy('/admin/research/news') },
 
-      { path: 'evolution', redirect: legacy('/admin/ai/evolution') },
-      { path: 'journal', redirect: legacy('/admin/ai/journal') },
+
       { path: 'strategy', redirect: legacy('/admin/settings/params') },
       { path: 'backup', redirect: legacy('/admin/settings/backup') },
       { path: 'dead-letters', redirect: legacy('/admin/settings/dead-letters') },

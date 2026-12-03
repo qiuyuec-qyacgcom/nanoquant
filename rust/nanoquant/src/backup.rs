@@ -31,15 +31,14 @@ const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_LISTED_FILES: usize = 200;
 
-const DEFAULT_TABLES: [&str; 6] = [
+const DEFAULT_TABLES: [&str; 5] = [
     "app_settings",
     "ai_providers",
     "trading_symbols",
-    "mantras",
     "trades",
     "positions",
 ];
-const BACKUP_TABLES: [&str; 21] = [
+const BACKUP_TABLES: [&str; 18] = [
     "app_settings",
     "ai_providers",
     "ai_models",
@@ -49,7 +48,6 @@ const BACKUP_TABLES: [&str; 21] = [
     "orders",
     "positions",
     "trades",
-    "mantras",
     "evolution_runs",
     "news_events",
     "news_messages",
@@ -57,11 +55,8 @@ const BACKUP_TABLES: [&str; 21] = [
     "cooldowns",
     "engine_events",
     "backup_jobs",
-    // 职责模型的 active 指针与调参审计必须随备份还原，否则重启后静默退回内置实现。
     "model_versions",
     "model_active",
-    "model_role_active",
-    "tuning_records",
 ];
 
 /// 从未执行过返回 0；否则是上次执行时间加一天。
@@ -1066,7 +1061,7 @@ fn restore_table(
     if rows.is_empty() {
         return Ok(());
     }
-    // 旧备份可能缺少后来新增的列（例如 tuning_records.category/message）；
+    // 旧备份可能缺少后来新增的列；
     // 整列缺失时不要显式写 NULL，让建表默认值生效，避免 NOT NULL 还原失败。
     let insert_columns: Vec<&String> = columns
         .iter()

@@ -174,27 +174,6 @@ export interface NewsStatus {
   me: any
 }
 
-export interface Mantra {
-  id: number
-  title: string
-  rule: string
-  tags: string[]
-  category: string
-  source: string
-
-  health: number
-  hits: number
-  wins: number
-  losses: number
-  enabled: boolean
-  version: number
-  superseded_by: number
-  created_at: number
-  updated_at: number
-  expires_at: number
-  expired: boolean
-  evidence: Record<string, any>
-}
 
 export interface AiModel {
   id: number
@@ -251,7 +230,7 @@ export interface Trade {
   mode: string
   reviewed: boolean
   review_note: string
-  mantra_ids: number[]
+
   ai_action: string
   ai_scale: number
   ai_reviewed: boolean

@@ -902,13 +902,11 @@ pub struct AiConfig {
     pub temperature: f64,
     pub decision_schema_version: i64,
     pub inject_news: bool,
-    pub inject_mantras: bool,
 
 
-    /// AI 不可用/复核失败时的降仓系数。
-    pub fail_open_scale: f64,
+
     /// 一轮周期里 AI 复核的派发预算（秒）：耗尽后不再发起新请求，
-    /// 剩余候选直接降级为量化；在途请求仍受 `review_timeout_sec` 约束。
+    /// 剩余候选直接按 fail-closed 拒绝；在途请求仍受 `review_timeout_sec` 约束。
     pub review_budget_sec: i64,
     /// 供应商排序模式："config" 按配置顺序，"fastest" 按最近 24h P95 延迟升序。
     pub provider_order_mode: String,
@@ -939,10 +937,10 @@ impl Default for AiConfig {
             temperature: 0.2,
             decision_schema_version: 2,
             inject_news: true,
-            inject_mantras: true,
 
 
-            fail_open_scale: 0.5,
+
+
             review_budget_sec: 20,
             provider_order_mode: "fastest".to_string(),
             prompt_profile: "full".to_string(),
@@ -1006,16 +1004,10 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     if let Some(item) = value.get("inject_news").and_then(Value::as_bool) {
         cfg.inject_news = item;
     }
-    if let Some(item) = value.get("inject_mantras").and_then(Value::as_bool) {
-        cfg.inject_mantras = item;
-    }
 
 
-    if let Some(item) = value.get("fail_open_scale").and_then(Value::as_f64) {
-        if item.is_finite() {
-            cfg.fail_open_scale = item.clamp(0.0, 1.0);
-        }
-    }
+
+
     if let Some(item) = value.get("review_budget_sec").and_then(Value::as_i64) {
         // 预算下限 1 秒，避免 0 把当轮所有复核都跳过；上限沿用 review_timeout 的量级。
         cfg.review_budget_sec = item.clamp(1, 120);
@@ -1209,6 +1201,8 @@ pub struct Decision {
     pub rr_target: Option<f64>,
     /// 建议入场价（>0，相对 mark 偏离 ≤0.5% 才保留）
     pub entry_price: Option<f64>,
+    /// AI 声称命中的败率特征编号（1–7）；为空表示未命中。
+    pub gate_hits: Vec<i64>,
 }
 
 impl Decision {
@@ -1277,6 +1271,25 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
             })
             .filter(|v| v.is_finite())
     };
+    let gate_hits = localized
+        .get("gate_hits")
+        .map(|value| {
+            let items: Vec<Value> = match value {
+                Value::Array(items) => items.clone(),
+                Value::Number(_) | Value::String(_) => vec![value.clone()],
+                _ => Vec::new(),
+            };
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.as_i64()
+                        .or_else(|| item.as_str().and_then(|text| text.parse::<i64>().ok()))
+                })
+                .filter(|code| (1..=7).contains(code))
+                .take(7)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Decision {
         action: text_of("action"),
 
@@ -1292,6 +1305,7 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
         data_quality: opt_float("data_quality").map(|v| v.clamp(0.0, DQ_MAX)),
         rr_target: opt_float("rr_target").map(|v| v.clamp(0.0, RR_MAX)),
         entry_price: opt_float("entry_price").filter(|v| within(*v, EP_TOLERANCE)),
+        gate_hits,
     }
     .normalized())
 }
@@ -1422,6 +1436,25 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
     out.insert("data_quality".to_string(), json!(opt("dq")));
     out.insert("rr_target".to_string(), json!(opt("rr")));
     out.insert("entry_price".to_string(), json!(opt("ep")));
+    let gate_hits: Vec<i64> = data
+        .get("gh")
+        .map(|value| match value {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| {
+                    item.as_i64()
+                        .or_else(|| item.as_str().and_then(|text| text.parse::<i64>().ok()))
+                })
+                .collect(),
+            Value::Number(_) | Value::String(_) => value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default();
+    out.insert("gate_hits".to_string(), json!(gate_hits));
     out
 }
 
@@ -1735,10 +1768,9 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn ai_config_default_fail_open_scale() {
+    fn ai_config_default_review_budget() {
         let cfg = AiConfig::default();
-
-        assert_eq!(cfg.fail_open_scale, 0.5);
+        assert_eq!(cfg.review_budget_sec, 20);
     }
 
     struct FakeTransport {

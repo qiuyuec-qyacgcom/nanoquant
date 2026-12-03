@@ -110,7 +110,7 @@ pub fn run(
                     fold_config.global_stop_pct = value;
                 }
                 if let Some(value) = params["take_profit_pct"].as_f64() {
-                    fold_config.global_take_profit_pct = value;
+                    fold_config.take_profit_pct = value;
                 }
                 if let Some(value) = params["slippage_bps"].as_f64() {
                     fold_config.costs.slippage_bps = value;

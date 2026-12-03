@@ -3,6 +3,8 @@
 //! 顺序与 legacy 内核（已退役） `engine/risk.py::global_gates` 一致：权益下限 → 日内亏损 → 最大回撤 →
 //! 连亏冷静期 → 已熔断。先命中者生效，后面的不再看。
 
+use serde_json::Value;
+
 /// 闸门结论。`halt` 非空才写进持久化的熔断状态：冷静期到点自愈，不能持久化，
 /// 否则到期后仍被判熔断，引擎被永久锁死。
 #[derive(Debug, PartialEq)]
@@ -230,6 +232,42 @@ pub fn trading_window_open(windows: &[String], minutes_now: i64) -> bool {
 fn clock_minutes(text: &str) -> Option<i64> {
     let (h, m) = text.trim().split_once(':')?;
     Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
+}
+
+/// 时段保证金系数：按 `engine.margin_windows` 的三项配置查当前本地分钟。
+/// 未配置或不在任何窗口时返回 1.0；与 trading_windows 解耦。
+pub fn margin_window_multiplier(windows: &[Value], minutes_now: i64) -> f64 {
+    for window in windows {
+        let Some(start) = window
+            .get("start")
+            .and_then(Value::as_str)
+            .and_then(clock_minutes)
+        else {
+            continue;
+        };
+        let Some(end) = window
+            .get("end")
+            .and_then(Value::as_str)
+            .and_then(clock_minutes)
+        else {
+            continue;
+        };
+        let multiplier = window
+            .get("multiplier")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(1.0)
+            .clamp(0.0, 2.0);
+        let open = if start <= end {
+            (start..end).contains(&minutes_now)
+        } else {
+            minutes_now >= start || minutes_now < end
+        };
+        if open {
+            return multiplier;
+        }
+    }
+    1.0
 }
 
 #[cfg(test)]

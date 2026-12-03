@@ -1,0 +1,345 @@
+//! P4 影子回测：用本地缓存的 15m K 线重演当日全部候选（含被门禁/AI 拒绝的），
+//! 回答「若放行会怎样」。只读、只报告，绝不写回参数。
+
+use axum::extract::{Query, State};
+use axum::routing::get;
+use axum::{Json, Router};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::db::Db;
+
+const HORIZON_BARS: usize = 96;
+const LEVERAGES: [f64; 5] = [5.0, 8.0, 10.0, 12.0, 16.0];
+
+pub fn routes() -> Router<Db> {
+    Router::new()
+        .route("/shadow/summary", get(summary))
+        .route("/shadow/records", get(records))
+}
+
+pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shadow_records(\
+         id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, trade_date TEXT NOT NULL, \
+         symbol TEXT NOT NULL, direction TEXT NOT NULL, source TEXT NOT NULL, \
+         gate_hits TEXT NOT NULL DEFAULT '[]', leverage REAL NOT NULL, \
+         horizon_bars INTEGER NOT NULL, outcome TEXT NOT NULL, roi REAL NOT NULL, \
+         atr_pct REAL NOT NULL, tp_pct REAL NOT NULL, sl_pct REAL NOT NULL, \
+         params_hash TEXT NOT NULL DEFAULT ''); \
+         CREATE INDEX IF NOT EXISTS ix_shadow_records_date ON shadow_records(trade_date); \
+         CREATE INDEX IF NOT EXISTS ix_shadow_records_ts ON shadow_records(ts);",
+    )
+    .map_err(|error| format!("建表 shadow_records 失败: {error}"))
+}
+
+fn day_start(now: i64) -> i64 {
+    let local = now + 8 * 3600;
+    (local / 86_400) * 86_400 - 8 * 3600
+}
+
+struct Candidate {
+    symbol: String,
+    direction: String,
+    source: String,
+    gate_hits: String,
+    entry: f64,
+    atr_pct: f64,
+    stop_pct: f64,
+    ts: i64,
+}
+
+fn load_candidates(conn: &Connection, start: i64, end: i64) -> Result<Vec<Candidate>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT symbol, direction, decision, reject_reason, features, ts FROM signals \
+             WHERE ts>=?1 AND ts<?2 AND direction IN ('long','short') ORDER BY ts ASC",
+        )
+        .map_err(|error| format!("读取候选失败: {error}"))?;
+    let rows = stmt
+        .query_map(params![start, end], |row| {
+            let symbol: String = row.get(0)?;
+            let direction: String = row.get(1)?;
+            let decision: String = row.get(2)?;
+            let reject_reason: String = row.get(3)?;
+            let features: Option<String> = row.get(4)?;
+            let ts: i64 = row.get(5)?;
+            Ok((symbol, direction, decision, reject_reason, features, ts))
+        })
+        .map_err(|error| format!("读取候选失败: {error}"))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (symbol, direction, decision, reject_reason, features, ts) =
+            row.map_err(|error| error.to_string())?;
+        let features: Value = features
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null);
+        let Some(entry) = features.get("mark_price").and_then(Value::as_f64) else {
+            continue;
+        };
+        let atr_pct = features
+            .get("atr_pct")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if !entry.is_finite() || entry <= 0.0 || atr_pct <= 0.0 {
+            continue;
+        }
+        let stop_pct = features
+            .get("journal_snapshot")
+            .and_then(|snapshot| snapshot.get("suggested_stop_pct"))
+            .and_then(Value::as_f64)
+            .unwrap_or(atr_pct * 1.3)
+            .clamp(0.5, 8.0);
+        let source = if decision == "opened" {
+            "candidate"
+        } else if reject_reason.starts_with("败率特征门禁拒") {
+            "gate_rejected"
+        } else {
+            "ai_rejected"
+        };
+        let gate_hits = features
+            .get("gate_hits")
+            .cloned()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "[]".to_string());
+        out.push(Candidate {
+            symbol,
+            direction,
+            source: source.to_string(),
+            gate_hits,
+            entry,
+            atr_pct,
+            stop_pct,
+            ts,
+        });
+    }
+    Ok(out)
+}
+
+fn replay(
+    candidate: &Candidate,
+    candles: &[crate::providers::CandleSnapshot],
+    leverage: f64,
+    take_profit_mult: f64,
+) -> Option<(String, f64, f64, f64)> {
+    let dir = if candidate.direction == "long" { 1.0 } else { -1.0 };
+    let tp_pct = (take_profit_mult.max(0.1) * candidate.atr_pct).clamp(0.1, 50.0);
+    let tp = candidate.entry * (1.0 + dir * tp_pct / 100.0);
+    let sl = candidate.entry * (1.0 - dir * candidate.stop_pct / 100.0);
+    let window: Vec<_> = candles
+        .iter()
+        .filter(|bar| bar.close_time > candidate.ts)
+        .take(HORIZON_BARS)
+        .collect();
+    if window.is_empty() {
+        return None;
+    }
+    let mut mae = 0.0_f64;
+    let mut mfe = 0.0_f64;
+    for bar in &window {
+        let favorable = if dir > 0.0 {
+            (bar.high - candidate.entry) / candidate.entry * 100.0
+        } else {
+            (candidate.entry - bar.low) / candidate.entry * 100.0
+        };
+        let adverse = if dir > 0.0 {
+            (candidate.entry - bar.low) / candidate.entry * 100.0
+        } else {
+            (bar.high - candidate.entry) / candidate.entry * 100.0
+        };
+        mfe = mfe.max(favorable);
+        mae = mae.max(adverse);
+        let hit_sl = if dir > 0.0 {
+            bar.low <= sl
+        } else {
+            bar.high >= sl
+        };
+        let hit_tp = if dir > 0.0 {
+            bar.high >= tp
+        } else {
+            bar.low <= tp
+        };
+        // 同一根 bar 双触时保守按止损计。
+        if hit_sl {
+            return Some(("loss".to_string(), -candidate.stop_pct * leverage, mae, mfe));
+        }
+        if hit_tp {
+            return Some(("win".to_string(), tp_pct * leverage, mae, mfe));
+        }
+    }
+    let last = window.last()?;
+    let price_pct = (last.close - candidate.entry) / candidate.entry * 100.0 * dir;
+    Some((
+        "timeout".to_string(),
+        price_pct * leverage,
+        mae,
+        mfe,
+    ))
+}
+
+fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Result<usize, String> {
+    let strategy: Value = conn
+        .query_row("SELECT value FROM app_settings WHERE key='strategy'", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let take_profit_mult = strategy
+        .get("take_profit_atr_mult")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(2.0);
+    let candidates = load_candidates(conn, start, end)?;
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let mut written = 0usize;
+    for candidate in &candidates {
+        let candles =
+            match crate::market_store::load_candles(conn, &candidate.symbol, "15m", HORIZON_BARS * 2)
+            {
+                Ok(candles) => candles,
+                Err(_) => continue,
+            };
+        for leverage in LEVERAGES {
+            let Some((outcome, roi, _mae, _mfe)) =
+                replay(candidate, &candles, leverage, take_profit_mult)
+            else {
+                continue;
+            };
+            let tp_pct = (take_profit_mult * candidate.atr_pct).clamp(0.1, 50.0);
+            conn.execute(
+                "INSERT INTO shadow_records(ts,trade_date,symbol,direction,source,gate_hits,leverage,\
+                 horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                params![
+                    candidate.ts,
+                    trade_date,
+                    candidate.symbol,
+                    candidate.direction,
+                    candidate.source,
+                    candidate.gate_hits,
+                    leverage,
+                    HORIZON_BARS as i64,
+                    outcome,
+                    roi,
+                    candidate.atr_pct,
+                    tp_pct,
+                    candidate.stop_pct,
+                    format!("tp{take_profit_mult:.2}"),
+                ],
+            )
+            .map_err(|error| format!("写入影子回测失败: {error}"))?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// 每日一次：重演昨日全部候选。失败只返回错误，不影响交易。
+pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
+    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    ensure_table(&conn)?;
+    let now = crate::now();
+    let today = day_start(now);
+    let trade_date = format!("{}", today);
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='shadow.last_date'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if last.as_deref() == Some(trade_date.as_str()) {
+        return Ok(0);
+    }
+    let written = run_for_date(&conn, today - 86_400, today, &trade_date)?;
+    let _ = conn.execute(
+        "INSERT INTO engine_state(key,value,updated_at) VALUES('shadow.last_date',?1,?2) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![trade_date, now],
+    );
+    Ok(written)
+}
+
+#[derive(Deserialize)]
+struct SummaryQuery {
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Json<Value> {
+    let days = query.days.unwrap_or(7).clamp(1, 90);
+    let cutoff = day_start(crate::now()) - days * 86_400;
+    let conn = db.lock();
+    let mut stmt = match conn.prepare(
+        "SELECT leverage, source, COUNT(*), SUM(outcome='win'), SUM(outcome='timeout'), AVG(roi) \
+         FROM shadow_records WHERE ts>=?1 GROUP BY leverage, source ORDER BY leverage, source",
+    ) {
+        Ok(stmt) => stmt,
+        Err(error) => return Json(json!({"error": error.to_string()})),
+    };
+    let rows = stmt
+        .query_map([cutoff], |row| {
+            let total: i64 = row.get(2)?;
+            let wins: i64 = row.get(3)?;
+            Ok(json!({
+                "leverage": row.get::<_, f64>(0)?,
+                "source": row.get::<_, String>(1)?,
+                "samples": total,
+                "win_rate_pct": if total > 0 { wins as f64 / total as f64 * 100.0 } else { 0.0 },
+                "timeout_pct": if total > 0 { row.get::<_, i64>(4)? as f64 / total as f64 * 100.0 } else { 0.0 },
+                "avg_roi": row.get::<_, f64>(5)?,
+            }))
+        })
+        .ok();
+    let items: Vec<Value> = rows
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    Json(json!({"days": days, "items": items}))
+}
+
+#[derive(Deserialize)]
+struct RecordsQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn records(State(db): State<Db>, Query(query): Query<RecordsQuery>) -> Json<Value> {
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
+    let conn = db.lock();
+    let mut stmt = match conn.prepare(
+        "SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct \
+         FROM shadow_records ORDER BY ts DESC, id DESC LIMIT ?1",
+    ) {
+        Ok(stmt) => stmt,
+        Err(error) => return Json(json!({"error": error.to_string()})),
+    };
+    let rows = stmt
+        .query_map([limit], |row| {
+            Ok(json!({
+                "ts": row.get::<_, i64>(0)?,
+                "trade_date": row.get::<_, String>(1)?,
+                "symbol": row.get::<_, String>(2)?,
+                "direction": row.get::<_, String>(3)?,
+                "source": row.get::<_, String>(4)?,
+                "gate_hits": serde_json::from_str::<Value>(&row.get::<_, String>(5)?).unwrap_or(Value::Null),
+                "leverage": row.get::<_, f64>(6)?,
+                "outcome": row.get::<_, String>(7)?,
+                "roi": row.get::<_, f64>(8)?,
+                "atr_pct": row.get::<_, f64>(9)?,
+                "tp_pct": row.get::<_, f64>(10)?,
+                "sl_pct": row.get::<_, f64>(11)?,
+            }))
+        })
+        .ok();
+    let items: Vec<Value> = rows
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    Json(json!({"items": items}))
+}

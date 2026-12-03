@@ -40,8 +40,7 @@ pub(crate) struct EntryFeatureInput<'a> {
     pub(crate) quote_volume: f64,
     pub(crate) spread_bps: f64,
     pub(crate) signal: &'a EntrySignal,
-    pub(crate) injected_mantra_ids: Vec<i64>,
-    pub(crate) injected_experience_ids: Vec<i64>,
+
 }
 
 /// 落库所需的特征文本与确定性标识。
@@ -59,13 +58,11 @@ pub(crate) fn decision_id_of(mode: &str, symbol: &str, close_time: i64, side: &s
     format!("{mode}:{symbol}:{close_time}:{side}")
 }
 
-/// 半 AI 模式下由本地规则决定杠杆：ATR% 相对波动目标给出 0.5–2 倍缩放，
-/// 评分相对中性值 0.5 再做加减，最后夹到全局上下限并取整。
+/// 半 AI 模式下由本地规则决定杠杆：基准杠杆按评分相对中性值 0.5 做加减，
+/// 最后夹到全局上下限并取整。杠杆只跟随信号强度，不再跟随波动目标。
 pub(crate) fn local_leverage(
-    atr_pct: f64,
     score: f64,
     base: f64,
-    vol_target: f64,
     score_weight: f64,
     min_lev: f64,
     max_lev: f64,
@@ -77,12 +74,7 @@ pub(crate) fn local_leverage(
     } else {
         score.abs().clamp(0.0, 1.0)
     };
-    let vol = if atr_pct > 0.0 {
-        (vol_target / atr_pct).clamp(0.5, 2.0)
-    } else {
-        1.0
-    };
-    (base * vol + (score - 0.5) * score_weight)
+    (base + (score - 0.5) * score_weight)
         .clamp(min_lev, max_lev)
         .round()
 }
@@ -93,6 +85,7 @@ pub(crate) struct ModelEntryInput<'a> {
     pub(crate) mark_price: f64,
     pub(crate) atr_pct: f64,
     pub(crate) risk: &'a Value,
+    pub(crate) strategy: &'a Value,
     pub(crate) exchange_max_leverage: Option<i64>,
     pub(crate) model_version: &'a str,
 }
@@ -118,12 +111,8 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         .unwrap_or(1)
         .clamp(1, upper);
     let leverage = local_leverage(
-        input.atr_pct,
         score,
         input.risk["local_leverage_base"].as_f64().unwrap_or(10.0),
-        input.risk["local_leverage_vol_target"]
-            .as_f64()
-            .unwrap_or(2.0),
         input.risk["local_leverage_score_weight"]
             .as_f64()
             .unwrap_or(10.0),
@@ -131,12 +120,13 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         upper as f64,
     );
     let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
-    let take_profit_pct = input.risk["global_take_profit_pct"]
+    // 止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，不再按保证金收益率换算。
+    let take_profit_mult = input.strategy["take_profit_atr_mult"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(0.0);
-    let tp_move_pct = (take_profit_pct / leverage.max(1.0)).clamp(0.1, 50.0);
-    let take_profit = if take_profit_pct > 0.0 {
+        .unwrap_or(2.0);
+    let tp_move_pct = (take_profit_mult * input.atr_pct).clamp(0.1, 50.0);
+    let take_profit = if take_profit_mult > 0.0 && input.atr_pct > 0.0 {
         match action {
             Action::Long => input.mark_price * (1.0 + tp_move_pct / 100.0),
             Action::Short => input.mark_price * (1.0 - tp_move_pct / 100.0),
@@ -152,12 +142,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         Action::Short => input.mark_price * (1.0 + stop_pct / 100.0),
         Action::Flat => 0.0,
     };
-    let target = input.risk["vol_target_atr_pct"].as_f64().unwrap_or(0.0);
-    let scale = if target > 0.0 && input.atr_pct > 0.0 {
-        (target / input.atr_pct).clamp(0.25, 2.0)
-    } else {
-        1.0
-    };
+    let scale = 1.0;
     let votes = serde_json::to_value(&input.signal.factor_scores).unwrap_or_else(|_| json!([]));
     EntrySignal {
         side,
@@ -195,8 +180,7 @@ pub(crate) fn entry_features(input: EntryFeatureInput<'_>) -> EntryFeatures {
     let signal = input.signal;
     let features_text = serde_json::to_string(&json!({
         "decision_id": decision_id_of(input.mode, input.symbol, input.close_time, &signal.side),
-        "injected_mantra_ids": &input.injected_mantra_ids,
-        "injected_experience_ids": &input.injected_experience_ids,
+
         "atr_pct": input.atr_pct,
         "vol_ratio": input.vol_ratio,
         "quote_volume": input.quote_volume,
@@ -226,11 +210,15 @@ mod tests {
             "max_leverage": 20,
             "min_leverage": 2,
             "local_leverage_base": 10.0,
-            "local_leverage_vol_target": 2.0,
             "local_leverage_score_weight": 10.0,
             "margin_pct": 15.0,
             "stop_distance_atr_mult": 1.3,
-            "vol_target_atr_pct": 0.0,
+        })
+    }
+
+    fn strategy() -> Value {
+        json!({
+            "take_profit_atr_mult": 2.0,
         })
     }
 
@@ -256,6 +244,7 @@ mod tests {
             mark_price: 100.0,
             atr_pct: 1.0,
             risk: &risk(),
+            strategy: &strategy(),
             exchange_max_leverage: Some(20),
             model_version: "nq-qxqy-1.0.0",
         });
@@ -269,6 +258,64 @@ mod tests {
     }
 
     #[test]
+    fn model_entry_take_profit_is_atr_multiple_of_atr() {
+        let signal = signal(Action::Long);
+        let entry = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal,
+            mark_price: 100.0,
+            atr_pct: 1.2,
+            risk: &risk(),
+            strategy: &strategy(),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert!(
+            (entry.take_profit - 102.4).abs() < 1e-9,
+            "TP 价差应等于 take_profit_atr_mult × ATR%：{}",
+            entry.take_profit
+        );
+    }
+
+    #[test]
+    fn model_entry_take_profit_does_not_depend_on_leverage() {
+        let signal = signal(Action::Long);
+        let low = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal,
+            mark_price: 100.0,
+            atr_pct: 1.2,
+            risk: &json!({
+                "max_leverage": 20,
+                "min_leverage": 2,
+                "local_leverage_base": 5.0,
+                "local_leverage_score_weight": 0.0,
+                "margin_pct": 15.0,
+            }),
+            strategy: &strategy(),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        let high = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal,
+            mark_price: 100.0,
+            atr_pct: 1.2,
+            risk: &json!({
+                "max_leverage": 20,
+                "min_leverage": 2,
+                "local_leverage_base": 20.0,
+                "local_leverage_score_weight": 0.0,
+                "margin_pct": 15.0,
+            }),
+            strategy: &strategy(),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert_eq!(
+            low.take_profit, high.take_profit,
+            "TP/SL 同为 ATR 倍数后，R:R 不随杠杆漂移"
+        );
+    }
+
+    #[test]
     fn model_entry_short_stop_is_above_price() {
         let mut signal = signal(Action::Short);
         signal.stop_distance_pct = 2.0;
@@ -277,11 +324,13 @@ mod tests {
             mark_price: 100.0,
             atr_pct: 1.0,
             risk: &risk(),
+            strategy: &strategy(),
             exchange_max_leverage: Some(20),
             model_version: "nq-qxqy-1.0.0",
         });
         assert_eq!(entry.side, "short");
         assert!((entry.stop_price - 102.0).abs() < 1e-9);
+        assert!((entry.take_profit - 98.0).abs() < 1e-9);
     }
 
     #[test]
@@ -291,6 +340,7 @@ mod tests {
             mark_price: 100.0,
             atr_pct: 1.0,
             risk: &risk(),
+            strategy: &strategy(),
             exchange_max_leverage: Some(4),
             model_version: "nq-qxqy-1.0.0",
         });
@@ -327,21 +377,23 @@ mod tests {
     }
 
     #[test]
-    fn local_leverage_rises_for_low_atr_high_score() {
-        let leverage = local_leverage(1.0, 0.9, 10.0, 2.0, 10.0, 1.0, 100.0);
-        assert_eq!(leverage, 24.0, "低波动 + 高评分应放大到基准之上");
-    }
-
-    #[test]
-    fn local_leverage_falls_for_high_atr_low_score() {
-        let leverage = local_leverage(4.0, 0.1, 10.0, 2.0, 10.0, 1.0, 100.0);
-        assert_eq!(leverage, 1.0, "高波动 + 低评分应压到基准之下");
+    fn local_leverage_follows_signal_strength() {
+        assert_eq!(
+            local_leverage(0.9, 10.0, 10.0, 1.0, 100.0),
+            14.0,
+            "高评分应放大到基准之上"
+        );
+        assert_eq!(
+            local_leverage(0.1, 10.0, 10.0, 1.0, 100.0),
+            6.0,
+            "低评分应压到基准之下"
+        );
     }
 
     #[test]
     fn local_leverage_treats_short_score_by_strength() {
-        let long = local_leverage(2.0, 0.8, 6.0, 2.0, 4.0, 5.0, 16.0);
-        let short = local_leverage(2.0, -0.8, 6.0, 2.0, 4.0, 5.0, 16.0);
+        let long = local_leverage(0.8, 6.0, 4.0, 5.0, 16.0);
+        let short = local_leverage(-0.8, 6.0, 4.0, 5.0, 16.0);
         assert_eq!(short, long, "同样强度的空头评分不能因为负号被当成中性 0.5");
         assert_eq!(short, 7.0, "强度 0.8 应在基准 6x 之上");
     }
@@ -349,12 +401,12 @@ mod tests {
     #[test]
     fn local_leverage_clamps_to_bounds() {
         assert_eq!(
-            local_leverage(0.5, 1.0, 10.0, 2.0, 10.0, 1.0, 5.0),
+            local_leverage(1.0, 10.0, 10.0, 1.0, 5.0),
             5.0,
             "超过上限时夹到全局杠杆上限"
         );
         assert_eq!(
-            local_leverage(8.0, 0.0, 10.0, 2.0, 10.0, 8.0, 100.0),
+            local_leverage(0.0, 1.0, 10.0, 8.0, 100.0),
             8.0,
             "低于下限时夹到全局杠杆下限"
         );
@@ -363,28 +415,20 @@ mod tests {
     #[test]
     fn local_leverage_treats_zero_score_as_neutral() {
         assert_eq!(
-            local_leverage(1.0, 0.0, 10.0, 2.0, 10.0, 1.0, 100.0),
-            local_leverage(1.0, 0.5, 10.0, 2.0, 10.0, 1.0, 100.0),
+            local_leverage(0.0, 10.0, 10.0, 1.0, 100.0),
+            local_leverage(0.5, 10.0, 10.0, 1.0, 100.0),
             "无评分应与中性评分 0.5 等价"
         );
     }
 
     #[test]
-    fn local_leverage_handles_zero_atr() {
-        assert_eq!(
-            local_leverage(0.0, 0.5, 10.0, 2.0, 10.0, 1.0, 100.0),
-            10.0,
-            "ATR 缺失时波动倍率回落到 1，按评分中性值给基准杠杆"
-        );
-    }
-
-    #[test]
-    fn entry_features_carry_decision_id_and_injections() {
+    fn entry_features_carry_decision_id() {
         let signal = evaluate_model_entry(&ModelEntryInput {
             signal: &signal(Action::Long),
             mark_price: 100.0,
             atr_pct: 0.5,
             risk: &risk(),
+            strategy: &strategy(),
             exchange_max_leverage: Some(20),
             model_version: "nq-qxqy-1.0.0",
         });
@@ -397,13 +441,11 @@ mod tests {
             quote_volume: 1000.0,
             spread_bps: 2.0,
             signal: &signal,
-            injected_mantra_ids: vec![1, 2],
-            injected_experience_ids: vec![7],
         });
         let value: Value = serde_json::from_str(&features.features_text).unwrap();
         assert_eq!(value["decision_id"], "demo:BTCUSDT:1700000000000:long");
-        assert_eq!(value["injected_mantra_ids"], json!([1, 2]));
-        assert_eq!(value["injected_experience_ids"], json!([7]));
+        assert!(value.get("injected_mantra_ids").is_none());
+        assert!(value.get("injected_experience_ids").is_none());
         assert_eq!(value["quant_side"], "long");
         assert_eq!(
             features.client_id, "demo-entry-1700000000000-BTCUSDT",

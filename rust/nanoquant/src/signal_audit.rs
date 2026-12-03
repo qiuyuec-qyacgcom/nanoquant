@@ -61,6 +61,10 @@ pub struct AuditSignal {
     pub sub_regime: String,
     pub strategy_type: String,
     pub regime_metrics: Value,
+    /// AI 给出的最终方向；空表示未经过 AI 或沿用量化方向。
+    pub ai_side: String,
+    /// 败率共同点门禁命中项（编号 + 实际值 + 阈值）。
+    pub gate_hits: Value,
 }
 
 impl AuditSignal {
@@ -93,6 +97,8 @@ impl AuditSignal {
             sub_regime: "unknown".to_string(),
             strategy_type: "unknown".to_string(),
             regime_metrics: Value::Null,
+            ai_side: String::new(),
+            gate_hits: Value::Null,
         }
     }
 
@@ -129,6 +135,12 @@ impl AuditSignal {
 
     pub fn with_stage(mut self, stage: &str) -> Self {
         self.stage = stage.to_string();
+        self
+    }
+
+    /// AI 给出的最终方向；与量化方向并存，用于统计 AI 改向准确率。
+    pub fn with_ai_side(mut self, side: &str) -> Self {
+        self.ai_side = side.to_string();
         self
     }
 
@@ -190,6 +202,12 @@ impl AuditSignal {
             object.insert("regime".into(), json!(&self.regime));
             object.insert("sub_regime".into(), json!(&self.sub_regime));
             object.insert("strategy_type".into(), json!(&self.strategy_type));
+            if !self.ai_side.is_empty() {
+                object.insert("ai_side".into(), json!(&self.ai_side));
+            }
+            if !self.gate_hits.is_null() {
+                object.insert("gate_hits".into(), self.gate_hits.clone());
+            }
             if !self.regime_metrics.is_null() {
                 object.insert("regime_metrics".into(), self.regime_metrics.clone());
             }
@@ -438,8 +456,29 @@ pub fn record(
         let regime_metrics =
             serde_json::to_string(&row.regime_metrics).unwrap_or_else(|_| "{}".to_string());
         let structured = has_column(tx, "signals", "strategy_type");
+        let gate_columns = structured && has_column(tx, "signals", "gate_hits");
         if let Some((id, _)) = mergeable {
-            if structured {
+            if gate_columns {
+                tx.execute(
+                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_reason=?4, \
+                     ai_side=?5, gate_hits=?6, regime=?7, sub_regime=?8, strategy_type=?9, \
+                     regime_metrics=?10, repeats=repeats+1 WHERE id=?11",
+                    rusqlite::params![
+                        ts,
+                        row.score,
+                        features_text,
+                        row.ai_reason,
+                        row.ai_side,
+                        serde_json::to_string(&row.gate_hits).unwrap_or_else(|_| "null".to_string()),
+                        row.regime,
+                        row.sub_regime,
+                        row.strategy_type,
+                        regime_metrics,
+                        id,
+                    ],
+                )
+                .map_err(|error| format!("合并信号审计失败: {error}"))?;
+            } else if structured {
                 tx.execute(
                     "UPDATE signals SET ts=?1, score=?2, features=?3, ai_reason=?4, \
                      regime=?5, sub_regime=?6, strategy_type=?7, regime_metrics=?8, repeats=repeats+1 \
@@ -471,6 +510,32 @@ pub fn record(
                 )
                 .map_err(|error| format!("合并信号审计失败: {error}"))?;
             }
+        } else if gate_columns {
+            tx.execute(
+                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action, \
+                 ai_reason,decision,reject_reason,mode,repeats,regime,sub_regime,strategy_type, \
+                 regime_metrics,ai_side,gate_hits) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,?11,?12,?13,?14,?15,?16)",
+                rusqlite::params![
+                    ts,
+                    row.symbol,
+                    row.direction,
+                    row.score,
+                    features_text,
+                    row.ai_action,
+                    row.ai_reason,
+                    row.decision,
+                    row.reject_reason,
+                    mode,
+                    row.regime,
+                    row.sub_regime,
+                    row.strategy_type,
+                    regime_metrics,
+                    row.ai_side,
+                    serde_json::to_string(&row.gate_hits).unwrap_or_else(|_| "null".to_string()),
+                ],
+            )
+            .map_err(|error| format!("写入信号审计失败: {error}"))?;
         } else if structured {
             tx.execute(
                 "INSERT INTO signals(ts,symbol,direction,score,features,ai_action, \

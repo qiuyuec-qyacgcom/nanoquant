@@ -1150,10 +1150,8 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
         "detail": format!("R={} qty={:?} expect={expected_qty}", cfg.partial_tp_at_r, partial_qty),
     }));
 
-    let mut no_roi = cfg.clone();
-    no_roi.roi_table.clear();
     base.partial_taken = true;
-    let action = manage(&base, &no_roi);
+    let action = manage(&base, &cfg);
     let breakeven_ok = matches!(
         action,
         ManageAction::MoveToBreakeven { new_sl } if (new_sl - entry * 1.0004).abs() < 1e-9
@@ -1167,71 +1165,11 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let mut doubled = base.clone();
     doubled.mark_price = entry + cfg.partial_tp_at_r * risk * 2.0;
     doubled.peak_price = doubled.mark_price;
-    let action = manage(&doubled, &no_roi);
+    let action = manage(&doubled, &cfg);
     checks.push(json!({
         "name": "已部分止盈不再触发第二次",
         "ok": !matches!(action, ManageAction::PartialTakeProfit { .. }),
         "detail": format!("{:?}", action).replace('\n', " "),
-    }));
-
-    let mut ladder_cfg = cfg.clone();
-    ladder_cfg.roi_min_r = 0.0;
-    let mut roi_rows = Vec::new();
-    for (minutes, target) in &cfg.roi_table {
-        let mut hit_row = base.clone();
-        hit_row.sl_price = 0.0;
-        hit_row.tp_price = 0.0;
-        hit_row.held_minutes = *minutes;
-        hit_row.mark_price = entry * (1.0 + (target + 0.01) / 100.0);
-        let hit = matches!(
-            manage(&hit_row, &ladder_cfg),
-            ManageAction::Close { ref reason } if reason == "roi_target"
-        );
-        let mut miss_row = hit_row.clone();
-        miss_row.mark_price = entry * (1.0 + (target - 0.01) / 100.0);
-        let miss = !matches!(
-            manage(&miss_row, &ladder_cfg),
-            ManageAction::Close { ref reason } if reason == "roi_target"
-        );
-        roi_rows.push(json!({
-            "minutes": minutes,
-            "target_pct": target,
-            "at_target_closes": hit,
-            "below_target_holds": miss,
-        }));
-    }
-    let roi_ok = !roi_rows.is_empty()
-        && roi_rows
-            .iter()
-            .all(|row| row["at_target_closes"] == true && row["below_target_holds"] == true);
-    checks.push(json!({
-        "name": "时间阶梯止盈比例",
-        "ok": roi_ok,
-        "detail": format!("{} 档", roi_rows.len()),
-    }));
-
-    let mut gate_cfg = cfg.clone();
-    gate_cfg.partial_tp_at_r = 0.0;
-    gate_cfg.roi_table = vec![(0.0, 0.6)];
-    let mut gate_row = base.clone();
-    gate_row.sl_price = 0.0;
-    gate_row.tp_price = 0.0;
-    gate_row.held_minutes = 15.0;
-    gate_row.partial_taken = true;
-    gate_row.mark_price = entry * 1.0061;
-    let below_r_holds = !matches!(
-        manage(&gate_row, &gate_cfg),
-        ManageAction::Close { ref reason } if reason == "roi_target"
-    );
-    gate_row.mark_price = entry * 1.05;
-    let at_r_closes = matches!(
-        manage(&gate_row, &gate_cfg),
-        ManageAction::Close { ref reason } if reason == "roi_target"
-    );
-    checks.push(json!({
-        "name": "roi_min_r 门槛",
-        "ok": below_r_holds && at_r_closes,
-        "detail": format!("roi_min_r={} below_r_holds={} at_r_closes={}", cfg.roi_min_r, below_r_holds, at_r_closes),
     }));
 
     let pool = db
@@ -1268,7 +1206,7 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "symbol": symbol,
             "source": "内置固定输入，复用 manage 同口径规则（不下单）",
             "checks": checks,
-            "roi_ladder": roi_rows,
+
         }),
     ))
 }

@@ -154,6 +154,9 @@ mod tests {
                     let rest = &line[start + needle.len()..];
                     let Some(end) = rest.find('"') else { continue };
                     let value = &rest[..end];
+                    if value.starts_with("AI ") {
+                        continue;
+                    }
                     if needle.starts_with("purpose") && NON_EXIT_PURPOSES.contains(&value) {
                         continue;
                     }

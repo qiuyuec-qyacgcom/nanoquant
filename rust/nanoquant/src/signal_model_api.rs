@@ -79,8 +79,7 @@ fn internal(message: impl Into<String>) -> ApiError {
 struct ListQuery {
     #[serde(default)]
     model_name: Option<String>,
-    #[serde(default)]
-    role: Option<String>,
+
 }
 
 #[derive(Deserialize)]
@@ -102,7 +101,7 @@ fn version_json(version: &ModelVersion, active_id: Option<i64>, previous: Option
     json!({
         "id": version.id,
         "model_name": version.model_name,
-        "role": version.role,
+
         "version": version.version,
         "source_sha256": version.source_sha256,
         "source_path": version.source_path,
@@ -130,18 +129,8 @@ async fn list_versions(
 ) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock();
     let model = query.model_name.as_deref();
-    let mut versions = registry::list(&conn, model).map_err(internal)?;
-    if let Some(role) = query.role.as_deref() {
-        if !crate::signal_model::MODEL_ROLES.contains(&role) {
-            return Err(bad_request("role 非法"));
-        }
-        versions.retain(|version| version.role == role);
-    }
-    let active = if let Some(role) = query.role.as_deref() {
-        registry::active_role(&conn, role).ok().flatten()
-    } else {
-        model.and_then(|name| registry::active(&conn, name).ok().flatten())
-    };
+    let versions = registry::list(&conn, model).map_err(internal)?;
+    let active = model.and_then(|name| registry::active(&conn, name).ok().flatten());
     let active_id = active.as_ref().map(|(version, _)| version.id);
     let previous = active.as_ref().and_then(|(_, previous)| *previous);
     let items: Vec<Value> = versions
@@ -189,23 +178,14 @@ async fn universe_backfill(
 }
 
 #[derive(Deserialize, Default)]
-struct StatusQuery {
-    #[serde(default)]
-    role: Option<String>,
-}
+struct StatusQuery {}
 
 async fn status(
     State(state): State<SignalModelState>,
-    Query(query): Query<StatusQuery>,
+    Query(_query): Query<StatusQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let role = query
-        .role
-        .unwrap_or_else(|| crate::signal_model::MODEL_ROLE_SIGNAL.to_string());
-    if !crate::signal_model::MODEL_ROLES.contains(&role.as_str()) {
-        return Err(bad_request("role 非法"));
-    }
     let conn = state.db.lock();
-    let active = registry::active_role(&conn, &role).map_err(internal)?;
+    let active = registry::active(&conn, DEFAULT_MODEL).map_err(internal)?;
     let (active_json, previous) = match &active {
         Some((version, previous)) => (
             version_json(version, Some(version.id), *previous),
@@ -215,7 +195,6 @@ async fn status(
     };
     Ok(Json(json!({
         "model_name": active.as_ref().map(|(version, _)| version.model_name.clone()).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-        "role": role,
         "active": active_json,
         "previous_version_id": previous,
         "models_root": state.models_root.to_string_lossy(),
@@ -306,7 +285,7 @@ async fn upload(
     let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(&body));
     let mut archive = tar::Archive::new(decoder);
     let mut manifest: Option<Value> = None;
-    let mut manifest_role: Option<String> = None;
+
     let entries = archive
         .entries()
         .map_err(|error| bad_request(format!("源码包不是合法 tar.gz: {error}")))?;
@@ -345,7 +324,7 @@ async fn upload(
                 )));
             }
             manifest = Some(parsed);
-            manifest_role = Some(parsed_manifest.role);
+
         }
     }
     let manifest = manifest.ok_or_else(|| bad_request("源码包缺少 manifest.json"))?;
@@ -365,13 +344,10 @@ async fn upload(
         hex::encode(sha2::Sha256::digest(&body))
     };
     let manifest_json = manifest.to_string();
-    let role = manifest_role.unwrap_or_else(|| crate::signal_model::MODEL_ROLE_SIGNAL.to_string());
-
     let conn = state.db.lock();
-    let id = registry::register_candidate_role(
+    let id = registry::register_candidate(
         &conn,
         model_name,
-        &role,
         version,
         &source_sha256,
         &source_path.to_string_lossy(),
@@ -463,9 +439,9 @@ async fn activate(
             version.version
         )));
     }
-    let activation = registry::activate_role(
+    let activation = registry::activate(
         &conn,
-        &version.role,
+        &version.model_name,
         id,
         &trigger,
     )
@@ -495,9 +471,9 @@ async fn rollback(
     let version = registry::get(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?;
-    let activation = registry::rollback_role(
+    let activation = registry::rollback(
         &conn,
-        &version.role,
+        &version.model_name,
         &reason,
         &trigger,
     )

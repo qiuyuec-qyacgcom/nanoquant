@@ -23,7 +23,6 @@ export interface PublicConfig {
   site_tagline: string
   hero_note: string
   show_engine_status: boolean
-  show_mantras: boolean
   show_performance: boolean
   mode: string
   version: string
@@ -86,5 +85,4 @@ export const publicNews = (limit = 30, source = '') =>
   pubGet<{ items: import('../types').NewsItem[]; sentiment: import('../types').NewsOverview }>(
     `/news?limit=${limit}${source ? `&source=${encodeURIComponent(source)}` : ''}`,
   )
-export const publicMantras = (limit = 8) => pubGet(`/mantras?limit=${limit}`)
 export const publicPerformance = () => pubGet('/performance')

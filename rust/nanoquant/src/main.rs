@@ -31,7 +31,7 @@ mod ai_review;
 mod ai_role_gate;
 mod ai_role_models;
 
-mod ai_value;
+
 mod app_state;
 mod archive;
 mod auth;
@@ -63,10 +63,10 @@ mod history;
 mod indicators;
 mod insight;
 mod interpreter_refs;
-mod journal;
-mod journal_api;
+
 mod kline_stream;
 mod live;
+mod loss_signature;
 mod manage;
 mod market_store;
 mod market_stream;
@@ -91,12 +91,12 @@ mod scan;
 mod schema;
 mod secret;
 mod settings_api;
+mod shadow_backtest;
 mod sign;
 mod signal_audit;
 mod signal_model;
 mod signal_model_api;
-mod tuning_api;
-mod tuning_engine;
+
 mod user_stream;
 
 mod strategies;
@@ -537,8 +537,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         api = api.merge(backtest::api::routes().with_state(database.clone()));
         api = api.merge(backup::routes().with_state(state.clone()));
         api = api.merge(strategies::routes().with_state(database.clone()));
-        api = api.merge(journal::routes().with_state(database.clone()));
-        api = api.merge(journal_api::routes().with_state(database.clone()));
+
         let ai_state = ai_providers::AiState::new(
             database.clone(),
             state
@@ -589,7 +588,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         api = api.merge(signal_model_api::routes(
             signal_model_api::SignalModelState::new(database.clone()),
         ));
-        api = api.merge(tuning_api::routes(database.clone()));
+        api = api.merge(shadow_backtest::routes().with_state(database.clone()));
         // 限流挂在 api 内层：外层 require_token 先跑，静态前端不经过这里。
         api = api.layer(axum::middleware::from_fn_with_state(
             database.clone(),
@@ -958,37 +957,6 @@ mod tests {
                 auth.security.lock().unwrap().token_version += 1;
             }
         }
-    }
-
-    #[tokio::test]
-    async fn router_starts_with_database_and_keeps_journal_routes() {
-        let auth = test_auth();
-        let bearer = test_bearer(&auth);
-        let db = db::Db {
-            path: String::new(),
-            conn: std::sync::Arc::new(std::sync::Mutex::new(
-                rusqlite::Connection::open_in_memory().unwrap(),
-            )),
-        };
-        let app = router(
-            AppState {
-                auth,
-                ..test_state(Some(db))
-            },
-            None,
-        );
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("PUT")
-                    .uri("/api/v1/journal")
-                    .header("authorization", bearer)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
     #[test]

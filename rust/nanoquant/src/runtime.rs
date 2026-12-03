@@ -246,6 +246,17 @@ struct EntryDraft {
     /// 确定性决策 ID：mode + symbol + 信号 bar 的 close_time + 方向，
     /// 同一根 K 线重复扫描不会生成第二个 ID。
     decision_id: String,
+    /// 败率共同点硬门禁的输入与命中记录。
+    atr_pct: f64,
+    vol_ratio: f64,
+    spread_bps: f64,
+    expected_edge_bps: Option<f64>,
+    trend_consistency: f64,
+    volume_impact: f64,
+    chase_distance_pct: f64,
+    gate_hits: Value,
+    /// AI 给出的最终方向；审计行自动带上。
+    ai_side: String,
 }
 
 impl EntryDraft {
@@ -328,6 +339,8 @@ impl EntryDraft {
         row.sub_regime = self.sub_regime.clone();
         row.strategy_type = self.strategy_type.clone();
         row.regime_metrics = self.regime_metrics.clone();
+        row.gate_hits = self.gate_hits.clone();
+        row.ai_side = self.ai_side.clone();
         // 复核成功时把 AI 扩展字段一并落库；初筛或复核失败时保持为空。
         if let Some(meta) = ai_meta {
             row.data_quality = meta.data_quality;
@@ -358,6 +371,81 @@ impl EntryDraft {
 struct ReviewedDraft {
     draft: EntryDraft,
     result: Result<crate::review::ReviewedEntry, crate::review::ReviewError>,
+}
+
+/// 计算败率共同点所需的 K 线特征：近 12 根同向占比、量能冲击、追价距离。
+fn loss_signature_candle_metrics(
+    candles: &[crate::providers::CandleSnapshot],
+    side: &str,
+    price: f64,
+) -> (f64, f64, f64) {
+    let trend_consistency = if candles.len() >= 13 && matches!(side, "long" | "short") {
+        let start = candles.len() - 13;
+        let mut same = 0usize;
+        let mut total = 0usize;
+        for pair in candles[start..].windows(2) {
+            let up = pair[1].close >= pair[0].close;
+            if up == (side == "long") {
+                same += 1;
+            }
+            total += 1;
+        }
+        if total == 0 {
+            0.0
+        } else {
+            same as f64 / total as f64
+        }
+    } else {
+        0.0
+    };
+    let volume_impact = if candles.len() >= 21 {
+        let last = candles.last().map(|candle| candle.volume).unwrap_or(0.0);
+        let mut volumes: Vec<f64> = candles[candles.len() - 21..candles.len() - 1]
+            .iter()
+            .map(|candle| candle.volume)
+            .filter(|volume| volume.is_finite() && *volume > 0.0)
+            .collect();
+        volumes.sort_by(|left, right| left.total_cmp(right));
+        let median = match volumes.len() {
+            0 => 0.0,
+            len if len % 2 == 1 => volumes[len / 2],
+            len => (volumes[len / 2 - 1] + volumes[len / 2]) / 2.0,
+        };
+        if median > 0.0 && last.is_finite() {
+            (last / median).max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let chase_distance_pct = if price > 0.0 && !candles.is_empty() {
+        let lookback = candles.len().min(24);
+        let recent = &candles[candles.len() - lookback..];
+        let high = recent
+            .iter()
+            .map(|candle| candle.high)
+            .filter(|value| value.is_finite())
+            .fold(f64::MIN, f64::max);
+        let low = recent
+            .iter()
+            .map(|candle| candle.low)
+            .filter(|value| value.is_finite())
+            .fold(f64::MAX, f64::min);
+        let distance = match side {
+            "long" => price - low,
+            "short" => high - price,
+            _ => 0.0,
+        };
+        if distance.is_finite() {
+            (distance / price * 100.0).max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    (trend_consistency, volume_impact, chase_distance_pct)
 }
 
 /// 中间区复核结果的跨轮缓存项：结论与写入时刻。
@@ -431,8 +519,6 @@ impl crate::review::AiReviewer for CachedAnswerReviewer<'_> {
     }
 }
 
-/// 低分分流拒绝的原因前缀。事件文案按这个前缀区分「分流拒绝」与「AI 不可用」。
-const SCORE_SPLIT_LOW_PREFIX: &str = "评分低于 AI 分流下限";
 
 /// 交易所 IP/权重级限流不是引擎逻辑故障，事件降为 warn，避免实时事件持续报「引擎循环异常」。
 fn is_exchange_rate_limit(error: &str) -> bool {
@@ -488,11 +574,7 @@ pub(crate) struct EngineRuntime {
     reviewer: Option<Arc<dyn crate::review::AiReviewer>>,
     /// AI 复核职责模型缓存：active 版本 key + 长驻客户端；版本或参数变化时重建。
     role_reviewer: std::sync::Mutex<Option<(String, Option<Arc<dyn crate::review::AiReviewer>>)>>,
-    /// 风险判断职责缓存：AI 指定模型或职责版本模型二选一。
-    risk_gate: std::sync::Mutex<Option<Arc<crate::signal_model::risk_model::RiskGate>>>,
-    /// 执行优化职责缓存：AI 指定模型或职责版本模型二选一。
-    execution_gate:
-        std::sync::Mutex<Option<Arc<crate::signal_model::execution_model::ExecutionGate>>>,
+
     /// 平仓后自进化复盘用；与 HTTP 层共用同一套供应商选择逻辑。
     ai: Option<crate::ai_providers::AiState>,
     /// 同一笔成交的复盘可能被平仓与补扫同时命中，进程内去重。
@@ -1517,7 +1599,7 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
 impl EngineRuntime {
-    pub(crate) fn manage_config(strategy: &Value, risk: &Value) -> crate::manage::ManageConfig {
+    pub(crate) fn manage_config(strategy: &Value, _risk: &Value) -> crate::manage::ManageConfig {
         crate::manage::ManageConfig {
             partial_tp_at_r: strategy["partial_tp_at_r"].as_f64().unwrap_or(1.0),
             partial_tp_ratio: strategy["partial_tp_ratio"].as_f64().unwrap_or(0.5),
@@ -1525,42 +1607,10 @@ impl EngineRuntime {
             trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(1.5),
             exit_threshold: strategy["exit_threshold"].as_f64().unwrap_or(0.6),
             breakeven_at_r: strategy["breakeven_at_r"].as_f64().unwrap_or(1.0),
-            global_stop_loss_pct: risk["global_stop_loss_pct"].as_f64().unwrap_or(10.0),
-            global_take_profit_pct: risk["global_take_profit_pct"].as_f64().unwrap_or(20.0),
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
             min_qty: strategy["min_qty"].as_f64().unwrap_or(0.001),
-            roi_min_r: strategy["roi_min_r"].as_f64().unwrap_or(1.0),
-            roi_table: Self::roi_table(&strategy["roi_table"]),
         }
     }
-
-    fn roi_table(value: &Value) -> Vec<(f64, f64)> {
-        let mut rows: Vec<(f64, f64)> = value
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|row| {
-                        let minutes = row.get(0)?.as_f64()?;
-                        let pct = row.get(1)?.as_f64()?;
-                        (minutes.is_finite() && pct.is_finite()).then_some((minutes, pct))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if rows.is_empty() {
-            rows = vec![
-                (0.0, 0.8),
-                (15.0, 0.6),
-                (30.0, 0.45),
-                (60.0, 0.3),
-                (120.0, 0.2),
-            ];
-        }
-        rows.sort_by(|left, right| left.0.total_cmp(&right.0));
-        rows
-    }
-
 
     fn engine_enabled(tx: &rusqlite::Transaction<'_>, config: &Value) -> Result<bool, String> {
         let configured = config.get("enabled").and_then(Value::as_bool);
@@ -1610,8 +1660,6 @@ impl EngineRuntime {
             runtime_active: Arc::new(AtomicBool::new(false)),
             reviewer: None,
             role_reviewer: std::sync::Mutex::new(None),
-            risk_gate: std::sync::Mutex::new(None),
-            execution_gate: std::sync::Mutex::new(None),
             ai,
             reviewing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             review_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1626,29 +1674,16 @@ impl EngineRuntime {
         }
     }
 
-    /// 解析当前 AI 复核器：active 职责模型优先，无模型时回退内置 AI 复核。
-    /// 每轮比对 active 版本；版本或参数变化后重建长驻客户端，保证每小时调参能生效。
+    /// 解析当前 AI 复核器：运行模型页选定 AI 模型优先，否则使用默认 AI 复核。
     fn resolve_role_reviewer(&self) -> Option<Arc<dyn crate::review::AiReviewer>> {
         let handle = tokio::runtime::Handle::try_current().ok();
         let selected = self.db.conn.lock().ok().and_then(|conn| {
             crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_AI_REVIEW)
         });
-        let active = self.db.conn.lock().ok().and_then(|conn| {
-            crate::signal_model::registry::active_role(
-                &conn,
-                crate::signal_model::MODEL_ROLE_AI_REVIEW,
-            )
-            .ok()
-            .flatten()
-        });
-        let key = if let Some(row) = &selected {
-            format!("ai:{}", row.model)
-        } else {
-            active
-                .as_ref()
-                .map(|(version, _)| format!("model:{}:{}", version.id, version.version))
-                .unwrap_or_else(|| "fallback".to_string())
-        };
+        let key = selected
+            .as_ref()
+            .map(|row| format!("ai:{}", row.model))
+            .unwrap_or_else(|| "fallback".to_string());
         let mut cache = match self.role_reviewer.lock() {
             Ok(cache) => cache,
             Err(_) => return None,
@@ -1658,125 +1693,47 @@ impl EngineRuntime {
                 return reviewer.clone();
             }
         }
-        let reviewer = if let Some(row) = selected {
-            match &self.ai {
-                Some(state) => Some(Arc::new(
-                    crate::ai_review::EngineAiReviewer::new(state.clone(), handle)
-                        .with_model(row.model),
-                ) as Arc<dyn crate::review::AiReviewer>),
-                None => None,
-            }
-        } else {
-            match active {
-                Some((version, _))
-                    if handle.is_some()
-                        && std::path::Path::new(&version.binary_path).is_file() =>
-                {
-                    let params_json = crate::signal_model::role_client::manifest_params_json(
-                        &version.manifest_json,
-                    );
-                    Some(Arc::new(crate::signal_model::reviewer::ModelAiReviewer::new(
-                        version.binary_path,
-                        version.version,
-                        params_json,
-                        handle,
-                    )) as Arc<dyn crate::review::AiReviewer>)
-                }
-                _ => match (&self.ai, handle) {
-                    (Some(state), Some(handle)) => Some(Arc::new(
-                        crate::ai_review::EngineAiReviewer::new(state.clone(), Some(handle)),
-                    )
-                        as Arc<dyn crate::review::AiReviewer>),
-                    _ => None,
-                },
-            }
+        let reviewer = match (&self.ai, selected) {
+            (Some(state), Some(row)) => Some(Arc::new(
+                crate::ai_review::EngineAiReviewer::new(state.clone(), handle)
+                    .with_model(row.model),
+            ) as Arc<dyn crate::review::AiReviewer>),
+            (Some(state), None) => Some(Arc::new(crate::ai_review::EngineAiReviewer::new(
+                state.clone(),
+                handle,
+            )) as Arc<dyn crate::review::AiReviewer>),
+            _ => None,
         };
         *cache = Some((key, reviewer.clone()));
         reviewer
     }
 
-    /// 风险判断：运行模型指定 AI 模型优先；未指定时沿用 ACTIVE 职责版本。
-    fn cached_risk_gate(&self) -> Option<Arc<crate::signal_model::risk_model::RiskGate>> {
+    /// 风险判断：运行模型页选定的 AI 模型。
+    fn cached_risk_gate(&self) -> Option<Arc<crate::ai_role_gate::AiRiskGate>> {
         let handle = tokio::runtime::Handle::try_current().ok();
         let selected = self.db.conn.lock().ok().and_then(|conn| {
             crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_RISK)
-        });
-        let ai_gate = selected.and_then(|row| {
-            self.ai.clone().map(|state| {
-                crate::signal_model::risk_model::RiskGate::Ai(
-                    crate::ai_role_gate::AiRiskGate::new(state, row.model, handle.clone()),
-                )
-            })
-        });
-        let gate = ai_gate.or_else(|| {
-            self.db
-                .conn
-                .lock()
-                .ok()
-                .and_then(|conn| {
-                    crate::signal_model::risk_model::ModelRiskGate::from_connection(&conn, handle)
-                })
-                .map(crate::signal_model::risk_model::RiskGate::Role)
-        });
-        let mut cache = self.risk_gate.lock().ok()?;
-        match gate {
-            Some(gate) if cache.as_ref().is_some_and(|old| old.version() == gate.version()) => {
-                cache.clone()
-            }
-            Some(gate) => {
-                let gate = Arc::new(gate);
-                *cache = Some(gate.clone());
-                Some(gate)
-            }
-            None => {
-                *cache = None;
-                None
-            }
-        }
+        })?;
+        let state = self.ai.clone()?;
+        Some(Arc::new(crate::ai_role_gate::AiRiskGate::new(
+            state,
+            selected.model,
+            handle,
+        )))
     }
 
-    /// 执行优化：运行模型指定 AI 模型优先；未指定时沿用 ACTIVE 职责版本。
-    fn cached_execution_gate(
-        &self,
-    ) -> Option<Arc<crate::signal_model::execution_model::ExecutionGate>> {
+    /// 执行优化：运行模型页选定的 AI 模型。
+    fn cached_execution_gate(&self) -> Option<Arc<crate::ai_role_gate::AiExecutionGate>> {
         let handle = tokio::runtime::Handle::try_current().ok();
         let selected = self.db.conn.lock().ok().and_then(|conn| {
             crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_EXECUTION)
-        });
-        let ai_gate = selected.and_then(|row| {
-            self.ai.clone().map(|state| {
-                crate::signal_model::execution_model::ExecutionGate::Ai(
-                    crate::ai_role_gate::AiExecutionGate::new(state, row.model, handle.clone()),
-                )
-            })
-        });
-        let gate = ai_gate.or_else(|| {
-            self.db
-                .conn
-                .lock()
-                .ok()
-                .and_then(|conn| {
-                    crate::signal_model::execution_model::ModelExecutionGate::from_connection(
-                        &conn, handle,
-                    )
-                })
-                .map(crate::signal_model::execution_model::ExecutionGate::Role)
-        });
-        let mut cache = self.execution_gate.lock().ok()?;
-        match gate {
-            Some(gate) if cache.as_ref().is_some_and(|old| old.version() == gate.version()) => {
-                cache.clone()
-            }
-            Some(gate) => {
-                let gate = Arc::new(gate);
-                *cache = Some(gate.clone());
-                Some(gate)
-            }
-            None => {
-                *cache = None;
-                None
-            }
-        }
+        })?;
+        let state = self.ai.clone()?;
+        Some(Arc::new(crate::ai_role_gate::AiExecutionGate::new(
+            state,
+            selected.model,
+            handle,
+        )))
     }
 
     /// 平仓事务提交后再触发复盘：失败只告警，不能把整轮周期带崩。
@@ -1861,7 +1818,14 @@ impl EngineRuntime {
             )
             .unwrap_or(0);
         let wallet = snapshot.account.wallet;
-        let unrealized = snapshot.account.equity - snapshot.account.wallet;
+        // 权益曲线写交易所侧浮亏：按持仓 venue_unrealized 汇总，而不是 0。
+        let unrealized: f64 = tx
+            .query_row(
+                "SELECT COALESCE(SUM(venue_unrealized),0) FROM positions WHERE mode=?1 AND status='open'",
+                [mode],
+                |row| row.get(0),
+            )
+            .unwrap_or(0.0);
         tx.execute(
             "INSERT INTO equity_points(ts,mode,wallet,available,unrealized,margin_used,positions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             (now, mode, wallet, snapshot.account.available_balance, unrealized, margin_used, open_positions),
@@ -2097,8 +2061,7 @@ impl EngineRuntime {
             )?;
         }
         let ai_cfg = crate::ai_client::read_ai_config_conn(&tx);
-        let (high_score_threshold, low_score_threshold, review_cache_ttl_sec, review_concurrency) =
-            Self::ai_split_config(&tx);
+        let (review_cache_ttl_sec, review_concurrency) = Self::review_config(&tx);
         let drafts = if engine_is_enabled && !report.ai_symbols.is_empty() {
             Self::collect_entries(
                 &tx,
@@ -2114,6 +2077,8 @@ impl EngineRuntime {
             Vec::new()
         };
 
+        // 败率共同点硬门禁先于 AI 复核：命中即拒，不消耗 AI 调用。
+        let drafts = Self::loss_signature_gate(&tx, mode, drafts)?;
         // 1ms.news 负面事件在 AI 复核前否决同向候选。
         let drafts = Self::filter_news_vetoes(&tx, mode, drafts)?;
         // 实盘订单要离线发送：这里只给出计划，网络请求留给调用方在事务外做。
@@ -2157,10 +2122,7 @@ impl EngineRuntime {
                 drafts,
                 mode,
                 ai_required,
-                ai_cfg.fail_open_scale,
                 std::time::Duration::from_secs(ai_cfg.review_budget_sec.max(1) as u64),
-                high_score_threshold,
-                low_score_threshold,
                 Some(self.review_cache.as_ref()),
                 review_cache_ttl_sec,
                 review_concurrency,
@@ -2204,6 +2166,9 @@ impl EngineRuntime {
         )?;
         tx.commit().map_err(|error| error.to_string())?;
         drop(conn);
+        if let Err(error) = crate::shadow_backtest::maybe_run_daily(&self.db) {
+            tracing::debug!(%error, "影子回测每日任务失败");
+        }
         self.record_phase("apply", elapsed_ms(t_apply));
         self.publish_cycle_events(mode, snapshot, &executed, &order_differences);
         if halt_flatten {
@@ -3333,6 +3298,16 @@ fn managed_positions(
             }
         }
         let cfg = Self::risk_settings(tx)?;
+        let strategy = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='strategy'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
         let model_state: Option<ModelSignalState> = tx
             .query_row(
                 "SELECT value FROM engine_state WHERE key=?1",
@@ -3399,6 +3374,7 @@ fn managed_positions(
                         mark_price: price,
                         atr_pct: metric.atr_pct,
                         risk: &cfg,
+                        strategy: &strategy,
                         exchange_max_leverage: exchange_max,
                         model_version: model_state
                             .as_ref()
@@ -3486,12 +3462,9 @@ fn managed_positions(
                 }
                 continue;
             }
-            let evolution = crate::evolution_api::evolution_cfg(tx);
-            let (_mantra_text, injected_mantra_ids) =
-                crate::evolution_api::injection_payload(tx, &evolution);
-            let injected_experience_ids =
-                crate::journal::inject_ids(tx, symbol, &signal.journal_snapshot, &signal.side);
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
+            let (trend_consistency, volume_impact, chase_distance_pct) =
+                loss_signature_candle_metrics(&market.candles, &signal.side, price);
             let entry = crate::quant::entry_features(crate::quant::EntryFeatureInput {
                 mode,
                 symbol,
@@ -3500,10 +3473,7 @@ fn managed_positions(
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
                 spread_bps: market.spread_bps,
-
                 signal: &signal,
-                injected_mantra_ids,
-                injected_experience_ids,
             });
             let mut features_text = entry.features_text;
             if let Some(state) = model_state.as_ref().filter(|state| state.available) {
@@ -3548,9 +3518,86 @@ fn managed_positions(
                 journal_snapshot: signal.journal_snapshot,
                 client_id: entry.client_id,
                 decision_id: entry.decision_id,
+                atr_pct: metric.atr_pct,
+                vol_ratio: metric.vol_ratio,
+                spread_bps: market.spread_bps,
+                expected_edge_bps: model_signal.map(|signal| signal.expected_edge_bps),
+                trend_consistency,
+                volume_impact,
+                chase_distance_pct,
+                gate_hits: Value::Null,
+                ai_side: String::new(),
             });
         }
         Ok(drafts)
+    }
+
+    /// 败率共同点硬门禁：命中任一条即拒绝，不进入 AI 复核。
+    fn loss_signature_gate(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        drafts: Vec<EntryDraft>,
+    ) -> Result<Vec<EntryDraft>, String> {
+        if drafts.is_empty() {
+            return Ok(drafts);
+        }
+        let strategy = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='strategy'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
+        let config = crate::loss_signature::LossSignatureConfig::from_strategy(&strategy);
+        if !config.enabled {
+            return Ok(drafts);
+        }
+        let mut kept = Vec::with_capacity(drafts.len());
+        let mut rejected = Vec::new();
+        for mut draft in drafts {
+            let hits = crate::loss_signature::evaluate(
+                &config,
+                &crate::loss_signature::LossSignatureInput {
+                    atr_pct: draft.atr_pct,
+                    expected_edge_bps: draft.expected_edge_bps,
+                    chase_distance_pct: draft.chase_distance_pct,
+                    trend_consistency: draft.trend_consistency,
+                    spread_bps: draft.spread_bps,
+                    volume_impact: draft.volume_impact,
+                    vol_ratio: draft.vol_ratio,
+                },
+            );
+            if hits.is_empty() {
+                kept.push(draft);
+                continue;
+            }
+            draft.gate_hits = Value::Array(hits.iter().map(|hit| hit.to_json()).collect());
+            let detail = hits
+                .iter()
+                .map(|hit| hit.describe())
+                .collect::<Vec<_>>()
+                .join("；");
+            let reason = format!("败率特征门禁拒: {detail}");
+            rejected.push(
+                draft
+                    .audit_row(
+                        "rejected",
+                        draft.signal_side().unwrap_or("flat"),
+                        &reason,
+                        "reject",
+                        &reason,
+                        None,
+                    )
+                    .with_stage("gate"),
+            );
+        }
+        if !rejected.is_empty() {
+            crate::signal_audit::record(tx, mode, crate::now(), &rejected)?;
+        }
+        Ok(kept)
     }
 
 
@@ -3596,9 +3643,8 @@ fn managed_positions(
         Ok(kept)
     }
 
-    /// 读 AI 评分分流参数：高分区直接通过、低分区直接拒绝、中间区才复核。
-    /// 缺省值与 `param_registry` / `default_settings.json` 保持一致。
-    fn ai_split_config(tx: &rusqlite::Transaction<'_>) -> (f64, f64, i64, usize) {
+    /// 读复核缓存与并发参数。评分分流已取消，AI 是唯一复核入口。
+    fn review_config(tx: &rusqlite::Transaction<'_>) -> (i64, usize) {
         let value = tx
             .query_row(
                 "SELECT value FROM app_settings WHERE key = 'ai'",
@@ -3611,32 +3657,17 @@ fn managed_positions(
             .flatten()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .unwrap_or(Value::Null);
-        let high = value
-            .get("high_score_threshold")
-            .and_then(Value::as_f64)
-            .filter(|item| item.is_finite())
-            .unwrap_or(0.75)
-            .clamp(0.0, 1.0);
-        // 低分阈值高于高分阈值会让中间区为空，按高分阈值收敛。
-        let low = value
-            .get("low_score_threshold")
-            .and_then(Value::as_f64)
-            .filter(|item| item.is_finite())
-            .unwrap_or(0.45)
-            .clamp(0.0, 1.0)
-            .min(high);
         let ttl = value
             .get("review_cache_ttl_sec")
             .and_then(Value::as_i64)
             .unwrap_or(60)
             .clamp(0, 600);
-        // 中间区复核并发上限：8 个线程足以覆盖常见标的数，且不压垮模型限流。
         let concurrency = value
             .get("review_concurrency")
             .and_then(Value::as_i64)
             .unwrap_or(8)
             .clamp(1, 16) as usize;
-        (high, low, ttl, concurrency)
+        (ttl, concurrency)
     }
 
     #[allow(clippy::too_many_arguments, clippy::result_large_err)]
@@ -3645,52 +3676,36 @@ fn managed_positions(
         drafts: Vec<EntryDraft>,
         mode: &str,
         required: bool,
-
-        fail_open_scale: f64,
         budget: std::time::Duration,
-        high_score_threshold: f64,
-        low_score_threshold: f64,
         cache: Option<&std::sync::Mutex<std::collections::HashMap<String, ReviewCache>>>,
         cache_ttl_sec: i64,
         review_concurrency: usize,
         now: i64,
     ) -> Vec<ReviewedDraft> {
-        // AI 边界：复核只能占用周期的一段预算。预算耗尽后剩余候选直接降级，
+        // AI 边界：复核只能占用周期的一段预算。预算耗尽后剩余候选直接拒绝，
         // 不再排队等供应商，避免一个慢模型把整轮交易拖住。
         let deadline = std::time::Instant::now() + budget;
         let budget_expired = || required && std::time::Instant::now() >= deadline;
-        let degraded = |draft: &EntryDraft| {
-            crate::review::apply_review(&draft.proposal(), None, false).map(|mut entry| {
-                entry.reason = format!(
-                    "AI 复核失败，复核预算已用完；按 fail-open 降仓至 {fail_open_scale:.2}"
-                );
-                entry.scale = Some(fail_open_scale);
-                entry
+        let fail_closed = |_draft: &EntryDraft| {
+            Err(crate::review::ReviewError {
+                reason: "AI 不可用：复核预算已用完，按 fail-closed 不开仓".to_string(),
+                action: "error".to_string(),
+                invalidation_price: None,
+                valid_bars: None,
+                data_quality: None,
+                rr_target: None,
+                entry_price: None,
+                invalidation_text: None,
+                risk_text: None,
+                scale: None,
+                latency: crate::review::AiLatency::default(),
+                prompt_profile: None,
             })
         };
-        // 中间区统一出口：AI 明确拒绝/观望仍然否决，其它失败按 fail-open 降仓。
         let resolve = |draft: &EntryDraft, active: Option<&dyn crate::review::AiReviewer>| {
             let proposal = draft.proposal();
             let started = std::time::Instant::now();
-            let mut result = match crate::review::apply_review(&proposal, active, required) {
-                Ok(mut entry) => {
-                    if !required {
-                        entry.scale = Some(fail_open_scale);
-                    }
-                    Ok(entry)
-                }
-                Err(error) if matches!(error.action.as_str(), "reject" | "hold") => Err(error),
-                Err(error) => {
-                    crate::review::apply_review(&proposal, None, false).map(|mut entry| {
-                        entry.reason = format!(
-                            "{}；AI 复核不可用，按 fail-open 降仓至 {fail_open_scale:.2}",
-                            error.reason
-                        );
-                        entry.scale = Some(fail_open_scale);
-                        entry
-                    })
-                }
-            };
+            let mut result = crate::review::apply_review(&proposal, active, required);
             // 总耗时覆盖排队、供应商调用与解析；provider/parse 由复核层带出。
             let wall_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
             match &mut result {
@@ -3704,74 +3719,30 @@ fn managed_positions(
         let mut pending: Vec<(usize, EntryDraft, Option<CachedReviewer<'_>>)> = Vec::new();
         for (idx, draft) in drafts.into_iter().enumerate() {
             let score = draft.signal_score();
-            // 评分带方向：负数是空头。分流门槛比较强度，不能拿有符号值直接比，
-            // 否则所有空头都会被判成“低于低分线”。
-            let strength = score.abs();
-            // 只对量化正式信号分流；预览信号本身置信不足，仍交给 AI 判断。
-            let split_enabled = required && reviewer.is_some() && draft.quant_side.is_some();
-            if split_enabled && strength >= high_score_threshold {
-                // 高分直接放行，按满仓处理，不花 AI 调用。
-                let proposal = draft.proposal();
-                let result = crate::review::apply_review(&proposal, None, false).map(
-                    |mut entry| {
-                        entry.scale = Some(1.0);
-                        entry.reason = format!(
-                            "ai_skip=high_score；|评分| {strength:.3} >= {high_score_threshold:.3}，跳过 AI 复核"
-                        );
-                        entry
-                    },
-                );
+            let cached = match (required, cache, reviewer) {
+                (true, Some(cache), Some(inner)) => Some(CachedReviewer {
+                    inner,
+                    cache,
+                    key: review_cache_key(
+                        mode,
+                        &draft.symbol,
+                        draft.signal_side().unwrap_or("flat"),
+                        score,
+                    ),
+                    ttl_sec: cache_ttl_sec,
+                    now,
+                }),
+                _ => None,
+            };
+            // 缓存命中留在主线程，不占用并发工作线程。
+            if let Some(decision) = cached.as_ref().and_then(CachedReviewer::cached_decision) {
+                let result = resolve(&draft, Some(&CachedAnswerReviewer(&decision)));
                 results[idx] = Some(ReviewedDraft { draft, result });
-            } else if split_enabled && strength < low_score_threshold {
-                // 低分直接拒绝，不花 AI 调用；评分保留在审计里。
-                results[idx] = Some(ReviewedDraft {
-                    draft,
-                    result: Err(crate::review::ReviewError {
-                        reason: format!(
-                            "{SCORE_SPLIT_LOW_PREFIX} |{score:.3}| < {low_score_threshold:.3}"
-                        ),
-                        action: "reject".to_string(),
-
-                        invalidation_price: None,
-                        valid_bars: None,
-                        data_quality: None,
-                        rr_target: None,
-                        entry_price: None,
-                        invalidation_text: None,
-                        risk_text: None,
-                        scale: None,
-                        latency: crate::review::AiLatency::default(),
-                        prompt_profile: None,
-                    }),
-                });
-
+            } else if budget_expired() {
+                let result = fail_closed(&draft);
+                results[idx] = Some(ReviewedDraft { draft, result });
             } else {
-                let cached = match (split_enabled, cache, reviewer) {
-                    (true, Some(cache), Some(inner)) => Some(CachedReviewer {
-                        inner,
-                        cache,
-                        key: review_cache_key(
-                            mode,
-                            &draft.symbol,
-                            draft.signal_side().unwrap_or("flat"),
-                            score,
-                        ),
-                        ttl_sec: cache_ttl_sec,
-                        now,
-                    }),
-                    _ => None,
-                };
-                // 缓存命中留在主线程，不占用并发工作线程。
-                if let Some(decision) = cached.as_ref().and_then(CachedReviewer::cached_decision) {
-                    let result = resolve(&draft, Some(&CachedAnswerReviewer(&decision)));
-                    results[idx] = Some(ReviewedDraft { draft, result });
-                } else if budget_expired() {
-                    // 预算已耗尽：缓存也来不及命中，直接按纯量化降级。
-                    let result = degraded(&draft);
-                    results[idx] = Some(ReviewedDraft { draft, result });
-                } else {
-                    pending.push((idx, draft, cached));
-                }
+                pending.push((idx, draft, cached));
             }
         }
 
@@ -3779,7 +3750,7 @@ fn managed_positions(
         if reviewer.is_none() || workers <= 1 {
             for (idx, draft, cached) in pending {
                 let result = if budget_expired() {
-                    degraded(&draft)
+                    fail_closed(&draft)
                 } else {
                     let active = cached
                         .as_ref()
@@ -3794,7 +3765,7 @@ fn managed_positions(
             let collected = std::sync::Mutex::new(Vec::with_capacity(workers * 2));
             let resolve = &resolve;
             let budget_expired = &budget_expired;
-            let degraded = &degraded;
+            let fail_closed = &fail_closed;
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     let pending = &pending;
@@ -3807,7 +3778,7 @@ fn managed_positions(
                         // 每个工作线程在取单前重新核对预算：慢调用结束后
                         // 队列里剩下的候选不再发起新的 AI 请求。
                         let result = if budget_expired() {
-                            degraded(&draft)
+                            fail_closed(&draft)
                         } else {
                             let active = cached
                                 .as_ref()
@@ -3832,13 +3803,16 @@ fn managed_positions(
             .collect()
     }
 
-    /// 复核失败的引擎事件文案：低分分流拒绝与 AI 不可用要分开，便于排查。
-    /// 事件只保留简短标题，详细原因仍写 payload 与信号审计，避免实时事件被长文淹没。
+    /// 复核失败的引擎事件文案：按门禁拒 / AI 命中败率特征拒 / AI 不可用三类区分。
     fn review_event_message(reason: &str) -> String {
-        if reason.starts_with(SCORE_SPLIT_LOW_PREFIX) {
-            "评分分流拒绝（低评分）".to_string()
+        if reason.starts_with("败率特征门禁拒") {
+            "败率特征门禁拒".to_string()
+        } else if reason.starts_with("AI 命中败率特征拒") {
+            "AI 命中败率特征拒".to_string()
+        } else if reason.contains("fail-closed") || reason.starts_with("AI 不可用") {
+            "AI 不可用，按 fail-closed 跳过开仓".to_string()
         } else {
-            "AI 复核跳过开仓".to_string()
+            "AI 复核否决开仓".to_string()
         }
     }
 
@@ -3849,8 +3823,8 @@ fn managed_positions(
         snapshot: &crate::providers::TradingSnapshot,
         reviewed: Vec<ReviewedDraft>,
         executed: &mut Vec<Value>,
-        risk_gate: Option<&crate::signal_model::risk_model::RiskGate>,
-        execution_gate: Option<&crate::signal_model::execution_model::ExecutionGate>,
+        risk_gate: Option<&crate::ai_role_gate::AiRiskGate>,
+        execution_gate: Option<&crate::ai_role_gate::AiExecutionGate>,
     ) -> Result<Vec<LivePlan>, String> {
         let cfg = Self::risk_settings(tx)?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(tx);
@@ -3900,6 +3874,7 @@ fn managed_positions(
             } else {
                 reviewed.side.clone()
             };
+            draft.ai_side = reviewed.side.clone();
             let mut take_profit = if reviewed.take_profit > 0.0 {
                 reviewed.take_profit
             } else {
@@ -3925,8 +3900,23 @@ fn managed_positions(
                     }
                 });
             }
-            // 保证金 = 量化中枢 × ATR 波动缩放；AI 的 scale 只作用于下单数量。
-            let margin_pct = (draft.margin_pct * draft.scale.clamp(0.25, 2.0)).clamp(0.0, 100.0);
+            // 保证金 = 量化中枢 × ATR 波动缩放 × 时段保证金系数；AI 的 scale 只作用于下单数量。
+            let margin_minutes = {
+                let offset = engine["timezone_offset"]
+                    .as_i64()
+                    .unwrap_or(8)
+                    .clamp(-12, 14);
+                (now + offset * 3600).rem_euclid(86_400) / 60
+            };
+            let margin_window_mult = crate::risk::margin_window_multiplier(
+                engine["margin_windows"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                margin_minutes,
+            );
+            let margin_pct = (draft.margin_pct * draft.scale.clamp(0.25, 2.0) * margin_window_mult)
+                .clamp(0.0, 100.0);
             let mut features_value: Value = serde_json::from_str(&draft.features_text)
                 .unwrap_or_else(|_| serde_json::json!({}));
             let ai_reason = reviewed.reason.clone();
@@ -3955,6 +3945,13 @@ fn managed_positions(
                             .wall_ms
                             .or(reviewed.latency.provider_ms)
                             .unwrap_or(0),
+                    }),
+                );
+                object.insert(
+                    "ai_gate".to_string(),
+                    serde_json::json!({
+                        "loss_signature": if draft.gate_hits.is_null() { "passed" } else { "blocked" },
+                        "gate_hits": draft.gate_hits,
                     }),
                 );
             }
@@ -4435,24 +4432,7 @@ fn managed_positions(
                 Some(&draft.decision_id),
                 Some(&crate::review::AiEntryMeta::from_reviewed(&reviewed)),
             )?;
-            // 趋势仓没有预置止盈价时不能拿 0 价硬算，否则目标被记成 100%
-            // 污染决策日志与经验学习。
-            let target_pct = journal_target_pct(draft.mark_price, take_profit);
-            crate::journal::record_decision(
-                tx,
-                mode,
-                &draft.symbol,
-                &final_side,
-                draft.score,
-                draft.mark_price,
-                target_pct,
-                if reviewed.reason.trim().is_empty() {
-                    "量化信号"
-                } else {
-                    reviewed.reason.as_str()
-                },
-                &draft.journal_snapshot,
-            );
+
             available -= margin + draft.mark_price * qty * fee_rate;
             executed.push(serde_json::json!({"symbol": draft.symbol, "side": side, "qty": qty, "price": draft.mark_price, "reason": "entry", "client_order_id": draft.client_id}));
             audit.push(draft.audit_row(
@@ -4586,6 +4566,17 @@ fn managed_positions(
             .map_err(|e| e.to_string())?;
         if cooldown {
             return Ok(Some(format!("{symbol} 处于冷却期")));
+        }
+        // 同标的同方向连续失败记忆：该组合在 24 小时内最近两笔均亏损 → 冷却。
+        let side_cooldown: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cooldowns WHERE symbol=?1 AND kind='symbol_side' AND until_ts>?2)",
+                (format!("{symbol}:{side}"), now),
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if side_cooldown {
+            return Ok(Some(format!("{symbol} {side} 同向连续失败冷却中")));
         }
         let category = |symbol: &str| {
             if symbol.contains("BTC") {
@@ -5075,19 +5066,7 @@ fn managed_positions(
                         features.as_deref(),
                     )),
                 )?;
-                // 趋势仓 take_profit=0 时不得把目标记成 100%。
-                let target_pct = journal_target_pct(*avg_price, entry.take_profit);
-                crate::journal::record_decision(
-                    &tx,
-                    "live",
-                    &plan.symbol,
-                    &plan.position_side,
-                    entry.score,
-                    *avg_price,
-                    target_pct,
-                    "实盘成交",
-                    &serde_json::json!({}),
-                );
+
                 tx.execute("UPDATE orders SET status='FILLED',price=?1,qty=?2,exchange_order_id=?3,latency_ms=?4 WHERE client_order_id=?5 AND mode='live'", (avg_price, executed_qty, order_id, latency_ms, client_order_id)).map_err(|e| e.to_string())?;
                 // 成交后把当时记的「挂单中」审计行改成「已开仓」，否则信号审计的已开仓统计一直是 0。
                 tx.execute(
@@ -5985,10 +5964,7 @@ fn managed_positions(
             .flatten()
             .unwrap_or(Value::Null);
         let auto_external = risk["auto_protect_external"].as_bool().unwrap_or(false);
-        let global_take_profit_pct = risk["global_take_profit_pct"]
-            .as_f64()
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(0.0);
+
         let ownership = if auto_external {
             ""
         } else {
@@ -6023,16 +5999,7 @@ fn managed_positions(
             .conn
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
-        if global_take_profit_pct > 0.0 {
-            conn.execute(
-                "UPDATE positions SET tp_price = CASE \
-                 WHEN side='long' THEN entry_price * (1.0 + ?1 / 100.0 / MAX(leverage, 1.0)) \
-                 ELSE entry_price * (1.0 - ?1 / 100.0 / MAX(leverage, 1.0)) END \
-                 WHERE mode='live' AND status='open' AND tp_price=0 AND entry_price>0 AND leverage>0",
-                rusqlite::params![global_take_profit_pct],
-            )
-            .map_err(|error| error.to_string())?;
-        }
+
         let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
         let rows = stmt
             .query_map([], |row| {
@@ -6717,263 +6684,6 @@ fn managed_positions(
     /// 每小时调参入口：先检查总开关、间隔档、熔断暂停，再执行目标驱动的系统参数调参。
     /// 模型职责只有信号生成具备可回放的 alpha 门禁；参数通过快照通道原地更新，
     /// 不重新编译二进制。样本不足/无变化属于正常跳过，不进入熔断计数。
-    async fn maybe_hourly_tune(&self, mode: &str) {
-        let now = crate::now();
-        let due = {
-            let Ok(conn) = self.db.conn.lock() else {
-                return;
-            };
-            let ai: Value = conn
-                .query_row(
-                    "SELECT value FROM app_settings WHERE key='ai'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or(Value::Null);
-            if !ai["allow_param_tuning"].as_bool().unwrap_or(true) {
-                return;
-            }
-            let interval = ai["param_tuning_min_interval_sec"]
-                .as_i64()
-                .unwrap_or(3_600)
-                .clamp(60, 604_800);
-            let paused: Option<i64> = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='tuning.hourly.paused_until'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| raw.parse().ok());
-            if paused.is_some_and(|until| until > now) {
-                return;
-            }
-            let last: Option<i64> = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='tuning.hourly.last_at'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| raw.parse().ok());
-            if last.is_some_and(|value| now.saturating_sub(value) < interval) {
-                false
-            } else {
-                let _ = upsert_state(&conn, "tuning.hourly.last_at", &now.to_string());
-                true
-            }
-        };
-        if !due {
-            return;
-        }
-        match self.rollback_hourly_if_degraded(mode, now) {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "每小时调参回滚检查失败"),
-        }
-        let db = self.db.clone();
-        let mode = mode.to_string();
-        tokio::spawn(async move {
-            match crate::signal_model::forge::apply_hourly_parameters(&db, &mode).await {
-                Ok(crate::signal_model::forge::HourlyParameterOutcome::Applied {
-                    version,
-                    changes,
-                }) => {
-                    if let Ok(conn) = db.conn.lock() {
-                        let _ = conn.execute(
-                            "DELETE FROM engine_state WHERE key IN \
-                             ('tuning.hourly.failures','tuning.hourly.paused_until')",
-                            [],
-                        );
-                    }
-                    tracing::info!(%version, changes = changes.len(), "每小时参数快照已更新");
-                }
-                Ok(crate::signal_model::forge::HourlyParameterOutcome::Skipped { reason }) => {
-                    tracing::info!(%reason, "每小时调参跳过");
-                }
-                Err(error) => {
-                    Self::note_hourly_tuning_failure(&db, "信号生成", &error);
-                }
-            }
-            if let Err(error) = crate::tuning_engine::tune_hourly(&db) {
-                crate::signal_model::forge::record_tuning_event(
-                    &db,
-                    "system",
-                    "",
-                    "error",
-                    "系统参数每小时调参失败",
-                    json!({"trigger": "hourly", "error": error}),
-                );
-                tracing::warn!(%error, "系统参数每小时调参失败");
-            }
-        });
-    }
-
-    /// 连续 3 次调参失败暂停 24 小时，避免每小时重复构建/回测拖垮主循环。
-    fn note_hourly_tuning_failure(db: &Db, role: &str, error: &str) {
-        let Ok(conn) = db.conn.lock() else {
-            return;
-        };
-        let now = crate::now();
-        let failures = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='tuning.hourly.failures'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.parse::<i64>().ok())
-            .unwrap_or(0)
-            .saturating_add(1);
-        let _ = upsert_state(&conn, "tuning.hourly.failures", &failures.to_string());
-        if failures < 3 {
-            return;
-        }
-        let _ = upsert_state(
-            &conn,
-            "tuning.hourly.paused_until",
-            &(now + 86_400).to_string(),
-        );
-        let _ = conn.execute(
-            "INSERT INTO engine_events(ts,level,category,message,payload) \
-             VALUES(?1,'warn','signal_model','每小时调参连续失败，已暂停 24 小时',?2)",
-            rusqlite::params![
-                now,
-                json!({"role": role, "failures": failures, "error": error}).to_string()
-            ],
-        );
-    }
-
-    /// 回滚阈值：参数快照通道生效后，最近 4 小时同模式已平仓 ≥3 笔且累计 ROI < -2%
-    /// 时恢复调参前的 manifest 并暂停自动调参 24 小时。窗口与笔数按线上
-    /// 480s 周期、3 仓、平均持仓 2.16h 的节奏校准，保证安全网可达。
-    fn rollback_hourly_if_degraded(&self, mode: &str, now: i64) -> Result<bool, String> {
-        let active = {
-            let conn = self
-                .db
-                .conn
-                .lock()
-                .map_err(|_| "数据库锁不可用".to_string())?;
-            let Some((active, _)) = crate::signal_model::registry::active_role(
-                &conn,
-                crate::signal_model::MODEL_ROLE_SIGNAL,
-            )?
-            else {
-                return Ok(false);
-            };
-            let stored_version = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key=?1",
-                    [crate::signal_model::forge::HOURLY_SIGNAL_VERSION_KEY],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| raw.parse::<i64>().ok());
-            let has_before = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key=?1",
-                    [crate::signal_model::forge::HOURLY_BEFORE_MANIFEST_KEY],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .is_some();
-            if stored_version != Some(active.id) || !has_before {
-                let _ = conn.execute(
-                    "DELETE FROM engine_state WHERE key IN (?1,?2,?3)",
-                    rusqlite::params![
-                        crate::signal_model::forge::HOURLY_BEFORE_MANIFEST_KEY,
-                        crate::signal_model::forge::HOURLY_SIGNAL_VERSION_KEY,
-                        crate::signal_model::forge::HOURLY_SIGNAL_APPLIED_AT_KEY
-                    ],
-                );
-                return Ok(false);
-            }
-            active
-        };
-        let window_start = now.saturating_sub(4 * 3_600);
-        let (trades, sum_roi): (i64, f64) = {
-            let conn = self
-                .db
-                .conn
-                .lock()
-                .map_err(|_| "数据库锁不可用".to_string())?;
-            conn.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(roi_pct),0) FROM trades \
-                 WHERE mode=?1 AND closed_at>0 AND closed_at>=?2",
-                rusqlite::params![mode, window_start],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap_or((0, 0.0))
-        };
-        if trades < 3 || sum_roi >= -2.0 {
-            return Ok(false);
-        }
-        let before_manifest: String = {
-            let conn = self
-                .db
-                .conn
-                .lock()
-                .map_err(|_| "数据库锁不可用".to_string())?;
-            conn.query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                [crate::signal_model::forge::HOURLY_BEFORE_MANIFEST_KEY],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("读取调参前 manifest 失败: {error}"))?
-        };
-        {
-            let conn = self
-                .db
-                .conn
-                .lock()
-                .map_err(|_| "数据库锁不可用".to_string())?;
-            crate::signal_model::registry::update_manifest(&conn, active.id, &before_manifest)?;
-            let _ = conn.execute(
-                "DELETE FROM engine_state WHERE key IN (?1,?2,?3)",
-                rusqlite::params![
-                    crate::signal_model::forge::HOURLY_BEFORE_MANIFEST_KEY,
-                    crate::signal_model::forge::HOURLY_SIGNAL_VERSION_KEY,
-                    crate::signal_model::forge::HOURLY_SIGNAL_APPLIED_AT_KEY
-                ],
-            );
-            let _ = upsert_state(
-                &conn,
-                "tuning.hourly.paused_until",
-                &(now + 86_400).to_string(),
-            );
-        }
-        crate::signal_model::forge::record_tuning_event(
-            &self.db,
-            crate::signal_model::MODEL_ROLE_SIGNAL,
-            &active.model_name,
-            "warn",
-            "每小时调参触发回滚阈值，已恢复调参前参数并暂停自动调参 24 小时",
-            json!({
-                "mode": mode,
-                "window_hours": 4,
-                "trades": trades,
-                "sum_roi_pct": sum_roi,
-                "version": active.version,
-                "trigger": "hourly_threshold",
-            }),
-        );
-        Ok(true)
-    }
-
     /// 周期尾检查模型迭代触发条件；同一版本同一触发只生成一次。
     async fn maybe_generate_model(&self, mode: &str) {
         let (input, version_id, version_label) = {
@@ -7446,7 +7156,6 @@ fn managed_positions(
                     }
                     if outcome.is_ok() {
                         self.maybe_generate_model(&mode).await;
-                        self.maybe_hourly_tune(&mode).await;
                     }
                     outcome
                 }
@@ -8396,21 +8105,7 @@ mod tests {
     }
 
     #[test]
-    fn roi_min_r_reads_strategy_and_matches_live_manage_config() {
-        let strategy = json!({"roi_min_r": 2.5});
-        let risk = json!({});
-        let live = EngineRuntime::manage_config(&strategy, &risk);
-        assert_eq!(live.roi_min_r, 2.5);
-        assert_eq!(
-            EngineRuntime::manage_config(&json!({}), &json!({})).roi_min_r,
-            1.0,
-            "strategy.roi_min_r 缺省 1.0"
-        );
-        let recomputed = EngineRuntime::manage_config(&strategy, &risk);
-        assert_eq!(recomputed, live, "同一 manage_config 口径应可重复计算");
-    }
 
-    #[test]
     fn scan_concurrency_falls_back_to_one_for_zero_or_invalid_values() {
         assert_eq!(
             EngineRuntime::scan_concurrency_of(&json!({"scan_concurrency": 0})),
@@ -8675,6 +8370,7 @@ mod tests {
             let Some(_side) = proposal.quant_side.clone() else {
                 return Ok(crate::review::ReviewDecision {
                     action: crate::review::ReviewAction::Reject,
+                side: None,
 
             reason: "flat 候选不自动开仓".to_string(),
 
@@ -8694,6 +8390,7 @@ mod tests {
             };
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
+                side: None,
 
                 reason: "test approve".to_string(),
                 invalidation_price: None,
@@ -9137,7 +8834,7 @@ mod tests {
         assert!((qty - 50.0).abs() < 1e-9);
         assert_eq!(leverage, 5.0);
         assert!(sl > 0.0 && sl < 100.0);
-        assert_eq!(tp, 0.0, "趋势仓开仓不再预置止盈价");
+        assert!(tp > 100.0, "趋势仓开仓止盈价按 ATR 倍数预置");
         let orders: i64 = conn.query_row("SELECT COUNT(*) FROM orders WHERE purpose='entry' AND status='FILLED' AND reduce_only=0", [], |r| r.get(0)).unwrap();
         assert_eq!(orders, 1);
         let features: String = conn
@@ -9153,32 +8850,10 @@ mod tests {
             "开仓 AI 复核结论必须可追溯: {features}"
         );
         assert_eq!(features["ai_review"]["action"], "open_long");
-        assert!(
-            !features["injected_mantra_ids"]
-                .as_array()
-                .unwrap()
-                .is_empty(),
-            "开仓前要记录注入了哪些心法: {features}"
+        assert_eq!(
+            features["ai_gate"]["loss_signature"], "passed",
+            "开仓时必须记录通过的门禁快照: {features}"
         );
-        assert!(
-            features["injected_experience_ids"]
-                .as_array()
-                .unwrap()
-                .contains(&serde_json::json!(1)),
-            "同币种同向的赢家经验要注入: {features}"
-        );
-        let (journal_status, journal_mode, journal_direction, journal_entry, journal_target): (String, String, String, f64, f64) = conn
-            .query_row(
-                "SELECT status, mode, direction, entry_price, target_pct FROM decision_journal ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .unwrap();
-        assert_eq!(journal_status, "pending", "开仓要留下待回访的决策快照");
-        assert_eq!(journal_mode, "demo", "快照必须绑定开仓环境");
-        assert_eq!(journal_direction, "long");
-        assert_eq!(journal_entry, 100.0);
-        assert_eq!(journal_target, 0.0, "take_profit=0 时不得把目标记成 100%");
     }
 
     #[tokio::test]
@@ -9237,6 +8912,7 @@ mod tests {
                 r#"{"orderId":42,"status":"FILLED","executedQty":"2","avgPrice":"100.1"}"#,
             ),
             (200, r#"{"algoId":12}"#),
+            (200, r#"{"algoId":13}"#),
         ]);
         let restarted = test_runtime(&db);
         let failures = restarted
@@ -9247,8 +8923,8 @@ mod tests {
         let urls = gateway.sent_urls();
         assert_eq!(
             urls.len(),
-            3,
-            "趋势仓 take_profit=0 只挂止损腿：dualSide + entry + STOP_MARKET"
+            4,
+            "趋势仓同时挂止损与止盈腿：dualSide + entry + STOP_MARKET + TAKE_PROFIT_MARKET"
         );
         assert!(urls[0].contains("/fapi/v1/positionSide/dual"));
         assert!(urls[1].contains("origClientOrderId=nq-entry-test"));
@@ -9261,7 +8937,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((stop_legs, tp_legs), (1, 0));
+        assert_eq!((stop_legs, tp_legs), (1, 1));
         let position: (String, f64, f64, f64) = conn
             .query_row(
                 "SELECT side,qty,entry_price,leverage FROM positions WHERE mode='live'",
@@ -9925,6 +9601,7 @@ mod tests {
         ) -> Result<crate::review::ReviewDecision, String> {
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Reject,
+                side: None,
 
                 reason: "test reject".to_string(),
                 invalidation_price: Some(97.5),
@@ -10427,8 +10104,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let qty = entry_qty(&db);
         assert!(qty > 0.0, "AI 关闭时量化信号必须照常开仓");
         assert!(
-            (qty - base_qty * 0.5).abs() < 1e-9,
-            "AI 关闭时按 fail_open_scale 降仓: base={base_qty}, qty={qty}"
+            (qty - base_qty).abs() < 1e-9,
+            "AI 关闭时不再按 fail-open 降仓: base={base_qty}, qty={qty}"
         );
     }
 
@@ -10444,33 +10121,32 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
-    async fn ai_review_error_falls_open_with_half_scale() {
-        let (base_db, base_snapshot) = entry_fixture().await;
-        base_db
-            .lock()
-            .execute(
-                "INSERT INTO app_settings(key,value,updated_at) \
-                 VALUES('ai','{\"enabled\":true,\"scale_on_confidence\":false,\"fail_open_scale\":0.5}',0) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [],
-            )
-            .unwrap();
-        test_runtime(&base_db)
-            .persist_snapshot("demo", &base_snapshot)
-            .unwrap();
-        let base_qty = entry_qty(&base_db);
-        assert!(base_qty > 0.0, "AI 正常时应开仓");
-
+    async fn ai_review_error_fails_closed() {
         let (db, snapshot) = entry_fixture().await;
         test_runtime(&db)
             .with_reviewer(Arc::new(ErrorReviewer))
             .persist_snapshot("demo", &snapshot)
             .unwrap();
-        let qty = entry_qty(&db);
-        assert!(qty > 0.0, "AI 复核失败必须 fail-open 到量化");
+        let entry_count: i64 = db
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM orders WHERE mode='demo' AND purpose='entry'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(entry_count, 0, "AI 复核失败必须 fail-closed 不开仓");
+        let reason: String = db
+            .lock()
+            .query_row(
+                "SELECT COALESCE(MAX(reject_reason),'') FROM signals WHERE mode='demo'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert!(
-            (qty - base_qty * 0.5).abs() < 1e-9,
-            "AI 失败时按 fail_open_scale 降仓: base={base_qty}, qty={qty}"
+            reason.contains("AI 不可用") || reason.contains("fail-closed"),
+            "拒绝原因要区分 AI 不可用: {reason}"
         );
     }
 
@@ -10493,6 +10169,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
+                side: None,
 
                 reason: "counted approve".to_string(),
                     invalidation_price: None,
@@ -10537,6 +10214,15 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             journal_snapshot: serde_json::json!({}),
             client_id: "test-entry".to_string(),
             decision_id: "demo:BTCUSDT:0:long".to_string(),
+            atr_pct: 2.0,
+            vol_ratio: 0.9,
+            spread_bps: 10.0,
+            expected_edge_bps: Some(20.0),
+            trend_consistency: 0.2,
+            volume_impact: 0.5,
+            chase_distance_pct: 0.2,
+            gate_hits: serde_json::Value::Null,
+            ai_side: String::new(),
         }
     }
 
@@ -10574,10 +10260,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             drafts,
             "demo",
             true,
-            0.5,
             std::time::Duration::from_secs(120),
-            0.75,
-            0.45,
             cache,
             60,
             concurrency,
@@ -10633,6 +10316,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             std::thread::sleep(delay);
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
+                side: None,
 
                 reason: "slow approve".to_string(),
                     invalidation_price: None,
@@ -10680,6 +10364,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             }
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
+                side: None,
                 reason: "alternating approve".to_string(),
                     invalidation_price: None,
                 valid_bars: None,
@@ -10745,33 +10430,20 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[test]
-    fn concurrent_review_skips_high_and_low_score() {
-        let reviewer = SlowReviewer::new(std::time::Duration::from_millis(5));
-        let mut drafts = labeled_drafts(3, 0.6);
-        let mut high = score_draft(0.9);
-        high.client_id = "high".to_string();
-        let mut low = score_draft(0.2);
-        low.client_id = "low".to_string();
-        drafts.push(high);
-        drafts.push(low);
-        let reviewed = split_review_with_concurrency(&reviewer, drafts, None, 1_000, 8);
-        assert_eq!(reviewer.calls(), 3, "高/低分区不得占用并发工作线程");
-        assert_eq!(
-            reviewed[3].result.as_ref().expect("高分直接通过").scale,
-            Some(1.0)
+    fn all_drafts_go_through_ai_review() {
+        let reviewer = CountingReviewer::default();
+        let reviewed = split_review(
+            &reviewer,
+            vec![score_draft(0.9), score_draft(0.2)],
+            None,
+            1_000,
         );
-        assert_eq!(
-            reviewed[4]
-                .result
-                .as_ref()
-                .expect_err("低分直接拒绝")
-                .action,
-            "reject"
-        );
+        assert_eq!(reviewer.calls(), 2, "评分不再决定是否跳过 AI");
+        assert!(reviewed.iter().all(|item| item.result.is_ok()));
     }
 
     #[test]
-    fn review_budget_exhaustion_degrades_to_quant_without_ai_calls() {
+    fn review_budget_exhaustion_fails_closed_without_ai_calls() {
         let reviewer = CountingReviewer::default();
         // 预算为 0：进入 review_drafts 时已耗尽，所有候选都不得再发起 AI 调用。
         let reviewed = EngineRuntime::review_drafts(
@@ -10779,10 +10451,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             vec![score_draft(0.6), score_draft(0.6)],
             "demo",
             true,
-            0.5,
             std::time::Duration::ZERO,
-            0.75,
-            0.45,
             None,
             60,
             2,
@@ -10791,88 +10460,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert_eq!(reviewer.calls(), 0, "预算耗尽后不得再调用 AI");
         assert_eq!(reviewed.len(), 2);
         for item in reviewed {
-            let entry = item.result.expect("预算耗尽必须 fail-open 而不是拒单");
-            assert_eq!(entry.scale, Some(0.5), "降级按 fail_open_scale 降仓");
+            let error = item.result.expect_err("预算耗尽必须 fail-closed");
+            assert_eq!(error.action, "error");
             assert!(
-                entry.reason.contains("复核预算已用完"),
-                "原因要能定位到预算而非模型: {}",
-                entry.reason
+                error.reason.contains("fail-closed"),
+                "原因要能定位到 fail-closed: {}",
+                error.reason
             );
-            assert!(!entry.reviewed, "降级单不能标记为已复核");
-            assert_eq!(entry.side, "long", "方向仍由量化决定");
         }
     }
 
     #[test]
-    fn high_score_skips_ai_review() {
-        let reviewer = CountingReviewer::default();
-        let reviewed = split_review(&reviewer, vec![score_draft(0.9)], None, 1_000);
-        assert_eq!(reviewer.calls(), 0, "高分区不得调用 AI");
-        let entry = reviewed[0].result.as_ref().expect("高分区应直接通过");
-        assert_eq!(entry.scale, Some(1.0), "高分区按满仓放行");
-        assert!(
-            entry.reason.contains("ai_skip=high_score"),
-            "审计必须标记跳过了高分复核: {}",
-            entry.reason
-        );
-    }
 
-    #[test]
-    fn low_score_rejected_without_ai() {
-        let reviewer = CountingReviewer::default();
-        let reviewed = split_review(&reviewer, vec![score_draft(0.2)], None, 1_000);
-        assert_eq!(reviewer.calls(), 0, "低分区不得调用 AI");
-        let error = reviewed[0].result.as_ref().expect_err("低分区必须拒绝");
-        assert_eq!(error.action, "reject");
-        assert!(
-            error.reason.contains("评分低于 AI 分流下限"),
-            "拒绝原因要带上评分口径: {}",
-            error.reason
-        );
-
-    }
-
-    #[test]
-    fn signed_short_score_uses_absolute_strength() {
-        let reviewer = CountingReviewer::default();
-        let reviewed = split_review(
-            &reviewer,
-            vec![
-                short_score_draft(-0.9),
-                short_score_draft(-0.2),
-                short_score_draft(-0.6),
-            ],
-            None,
-            1_000,
-        );
-        assert_eq!(reviewer.calls(), 1, "只有中间区的空头信号进入 AI");
-        assert_eq!(
-            reviewed[0]
-                .result
-                .as_ref()
-                .expect("空头 -0.9 应高分放行")
-                .scale,
-            Some(1.0),
-            "空头高分不能因为负号被判成低分"
-        );
-        let low = reviewed[1]
-            .result
-            .as_ref()
-            .expect_err("空头 -0.2 应低分拒绝");
-        assert_eq!(low.action, "reject");
-        assert!(
-
-            low.reason.contains("|-0.200|"),
-            "拒绝原因要显示带符号评分和绝对值: {}",
-            low.reason
-        );
-        assert!(
-            reviewed[2].result.is_ok(),
-            "空头 -0.6 应进入 AI，而不是被低分线拒绝"
-        );
-    }
-
-    #[test]
     fn review_cache_hits_within_ttl() {
         let reviewer = CountingReviewer::default();
         let cache = std::sync::Mutex::new(std::collections::HashMap::new());
@@ -10910,18 +10509,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[test]
-    fn low_score_rejection_uses_split_event_message() {
+    fn review_event_message_classifies_rejections() {
         assert_eq!(
-            EngineRuntime::review_event_message(&format!(
-                "{SCORE_SPLIT_LOW_PREFIX} |0.200| < 0.450"
-            )),
-            "评分分流拒绝（低评分）",
-            "低分分流拒绝要与非 AI 可用区分"
+            EngineRuntime::review_event_message("败率特征门禁拒: 波动不足 atr_pct 0.5（阈值< 1.47）"),
+            "败率特征门禁拒"
         );
         assert_eq!(
-            EngineRuntime::review_event_message("AI 复核失败，按 fail-open 降仓: timeout"),
-            "AI 复核跳过开仓",
-            "其他复核失败保持简短事件标题，详细原因在 payload"
+            EngineRuntime::review_event_message("AI 命中败率特征拒: #1"),
+            "AI 命中败率特征拒"
+        );
+        assert_eq!(
+            EngineRuntime::review_event_message("AI 不可用：复核预算已用完，按 fail-closed 不开仓"),
+            "AI 不可用，按 fail-closed 跳过开仓"
         );
     }
 
@@ -10947,6 +10546,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         ) -> Result<crate::review::ReviewDecision, String> {
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
+                side: None,
 
                 reason: "scale test".to_string(),
                     invalidation_price: None,
@@ -11013,13 +10613,10 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
         assert_eq!(
             boost_features["ai_review"]["margin_pct"],
-            serde_json::json!(20.0),
-            "ATR 波动缩放必须放大保证金"
+            serde_json::json!(10.0),
+            "ATR 波动缩放已删除，保证金不再随 vol_target 放大"
         );
-        assert!(
-            boost_qty > base_qty,
-            "量化波动缩放应提高下单数量: base={base_qty}, boost={boost_qty}"
-        );
+        assert_eq!(boost_qty, base_qty, "量化波动缩放不再改变下单数量");
     }
 
     #[tokio::test]
@@ -11098,18 +10695,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         use crate::providers::{DemoProvider, SnapshotProvider};
         let db = test_db();
         db.lock().execute_batch(
-            r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
+            r#"            UPDATE app_settings SET value='{"enabled":true,"mode":"demo"}' WHERE key='engine';
+            UPDATE engine_state SET value='true' WHERE key='enabled';
             ALTER TABLE positions ADD COLUMN ai_reason TEXT NOT NULL DEFAULT '';
             ALTER TABLE positions ADD COLUMN entry_slippage_bps REAL NOT NULL DEFAULT 0;
-            UPDATE app_settings SET value='{"enabled":true,"mode":"demo"}' WHERE key='engine';
-            UPDATE engine_state SET value='true' WHERE key='enabled';
+            INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES('strategy','{"loss_signature":{"enabled":false}}',0);
+            UPDATE app_settings SET value=json_set(value,'$.loss_signature.enabled',false) WHERE key='strategy';
             INSERT INTO app_settings VALUES('risk','{"min_leverage":10,"max_leverage":20,"margin_pct":10,"rsi_long_max":100.1}',0);
             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL);
             INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5);
-            CREATE TABLE IF NOT EXISTS cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT);
-            INSERT INTO mantras VALUES(1,'回踩入场','当价格回踩 EMA21 且量比大于 0.8 时开多','[]','entry','manual',0.8,0.9,0,0,0,1,1,1,0,'{}',100,100,0);
-            INSERT INTO experiences VALUES(1,'BTCUSDT','["sym:BTCUSDT","dir:long"]','{}','突破后回踩再进','win',0,'journal',1,1,0,1,100,100);"#,
+            CREATE TABLE IF NOT EXISTS cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT);"#,
         ).unwrap();
+
         let mut snapshot = DemoProvider::with_mark_price(100.0)
             .snapshot()
             .await

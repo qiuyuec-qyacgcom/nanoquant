@@ -299,25 +299,26 @@ pub(crate) fn decision_messages_for_mode(compact: &Value) -> Vec<ChatMessage> {
 
 fn decision_system_prompt() -> String {
     [
-        "Decision engine (veto mode). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
-     {\"a\":\"L|S|H|C\",\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
+        "Decision engine (loss-signature veto only). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
+     {\"a\":\"L|S|H\",\"gh\":[1..7],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
      \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
      \"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
-     a: L=long S=short H=hold C=close; dq: data quality 0..1; rr: expected reward/risk 0..10. \
-     You only veto or reduce size. Direction, leverage, margin, stop loss and take profit are decided by the quant engine; \
+     a: L=long S=short H=hold; gh: hit loss-signature item ids (1..7), empty array when none. \
+     You have exactly one veto power: a loss-signature item in loss_signature_rubric is hit. \
+     If no item is hit, you MUST output L or S as the final direction; do not abstain. \
+     If you output H but gh is empty, the engine treats it as no hit and opens the quant direction. \
+     Loss-signature items: 1 atr_pct too low; 2 expected_edge_bps too high; 3 chase distance too far; \
+     4 trend consistency too high; 5 spread too low; 6 volume impact too high; 7 vol_ratio too high. \
+     dq: data quality 0..1; rr: expected reward/risk 0..10; both are audit-only and must NOT be veto reasons. \
+     Direction, leverage, margin, stop loss and take profit are decided by the quant engine; \
      never output or try to override them. \
-     If you disagree with the proposed direction, answer H or C; never open the opposite side. \
      why/risk/inv: free Chinese text; ip: invalidation price (0 = not given, within 10% of current price); \
      vb: valid bars 1..24 (0 = not given); ep: preferred entry price (0 = not given, within 0.5% of current price). \
      Four Chinese text fields (why+risk+inv+f) must not exceed 2000 chars in total (including indicator/supplement prefixes). \
      r/k codes: 1trend 2momentum 3volume 4funding 5oi 6meanrev 7breakout 8exhaust 9fees 10illiquid \
      11spread 12overbought 13oversold 14crowdlong 15crowdshort 16news 17conflict 18nodata 19volok \
-     20volhigh 21liqnear 22resist 23lowvol 24mantra. \
+     20volhigh 21liqnear 22resist 23lowvol. \
      Do not propose or modify any parameters during entry review. \
-     Rules: fee~0.1% round trip; if edge<fee -> H. Missing data -> H. Only veto the trade; never loosen the stop. \
-     Before deciding, review in this exact order: global strategy (if present) -> self-evolving mantras (if present) \
-     -> relevant experiences (if present) -> per-symbol features/klines/OI/funding -> news sentiment -> quant signal. \
-     Use every provided signal; never ignore OI, news, funding or quant reasons. \
      Hard risk limits always win. \
      Think silently; the answer itself MUST be only the JSON object.",
     ]
@@ -325,16 +326,13 @@ fn decision_system_prompt() -> String {
 }
 
 
-/// 按开关移除上下文中不应注入的资讯/心法字段；字段缺失时保持原样。
-pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool, inject_mantras: bool) {
+/// 按开关移除上下文中不应注入的资讯字段；字段缺失时保持原样。
+pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool) {
     let Some(map) = context.as_object_mut() else {
         return;
     };
     if !inject_news {
         map.remove("news");
-    }
-    if !inject_mantras {
-        map.remove("mantras");
     }
 }
 
@@ -811,23 +809,23 @@ mod tests {
 
 
     #[test]
-    fn inject_mantras_gates_context_fields() {
+    fn inject_news_gates_context_fields() {
         let mut context = json!({
-            "mantras": {"text": "rule", "ids": [1]},
+            "news": [{"title": "headline"}],
             "symbol": "BTCUSDT",
         });
-        gate_injected_context(&mut context, false, false);
+        gate_injected_context(&mut context, false);
         assert!(
-            context.get("mantras").is_none(),
-            "关闭后 context 不含 mantras"
+            context.get("news").is_none(),
+            "关闭后 context 不含 news"
         );
         assert_eq!(context["symbol"], json!("BTCUSDT"));
 
         let mut kept = json!({
-            "mantras": {"text": "rule", "ids": [1]},
+            "news": [{"title": "headline"}],
         });
-        gate_injected_context(&mut kept, true, true);
-        assert!(kept.get("mantras").is_some(), "打开时保留 mantras");
+        gate_injected_context(&mut kept, true);
+        assert!(kept.get("news").is_some(), "打开时保留 news");
     }
 
     struct StaticMarket {

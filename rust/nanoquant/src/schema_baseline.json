@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 29,
-  "model_table_count": 27,
+  "table_count": 25,
+  "model_table_count": 25,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -26,13 +26,10 @@
     "app_settings",
     "backup_jobs",
     "cooldowns",
-    "decision_journal",
     "engine_events",
     "engine_state",
     "equity_points",
     "evolution_runs",
-    "experiences",
-    "mantras",
     "orders",
     "positions",
     "settings_audit",
@@ -41,12 +38,13 @@
     "trades",
     "trading_symbols",
     "write_failures",
+    "market_candles",
+    "market_metrics",
     "news_events",
     "news_messages",
     "model_versions",
     "model_active",
-    "model_role_active",
-    "tuning_records"
+    "shadow_records"
   ],
   "tables": [
     {
@@ -675,251 +673,6 @@
       "foreign_keys": []
     },
     {
-      "name": "decision_journal",
-      "sql": "CREATE TABLE decision_journal (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tdirection VARCHAR(8) NOT NULL, \n\tconfidence FLOAT NOT NULL DEFAULT 0, \n\tentry_price FLOAT NOT NULL, \n\ttarget_pct FLOAT NOT NULL, \n\treason TEXT NOT NULL, \n\tsnapshot JSON, \n\tdecision VARCHAR(16) NOT NULL, \n\tsignal_id INTEGER NOT NULL, \n\tinjected_experience_ids JSON, \n\tstatus VARCHAR(16) NOT NULL, \n\toutcome VARCHAR(16) NOT NULL, \n\tactual_price FLOAT NOT NULL, \n\tactual_pct FLOAT NOT NULL, \n\tlabeled_at INTEGER NOT NULL, \n\tarchived BOOLEAN NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tPRIMARY KEY (id)\n)",
-      "row_count": 0,
-      "columns": [
-        {
-          "cid": 0,
-          "name": "id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": true
-        },
-        {
-          "cid": 1,
-          "name": "ts",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 2,
-          "name": "symbol",
-          "type": "VARCHAR(32)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 3,
-          "name": "direction",
-          "type": "VARCHAR(8)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 4,
-          "name": "confidence",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": "0",
-          "pk": false
-        },
-        {
-          "cid": 5,
-          "name": "entry_price",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 6,
-          "name": "target_pct",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 7,
-          "name": "reason",
-          "type": "TEXT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 8,
-          "name": "snapshot",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 9,
-          "name": "decision",
-          "type": "VARCHAR(16)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 10,
-          "name": "signal_id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 11,
-          "name": "injected_experience_ids",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 12,
-          "name": "status",
-          "type": "VARCHAR(16)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 13,
-          "name": "outcome",
-          "type": "VARCHAR(16)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 14,
-          "name": "actual_price",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 15,
-          "name": "actual_pct",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 16,
-          "name": "labeled_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 17,
-          "name": "archived",
-          "type": "BOOLEAN",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 18,
-          "name": "mode",
-          "type": "VARCHAR(8)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        }
-      ],
-      "indexes": [
-        {
-          "name": "ix_decision_journal_mode",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 18,
-              "name": "mode"
-            }
-          ]
-        },
-        {
-          "name": "ix_journal_status_ts",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 12,
-              "name": "status"
-            },
-            {
-              "seqno": 1,
-              "cid": 1,
-              "name": "ts"
-            }
-          ]
-        },
-        {
-          "name": "ix_decision_journal_status",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 12,
-              "name": "status"
-            }
-          ]
-        },
-        {
-          "name": "ix_decision_journal_symbol",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 2,
-              "name": "symbol"
-            }
-          ]
-        },
-        {
-          "name": "ix_decision_journal_ts",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 1,
-              "name": "ts"
-            }
-          ]
-        },
-        {
-          "name": "ix_decision_journal_archived",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 17,
-              "name": "archived"
-            }
-          ]
-        }
-      ],
-      "foreign_keys": []
-    },
-    {
       "name": "engine_events",
       "sql": "CREATE TABLE engine_events (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tlevel VARCHAR(16) NOT NULL, \n\tcategory VARCHAR(32) NOT NULL, \n\tmessage TEXT NOT NULL, \n\tpayload JSON, \n\tPRIMARY KEY (id)\n)",
       "row_count": 157,
@@ -1259,368 +1012,6 @@
       "foreign_keys": []
     },
     {
-      "name": "experiences",
-      "sql": "CREATE TABLE experiences (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\ttags JSON, \n\tscenario JSON, \n\tlesson TEXT NOT NULL, \n\toutcome VARCHAR(8) NOT NULL, \n\tsource_decision_id INTEGER NOT NULL, \n\tsource VARCHAR(24) NOT NULL, \n\thits INTEGER NOT NULL, \n\twins INTEGER NOT NULL, \n\tlosses INTEGER NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
-      "row_count": 0,
-      "columns": [
-        {
-          "cid": 0,
-          "name": "id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": true
-        },
-        {
-          "cid": 1,
-          "name": "symbol",
-          "type": "VARCHAR(32)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 2,
-          "name": "tags",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 3,
-          "name": "scenario",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 4,
-          "name": "lesson",
-          "type": "TEXT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 5,
-          "name": "outcome",
-          "type": "VARCHAR(8)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 6,
-          "name": "source_decision_id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 7,
-          "name": "source",
-          "type": "VARCHAR(24)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 8,
-          "name": "hits",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 9,
-          "name": "wins",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 10,
-          "name": "losses",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 11,
-          "name": "enabled",
-          "type": "BOOLEAN",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 12,
-          "name": "created_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 13,
-          "name": "updated_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        }
-      ],
-      "indexes": [
-        {
-          "name": "ix_experiences_symbol",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 1,
-              "name": "symbol"
-            }
-          ]
-        },
-        {
-          "name": "ix_experiences_enabled",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 11,
-              "name": "enabled"
-            }
-          ]
-        },
-        {
-          "name": "ix_experiences_created_at",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 12,
-              "name": "created_at"
-            }
-          ]
-        }
-      ],
-      "foreign_keys": []
-    },
-    {
-      "name": "mantras",
-      "sql": "CREATE TABLE mantras (\n\tid INTEGER NOT NULL, \n\ttitle VARCHAR(120) NOT NULL, \n\trule TEXT NOT NULL, \n\ttags JSON, \n\tcategory VARCHAR(32) NOT NULL, \n\tsource VARCHAR(32) NOT NULL, \n\tconfidence FLOAT NOT NULL DEFAULT 0, \n\thealth FLOAT NOT NULL, \n\thits INTEGER NOT NULL, \n\twins INTEGER NOT NULL, \n\tlosses INTEGER NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tvisible BOOLEAN NOT NULL, \n\tversion INTEGER NOT NULL, \n\tsuperseded_by INTEGER NOT NULL, \n\tevidence JSON, \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\texpires_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
-      "row_count": 0,
-      "columns": [
-        {
-          "cid": 0,
-          "name": "id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": true
-        },
-        {
-          "cid": 1,
-          "name": "title",
-          "type": "VARCHAR(120)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 2,
-          "name": "rule",
-          "type": "TEXT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 3,
-          "name": "tags",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 4,
-          "name": "category",
-          "type": "VARCHAR(32)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 5,
-          "name": "source",
-          "type": "VARCHAR(32)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 6,
-          "name": "confidence",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": "0",
-          "pk": false
-        },
-        {
-          "cid": 7,
-          "name": "health",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 8,
-          "name": "hits",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 9,
-          "name": "wins",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 10,
-          "name": "losses",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 11,
-          "name": "enabled",
-          "type": "BOOLEAN",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 12,
-          "name": "visible",
-          "type": "BOOLEAN",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 13,
-          "name": "version",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 14,
-          "name": "superseded_by",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 15,
-          "name": "evidence",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 16,
-          "name": "created_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 17,
-          "name": "updated_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 18,
-          "name": "expires_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        }
-      ],
-      "indexes": [
-        {
-          "name": "ix_mantras_created_at",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 16,
-              "name": "created_at"
-            }
-          ]
-        },
-        {
-          "name": "ix_mantras_enabled",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 11,
-              "name": "enabled"
-            }
-          ]
-        },
-        {
-          "name": "ix_mantras_category",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 4,
-              "name": "category"
-            }
-          ]
-        }
-      ],
-      "foreign_keys": []
-    },
-    {
       "name": "orders",
       "sql": "CREATE TABLE orders (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\torder_type VARCHAR(24) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tprice FLOAT NOT NULL, \n\tstatus VARCHAR(24) NOT NULL, \n\tpurpose VARCHAR(24) NOT NULL, \n\tclient_order_id VARCHAR(64) NOT NULL, \n\texchange_order_id VARCHAR(64) NOT NULL, \n\treduce_only BOOLEAN NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tlatency_ms INTEGER NOT NULL, \n\traw JSON, \n\tdecision_id TEXT, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
@@ -1799,7 +1190,7 @@
     },
     {
       "name": "positions",
-      "sql": "CREATE TABLE positions (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\tmark_price FLOAT NOT NULL, \n\tvenue_unrealized FLOAT NOT NULL, \n\tvenue_ts INTEGER NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tmargin FLOAT NOT NULL, \n\tsl_price FLOAT NOT NULL, \n\ttp_price FLOAT NOT NULL, \n\tpeak_price FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\texit_price FLOAT NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\trealized_pnl FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\tai_confidence FLOAT NOT NULL DEFAULT 0, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tfeatures JSON, \n\tentry_slippage_bps FLOAT NOT NULL, \n\tinitial_sl_price FLOAT NOT NULL, \n\tpartial_taken_at INTEGER NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\ttrade_id INTEGER NOT NULL, \n\tinvalidation_price FLOAT, \n\tdecision_id TEXT, \n\tentry_fee REAL NOT NULL DEFAULT 0, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\ttrough_price FLOAT, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE positions (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\tmark_price FLOAT NOT NULL, \n\tvenue_unrealized FLOAT NOT NULL, \n\tvenue_ts INTEGER NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tmargin FLOAT NOT NULL, \n\tsl_price FLOAT NOT NULL, \n\ttp_price FLOAT NOT NULL, \n\tpeak_price FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\texit_price FLOAT NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\trealized_pnl FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tfeatures JSON, \n\tentry_slippage_bps FLOAT NOT NULL, \n\tinitial_sl_price FLOAT NOT NULL, \n\tpartial_taken_at INTEGER NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\ttrade_id INTEGER NOT NULL, \n\tinvalidation_price FLOAT, \n\tdecision_id TEXT, \n\tentry_fee REAL NOT NULL DEFAULT 0, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\ttrough_price FLOAT, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -1956,14 +1347,6 @@
         },
         {
           "cid": 19,
-          "name": "ai_confidence",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": "0",
-          "pk": false
-        },
-        {
-          "cid": 20,
           "name": "ai_reason",
           "type": "TEXT",
           "notnull": true,
@@ -1971,7 +1354,7 @@
           "pk": false
         },
         {
-          "cid": 21,
+          "cid": 20,
           "name": "signal_score",
           "type": "FLOAT",
           "notnull": true,
@@ -1979,7 +1362,7 @@
           "pk": false
         },
         {
-          "cid": 22,
+          "cid": 21,
           "name": "features",
           "type": "JSON",
           "notnull": false,
@@ -1987,7 +1370,7 @@
           "pk": false
         },
         {
-          "cid": 23,
+          "cid": 22,
           "name": "entry_slippage_bps",
           "type": "FLOAT",
           "notnull": true,
@@ -1995,7 +1378,7 @@
           "pk": false
         },
         {
-          "cid": 24,
+          "cid": 23,
           "name": "initial_sl_price",
           "type": "FLOAT",
           "notnull": true,
@@ -2003,7 +1386,7 @@
           "pk": false
         },
         {
-          "cid": 25,
+          "cid": 24,
           "name": "partial_taken_at",
           "type": "INTEGER",
           "notnull": true,
@@ -2011,7 +1394,7 @@
           "pk": false
         },
         {
-          "cid": 26,
+          "cid": 25,
           "name": "mode",
           "type": "VARCHAR(8)",
           "notnull": true,
@@ -2019,7 +1402,7 @@
           "pk": false
         },
         {
-          "cid": 27,
+          "cid": 26,
           "name": "status",
           "type": "VARCHAR(16)",
           "notnull": true,
@@ -2027,7 +1410,7 @@
           "pk": false
         },
         {
-          "cid": 28,
+          "cid": 27,
           "name": "trade_id",
           "type": "INTEGER",
           "notnull": true,
@@ -2035,7 +1418,7 @@
           "pk": false
         },
         {
-          "cid": 29,
+          "cid": 28,
           "name": "invalidation_price",
           "type": "FLOAT",
           "notnull": false,
@@ -2043,7 +1426,7 @@
           "pk": false
         },
         {
-          "cid": 30,
+          "cid": 29,
           "name": "decision_id",
           "type": "TEXT",
           "notnull": false,
@@ -2051,7 +1434,7 @@
           "pk": false
         },
         {
-          "cid": 31,
+          "cid": 30,
           "name": "entry_fee",
           "type": "REAL",
           "notnull": true,
@@ -2059,7 +1442,7 @@
           "pk": false
         },
         {
-          "cid": 32,
+          "cid": 31,
           "name": "ai_action",
           "type": "TEXT",
           "notnull": true,
@@ -2067,7 +1450,7 @@
           "pk": false
         },
         {
-          "cid": 33,
+          "cid": 32,
           "name": "ai_scale",
           "type": "REAL",
           "notnull": true,
@@ -2075,7 +1458,7 @@
           "pk": false
         },
         {
-          "cid": 34,
+          "cid": 33,
           "name": "ai_reviewed",
           "type": "BOOLEAN",
           "notnull": true,
@@ -2083,7 +1466,7 @@
           "pk": false
         },
         {
-          "cid": 35,
+          "cid": 34,
           "name": "ai_provider",
           "type": "TEXT",
           "notnull": true,
@@ -2091,7 +1474,7 @@
           "pk": false
         },
         {
-          "cid": 36,
+          "cid": 35,
           "name": "ai_model",
           "type": "TEXT",
           "notnull": true,
@@ -2099,7 +1482,7 @@
           "pk": false
         },
         {
-          "cid": 37,
+          "cid": 36,
           "name": "ai_prompt_profile",
           "type": "TEXT",
           "notnull": true,
@@ -2107,7 +1490,7 @@
           "pk": false
         },
         {
-          "cid": 38,
+          "cid": 37,
           "name": "ai_latency_ms",
           "type": "INTEGER",
           "notnull": true,
@@ -2115,7 +1498,7 @@
           "pk": false
         },
         {
-          "cid": 39,
+          "cid": 38,
           "name": "regime",
           "type": "TEXT",
           "notnull": true,
@@ -2123,7 +1506,7 @@
           "pk": false
         },
         {
-          "cid": 40,
+          "cid": 39,
           "name": "sub_regime",
           "type": "TEXT",
           "notnull": true,
@@ -2131,7 +1514,7 @@
           "pk": false
         },
         {
-          "cid": 41,
+          "cid": 40,
           "name": "strategy_type",
           "type": "TEXT",
           "notnull": true,
@@ -2139,7 +1522,7 @@
           "pk": false
         },
         {
-          "cid": 42,
+          "cid": 41,
           "name": "regime_metrics",
           "type": "JSON",
           "notnull": false,
@@ -2147,7 +1530,7 @@
           "pk": false
         },
         {
-          "cid": 43,
+          "cid": 42,
           "name": "trough_price",
           "type": "FLOAT",
           "notnull": false,
@@ -2328,7 +1711,7 @@
     },
     {
       "name": "signals",
-      "sql": "CREATE TABLE signals (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tdirection VARCHAR(8) NOT NULL, \n\tscore FLOAT NOT NULL, \n\tfeatures JSON, \n\tai_action VARCHAR(16) NOT NULL, \n\tai_confidence FLOAT NOT NULL DEFAULT 0, \n\tai_reason TEXT NOT NULL, \n\tdecision VARCHAR(16) NOT NULL, \n\treject_reason VARCHAR(255) NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\trepeats INTEGER NOT NULL, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE signals (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tdirection VARCHAR(8) NOT NULL, \n\tscore FLOAT NOT NULL, \n\tfeatures JSON, \n\tai_action VARCHAR(16) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tdecision VARCHAR(16) NOT NULL, \n\treject_reason VARCHAR(255) NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\trepeats INTEGER NOT NULL, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_side TEXT NOT NULL DEFAULT '', \n\tgate_hits JSON, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -2389,14 +1772,6 @@
         },
         {
           "cid": 7,
-          "name": "ai_confidence",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": "0",
-          "pk": false
-        },
-        {
-          "cid": 8,
           "name": "ai_reason",
           "type": "TEXT",
           "notnull": true,
@@ -2404,7 +1779,7 @@
           "pk": false
         },
         {
-          "cid": 9,
+          "cid": 8,
           "name": "decision",
           "type": "VARCHAR(16)",
           "notnull": true,
@@ -2412,7 +1787,7 @@
           "pk": false
         },
         {
-          "cid": 10,
+          "cid": 9,
           "name": "reject_reason",
           "type": "VARCHAR(255)",
           "notnull": true,
@@ -2420,7 +1795,7 @@
           "pk": false
         },
         {
-          "cid": 11,
+          "cid": 10,
           "name": "mode",
           "type": "VARCHAR(8)",
           "notnull": true,
@@ -2428,7 +1803,7 @@
           "pk": false
         },
         {
-          "cid": 12,
+          "cid": 11,
           "name": "repeats",
           "type": "INTEGER",
           "notnull": true,
@@ -2436,7 +1811,7 @@
           "pk": false
         },
         {
-          "cid": 13,
+          "cid": 12,
           "name": "regime",
           "type": "TEXT",
           "notnull": true,
@@ -2444,7 +1819,7 @@
           "pk": false
         },
         {
-          "cid": 14,
+          "cid": 13,
           "name": "sub_regime",
           "type": "TEXT",
           "notnull": true,
@@ -2452,7 +1827,7 @@
           "pk": false
         },
         {
-          "cid": 15,
+          "cid": 14,
           "name": "strategy_type",
           "type": "TEXT",
           "notnull": true,
@@ -2460,8 +1835,24 @@
           "pk": false
         },
         {
-          "cid": 16,
+          "cid": 15,
           "name": "regime_metrics",
+          "type": "JSON",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 16,
+          "name": "ai_side",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 17,
+          "name": "gate_hits",
           "type": "JSON",
           "notnull": false,
           "default": null,
@@ -2647,7 +2038,7 @@
     },
     {
       "name": "trades",
-      "sql": "CREATE TABLE trades (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\texit_price FLOAT NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tnotional FLOAT NOT NULL, \n\tpnl FLOAT NOT NULL, \n\tpnl_pct FLOAT NOT NULL, \n\troi_pct FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\thold_seconds INTEGER NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\tai_confidence FLOAT NOT NULL DEFAULT 0, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tslippage_bps FLOAT NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\treviewed BOOLEAN NOT NULL, \n\treview_note TEXT NOT NULL, \n\tfeatures JSON, \n\tmantra_ids JSON, \n\tai_tuning_set_id INTEGER, \n\tdecision_id TEXT, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE trades (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\texit_price FLOAT NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tnotional FLOAT NOT NULL, \n\tpnl FLOAT NOT NULL, \n\tpnl_pct FLOAT NOT NULL, \n\troi_pct FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\thold_seconds INTEGER NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tslippage_bps FLOAT NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\treviewed BOOLEAN NOT NULL, \n\treview_note TEXT NOT NULL, \n\tfeatures JSON, \n\tdecision_id TEXT, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_gate TEXT NOT NULL DEFAULT '', \n\tfriction_bps REAL NOT NULL DEFAULT 0, \n\tvenue_sl_gap_bps REAL NOT NULL DEFAULT 0, \n\tfunding_paid REAL NOT NULL DEFAULT 0, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -2780,14 +2171,6 @@
         },
         {
           "cid": 16,
-          "name": "ai_confidence",
-          "type": "FLOAT",
-          "notnull": true,
-          "default": "0",
-          "pk": false
-        },
-        {
-          "cid": 17,
           "name": "ai_reason",
           "type": "TEXT",
           "notnull": true,
@@ -2795,7 +2178,7 @@
           "pk": false
         },
         {
-          "cid": 18,
+          "cid": 17,
           "name": "signal_score",
           "type": "FLOAT",
           "notnull": true,
@@ -2803,7 +2186,7 @@
           "pk": false
         },
         {
-          "cid": 19,
+          "cid": 18,
           "name": "slippage_bps",
           "type": "FLOAT",
           "notnull": true,
@@ -2811,7 +2194,7 @@
           "pk": false
         },
         {
-          "cid": 20,
+          "cid": 19,
           "name": "mode",
           "type": "VARCHAR(8)",
           "notnull": true,
@@ -2819,7 +2202,7 @@
           "pk": false
         },
         {
-          "cid": 21,
+          "cid": 20,
           "name": "reviewed",
           "type": "BOOLEAN",
           "notnull": true,
@@ -2827,7 +2210,7 @@
           "pk": false
         },
         {
-          "cid": 22,
+          "cid": 21,
           "name": "review_note",
           "type": "TEXT",
           "notnull": true,
@@ -2835,7 +2218,7 @@
           "pk": false
         },
         {
-          "cid": 23,
+          "cid": 22,
           "name": "features",
           "type": "JSON",
           "notnull": false,
@@ -2843,23 +2226,7 @@
           "pk": false
         },
         {
-          "cid": 24,
-          "name": "mantra_ids",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 25,
-          "name": "ai_tuning_set_id",
-          "type": "INTEGER",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 26,
+          "cid": 23,
           "name": "decision_id",
           "type": "TEXT",
           "notnull": false,
@@ -2867,7 +2234,7 @@
           "pk": false
         },
         {
-          "cid": 27,
+          "cid": 24,
           "name": "ai_action",
           "type": "TEXT",
           "notnull": true,
@@ -2875,7 +2242,7 @@
           "pk": false
         },
         {
-          "cid": 28,
+          "cid": 25,
           "name": "ai_scale",
           "type": "REAL",
           "notnull": true,
@@ -2883,7 +2250,7 @@
           "pk": false
         },
         {
-          "cid": 29,
+          "cid": 26,
           "name": "ai_reviewed",
           "type": "BOOLEAN",
           "notnull": true,
@@ -2891,7 +2258,7 @@
           "pk": false
         },
         {
-          "cid": 30,
+          "cid": 27,
           "name": "ai_provider",
           "type": "TEXT",
           "notnull": true,
@@ -2899,7 +2266,7 @@
           "pk": false
         },
         {
-          "cid": 31,
+          "cid": 28,
           "name": "ai_model",
           "type": "TEXT",
           "notnull": true,
@@ -2907,7 +2274,7 @@
           "pk": false
         },
         {
-          "cid": 32,
+          "cid": 29,
           "name": "ai_prompt_profile",
           "type": "TEXT",
           "notnull": true,
@@ -2915,7 +2282,7 @@
           "pk": false
         },
         {
-          "cid": 33,
+          "cid": 30,
           "name": "ai_latency_ms",
           "type": "INTEGER",
           "notnull": true,
@@ -2923,7 +2290,7 @@
           "pk": false
         },
         {
-          "cid": 34,
+          "cid": 31,
           "name": "regime",
           "type": "TEXT",
           "notnull": true,
@@ -2931,7 +2298,7 @@
           "pk": false
         },
         {
-          "cid": 35,
+          "cid": 32,
           "name": "sub_regime",
           "type": "TEXT",
           "notnull": true,
@@ -2939,7 +2306,7 @@
           "pk": false
         },
         {
-          "cid": 36,
+          "cid": 33,
           "name": "strategy_type",
           "type": "TEXT",
           "notnull": true,
@@ -2947,11 +2314,43 @@
           "pk": false
         },
         {
-          "cid": 37,
+          "cid": 34,
           "name": "regime_metrics",
           "type": "JSON",
           "notnull": false,
           "default": null,
+          "pk": false
+        },
+        {
+          "cid": 35,
+          "name": "ai_gate",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 36,
+          "name": "friction_bps",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 37,
+          "name": "venue_sl_gap_bps",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 38,
+          "name": "funding_paid",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
           "pk": false
         }
       ],
@@ -3036,19 +2435,6 @@
               "seqno": 1,
               "cid": 13,
               "name": "closed_at"
-            }
-          ]
-        },
-        {
-          "name": "ix_trades_ai_tuning_set_id",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 25,
-              "name": "ai_tuning_set_id"
             }
           ]
         }
@@ -3818,14 +3204,6 @@
         },
         {
           "cid": 2,
-          "name": "role",
-          "type": "TEXT",
-          "notnull": true,
-          "default": "'signal_generation'",
-          "pk": false
-        },
-        {
-          "cid": 3,
           "name": "version",
           "type": "TEXT",
           "notnull": true,
@@ -3833,7 +3211,7 @@
           "pk": false
         },
         {
-          "cid": 4,
+          "cid": 3,
           "name": "source_sha256",
           "type": "TEXT",
           "notnull": true,
@@ -3841,7 +3219,7 @@
           "pk": false
         },
         {
-          "cid": 5,
+          "cid": 4,
           "name": "source_path",
           "type": "TEXT",
           "notnull": true,
@@ -3849,7 +3227,7 @@
           "pk": false
         },
         {
-          "cid": 6,
+          "cid": 5,
           "name": "binary_path",
           "type": "TEXT",
           "notnull": true,
@@ -3857,7 +3235,7 @@
           "pk": false
         },
         {
-          "cid": 7,
+          "cid": 6,
           "name": "manifest_json",
           "type": "TEXT",
           "notnull": true,
@@ -3865,7 +3243,7 @@
           "pk": false
         },
         {
-          "cid": 8,
+          "cid": 7,
           "name": "status",
           "type": "TEXT",
           "notnull": true,
@@ -3873,7 +3251,7 @@
           "pk": false
         },
         {
-          "cid": 9,
+          "cid": 8,
           "name": "created_at",
           "type": "INTEGER",
           "notnull": true,
@@ -3881,7 +3259,7 @@
           "pk": false
         },
         {
-          "cid": 10,
+          "cid": 9,
           "name": "activated_at",
           "type": "INTEGER",
           "notnull": false,
@@ -3889,7 +3267,7 @@
           "pk": false
         },
         {
-          "cid": 11,
+          "cid": 10,
           "name": "retired_at",
           "type": "INTEGER",
           "notnull": false,
@@ -3897,7 +3275,7 @@
           "pk": false
         },
         {
-          "cid": 12,
+          "cid": 11,
           "name": "rollback_reason",
           "type": "TEXT",
           "notnull": false,
@@ -3905,7 +3283,7 @@
           "pk": false
         },
         {
-          "cid": 13,
+          "cid": 12,
           "name": "build_log",
           "type": "TEXT",
           "notnull": true,
@@ -3913,7 +3291,7 @@
           "pk": false
         },
         {
-          "cid": 14,
+          "cid": 13,
           "name": "trigger",
           "type": "TEXT",
           "notnull": true,
@@ -3921,7 +3299,7 @@
           "pk": false
         },
         {
-          "cid": 15,
+          "cid": 14,
           "name": "metrics_json",
           "type": "TEXT",
           "notnull": true,
@@ -4006,56 +3384,15 @@
       "foreign_keys": []
     },
     {
-      "name": "model_role_active",
-      "sql": "CREATE TABLE model_role_active (\n\trole TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \n\tprevious_version_id INTEGER, updated_at INTEGER NOT NULL\n)",
-      "row_count": 0,
-      "columns": [
-        {
-          "cid": 0,
-          "name": "role",
-          "type": "TEXT",
-          "notnull": false,
-          "default": null,
-          "pk": true
-        },
-        {
-          "cid": 1,
-          "name": "version_id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 2,
-          "name": "previous_version_id",
-          "type": "INTEGER",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 3,
-          "name": "updated_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        }
-      ],
-      "indexes": [],
-      "foreign_keys": []
-    },
-    {
-      "name": "tuning_records",
-      "sql": "CREATE TABLE tuning_records (\n\tid INTEGER PRIMARY KEY, ts INTEGER NOT NULL, \n\tcategory TEXT NOT NULL DEFAULT 'model', domain TEXT NOT NULL, \n\tmodel_name TEXT NOT NULL DEFAULT '', from_version TEXT NOT NULL DEFAULT '', \n\tto_version TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, status TEXT NOT NULL, \n\tmessage TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', \n\tchanges_json TEXT NOT NULL DEFAULT '{}', \n\terror TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL\n)",
+      "name": "shadow_records",
+      "sql": "CREATE TABLE shadow_records (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_date TEXT NOT NULL, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tsource TEXT NOT NULL, \n\tgate_hits TEXT NOT NULL DEFAULT '[]', \n\tleverage REAL NOT NULL, \n\thorizon_bars INTEGER NOT NULL, \n\toutcome TEXT NOT NULL, \n\troi REAL NOT NULL, \n\tatr_pct REAL NOT NULL, \n\ttp_pct REAL NOT NULL, \n\tsl_pct REAL NOT NULL, \n\tparams_hash TEXT NOT NULL DEFAULT '', \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
           "cid": 0,
           "name": "id",
           "type": "INTEGER",
-          "notnull": false,
+          "notnull": true,
           "default": null,
           "pk": true
         },
@@ -4069,15 +3406,15 @@
         },
         {
           "cid": 2,
-          "name": "category",
+          "name": "trade_date",
           "type": "TEXT",
           "notnull": true,
-          "default": "'model'",
+          "default": null,
           "pk": false
         },
         {
           "cid": 3,
-          "name": "domain",
+          "name": "symbol",
           "type": "TEXT",
           "notnull": true,
           "default": null,
@@ -4085,119 +3422,115 @@
         },
         {
           "cid": 4,
-          "name": "model_name",
+          "name": "direction",
           "type": "TEXT",
           "notnull": true,
-          "default": "''",
+          "default": null,
           "pk": false
         },
         {
           "cid": 5,
-          "name": "from_version",
+          "name": "source",
           "type": "TEXT",
           "notnull": true,
-          "default": "''",
+          "default": null,
           "pk": false
         },
         {
           "cid": 6,
-          "name": "to_version",
+          "name": "gate_hits",
           "type": "TEXT",
           "notnull": true,
-          "default": "''",
+          "default": "'[]'",
           "pk": false
         },
         {
           "cid": 7,
-          "name": "trigger",
-          "type": "TEXT",
+          "name": "leverage",
+          "type": "REAL",
           "notnull": true,
           "default": null,
           "pk": false
         },
         {
           "cid": 8,
-          "name": "status",
-          "type": "TEXT",
+          "name": "horizon_bars",
+          "type": "INTEGER",
           "notnull": true,
           "default": null,
           "pk": false
         },
         {
           "cid": 9,
-          "name": "message",
+          "name": "outcome",
           "type": "TEXT",
           "notnull": true,
-          "default": "''",
+          "default": null,
           "pk": false
         },
         {
           "cid": 10,
-          "name": "reason",
-          "type": "TEXT",
+          "name": "roi",
+          "type": "REAL",
           "notnull": true,
-          "default": "''",
+          "default": null,
           "pk": false
         },
         {
           "cid": 11,
-          "name": "changes_json",
-          "type": "TEXT",
+          "name": "atr_pct",
+          "type": "REAL",
           "notnull": true,
-          "default": "'{}'",
+          "default": null,
           "pk": false
         },
         {
           "cid": 12,
-          "name": "error",
-          "type": "TEXT",
+          "name": "tp_pct",
+          "type": "REAL",
           "notnull": true,
-          "default": "''",
+          "default": null,
           "pk": false
         },
         {
           "cid": 13,
-          "name": "created_at",
-          "type": "INTEGER",
+          "name": "sl_pct",
+          "type": "REAL",
           "notnull": true,
           "default": null,
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "params_hash",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
           "pk": false
         }
       ],
       "indexes": [
         {
-          "name": "ix_tuning_records_ts",
+          "name": "ix_shadow_records_date",
           "unique": false,
           "origin": "c",
-          "partial": false,
           "columns": [
             {
-              "seqno": 0,
-              "cid": 1,
-              "name": "ts"
+              "name": "trade_date"
             }
           ]
         },
         {
-          "name": "ix_tuning_records_domain",
+          "name": "ix_shadow_records_ts",
           "unique": false,
           "origin": "c",
-          "partial": false,
           "columns": [
             {
-              "seqno": 0,
-              "cid": 3,
-              "name": "domain"
-            },
-            {
-              "seqno": 1,
-              "cid": 1,
               "name": "ts"
             }
           ]
         }
-      ],
-      "foreign_keys": []
+      ]
     }
   ]
 }

@@ -60,8 +60,7 @@ describe('后台工作区路由', () => {
 
 
 
-      evolution: '/admin/ai/evolution',
-      journal: '/admin/ai/journal',
+
       strategy: '/admin/settings/params',
       backup: '/admin/settings/backup',
       'dead-letters': '/admin/settings/dead-letters',

@@ -78,7 +78,7 @@ pub struct RunConfig {
     /// 0 = 使用模型止损距离；>0 强制使用全局止损百分比。
     pub global_stop_pct: f64,
     /// 0 = 不启用固定止盈（由模型止损/超时管理）。
-    pub global_take_profit_pct: f64,
+    pub take_profit_pct: f64,
     pub costs: costs::Costs,
     pub execution: Execution,
     pub model_version: String,
@@ -109,7 +109,7 @@ impl Default for RunConfig {
             max_same_direction: 2,
             max_hold_bars: 0,
             global_stop_pct: 0.0,
-            global_take_profit_pct: 0.0,
+            take_profit_pct: 0.0,
             costs: costs::Costs::default(),
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
