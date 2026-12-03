@@ -472,7 +472,7 @@ fn drop_legacy_removed_params(conn: &Connection) -> Result<(), String> {
 /// 历史修复：旧版本实盘成交后没有把信号审计从 pending 改成 opened。
 ///
 /// 只回填能明确匹配到已成交开仓单的记录，真实挂单未成交的 pending 保持不动。
-fn backfill_opened_signals(conn: &Connection) -> Result<(), String> {
+pub(crate) fn backfill_opened_signals(conn: &Connection) -> Result<(), String> {
     if !table_exists(conn, "signals")? || !table_exists(conn, "orders")? {
         return Ok(());
     }

@@ -291,11 +291,15 @@ impl AuditSignal {
 
 /// 把拒绝原因归到稳定的闸门类别；前缀匹配保证同一类原因不会因数字变化而漂移。
 fn classify_gate(reason: &str, _stage: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 10] = [
+    const PREFIXES: [(&str, &str); 14] = [
         ("资金费率不利", "funding_veto"),
         ("负面事件否决", "news_veto"),
         ("同向持仓", "direction_limit"),
         ("高相关同向持仓", "correlation_limit"),
+        ("波动率过高", "volatility_filter"),
+        ("波动率过低", "volatility_filter"),
+        ("量能不足", "volume_filter"),
+        ("成交量不足", "volume_filter"),
         ("AI 命中败率特征拒", "ai_loss_signature"),
         ("AI 引用未授权败率特征编号", "ai_loss_signature"),
         ("AI 复核失败", "ai_fail_open"),
@@ -623,11 +627,13 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 9] = [
+const GATE_KEYS: [&str; 11] = [
     "funding_veto",
     "news_veto",
     "direction_limit",
     "correlation_limit",
+    "volatility_filter",
+    "volume_filter",
     "ai_loss_signature",
     "ai_fail_open",
     "ai_direction",
@@ -713,7 +719,9 @@ pub fn half_ai_stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) -
             "other"
         };
         if let Some(slot) = gates.get_mut(gate_key) {
-            *slot += 1;
+            if row.decision == "rejected" {
+                *slot += 1;
+            }
         }
         // fail-open 的 gate 通常是 none，不能只靠 gate 计数；
         // 已按 ai_fail_open 闸门计过数的行不再重复累加。
@@ -1159,7 +1167,10 @@ mod tests {
         assert_eq!(value["gates"]["funding_veto"], 1);
         assert_eq!(value["gates"]["ai_loss_signature"], 1);
         assert_eq!(value["gates"]["ai_fail_open"], 1);
-        assert_eq!(value["gates"]["none"], 2);
+        assert_eq!(
+            value["gates"]["none"], 0,
+            "闸门分布只统计 rejected；opened/flat 不计入"
+        );
         assert_eq!(
             value["gates"]["direction_limit"], 0,
             "窗口外的闸门不应计数"
@@ -1218,7 +1229,10 @@ mod tests {
             "trace 标记 + gate 标记都要计入，且同一行不重复"
         );
         assert_eq!(value["gates"]["ai_fail_open"], 2);
-        assert_eq!(value["gates"]["none"], 2, "正常开仓仍归 none");
+        assert_eq!(
+            value["gates"]["none"], 0,
+            "正常开仓不属于 rejected，不进入闸门分布"
+        );
     }
 
     #[test]
@@ -1923,7 +1937,9 @@ mod tests {
 
         assert_eq!(classify_gate("方向不一致", ""), "ai_direction");
         assert_eq!(classify_gate("AI 方向为 short", ""), "ai_direction");
-        assert_eq!(classify_gate("量能不足", ""), "other");
+        assert_eq!(classify_gate("量能不足 0.79 < 0.8", ""), "volume_filter");
+        assert_eq!(classify_gate("波动率过高 5.2% > 4%", ""), "volatility_filter");
+        assert_eq!(classify_gate("量能不足", ""), "volume_filter");
     }
 
     #[test]

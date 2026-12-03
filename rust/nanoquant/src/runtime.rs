@@ -2196,6 +2196,10 @@ impl EngineRuntime {
             risk_gate.as_deref(),
             execution_gate.as_deref(),
         )?);
+        // 实盘成交后把 pending 审计行补成 opened；否则总览「开 0」和 AI 否决率口径会失真。
+        if let Err(error) = crate::schema::backfill_opened_signals(&tx) {
+            tracing::warn!(%error, "回填已开仓信号失败，不影响交易");
+        }
         preview_value["engine_enabled"] = serde_json::json!(engine_is_enabled);
         preview_value["executed"] = serde_json::json!(executed);
         preview_value["venue_closed"] = serde_json::json!(venue_closed);

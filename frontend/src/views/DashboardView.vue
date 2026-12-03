@@ -178,6 +178,8 @@ const HALF_AI_GATE_LABELS: Record<string, string> = {
   news_veto: '负面资讯',
   direction_limit: '同向持仓上限',
   correlation_limit: '相关性上限',
+  volatility_filter: '波动率过滤',
+  volume_filter: '量能过滤',
   ai_loss_signature: '败率特征',
   ai_fail_open: 'AI 失败放行',
 
@@ -242,8 +244,30 @@ function cssVar(name: string, fallback: string) {
   return value || fallback
 }
 
+/** 权益曲线末点用实时账户快照补齐，避免图表与顶部 KPI 差一截。 */
+const equityPoints = computed(() => {
+  const points = [...equity.value]
+  const live = account.value
+  if (live.source !== 'live' || live.stale || !(live.updated_at > 0) || !(live.equity > 0)) {
+    return points
+  }
+  const point = {
+    ts: Number(live.updated_at),
+    wallet: Number(live.wallet || 0),
+    unrealized: Number(live.equity) - Number(live.wallet || 0),
+    available: Number(live.available || 0),
+    margin_used: Number(live.margin_used || 0),
+    positions: Number(live.positions || 0),
+  }
+  if (!points.length) return [point]
+  const last = points[points.length - 1]
+  if (point.ts === last.ts) points[points.length - 1] = point
+  else if (point.ts > last.ts) points.push(point)
+  return points
+})
+
 const equityOption = computed(() => {
-  const points = equity.value
+  const points = equityPoints.value
   const panel = cssVar('--panel', '#111113')
   const line = cssVar('--line', 'rgba(255,255,255,.10)')
   const muted = cssVar('--muted', '#a1a1aa')
@@ -410,10 +434,10 @@ useSilentRefresh(load, 3000)
       <div class="panel studio-card span2" data-card="equity">
         <div class="panel-hd">
           <span class="panel-title">权益曲线 · 48H</span>
-          <div class="right"><span class="tag tag-dim">{{ equity.length }} 个采样点</span></div>
+          <div class="right"><span class="tag tag-dim">{{ equityPoints.length }} 个采样点</span></div>
         </div>
         <div class="panel-body">
-          <EChart v-if="equity.length > 1" :option="equityOption" height="240px" />
+          <EChart v-if="equityPoints.length > 1" :option="equityOption" height="240px" />
           <div v-else class="empty">权益采样将在引擎运行后每 60 秒记录一次</div>
         </div>
       </div>
