@@ -3665,40 +3665,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }
                 continue;
             }
-            let open_side: Option<String> = tx
-                .query_row(
-                    "SELECT side FROM positions WHERE mode=?1 AND symbol=?2 AND status='open' \
-                     ORDER BY id LIMIT 1",
-                    rusqlite::params![mode, symbol],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?;
-            if let Some(open_side) = open_side {
-                // 已有持仓时不再生成同向加仓或反向开仓候选；
-                // 反向信号仍保留给 manage 的 exit_threshold 做平仓判断。
-                let opposite = signal.side != open_side;
-                let reason = if opposite {
-                    "已有反向持仓，模型翻转信号仅用于平仓判断，不新开仓"
-                } else {
-                    "已有同向持仓，忽略重复开仓信号"
-                };
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(signal.score)
-                    .with_stage("position")
-                    .with_features(serde_json::json!({
-                        "open_position_side": open_side,
-                        "reverse_signal": opposite,
-                        "signal_side": &signal.side,
-                    }))
-                    .with_decision("flat")
-                    .with_reject_reason(reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "持仓反向信号审计写入失败，不影响平仓判断");
-                }
-                continue;
-            }
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
                 loss_signature_candle_metrics(&market.candles, &signal.side, price);
