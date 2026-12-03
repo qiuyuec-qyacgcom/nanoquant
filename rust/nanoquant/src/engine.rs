@@ -1858,6 +1858,16 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         .and_then(|value| value["ts"].as_i64())
         .unwrap_or(0);
     let live_fresh = live_ts > 0 && now - live_ts < 30;
+    let refresh_error = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='account.live.error'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value["error"].as_str().map(str::to_string))
+        .unwrap_or_default();
     let snapshot_equity = snapshot
         .as_ref()
         .and_then(|value| value["account"]["equity"].as_f64());
@@ -1951,6 +1961,11 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
             true,
             "账户快照不可用，显示初始资金",
         )
+    };
+    let error = if source == "snapshot" && !refresh_error.is_empty() {
+        format!("实时账户快照不可用: {refresh_error}")
+    } else {
+        error.to_string()
     };
     json!({
         "equity": round4(equity),
@@ -2314,12 +2329,23 @@ mod tests {
             .to_string()],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO engine_state VALUES('account.live.error',?1)",
+            [json!({"ts": 1, "error": "HTTP 401"})
+                .to_string()],
+        )
+        .unwrap();
         let view = account_view(&conn, "live");
         assert_eq!(view["source"], "snapshot");
         assert_eq!(view["equity"], json!(105.0));
         assert_eq!(view["wallet"], json!(95.0));
         assert_eq!(view["unrealized"], json!(10.0));
         assert_eq!(view["stale"], json!(true), "快照必须明确标记为陈旧");
+        assert_eq!(
+            view["error"],
+            json!("实时账户快照不可用: HTTP 401"),
+            "回退到旧快照时必须展示真实的刷新失败原因"
+        );
     }
 
     #[tokio::test]

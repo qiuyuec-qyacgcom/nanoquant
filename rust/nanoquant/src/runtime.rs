@@ -1436,7 +1436,15 @@ impl EngineControl {
             self.account_snapshot("live"),
         )
         .await
-        .map_err(|_| "账户快照超时（15 秒）".to_string())??;
+        .map_err(|_| "账户快照超时（15 秒）".to_string())
+        .and_then(|result| result);
+        let account = match account {
+            Ok(account) => account,
+            Err(error) => {
+                self.record_account_refresh_error(&error);
+                return Err(error);
+            }
+        };
         crate::user_stream::store_account(&account);
         let payload = serde_json::json!({
             "ts": crate::now(),
@@ -1454,8 +1462,24 @@ impl EngineControl {
             "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('account.live',?1,?2)",
             rusqlite::params![payload.to_string(), crate::now()],
         )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        let _ = conn.execute(
+            "DELETE FROM engine_state WHERE key='account.live.error'",
+            [],
+        );
+        Ok(())
+    }
+
+    /// 写入最近一次账户刷新失败，status 会把它展示出来，避免只看到笼统的“不可用”。
+    fn record_account_refresh_error(&self, error: &str) {
+        let Ok(conn) = self.db.conn.lock() else {
+            return;
+        };
+        let payload = serde_json::json!({"ts": crate::now(), "error": error});
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('account.live.error',?1,?2)",
+            rusqlite::params![payload.to_string(), crate::now()],
+        );
     }
 
     fn mode(&self) -> String {

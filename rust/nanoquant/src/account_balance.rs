@@ -1,12 +1,16 @@
-//! 账户余额刷新：用户数据流事件触发 + 低频 REST 兜底。
+//! 账户余额刷新：用户数据流事件触发 + 3 秒 REST 兜底。
 //!
 //! `ACCOUNT_UPDATE` 到达后标记 dirty，本任务立即用 REST 校准一次权益/可用；
-//! 没有用户流时保留 3 秒轮询，避免可用余额变化影响开仓。
+//! 用户流的增量事件不能保证权益随标记价实时变化，因此无论是否连上用户流，
+//! 都保留 3 秒 REST 轮询，保证 `/engine/status` 的账户快照始终新鲜。
 
 use tokio::sync::watch;
 use tokio::time::Duration;
 
 use crate::runtime::EngineControl;
+
+/// 账户 REST 兜底间隔：权益/可用余额必须实时，不能等用户流事件。
+const REFRESH_SEC: i64 = 3;
 
 pub(crate) async fn run_account_balance_task(
     db: crate::db::Db,
@@ -22,12 +26,7 @@ pub(crate) async fn run_account_balance_task(
         }
         let now = crate::now();
         let dirty = crate::user_stream::is_account_dirty();
-        let fallback_sec = if crate::user_stream::env_matches(true) {
-            60
-        } else {
-            3
-        };
-        if dirty || now.saturating_sub(last_rest) >= fallback_sec {
+        if dirty || now.saturating_sub(last_rest) >= REFRESH_SEC {
             match control.refresh_account_live().await {
                 Ok(()) => {
                     crate::user_stream::clear_account_dirty();
