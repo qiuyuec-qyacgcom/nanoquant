@@ -2718,10 +2718,10 @@ fn managed_positions(
             .filter(|position| position.qty > 0.0)
             .map(|position| (position.symbol.as_str(), position.side.as_str()))
             .collect();
-        let locals: Vec<(String, String, f64)> = {
+let locals: Vec<(String, String, f64, i64)> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT symbol,side,COALESCE(mark_price,0) FROM positions \
+                    "SELECT symbol,side,COALESCE(mark_price,0),opened_at FROM positions \
                      WHERE mode='live' AND status='open'",
                 )
                 .map_err(|error| error.to_string())?;
@@ -2731,6 +2731,7 @@ fn managed_positions(
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                        row.get::<_, i64>(3)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -2740,14 +2741,19 @@ fn managed_positions(
         if locals.is_empty() {
             return Ok(Vec::new());
         }
+        let now = crate::now();
         let fee_rate = Self::risk_settings(tx)?["fee_rate_taker"]
             .as_f64()
             .unwrap_or(0.0005);
         let mut closed = Vec::new();
-        for (symbol, side, stored_mark) in locals {
+        for (symbol, side, stored_mark, opened_at) in locals {
+            if opened_at > 0 && now.saturating_sub(opened_at) < 180 {
+                continue;
+            }
             if venue.contains(&(symbol.as_str(), side.as_str())) {
                 continue;
             }
+
             let mark = snapshot
                 .markets
                 .iter()
@@ -2864,15 +2870,33 @@ fn managed_positions(
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|error| error.to_string())?
         };
-        if locals.is_empty() {
+        let symbols: Vec<String> = if locals.is_empty() {
+            // 本地账本为空时仍必须去交易所取仓，否则永远无法接管已有持仓；
+            // provider 构造需要一个标的列表，这里用当前标的池兜底。
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT symbol FROM trading_symbols WHERE enabled!=0 ORDER BY symbol")
+                .map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        } else {
+            locals
+                .iter()
+                .map(|(symbol, _, _, _)| symbol.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        if symbols.is_empty() {
             return Ok(Vec::new());
         }
-        let symbols: Vec<String> = locals
-            .iter()
-            .map(|(symbol, _, _, _)| symbol.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let provider = crate::providers::BinanceProvider::with_symbols(
             &creds.base,
             symbols,
