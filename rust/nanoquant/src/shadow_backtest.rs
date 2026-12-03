@@ -278,30 +278,57 @@ async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Jso
     let cutoff = day_start(crate::now()) - days * 86_400;
     let conn = db.lock();
     let mut stmt = match conn.prepare(
-        "SELECT leverage, source, COUNT(*), SUM(outcome='win'), SUM(outcome='timeout'), AVG(roi) \
-         FROM shadow_records WHERE ts>=?1 GROUP BY leverage, source ORDER BY leverage, source",
+        "SELECT leverage, source, \
+         CASE WHEN ((ts + 28800) % 86400) / 3600 >= 12 AND ((ts + 28800) % 86400) / 3600 < 18 \
+              THEN '12-18' ELSE 'other' END AS session, \
+         COUNT(*), SUM(outcome='win'), SUM(outcome='timeout'), AVG(roi) \
+         FROM shadow_records WHERE ts>=?1 GROUP BY leverage, source, session \
+         ORDER BY leverage, source, session",
     ) {
         Ok(stmt) => stmt,
         Err(error) => return Json(json!({"error": error.to_string()})),
     };
     let rows = stmt
         .query_map([cutoff], |row| {
-            let total: i64 = row.get(2)?;
-            let wins: i64 = row.get(3)?;
+            let total: i64 = row.get(3)?;
+            let wins: i64 = row.get(4)?;
             Ok(json!({
                 "leverage": row.get::<_, f64>(0)?,
                 "source": row.get::<_, String>(1)?,
+                "session": row.get::<_, String>(2)?,
                 "samples": total,
                 "win_rate_pct": if total > 0 { wins as f64 / total as f64 * 100.0 } else { 0.0 },
-                "timeout_pct": if total > 0 { row.get::<_, i64>(4)? as f64 / total as f64 * 100.0 } else { 0.0 },
-                "avg_roi": row.get::<_, f64>(5)?,
+                "timeout_pct": if total > 0 { row.get::<_, i64>(5)? as f64 / total as f64 * 100.0 } else { 0.0 },
+                "avg_roi": row.get::<_, f64>(6)?,
             }))
         })
         .ok();
     let items: Vec<Value> = rows
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default();
-    Json(json!({"days": days, "items": items}))
+    let candidate_symbols: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT symbol) FROM signals WHERE ts>=?1 AND direction IN ('long','short')",
+            [cutoff],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let covered_symbols: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT symbol) FROM shadow_records WHERE ts>=?1",
+            [cutoff],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    Json(json!({
+        "days": days,
+        "coverage": {
+            "candidate_symbols": candidate_symbols,
+            "covered_symbols": covered_symbols,
+            "note": "仅本地 15m 缓存覆盖的标的参与重演；缺失缓存的标的自动跳过",
+        },
+        "items": items,
+    }))
 }
 
 #[derive(Deserialize)]

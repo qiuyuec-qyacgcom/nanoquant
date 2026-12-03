@@ -6,6 +6,7 @@ import { timeStr } from '../utils/format'
 interface SummaryRow {
   leverage: number
   source: string
+  session: string
   samples: number
   win_rate_pct: number
   timeout_pct: number
@@ -30,6 +31,7 @@ interface ShadowRecord {
 const days = ref(7)
 const summary = ref<SummaryRow[]>([])
 const records = ref<ShadowRecord[]>([])
+const coverage = ref<{ candidate_symbols: number; covered_symbols: number; note?: string } | null>(null)
 const loading = ref(false)
 const error = ref('')
 
@@ -63,6 +65,7 @@ async function load() {
       http.get('/shadow/records?limit=200'),
     ])
     summary.value = summaryBody.items || []
+    coverage.value = summaryBody.coverage || null
     records.value = recordsBody.items || []
   } catch (err: any) {
     error.value = err?.message || String(err)
@@ -99,6 +102,7 @@ onMounted(load)
         <div class="metric"><span>样本数</span><span class="mono">{{ totals.samples }}</span></div>
         <div class="metric"><span>整体胜率</span><span class="mono">{{ totals.winRate.toFixed(1) }}%</span></div>
         <div class="metric"><span>覆盖窗口</span><span class="mono">{{ days }} 天</span></div>
+        <div class="metric"><span>缓存覆盖标的</span><span class="mono">{{ coverage ? coverage.covered_symbols + '/' + coverage.candidate_symbols : '--' }}</span></div>
       </div>
     </div>
 
@@ -107,7 +111,7 @@ onMounted(load)
       <div class="panel-body">
         <table class="table">
           <thead>
-            <tr><th>杠杆</th><th>来源</th><th>样本</th><th>胜率</th><th>超时率</th><th>平均 ROI/笔</th></tr>
+            <tr><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>胜率</th><th>超时率</th><th>平均 ROI/笔</th></tr>
           </thead>
           <tbody>
             <tr v-for="row in summary" :key="`${row.leverage}-${row.source}`">
@@ -118,7 +122,7 @@ onMounted(load)
               <td class="mono">{{ row.timeout_pct.toFixed(1) }}%</td>
               <td class="mono" :class="row.avg_roi >= 0 ? 'up' : 'down'">{{ row.avg_roi.toFixed(2) }}%</td>
             </tr>
-            <tr v-if="!summary.length"><td colspan="6" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
+            <tr v-if="!summary.length"><td colspan="7" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
           </tbody>
         </table>
       </div>
