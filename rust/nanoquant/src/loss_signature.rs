@@ -185,19 +185,19 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     )?;
     migrate_legacy_feature_keys(conn)?;
     seed(conn)?;
-    migrate_seed_rows_v2(conn)
+    migrate_seed_rows_v2(conn)?;
+    remove_seed_s7_v3(conn)
 }
 
 /// 种子只是初始库数据，后续新增/删除特征不需要改代码。
-fn seed_rows() -> [(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, f64, f64, f64, i64, &'static str); 7] {
+fn seed_rows() -> [(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, f64, f64, f64, i64, &'static str); 6] {
     [
         ("S1", "入场波动不足", "atr_pct", OPERATOR_LT, "volatility", "pct", 1.47, 83.3, 38.8, 72, "ATR 低于 1.47% 的低波动样本历史亏损率 83.3%；阈值需按当前 ATR 周期重标"),
         ("S2", "信号边际过薄", "expected_edge_bps", OPERATOR_LT, "edge", "bps", 56.0, 67.4, 22.9, 86, "expected_edge_bps 不高于 56 的样本亏损率 67.4%"),
         ("S3", "追价（贴区间不利端）", "chase_distance_pct", OPERATOR_LT, "position", "pct", 0.73, 58.6, 14.1, 70, "离 24h 不利端距离不高于 0.73% 的追价样本；待生产口径重新标定"),
         ("S4", "逆势进场", "trend_consistency", OPERATOR_LT, "trend", "ratio", 0.42, 57.8, 13.3, 83, "近 12 根 bar 同向占比不高于 0.42 的逆势样本亏损率 57.8%"),
-        ("S5", "流动性差", "spread_bps", OPERATOR_GT, "liquidity", "bps", 6.36, 52.9, 8.3, 70, "spread_bps 不低于 6.36 的流动性差样本亏损率 52.9%"),
+        ("S5", "流动性差", "spread_bps", OPERATOR_GT, "liquidity", "bps", 6.36, 52.9, 8.3, 70, "spread_bps 不低于 6.36；三种 TP/SL 结构下复算为负提升，转 active 前必须重标"),
         ("S6", "缩量进场", "volume_impact", OPERATOR_LT, "volume", "ratio", 0.72, 51.0, 6.5, 104, "入场 bar 量能冲击不高于 0.72 的缩量样本亏损率 51.0%"),
-        ("S7", "量能异常", "vol_ratio", OPERATOR_GT, "volume", "ratio", 1.02, 49.3, 4.8, 71, "取证口径与复算口径方向冲突，待影子回测裁决"),
     ]
 }
 
@@ -245,6 +245,35 @@ fn migrate_seed_rows_v2(conn: &Connection) -> Result<(), String> {
         [now],
     )
     .map_err(|error| format!("写入败率种子迁移标记失败: {error}"))?;
+    Ok(())
+}
+
+/// S7（vol_ratio）在三种 TP/SL 结构下均无有效信号，永久移除种子行；
+/// 人工新增的其它 vol_ratio 条目不受影响。
+fn remove_seed_s7_v3(conn: &Connection) -> Result<(), String> {
+    let done = conn
+        .query_row(
+            "SELECT 1 FROM engine_state WHERE key='migration.loss_signature_remove_s7_v3'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM loss_signatures WHERE code='S7' AND source=?1",
+        [SEED_SOURCE],
+    )
+    .map_err(|error| format!("删除 S7 种子失败: {error}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+         VALUES('migration.loss_signature_remove_s7_v3','done',?1)",
+        [crate::now()],
+    )
+    .map_err(|error| format!("写入 S7 删除标记失败: {error}"))?;
     Ok(())
 }
 
@@ -1130,7 +1159,7 @@ mod tests {
             &extreme,
         );
         let codes: HashSet<String> = hits.iter().map(|hit| hit.code.clone()).collect();
-        for code in ["S1", "S2", "S3", "S4", "S5", "S6", "S7"] {
+        for code in ["S1", "S2", "S3", "S4", "S5", "S6"] {
             assert!(codes.contains(code), "种子 {code} 应被命中");
         }
     }
@@ -1140,7 +1169,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
         let all = load_all(&conn).unwrap();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 6);
         assert!(
             all.iter().all(|row| row.status == "pending" && !row.enabled),
             "标定完成前种子不得自动生效"
@@ -1167,20 +1196,20 @@ mod tests {
                 "{code} 方向必须与取证口径一致"
             );
         }
-        let s7 = all.iter().find(|row| row.code == "S7").unwrap();
-        assert_eq!(s7.threshold, 1.02);
-        assert_eq!(s7.evidence["n"], 71);
+        assert!(
+            !all.iter().any(|row| row.code == "S7"),
+            "vol_ratio 在该总体无有效信号，S7 种子必须移除"
+        );
     }
 
     #[test]
     fn historical_opened_medians_are_not_blocked_by_corrected_rules() {
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
-        // S7 方向仍有争议，先排除；其余条目按 A 级修正方向后，历史好仓中位数不得命中。
+        // 全部修正后的种子（S7 已移除）不得命中历史好仓中位数。
         let signatures: Vec<_> = load_all(&conn)
             .unwrap()
             .into_iter()
-            .filter(|row| row.code != "S7")
             .map(|mut row| {
                 row.status = "active".to_string();
                 row.enabled = true;
@@ -1206,6 +1235,52 @@ mod tests {
             "历史开仓样本中位数不得被修正后的门禁命中: {:?}",
             hits.iter().map(|hit| &hit.code).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn historical_opened_samples_match_recorded_hits() {
+        let samples: Vec<Value> = serde_json::from_str(include_str!(
+            "../tests/fixtures/opened_samples.json"
+        ))
+        .unwrap();
+        assert_eq!(samples.len(), 22, "回归夹具必须是 22 条真实 opened 样本");
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        let signatures: Vec<_> = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|mut row| {
+                row.status = "active".to_string();
+                row.enabled = true;
+                row
+            })
+            .collect();
+        for (index, sample) in samples.iter().enumerate() {
+            let values: BTreeMap<String, f64> = sample["values"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter_map(|(key, value)| value.as_f64().map(|value| (key.clone(), value)))
+                .collect();
+            let hits = evaluate_library_values(
+                &signatures,
+                &LossSignatureOverride::default(),
+                &values,
+            );
+            let mut actual: Vec<&str> = hits.iter().map(|hit| hit.code.as_str()).collect();
+            actual.sort_unstable();
+            let mut expected: Vec<&str> = sample["expected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(
+                actual, expected,
+                "第 {index} 条真实 opened 样本命中集合发生变化: {values:?}"
+            );
+        }
     }
 
     #[test]
@@ -1250,7 +1325,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(code, "S8");
+        assert_eq!(code, "S7");
         assert_eq!(sample_n, 1);
         assert_eq!(status, "pending");
 
@@ -1272,7 +1347,7 @@ mod tests {
             !load_active(&conn)
                 .unwrap()
                 .iter()
-                .any(|row| row.code == "S8"),
+.any(|row| row.code == "S7"),
             "候选必须人工批准后才能进入硬门禁"
         );
     }

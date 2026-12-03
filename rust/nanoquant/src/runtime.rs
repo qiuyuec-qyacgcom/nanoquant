@@ -3610,6 +3610,17 @@ fn managed_positions(
             );
             format!("败率特征库读取失败，本轮 fail-closed: {error}")
         })?;
+        if signatures.is_empty() {
+            let _ = tx.execute(
+                "INSERT INTO engine_events(ts,level,category,message,payload) \
+                 VALUES(?1,'info','risk','败率特征库无 active 条目，门禁短路放行',?2)",
+                rusqlite::params![
+                    crate::now(),
+                    serde_json::json!({"candidates": drafts.len()}).to_string()
+                ],
+            );
+            return Ok(drafts);
+        }
         let mut kept = Vec::with_capacity(drafts.len());
         let mut rejected = Vec::new();
         for mut draft in drafts {
