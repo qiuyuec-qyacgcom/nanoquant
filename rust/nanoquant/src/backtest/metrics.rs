@@ -329,7 +329,7 @@ mod tests {
             tp_pct: 0.0,
             model_version: "nq-qxqy-1.0.0".into(),
 
-            expert_votes: vec![],
+            factor_scores: vec![],
             mfe_pct: pnl.max(0.0),
             mae_pct: pnl.min(0.0),
         }

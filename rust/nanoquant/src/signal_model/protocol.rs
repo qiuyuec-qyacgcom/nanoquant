@@ -154,7 +154,7 @@ mod tests {
                 stop_distance_pct: 0.0,
                 invalidation_price: 0.0,
                 max_hold_minutes: 0,
-                expert_votes: vec![],
+                factor_scores: vec![],
             }],
         }
     }

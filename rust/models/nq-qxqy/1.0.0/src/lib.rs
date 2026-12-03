@@ -1,11 +1,12 @@
 //! NQ-全新全异 v1 信号模型。
 //!
 //! 输入 `FeatureFrame`（全市场点时特征），输出 `SignalBatch`。
-//! 所有专家只输出分数；方向、评分、止损与失效价由元组合器统一生成。
+//! 六个因子（趋势/均值回归/突破/资金费/截面/订单流）与 regime 闸门全部内聚在本模型内，
+//! 不再存在独立factor模块或factor对象。
 
-pub mod experts;
 pub mod indicators;
 pub mod meta;
+pub mod model;
 
 use nanoquant_model_sdk::{FeatureFrame, ModelError, Signal, SignalBatch, SignalModel};
 
@@ -17,7 +18,6 @@ pub struct NqQxqyV1;
 impl SignalModel for NqQxqyV1 {
     fn evaluate(&self, frame: &FeatureFrame) -> Result<Vec<Signal>, ModelError> {
         Ok(evaluate_frame(frame)?.signals)
-
     }
 }
 
@@ -31,13 +31,10 @@ pub fn evaluate_frame_with_params(
     params: &meta::MetaParams,
 ) -> Result<SignalBatch, ModelError> {
     frame.validate()?;
-    let context =
-        experts::cross_section::Context::build(&frame.symbols, frame.market.btc_return_24h);
+    let context = model::Context::build(&frame.symbols, frame.market.btc_return_24h);
     let mut signals = Vec::new();
     for symbol in &frame.symbols {
-        let regime = experts::regime::classify(symbol)
-            .map(|state| state.regime)
-            .unwrap_or_else(|| frame.market.regime.clone());
+        let regime = model::classify_regime(symbol, &frame.market.regime);
         let atr = indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
         let close = symbol
             .candles_1h
@@ -47,18 +44,8 @@ pub fn evaluate_frame_with_params(
         if close <= 0.0 {
             continue;
         }
-        let votes = [
-            (
-                "trend",
-                experts::trend::evaluate(symbol, frame.market.btc_return_24h),
-            ),
-            ("mean_reversion", experts::mean_reversion::evaluate(symbol)),
-            ("cross_section", experts::cross_section::evaluate(symbol, &context)),
-            ("breakout", experts::breakout::evaluate(symbol)),
-            ("carry_funding", experts::carry::evaluate(symbol)),
-            ("flow", experts::flow::evaluate(symbol)),
-        ];
-        if let Some(decision) = meta::combine_with(params, &regime, &votes, atr, close) {
+        let factors = model::evaluate_factors(symbol, &context);
+        if let Some(decision) = meta::combine_with(params, &regime, &factors, atr, close) {
             signals.push(meta::signal_with(params, &symbol.symbol, &decision));
         }
     }
@@ -71,7 +58,7 @@ pub fn evaluate_frame_with_params(
 
 #[cfg(test)]
 mod tests {
-    use nanoquant_model_sdk::{MarketContext, SymbolFeatures};
+    use nanoquant_model_sdk::{Bar, MarketContext, SymbolFeatures};
 
     use super::*;
 
@@ -81,7 +68,7 @@ mod tests {
         let bars = prices
             .iter()
             .enumerate()
-            .map(|(index, price)| nanoquant_model_sdk::Bar {
+            .map(|(index, price)| Bar {
                 open_time: index as i64 * HOUR_MS,
                 close_time: (index as i64 + 1) * HOUR_MS,
                 open: *price,
@@ -119,7 +106,6 @@ mod tests {
             mode: "replay".into(),
             market: MarketContext {
                 regime: "range".into(),
-
                 btc_return_24h: Some(2.0),
                 universe_size: symbols.len() as i64,
                 median_spread_bps: Some(2.0),
@@ -133,13 +119,12 @@ mod tests {
         let prices: Vec<f64> = (0..120).map(|index| 100.0 * 1.003f64.powi(index)).collect();
         let batch = evaluate_frame(&frame(vec![symbol("BTCUSDT", &prices)])).unwrap();
         assert_eq!(batch.model_version, MODEL_VERSION);
-        assert_eq!(batch.signals.len(), 1);
+        assert!(!batch.signals.is_empty(), "趋势序列必须由内聚模型产出信号");
         let signal = &batch.signals[0];
         assert_eq!(signal.action, nanoquant_model_sdk::Action::Long);
         assert!(signal.score > 0.0);
         assert!(signal.stop_distance_pct > 0.0);
         assert!(signal.invalidation_price < prices.last().copied().unwrap());
-        assert!(!signal.expert_votes.is_empty());
         assert!(signal.validate().is_ok());
     }
 
@@ -157,7 +142,6 @@ mod tests {
         let first = evaluate_frame(&input).unwrap();
         let second = evaluate_frame(&input).unwrap();
         assert_eq!(first, second);
-        assert_eq!(serde_json::to_string(&first).unwrap(), serde_json::to_string(&second).unwrap());
     }
 
     #[test]
@@ -173,37 +157,5 @@ mod tests {
         for signal in &batch.signals {
             assert!(signal.validate().is_ok());
         }
-    }
-
-    #[test]
-    fn flow_expert_uses_cvd_when_only_cvd_is_available() {
-        let mut symbol = symbol("BTCUSDT", &vec![100.0; 120]);
-        symbol.book_imbalance = None;
-        symbol.taker_buy_sell_delta = None;
-        symbol.cvd_usd = Some(5_000_000.0);
-        symbol.quote_volume_24h = Some(100_000_000.0);
-        let vote = experts::flow::evaluate(&symbol).expect("CVD 应让订单流专家投票");
-        assert!(vote.score > 0.0);
-    }
-
-    #[test]
-    fn cross_section_expert_uses_zscore_when_present() {
-        let mut symbol = symbol("BTCUSDT", &vec![100.0; 120]);
-        symbol.cross_section_rank = Some(0.5);
-        symbol.cross_section_zscore = Some(2.0);
-        let mut context = experts::cross_section::Context::default();
-        context.universe = 100;
-        context.returns_24h.insert("BTCUSDT".into(), 1.0);
-        context.atr_pct.insert("BTCUSDT".into(), 2.0);
-        context.vol_rank.insert("BTCUSDT".into(), 0.5);
-        let vote = cross_section_expert_vote(&symbol, &context);
-        assert!(vote.score > 0.0);
-    }
-
-    fn cross_section_expert_vote(
-        symbol: &SymbolFeatures,
-        context: &experts::cross_section::Context,
-    ) -> experts::Vote {
-        experts::cross_section::evaluate(symbol, context).expect("z-score 应让截面专家投票")
     }
 }

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use nanoquant_model_sdk::{Action, Signal};
 
-use crate::experts::Vote;
+use crate::model::FactorScore;
 
-/// 专家顺序与权重矩阵列一一对应。
-pub const EXPERT_ORDER: [&str; 6] = [
+/// factor顺序与权重矩阵列一一对应。
+pub const FACTOR_ORDER: [&str; 6] = [
     "trend",
     "mean_reversion",
     "cross_section",
@@ -26,7 +26,7 @@ pub const MIN_COVERAGE: f64 = 0.25;
 pub const HORIZON_BARS: i64 = 8;
 pub const MAX_HOLD_MINUTES: i64 = 480;
 
-/// 可进化参数：阈值、止损倍数、持仓周期与 3 组专家权重。
+/// 可进化参数：阈值、止损倍数、持仓周期与 3 组factor权重。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetaParams {
     pub entry_threshold: f64,
@@ -35,7 +35,7 @@ pub struct MetaParams {
     pub stop_atr_multiple: f64,
     pub horizon_bars: i64,
     pub max_hold_minutes: i64,
-    /// 行顺序见 `REGIME_ROWS`，列顺序见 `EXPERT_ORDER`。
+    /// 行顺序见 `REGIME_ROWS`，列顺序见 `FACTOR_ORDER`。
     pub weights: [[f64; 6]; 3],
 }
 
@@ -78,8 +78,8 @@ impl MetaParams {
             params.max_hold_minutes = (*value).round().clamp(60.0, 2880.0) as i64;
         }
         for (row, regime) in REGIME_ROWS.iter().enumerate() {
-            for (col, expert) in EXPERT_ORDER.iter().enumerate() {
-                if let Some(value) = map.get(&format!("weight.{regime}.{expert}")) {
+            for (col, factor) in FACTOR_ORDER.iter().enumerate() {
+                if let Some(value) = map.get(&format!("weight.{regime}.{factor}")) {
                     params.weights[row][col] = value.clamp(0.0, 1.0);
                 }
             }
@@ -105,9 +105,9 @@ impl MetaParams {
         map.insert("base_horizon_bars".into(), self.horizon_bars as f64);
         map.insert("max_hold_minutes".into(), self.max_hold_minutes as f64);
         for (row, regime) in REGIME_ROWS.iter().enumerate() {
-            for (col, expert) in EXPERT_ORDER.iter().enumerate() {
+            for (col, factor) in FACTOR_ORDER.iter().enumerate() {
                 map.insert(
-                    format!("weight.{regime}.{expert}"),
+                    format!("weight.{regime}.{factor}"),
                     self.weights[row][col],
                 );
             }
@@ -139,23 +139,23 @@ pub struct Decision {
     pub edge_bps: f64,
     pub stop_pct: f64,
     pub invalidation: f64,
-    pub votes: Vec<(String, f64)>,
+    pub factors: Vec<(String, f64)>,
 }
 
 /// 用默认参数组合；保留旧入口，测试与旧调用方行为不变。
 pub fn combine(
     regime: &str,
-    votes: &[(&'static str, Option<Vote>)],
+    factors: &[FactorScore],
     atr_pct: f64,
     close: f64,
 ) -> Option<Decision> {
-    combine_with(&MetaParams::default(), regime, votes, atr_pct, close)
+    combine_with(&MetaParams::default(), regime, factors, atr_pct, close)
 }
 
 pub fn combine_with(
     params: &MetaParams,
     regime: &str,
-    votes: &[(&'static str, Option<Vote>)],
+    factors: &[FactorScore],
     atr_pct: f64,
     close: f64,
 ) -> Option<Decision> {
@@ -173,25 +173,21 @@ pub fn combine_with(
     let mut negative = 0.0;
     let mut output = Vec::new();
     for (name, weight) in weights {
-        let Some(vote) = votes
-            .iter()
-            .find(|(expert, _)| *expert == name)
-            .and_then(|(_, vote)| *vote)
-        else {
+        let Some(factor) = factors.iter().find(|factor| factor.name == name) else {
             continue;
         };
-        let effective = weight * vote.weight;
+        let effective = weight * factor.weight;
         if effective <= 0.0 {
             continue;
         }
-        composite += vote.score * effective;
+        composite += factor.score * effective;
         used += effective;
-        if vote.score > 0.0 {
+        if factor.score > 0.0 {
             positive += effective;
         } else {
             negative += effective;
         }
-        output.push((name.to_string(), (vote.score * 100.0).round() / 100.0));
+        output.push((name.to_string(), (factor.score * 100.0).round() / 100.0));
     }
     if used <= 0.0 {
         return None;
@@ -229,7 +225,7 @@ pub fn combine_with(
         edge_bps,
         stop_pct,
         invalidation,
-        votes: output,
+        factors: output,
     })
 }
 
@@ -248,7 +244,7 @@ pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Si
         stop_distance_pct: decision.stop_pct,
         invalidation_price: decision.invalidation,
         max_hold_minutes: params.max_hold_minutes,
-        expert_votes: decision.votes.clone(),
+        factor_scores: decision.factors.clone(),
     }
 }
 
@@ -256,26 +252,27 @@ pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Si
 mod tests {
     use super::*;
 
+    fn factor(name: &'static str, score: f64, weight: f64) -> FactorScore {
+        FactorScore::new(name, score, weight)
+    }
+
     #[test]
-    fn conflicting_experts_suppress_score() {
-        let votes = [
-            ("trend", Some(Vote::new(0.8, 1.0))),
-            ("mean_reversion", Some(Vote::new(-0.8, 1.0))),
+    fn conflicting_factors_suppress_score() {
+        let factors = [
+            factor("trend", 0.8, 1.0),
+            factor("mean_reversion", -0.8, 1.0),
         ];
-        let decision = combine("range", &votes, 0.5, 100.0).unwrap();
+        let decision = combine("range", &factors, 0.5, 100.0).unwrap();
         assert!(
             decision.score < 0.35,
-            "冲突专家应显著压低评分，而不是给出强信号: {decision:?}"
+            "冲突因子应显著压低评分，而不是给出强信号: {decision:?}"
         );
     }
 
     #[test]
-    fn aligned_trend_experts_produce_long_signal() {
-        let votes = [
-            ("trend", Some(Vote::new(0.8, 0.9))),
-            ("breakout", Some(Vote::new(0.7, 0.8))),
-        ];
-        let decision = combine("trend_up", &votes, 0.5, 100.0).unwrap();
+    fn aligned_trend_factors_produce_long_signal() {
+        let factors = [factor("trend", 0.8, 0.9), factor("breakout", 0.7, 0.8)];
+        let decision = combine("trend_up", &factors, 0.5, 100.0).unwrap();
         assert_eq!(decision.action, Action::Long);
         assert!(decision.score > 0.0);
         assert!(decision.invalidation < 100.0);
@@ -285,11 +282,8 @@ mod tests {
 
     #[test]
     fn misaligned_short_has_invalidation_above_price() {
-        let votes = [
-            ("trend", Some(Vote::new(-0.8, 0.9))),
-            ("breakout", Some(Vote::new(-0.7, 0.8))),
-        ];
-        let decision = combine("trend_down", &votes, 1.0, 100.0).unwrap();
+        let factors = [factor("trend", -0.8, 0.9), factor("breakout", -0.7, 0.8)];
+        let decision = combine("trend_down", &factors, 1.0, 100.0).unwrap();
         assert_eq!(decision.action, Action::Short);
         assert!(decision.invalidation > 100.0);
     }
@@ -301,14 +295,11 @@ mod tests {
 
     #[test]
     fn manifest_parameters_override_thresholds_and_weights() {
-        let votes = [
-            ("trend", Some(Vote::new(0.8, 0.9))),
-            ("breakout", Some(Vote::new(0.7, 0.8))),
-        ];
+        let factors = [factor("trend", 0.8, 0.9), factor("breakout", 0.7, 0.8)];
         let mut map = BTreeMap::new();
         map.insert("entry_threshold".into(), 0.95);
         let strict = MetaParams::from_map(&map);
-        assert!(combine_with(&strict, "trend_up", &votes, 0.5, 100.0).is_none());
+        assert!(combine_with(&strict, "trend_up", &factors, 0.5, 100.0).is_none());
 
         let mut map = BTreeMap::new();
         map.insert("weight.trend.trend".into(), 0.0);
@@ -319,8 +310,8 @@ mod tests {
         map.insert("weight.trend.mean_reversion".into(), 1.0);
         let rerouted = MetaParams::from_map(&map);
         assert!(
-            combine_with(&rerouted, "trend_up", &votes, 0.5, 100.0).is_none(),
-            "权重被清空的专家不应再驱动信号"
+            combine_with(&rerouted, "trend_up", &factors, 0.5, 100.0).is_none(),
+            "权重被清空的因子不应再驱动信号"
         );
     }
 

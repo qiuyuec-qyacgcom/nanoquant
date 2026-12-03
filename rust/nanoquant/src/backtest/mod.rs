@@ -146,7 +146,7 @@ pub struct Trade {
     pub tp_pct: f64,
     pub model_version: String,
 
-    pub expert_votes: Vec<(String, f64)>,
+    pub factor_scores: Vec<(String, f64)>,
     pub mfe_pct: f64,
     pub mae_pct: f64,
 }

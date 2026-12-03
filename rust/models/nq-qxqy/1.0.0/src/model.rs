@@ -1,0 +1,325 @@
+//! 全新全异（NQ-QXQY）单模型因子内核。
+//!
+//! 原来的 trend / mean_reversion / breakout / carry / cross_section / flow
+//! 六个factor已合并到此文件，由模型内部统一计算、统一加权，不再单独拆factor模块。
+
+use std::collections::BTreeMap;
+
+use nanoquant_model_sdk::SymbolFeatures;
+
+use crate::indicators::{
+    adx, atr_pct, bollinger, closes, donchian_position, ema_last, hurst, returns, rsi_last,
+    volume_ratio, vwap, zscore,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactorScore {
+    pub name: &'static str,
+    pub score: f64,
+    pub weight: f64,
+}
+
+impl FactorScore {
+    pub fn new(name: &'static str, score: f64, weight: f64) -> Self {
+        Self {
+            name,
+            score: score.clamp(-1.0, 1.0),
+            weight: weight.clamp(0.0, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    pub universe: usize,
+    pub btc_return_24h: Option<f64>,
+    pub returns_24h: BTreeMap<String, f64>,
+    pub atr_pct: BTreeMap<String, f64>,
+    pub vol_rank: BTreeMap<String, f64>,
+}
+
+impl Context {
+    pub fn build(symbols: &[SymbolFeatures], btc_return_24h: Option<f64>) -> Self {
+        let mut returns_24h = BTreeMap::new();
+        let mut atr = BTreeMap::new();
+        for symbol in symbols {
+            let closing = closes(&symbol.candles_1h);
+            if let Some(value) = returns(&closing, 24) {
+                returns_24h.insert(symbol.symbol.clone(), value);
+            }
+            if let Some(value) = atr_pct(&symbol.candles_1h, 14) {
+                atr.insert(symbol.symbol.clone(), value);
+            }
+        }
+        let mut sorted: Vec<(String, f64)> =
+            atr.iter().map(|(key, value)| (key.clone(), *value)).collect();
+        sorted.sort_by(|left, right| left.1.total_cmp(&right.1));
+        let count = sorted.len();
+        let mut vol_rank = BTreeMap::new();
+        for (index, (symbol, _)) in sorted.iter().enumerate() {
+            vol_rank.insert(
+                symbol.clone(),
+                if count <= 1 {
+                    0.5
+                } else {
+                    index as f64 / (count - 1) as f64
+                },
+            );
+        }
+        Self {
+            universe: symbols.len(),
+            btc_return_24h,
+            returns_24h,
+            atr_pct: atr,
+            vol_rank,
+        }
+    }
+}
+
+/// 行情状态闸门：由主模型统一判断趋势/震荡/混乱。
+pub fn classify_regime(symbol: &SymbolFeatures, fallback: &str) -> String {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 60 {
+        return fallback.to_string();
+    }
+    let closing = closes(bars);
+    let Some(atr) = atr_pct(bars, 14) else {
+        return fallback.to_string();
+    };
+    let adx = adx(bars, 14).unwrap_or(0.0);
+    let Some(fast) = ema_last(&closing, 20) else {
+        return fallback.to_string();
+    };
+    let Some(slow) = ema_last(&closing, 60) else {
+        return fallback.to_string();
+    };
+    if slow <= 0.0 || !atr.is_finite() {
+        return fallback.to_string();
+    }
+    let slope = (fast / slow - 1.0) * 100.0;
+    let hurst = hurst(&closing).unwrap_or(0.5);
+    if atr > 5.0 || (hurst < 0.35 && adx < 15.0) {
+        "chaos".to_string()
+    } else if adx >= 20.0 && slope.abs() > 0.15 {
+        if slope > 0.0 {
+            "trend_up".to_string()
+        } else {
+            "trend_down".to_string()
+        }
+    } else {
+        "range".to_string()
+    }
+}
+
+/// 计算六个因子并直接在模型内部组合；不再存在独立factor进程/结构。
+pub fn evaluate_factors(symbol: &SymbolFeatures, context: &Context) -> Vec<FactorScore> {
+    let mut factors = Vec::with_capacity(6);
+    if let Some(factor) = trend(symbol, context.btc_return_24h) {
+        factors.push(factor);
+    }
+    if let Some(factor) = mean_reversion(symbol) {
+        factors.push(factor);
+    }
+    if let Some(factor) = cross_section(symbol, context) {
+        factors.push(factor);
+    }
+    if let Some(factor) = breakout(symbol) {
+        factors.push(factor);
+    }
+    if let Some(factor) = carry(symbol) {
+        factors.push(factor);
+    }
+    if let Some(factor) = flow(symbol) {
+        factors.push(factor);
+    }
+    factors
+}
+
+fn trend(symbol: &SymbolFeatures, btc_return_24h: Option<f64>) -> Option<FactorScore> {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 60 {
+        return None;
+    }
+    let closing = closes(bars);
+    let fast = ema_last(&closing, 12)?;
+    let slow = ema_last(&closing, 48)?;
+    let atr = atr_pct(bars, 14)?;
+    let adx = adx(bars, 14).unwrap_or(15.0);
+    let donchian = donchian_position(bars, 20)?;
+    let momentum = returns(&closing, 24)?;
+    if slow <= 0.0 || !atr.is_finite() || atr <= 0.0 {
+        return None;
+    }
+    let ema_score = (((fast / slow - 1.0) * 100.0) / 1.5).clamp(-1.0, 1.0);
+    let momentum_score = (momentum / atr.max(0.2) * 0.5).clamp(-1.0, 1.0);
+    let residual_score = match btc_return_24h {
+        Some(btc) if btc.is_finite() => {
+            ((momentum - btc) / atr.max(0.2) * 0.5).clamp(-1.0, 1.0)
+        }
+        _ => momentum_score,
+    };
+    let score = 0.35 * ema_score + 0.25 * momentum_score + 0.20 * donchian + 0.20 * residual_score;
+    let weight = (0.35 + 0.65 * (adx / 30.0).min(1.0)).clamp(0.0, 1.0);
+    (score.abs() >= 0.05).then(|| FactorScore::new("trend", score, weight))
+}
+
+fn mean_reversion(symbol: &SymbolFeatures) -> Option<FactorScore> {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 60 {
+        return None;
+    }
+    let closing = closes(bars);
+    let z = zscore(&closing, 48)?;
+    let rsi = rsi_last(&closing, 14)?;
+    let (pct_b, _) = bollinger(&closing, 20)?;
+    let atr = atr_pct(bars, 14)?;
+    let adx = adx(bars, 14).unwrap_or(0.0);
+    let donchian = donchian_position(bars, 20)?;
+    let vwap = vwap(bars, 48)?;
+    if vwap <= 0.0 || atr <= 0.0 {
+        return None;
+    }
+    let z_score = (-(z / 2.0)).clamp(-1.0, 1.0);
+    let rsi_score = ((50.0 - rsi) / 25.0).clamp(-1.0, 1.0);
+    let bb_score = ((0.5 - pct_b) * 2.0).clamp(-1.0, 1.0);
+    let vwap_score =
+        (-(closing.last()? / vwap - 1.0) * 100.0 / atr.max(0.2)).clamp(-1.0, 1.0);
+    let mut score = 0.40 * z_score + 0.30 * rsi_score + 0.20 * bb_score + 0.10 * vwap_score;
+    if adx > 30.0 && donchian.abs() > 0.85 {
+        return None;
+    }
+    if donchian.abs() > 0.9 {
+        score *= 0.25;
+    }
+    let weight = (0.65 - 0.5 * (adx / 40.0).min(0.5)).clamp(0.2, 0.9);
+    (score.abs() >= 0.05).then(|| FactorScore::new("mean_reversion", score, weight))
+}
+
+fn breakout(symbol: &SymbolFeatures) -> Option<FactorScore> {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 60 {
+        return None;
+    }
+    let closing = closes(bars);
+    let donchian = donchian_position(bars, 20)?;
+    let (_, bandwidth) = bollinger(&closing, 20)?;
+    let mut sum = 0.0;
+    let mut count = 0;
+    for end in (bars.len() - 48..bars.len()).step_by(4) {
+        if end >= 20 {
+            if let Some((_, width)) = bollinger(&closing[..end], 20) {
+                sum += width;
+                count += 1;
+            }
+        }
+    }
+    let squeeze = if count > 0 && sum > 0.0 {
+        bandwidth / (sum / count as f64)
+    } else {
+        1.0
+    };
+    let volume = volume_ratio(bars, 3, 20).unwrap_or(1.0);
+    let mut score = donchian * 0.9;
+    let breakout = donchian.abs() > 0.9;
+    if breakout && squeeze < 0.8 {
+        score = score.signum();
+    }
+    if breakout && volume <= 1.1 {
+        score *= 0.7;
+    }
+    let weight =
+        (0.35 + 0.30 * (volume.min(2.0) / 2.0) + if squeeze < 0.8 { 0.25 } else { 0.0 }).min(1.0);
+    (score.abs() >= 0.08).then(|| FactorScore::new("breakout", score, weight))
+}
+
+fn carry(symbol: &SymbolFeatures) -> Option<FactorScore> {
+    let percentile = symbol.funding_percentile?;
+    let rate = symbol.funding_rate?;
+    if !rate.is_finite() {
+        return None;
+    }
+    let closing = closes(&symbol.candles_1h);
+    let result_24h = returns(&closing, 24)?;
+    let crowd = (-(percentile - 0.5) * 1.4).clamp(-1.0, 1.0);
+    let heat = (rate.abs() * 10_000.0 / 5.0).min(1.0);
+    let mut score = crowd * (0.6 + 0.2 * heat);
+    if let Some(oi_change) = symbol.oi_change_pct.filter(|value| value.is_finite()) {
+        if oi_change.abs() > 5.0 && result_24h.abs() > 0.2 {
+            score += (oi_change / 25.0).clamp(-0.6, 0.6) * result_24h.signum() * 0.3;
+        }
+    }
+    let weight = if percentile > 0.9 || percentile < 0.1 {
+        0.80
+    } else {
+        0.50
+    };
+    (score.abs() >= 0.05).then(|| FactorScore::new("carry_funding", score, weight))
+}
+
+fn cross_section(symbol: &SymbolFeatures, context: &Context) -> Option<FactorScore> {
+    let rank = symbol.cross_section_rank?;
+    if context.universe < 10 {
+        return None;
+    }
+    let quote_volume = symbol.quote_volume_24h?;
+    if quote_volume < 10_000_000.0 {
+        return None;
+    }
+    let result_24h = context.returns_24h.get(&symbol.symbol).copied()?;
+    let atr = context.atr_pct.get(&symbol.symbol).copied()?;
+    let rank_score = (rank - 0.5) * 2.0;
+    let low_vol = 0.5 - context.vol_rank.get(&symbol.symbol).copied().unwrap_or(0.5);
+    let residual_score = match context.btc_return_24h {
+        Some(btc) if btc.is_finite() => {
+            ((result_24h - btc) / atr.max(0.5) * 0.4).clamp(-1.0, 1.0)
+        }
+        _ => 0.0,
+    };
+    let score = match symbol.cross_section_zscore.filter(|value| value.is_finite()) {
+        Some(zscore) => {
+            let zscore_score = (zscore / 2.0).clamp(-1.0, 1.0);
+            0.35 * rank_score + 0.15 * zscore_score + 0.20 * low_vol + 0.30 * residual_score
+        }
+        None => 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score,
+    };
+    let weight = (0.40 + 0.40 * (context.universe as f64 / 200.0).min(1.0)).min(0.9);
+    (score.abs() >= 0.08).then(|| FactorScore::new("cross_section", score, weight))
+}
+
+fn flow(symbol: &SymbolFeatures) -> Option<FactorScore> {
+    let mut weighted = 0.0;
+    let mut weight = 0.0;
+    if let Some(imbalance) = symbol.book_imbalance {
+        weighted += imbalance * 0.6;
+        weight += 0.6;
+    }
+    if let Some(delta) = symbol.taker_buy_sell_delta {
+        weighted += delta * 0.4;
+        weight += 0.4;
+    }
+    if let Some(cvd) = symbol.cvd_usd.filter(|value| value.is_finite()) {
+        if let Some(volume) = symbol.quote_volume_24h.filter(|value| *value > 0.0) {
+            let normalized = (cvd / volume * 20.0).clamp(-1.0, 1.0);
+            weighted += normalized * 0.3;
+            weight += 0.3;
+        }
+    }
+    if weight <= 0.0 {
+        return None;
+    }
+    let mut score = weighted / weight;
+    let mut factor_weight = 0.45 + 0.25 * weight;
+    if let Some(spread) = symbol.spread_bps {
+        if spread > 8.0 {
+            score *= 0.3;
+            factor_weight *= 0.5;
+        }
+    }
+    if let Some(depth) = symbol.depth_usd {
+        if depth < 50_000.0 {
+            score *= 0.3;
+            factor_weight *= 0.5;
+        }
+    }
+    (score.abs() >= 0.05).then(|| FactorScore::new("flow", score, factor_weight))
+}

@@ -338,8 +338,8 @@ pub struct Signal {
     pub invalidation_price: f64,
     /// 最长持有分钟数。
     pub max_hold_minutes: i64,
-    /// 专家投票：`(专家名, score)`，score ∈ `[-1,1]`。
-    pub expert_votes: Vec<(String, f64)>,
+    /// 因子评分：`(因子名, score)`，score ∈ `[-1,1]`。
+    pub factor_scores: Vec<(String, f64)>,
 }
 
 impl Signal {
@@ -379,20 +379,20 @@ impl Signal {
                 )));
             }
         }
-        let mut names = std::collections::HashSet::with_capacity(self.expert_votes.len());
-        for (name, score) in &self.expert_votes {
+        let mut names = std::collections::HashSet::with_capacity(self.factor_scores.len());
+        for (name, score) in &self.factor_scores {
             if name.trim().is_empty() {
-                return Err(ModelError::invalid_output("expert_votes 含空专家名"));
+                return Err(ModelError::invalid_output("factor_scores 含空因子名"));
             }
             if !names.insert(name.as_str()) {
                 return Err(ModelError::invalid_output(format!(
-                    "{} expert_votes 重复: {name}",
+                    "{} factor_scores 重复: {name}",
                     self.symbol
                 )));
             }
             if !score.is_finite() || !(-1.0..=1.0).contains(score) {
                 return Err(ModelError::invalid_output(format!(
-                    "{} expert {name} score 越界: {score}",
+                    "{} factor {name} score 越界: {score}",
                     self.symbol
                 )));
             }
@@ -755,7 +755,7 @@ mod tests {
             stop_distance_pct: 1.5,
             invalidation_price: 90.0,
             max_hold_minutes: 480,
-            expert_votes: vec![("trend".into(), 0.8)],
+            factor_scores: vec![("trend".into(), 0.8)],
         };
         assert_eq!(
             signal.validate().unwrap_err().code,
@@ -774,7 +774,7 @@ mod tests {
             stop_distance_pct: 0.0,
             invalidation_price: 0.0,
             max_hold_minutes: 0,
-            expert_votes: vec![],
+            factor_scores: vec![],
         };
         assert!(signal.validate().is_ok());
     }

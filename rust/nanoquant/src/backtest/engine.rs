@@ -31,7 +31,7 @@ struct Position {
     funding: f64,
 
     model_version: String,
-    expert_votes: Vec<(String, f64)>,
+    factor_scores: Vec<(String, f64)>,
     peak: f64,
     trough: f64,
 }
@@ -166,7 +166,7 @@ pub fn run_with_cancel(
                     funding: 0.0,
 
                     model_version: config.model_version.clone(),
-                    expert_votes: entry.signal.expert_votes.clone(),
+                    factor_scores: entry.signal.factor_scores.clone(),
                     peak: opening_price,
                     trough: opening_price,
                 },
@@ -274,7 +274,7 @@ pub fn run_with_cancel(
                     tp_pct: position.tp_pct,
                     model_version: position.model_version.clone(),
 
-                    expert_votes: position.expert_votes.clone(),
+                    factor_scores: position.factor_scores.clone(),
                     mfe_pct,
                     mae_pct,
                 });
@@ -358,7 +358,7 @@ pub fn run_with_cancel(
                 tp_pct: position.tp_pct,
                 model_version: position.model_version.clone(),
 
-                expert_votes: position.expert_votes.clone(),
+                factor_scores: position.factor_scores.clone(),
                 mfe_pct: 0.0,
                 mae_pct: 0.0,
             });

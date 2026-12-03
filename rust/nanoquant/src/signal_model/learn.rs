@@ -24,7 +24,7 @@ pub struct TradeSample {
     /// 保证金收益率；正数为盈利。
     pub roi_pct: f64,
 
-    /// 专家票：正=看多，负=看空。
+    /// 因子评分：正=看多，负=看空。
     pub votes: BTreeMap<String, f64>,
 }
 
@@ -80,7 +80,7 @@ fn votes_from_features(value: &Value) -> BTreeMap<String, f64> {
     let mut votes = BTreeMap::new();
     let Some(items) = value
         .get("journal_snapshot")
-        .and_then(|snapshot| snapshot.get("expert_votes"))
+        .and_then(|snapshot| snapshot.get("factor_scores"))
         .and_then(Value::as_array)
     else {
         return votes;
@@ -147,11 +147,11 @@ pub fn learn_params(
         if row_samples.len() < MIN_ROW_SAMPLES {
             continue;
         }
-        for expert in nq_qxqy::meta::EXPERT_ORDER {
+        for factor in nq_qxqy::meta::FACTOR_ORDER {
             let mut contribution = 0.0;
             let mut used = 0usize;
             for sample in &row_samples {
-                let Some(vote) = sample.votes.get(expert) else {
+                let Some(vote) = sample.votes.get(factor) else {
                     continue;
                 };
                 let outcome = (sample.roi_pct / 100.0).clamp(-1.0, 1.0);
@@ -162,7 +162,7 @@ pub fn learn_params(
             if used == 0 {
                 continue;
             }
-            let key = format!("weight.{row}.{expert}");
+            let key = format!("weight.{row}.{factor}");
             let Some(old) = params.get(&key).copied() else {
                 continue;
             };
@@ -174,9 +174,9 @@ pub fn learn_params(
             params.insert(key, updated);
         }
         // 行内归一化，保持元组合器权重语义。
-        let keys: Vec<String> = nq_qxqy::meta::EXPERT_ORDER
+        let keys: Vec<String> = nq_qxqy::meta::FACTOR_ORDER
             .iter()
-            .map(|expert| format!("weight.{row}.{expert}"))
+            .map(|factor| format!("weight.{row}.{factor}"))
             .collect();
         let sum: f64 = keys
             .iter()
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn correct_experts_gain_weight_from_profitable_trades() {
+    fn correct_factors_gain_weight_from_profitable_trades() {
         let samples: Vec<TradeSample> = (0..30).map(|_| sample("long", 2.0, 0.8)).collect();
         let current = nq_qxqy::meta::MetaParams::default().to_map();
         let before = current["weight.trend.trend"];
@@ -270,8 +270,8 @@ mod tests {
     }
 
     #[test]
-    fn wrong_experts_lose_weight_on_losing_trades() {
-        // 专家一直看多，但交易全部亏损：该专家应被降权。
+    fn wrong_factors_lose_weight_on_losing_trades() {
+        // factor一直看多，但交易全部亏损：该factor应被降权。
         let samples: Vec<TradeSample> = (0..30).map(|_| sample("long", -2.0, 0.8)).collect();
         let current = nq_qxqy::meta::MetaParams::default().to_map();
         let before = current["weight.trend.trend"];
@@ -312,7 +312,7 @@ mod tests {
     fn votes_parse_from_signal_features() {
         let value: Value = serde_json::json!({
             "journal_snapshot": {
-                "expert_votes": [["trend", 0.7], ["flow", -0.2]]
+                "factor_scores": [["trend", 0.7], ["flow", -0.2]]
             }
         });
         let votes = votes_from_features(&value);

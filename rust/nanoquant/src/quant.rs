@@ -158,7 +158,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     } else {
         1.0
     };
-    let votes = serde_json::to_value(&input.signal.expert_votes).unwrap_or_else(|_| json!([]));
+    let votes = serde_json::to_value(&input.signal.factor_scores).unwrap_or_else(|_| json!([]));
     EntrySignal {
         side,
         score,
@@ -180,7 +180,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         journal_snapshot: json!({
             "model_version": input.model_version,
             "model_score": score,
-            "expert_votes": votes,
+            "factor_scores": votes,
             "expected_edge_bps": input.signal.expected_edge_bps,
             "horizon_bars": input.signal.horizon_bars,
             "suggested_stop_pct": input.signal.stop_distance_pct,
@@ -244,7 +244,7 @@ mod tests {
             stop_distance_pct: 1.5,
             invalidation_price: 98.5,
             max_hold_minutes: 480,
-            expert_votes: vec![("trend".into(), 0.7)],
+            factor_scores: vec![("trend".into(), 0.7)],
         }
     }
 
@@ -265,7 +265,7 @@ mod tests {
         assert!((entry.stop_price - 98.5).abs() < 1e-9);
         assert!((2.0..=20.0).contains(&entry.leverage));
         assert_eq!(entry.journal_snapshot["model_version"], "nq-qxqy-1.0.0");
-        assert_eq!(entry.journal_snapshot["expert_votes"][0][0], "trend");
+        assert_eq!(entry.journal_snapshot["factor_scores"][0][0], "trend");
     }
 
     #[test]

@@ -97,7 +97,7 @@ mod tests {
                 stop_distance_pct: 1.5,
                 invalidation_price: 90.0,
                 max_hold_minutes: 480,
-                expert_votes: vec![("trend".into(), 0.6)],
+                factor_scores: vec![("trend".into(), 0.6)],
             }],
         }
     }

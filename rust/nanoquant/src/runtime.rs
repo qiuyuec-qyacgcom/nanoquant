@@ -3514,7 +3514,7 @@ fn managed_positions(
                             object.insert("model_signal".into(), json!(true));
                             object.insert("model_version".into(), json!(state.model_version));
                             object.insert("model_score".into(), json!(model_signal.score));
-                            object.insert("expert_votes".into(), json!(model_signal.expert_votes));
+                            object.insert("factor_scores".into(), json!(model_signal.factor_scores));
                             object.insert(
                                 "expected_edge_bps".into(),
                                 json!(model_signal.expected_edge_bps),
@@ -9038,7 +9038,7 @@ mod tests {
                 "stop_distance_pct": 1.5,
                 "invalidation_price": 98.0,
                 "max_hold_minutes": 480,
-                "expert_votes": [["trend", 0.6]]
+                "factor_scores": [["trend", 0.6]]
             }]
         });
         {
@@ -11076,7 +11076,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 "stop_distance_pct": 1.5,
                 "invalidation_price": 98.0,
                 "max_hold_minutes": 480,
-                "expert_votes": [["trend", 0.6]]
+                "factor_scores": [["trend", 0.6]]
             }])
         };
         let state = serde_json::json!({
