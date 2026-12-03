@@ -50,7 +50,12 @@ struct Candidate {
     ts: i64,
 }
 
-fn load_candidates(conn: &Connection, start: i64, end: i64) -> Result<Vec<Candidate>, String> {
+fn load_candidates(
+    conn: &Connection,
+    start: i64,
+    end: i64,
+    stop_mult: f64,
+) -> Result<Vec<Candidate>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT symbol, direction, decision, reject_reason, features, ts FROM signals \
@@ -85,12 +90,7 @@ fn load_candidates(conn: &Connection, start: i64, end: i64) -> Result<Vec<Candid
         if !entry.is_finite() || entry <= 0.0 || atr_pct <= 0.0 {
             continue;
         }
-        let stop_pct = features
-            .get("journal_snapshot")
-            .and_then(|snapshot| snapshot.get("suggested_stop_pct"))
-            .and_then(Value::as_f64)
-            .unwrap_or(atr_pct * 1.3)
-            .clamp(0.5, 8.0);
+        let stop_pct = (stop_mult * atr_pct).clamp(0.5, 8.0);
         let source = if decision == "opened" {
             "candidate"
         } else if reject_reason.starts_with("败率特征门禁拒") {
@@ -193,7 +193,21 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0);
-    let candidates = load_candidates(conn, start, end)?;
+    let risk: Value = conn
+        .query_row("SELECT value FROM app_settings WHERE key='risk'", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let stop_mult = risk
+        .get("stop_distance_atr_mult")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.8);
+    let candidates = load_candidates(conn, start, end, stop_mult)?;
     if candidates.is_empty() {
         return Ok(0);
     }
@@ -230,7 +244,7 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                     candidate.atr_pct,
                     tp_pct,
                     candidate.stop_pct,
-                    format!("tp{take_profit_mult:.2}"),
+                    format!("tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
                 ],
             )
             .map_err(|error| format!("写入影子回测失败: {error}"))?;

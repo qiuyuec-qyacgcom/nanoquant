@@ -184,22 +184,73 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
         "TEXT NOT NULL DEFAULT 'gt'",
     )?;
     migrate_legacy_feature_keys(conn)?;
-    seed(conn)
+    seed(conn)?;
+    migrate_seed_rows_v2(conn)
 }
 
 /// 种子只是初始库数据，后续新增/删除特征不需要改代码。
+fn seed_rows() -> [(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, f64, f64, f64, i64, &'static str); 7] {
+    [
+        ("S1", "入场波动不足", "atr_pct", OPERATOR_LT, "volatility", "pct", 1.47, 83.3, 38.8, 72, "ATR 低于 1.47% 的低波动样本历史亏损率 83.3%；阈值需按当前 ATR 周期重标"),
+        ("S2", "信号边际过薄", "expected_edge_bps", OPERATOR_LT, "edge", "bps", 56.0, 67.4, 22.9, 86, "expected_edge_bps 不高于 56 的样本亏损率 67.4%"),
+        ("S3", "追价（贴区间不利端）", "chase_distance_pct", OPERATOR_LT, "position", "pct", 0.73, 58.6, 14.1, 70, "离 24h 不利端距离不高于 0.73% 的追价样本；待生产口径重新标定"),
+        ("S4", "逆势进场", "trend_consistency", OPERATOR_LT, "trend", "ratio", 0.42, 57.8, 13.3, 83, "近 12 根 bar 同向占比不高于 0.42 的逆势样本亏损率 57.8%"),
+        ("S5", "流动性差", "spread_bps", OPERATOR_GT, "liquidity", "bps", 6.36, 52.9, 8.3, 70, "spread_bps 不低于 6.36 的流动性差样本亏损率 52.9%"),
+        ("S6", "缩量进场", "volume_impact", OPERATOR_LT, "volume", "ratio", 0.72, 51.0, 6.5, 104, "入场 bar 量能冲击不高于 0.72 的缩量样本亏损率 51.0%"),
+        ("S7", "量能异常", "vol_ratio", OPERATOR_GT, "volume", "ratio", 1.02, 49.3, 4.8, 71, "取证口径与复算口径方向冲突，待影子回测裁决"),
+    ]
+}
+
+/// 一次性把历史种子升级到修正后的方向；升级后降级为 pending，等待影子回测标定。
+/// 只处理 `source=SEED_SOURCE` 的种子行，不触碰人工新增条目。marker 保证不会覆盖后续人工激活。
+fn migrate_seed_rows_v2(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+    )
+    .map_err(|error| format!("准备种子迁移状态表失败: {error}"))?;
+    let done = conn
+        .query_row(
+            "SELECT 1 FROM engine_state WHERE key='migration.loss_signature_directions_v2'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    let now = crate::now();
+    for (code, _name, feature_key, operator, _category, _unit, threshold, _loss, _lift, _n, description) in
+        seed_rows()
+    {
+        conn.execute(
+            "UPDATE loss_signatures SET rule_kind=?1, operator=?2, threshold=?3, description=?4, \
+             status='pending', enabled=0, updated_at=?5 WHERE code=?6 AND source=?7",
+            params![
+                feature_key,
+                operator,
+                threshold,
+                description,
+                now,
+                code,
+                SEED_SOURCE
+            ],
+        )
+        .map_err(|error| format!("迁移败率种子 {code} 失败: {error}"))?;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+         VALUES('migration.loss_signature_directions_v2','done',?1)",
+        [now],
+    )
+    .map_err(|error| format!("写入败率种子迁移标记失败: {error}"))?;
+    Ok(())
+}
+
 pub(crate) fn seed(conn: &Connection) -> Result<(), String> {
     let now = crate::now();
-    let seeds: [(&str, &str, &str, &str, &str, &str, f64, f64, f64, i64, &str); 7] = [
-        ("S1", "入场波动不足（止盈不可达）", "atr_pct", OPERATOR_LT, "volatility", "pct", 1.47, 83.3, 38.8, 72, "ATR 不高于 1.47% 的子样本，TP距/ATR 为 1.88 倍、触TP 仅 10%、触SL 50%"),
-        ("S2", "信号边际过薄", "expected_edge_bps", OPERATOR_GT, "edge", "bps", 56.0, 67.4, 22.9, 86, "expected_edge_bps 高于 56 的样本边际过薄"),
-        ("S3", "追价（贴区间不利端）", "chase_distance_pct", OPERATOR_GT, "position", "pct", 0.73, 58.6, 14.1, 70, "离 24h 不利端距离超过 0.73% 的追价样本"),
-        ("S4", "逆势进场", "trend_consistency", OPERATOR_GT, "trend", "ratio", 0.42, 57.8, 13.3, 83, "近 12 根 bar 同向占比高于 0.42 的逆势样本"),
-        ("S5", "流动性差", "spread_bps", OPERATOR_LT, "liquidity", "bps", 6.36, 52.9, 8.3, 70, "spread_bps 低于 6.36 的流动性差样本"),
-        ("S6", "缩量进场", "volume_impact", OPERATOR_GT, "volume", "ratio", 0.72, 51.0, 6.5, 104, "入场 bar 量与前 20 根中位量之比高于 0.72 的缩量样本"),
-        ("S7", "量能不足", "vol_ratio", OPERATOR_GT, "volume", "ratio", 1.02, 49.3, 4.8, 71, "审计自带 vol_ratio 高于 1.02 的量能不足样本"),
-    ];
-    for (code, name, feature_key, operator, category, unit, threshold, loss_rate, lift_pp, n, description) in seeds {
+    for (code, name, feature_key, operator, category, unit, threshold, loss_rate, lift_pp, n, description) in seed_rows() {
         let evidence = json!({
             "n": n,
             "loss_rate": loss_rate,
@@ -209,7 +260,7 @@ pub(crate) fn seed(conn: &Connection) -> Result<(), String> {
         conn.execute(
             "INSERT OR IGNORE INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
              description,evidence_json,status,enabled,version,source,created_at,updated_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',1,1,?10,?11,?11)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',0,1,?10,?11,?11)",
             params![
                 code,
                 name,
@@ -924,11 +975,11 @@ mod tests {
     fn values() -> BTreeMap<String, f64> {
         BTreeMap::from([
             ("atr_pct".to_string(), 2.0),
-            ("expected_edge_bps".to_string(), 20.0),
-            ("chase_distance_pct".to_string(), 0.2),
-            ("trend_consistency".to_string(), 0.2),
-            ("spread_bps".to_string(), 10.0),
-            ("volume_impact".to_string(), 0.5),
+            ("expected_edge_bps".to_string(), 88.2),
+            ("chase_distance_pct".to_string(), 5.0),
+            ("trend_consistency".to_string(), 0.8),
+            ("spread_bps".to_string(), 2.0),
+            ("volume_impact".to_string(), 1.5),
             ("vol_ratio".to_string(), 0.9),
         ])
     }
@@ -956,13 +1007,33 @@ mod tests {
     fn seeded_library_accepts_clean_candidate() {
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
-        let signatures = load_active(&conn).unwrap();
-        assert!(evaluate_library_values(
+        let signatures: Vec<_> = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|mut row| {
+                row.status = "active".to_string();
+                row.enabled = true;
+                row
+            })
+            .collect();
+        let hits = evaluate_library_values(
             &signatures,
             &LossSignatureOverride::default(),
-            &values()
-        )
-        .is_empty());
+            &values(),
+        );
+        assert!(
+            hits.is_empty(),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (
+                    &hit.code,
+                    &hit.feature_key,
+                    &hit.operator,
+                    hit.value,
+                    hit.threshold
+                ))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1035,14 +1106,22 @@ mod tests {
     fn all_seeded_rules_fire_with_extreme_values() {
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
-        let signatures = load_active(&conn).unwrap();
+        let signatures: Vec<_> = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|mut row| {
+                row.status = "active".to_string();
+                row.enabled = true;
+                row
+            })
+            .collect();
         let extreme = BTreeMap::from([
             ("atr_pct".to_string(), 0.5),
-            ("expected_edge_bps".to_string(), 80.0),
-            ("chase_distance_pct".to_string(), 1.0),
-            ("trend_consistency".to_string(), 0.8),
-            ("spread_bps".to_string(), 2.0),
-            ("volume_impact".to_string(), 1.2),
+            ("expected_edge_bps".to_string(), 30.0),
+            ("chase_distance_pct".to_string(), 0.3),
+            ("trend_consistency".to_string(), 0.1),
+            ("spread_bps".to_string(), 20.0),
+            ("volume_impact".to_string(), 0.3),
             ("vol_ratio".to_string(), 1.5),
         ]);
         let hits = evaluate_library_values(
@@ -1057,12 +1136,15 @@ mod tests {
     }
 
     #[test]
-    fn seed_rows_match_forensics_and_are_active() {
+    fn seed_rows_match_forensics_and_are_pending() {
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
         let all = load_all(&conn).unwrap();
         assert_eq!(all.len(), 7);
-        assert!(all.iter().all(|row| row.status == "active" && row.enabled));
+        assert!(
+            all.iter().all(|row| row.status == "pending" && !row.enabled),
+            "标定完成前种子不得自动生效"
+        );
         let s1 = all.iter().find(|row| row.code == "S1").unwrap();
         assert_eq!(s1.feature_key, "atr_pct");
         assert_eq!(s1.operator, OPERATOR_LT);
@@ -1072,10 +1154,58 @@ mod tests {
         assert_eq!(s1.evidence["lift_pp"], 38.8);
         let s5 = all.iter().find(|row| row.code == "S5").unwrap();
         assert_eq!(s5.feature_key, "spread_bps");
-        assert_eq!(s5.operator, OPERATOR_LT);
+        assert_eq!(s5.operator, OPERATOR_GT, "点差高才应命中");
+        for (code, operator) in [
+            ("S2", OPERATOR_LT),
+            ("S3", OPERATOR_LT),
+            ("S4", OPERATOR_LT),
+            ("S6", OPERATOR_LT),
+        ] {
+            assert_eq!(
+                all.iter().find(|row| row.code == code).unwrap().operator,
+                operator,
+                "{code} 方向必须与取证口径一致"
+            );
+        }
         let s7 = all.iter().find(|row| row.code == "S7").unwrap();
         assert_eq!(s7.threshold, 1.02);
         assert_eq!(s7.evidence["n"], 71);
+    }
+
+    #[test]
+    fn historical_opened_medians_are_not_blocked_by_corrected_rules() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        // S7 方向仍有争议，先排除；其余条目按 A 级修正方向后，历史好仓中位数不得命中。
+        let signatures: Vec<_> = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.code != "S7")
+            .map(|mut row| {
+                row.status = "active".to_string();
+                row.enabled = true;
+                row
+            })
+            .collect();
+        let opened_medians = BTreeMap::from([
+            ("atr_pct".to_string(), 2.32),
+            ("expected_edge_bps".to_string(), 88.2),
+            ("chase_distance_pct".to_string(), 5.0),
+            ("trend_consistency".to_string(), 0.8),
+            ("spread_bps".to_string(), 2.37),
+            ("volume_impact".to_string(), 1.5),
+            ("vol_ratio".to_string(), 3.41),
+        ]);
+        let hits = evaluate_library_values(
+            &signatures,
+            &LossSignatureOverride::default(),
+            &opened_medians,
+        );
+        assert!(
+            hits.is_empty(),
+            "历史开仓样本中位数不得被修正后的门禁命中: {:?}",
+            hits.iter().map(|hit| &hit.code).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1165,6 +1295,11 @@ mod tests {
              leverage,horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct) \
              VALUES(2,'2026-12-01','BTCUSDT','long','test','[]',\
              3.0,8,'win',2.0,1.0,3.0,1.5)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE loss_signatures SET status='active', enabled=1 WHERE code='S1'",
             [],
         )
         .unwrap();

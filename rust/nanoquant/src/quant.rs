@@ -137,8 +137,12 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     } else {
         0.0
     };
-    // 止损距离硬夹在 0.5%–8%：模型建议超出范围时以风控口径为准。
-    let stop_pct = input.signal.stop_distance_pct.clamp(0.5, 8.0);
+    // 止损与止盈同源：SL 价差 = stop_distance_atr_mult × ATR%，不再由模型建议距离决定。
+    let stop_mult = input.risk["stop_distance_atr_mult"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.8);
+    let stop_pct = (stop_mult * input.atr_pct).clamp(0.5, 8.0);
     let stop_price = match action {
         Action::Long => input.mark_price * (1.0 - stop_pct / 100.0),
         Action::Short => input.mark_price * (1.0 + stop_pct / 100.0),
@@ -217,7 +221,7 @@ mod tests {
             "local_leverage_base": 10.0,
             "local_leverage_score_weight": 10.0,
             "margin_pct": 15.0,
-            "stop_distance_atr_mult": 1.3,
+            "stop_distance_atr_mult": 1.8,
         })
     }
 
@@ -242,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn model_entry_uses_local_leverage_and_suggested_stop() {
+    fn model_entry_uses_local_leverage_and_atr_stop() {
         let signal = signal(Action::Long);
         let entry = evaluate_model_entry(&ModelEntryInput {
             signal: &signal,
@@ -256,7 +260,10 @@ mod tests {
         assert_eq!(entry.side, "long");
         assert_eq!(entry.quant_side.as_deref(), Some("long"));
         assert!(entry.stop_price < 100.0);
-        assert!((entry.stop_price - 98.5).abs() < 1e-9);
+        assert!(
+            (entry.stop_price - 98.2).abs() < 1e-9,
+            "SL 价差应等于 1.8 × ATR%，不再采用模型建议止损"
+        );
         assert!((2.0..=20.0).contains(&entry.leverage));
         assert_eq!(entry.journal_snapshot["model_version"], "nq-qxqy-1.0.0");
         assert_eq!(entry.journal_snapshot["factor_scores"][0][0], "trend");
@@ -334,7 +341,7 @@ mod tests {
             model_version: "nq-qxqy-1.0.0",
         });
         assert_eq!(entry.side, "short");
-        assert!((entry.stop_price - 102.0).abs() < 1e-9);
+        assert!((entry.stop_price - 101.8).abs() < 1e-9);
         assert!((entry.take_profit - 98.0).abs() < 1e-9);
     }
 

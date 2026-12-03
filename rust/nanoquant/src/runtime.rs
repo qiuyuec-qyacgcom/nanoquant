@@ -417,8 +417,21 @@ fn loss_signature_candle_metrics(
     } else {
         0.0
     };
-    let chase_distance_pct = if price > 0.0 && !candles.is_empty() {
-        let lookback = candles.len().min(24);
+    let chase_distance_pct = if price > 0.0 && candles.len() >= 2 {
+        let raw_bar_ms = (candles.last().map(|candle| candle.close_time).unwrap_or(0)
+            - candles.first().map(|candle| candle.close_time).unwrap_or(0))
+            / (candles.len() as i64 - 1);
+        // 兼容秒/毫秒两种 close_time 精度。
+        let bar_ms = if raw_bar_ms > 0 && raw_bar_ms < 100_000 {
+            raw_bar_ms * 1000
+        } else {
+            raw_bar_ms
+        };
+        let lookback = if bar_ms > 0 {
+            ((24 * 3600 * 1000) / bar_ms).clamp(1, candles.len() as i64) as usize
+        } else {
+            candles.len().min(1)
+        };
         let recent = &candles[candles.len() - lookback..];
         let high = recent
             .iter()
@@ -430,13 +443,14 @@ fn loss_signature_candle_metrics(
             .map(|candle| candle.low)
             .filter(|value| value.is_finite())
             .fold(f64::MAX, f64::min);
+        // 与取证口径一致：离 24h 不利端的距离。越接近不利端，追价风险越高。
         let distance = match side {
-            "long" => price - low,
-            "short" => high - price,
+            "long" if high > 0.0 => (high - price) / high * 100.0,
+            "short" if low > 0.0 => (price - low) / low * 100.0,
             _ => 0.0,
         };
         if distance.is_finite() {
-            (distance / price * 100.0).max(0.0)
+            distance.clamp(0.0, 100.0)
         } else {
             0.0
         }

@@ -56,6 +56,7 @@
     "fee_rate_taker": 0.0005,
     "fee_rate_maker": 0.0002,
     "max_order_rtt_ms": 5000,
+    "stop_distance_atr_mult": 1.8,
 
     "auto_protect_external": false
   },

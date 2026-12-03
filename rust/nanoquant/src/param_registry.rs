@@ -81,6 +81,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "symbol_cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
 
+    // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
+    ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
+
     ("risk", "min_equity_usdt", 0.0, 100000.0, 0.1),
     ("risk", "fee_rate_taker", 0.0, 0.01, 0.0001),
     ("risk", "fee_rate_maker", 0.0, 0.01, 0.0001),

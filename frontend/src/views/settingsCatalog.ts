@@ -107,6 +107,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
+      title: '止损',
+      hint: '开仓止损价差 = stop_distance_atr_mult × ATR%，与杠杆无关；模型不再决定止损距离',
+      fields: ['stop_distance_atr_mult'],
+    },
+    {
 
       title: '熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',

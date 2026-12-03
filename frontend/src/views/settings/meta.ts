@@ -120,6 +120,11 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '杠杆上限', unit: 'x', max: 100,
     hint: '本地杠杆规则的硬上限；单标的配置也只能收紧不能突破',
   },
+  stop_distance_atr_mult: {
+    label: '开仓止损 ATR 倍数',
+    unit: '×',
+    hint: '开仓止损价差 = 该倍数 × ATR%，引擎统一计算，与杠杆无关；模型建议止损距离不再生效',
+  },
   local_leverage_base: {
     label: '本地杠杆基准',
     unit: 'x',
