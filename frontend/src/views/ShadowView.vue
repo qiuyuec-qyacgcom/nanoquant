@@ -4,6 +4,7 @@ import { http } from '../api/client'
 import { timeStr } from '../utils/format'
 
 interface SummaryRow {
+  params: string
   leverage: number
   source: string
   session: string
@@ -20,6 +21,7 @@ interface ShadowRecord {
   direction: string
   source: string
   gate_hits: any
+  params?: string
   leverage: number
   outcome: string
   roi: number
@@ -111,10 +113,11 @@ onMounted(load)
       <div class="panel-body">
         <table class="table">
           <thead>
-            <tr><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>胜率</th><th>超时率</th><th>平均 ROI/笔</th></tr>
+            <tr><th>档位</th><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>胜率</th><th>超时率</th><th>平均 ROI/笔</th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in summary" :key="`${row.leverage}-${row.source}`">
+            <tr v-for="row in summary" :key="`${row.params}-${row.leverage}-${row.source}`">
+              <td class="mono">{{ row.params }}</td>
               <td class="mono">{{ row.leverage }}x</td>
               <td>{{ SOURCE_LABEL[row.source] || row.source }}</td>
               <td class="mono">{{ row.samples }}</td>
@@ -122,7 +125,7 @@ onMounted(load)
               <td class="mono">{{ row.timeout_pct.toFixed(1) }}%</td>
               <td class="mono" :class="row.avg_roi >= 0 ? 'up' : 'down'">{{ row.avg_roi.toFixed(2) }}%</td>
             </tr>
-            <tr v-if="!summary.length"><td colspan="7" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
+            <tr v-if="!summary.length"><td colspan="8" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
           </tbody>
         </table>
       </div>
@@ -133,14 +136,15 @@ onMounted(load)
       <div class="panel-body" style="overflow: auto">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>标的</th><th>方向</th><th>来源</th><th>杠杆</th><th>结果</th><th>ROI</th><th>ATR%</th><th>TP%</th><th>SL%</th><th>门禁命中</th></tr>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>来源</th><th>档位</th><th>杠杆</th><th>结果</th><th>ROI</th><th>ATR%</th><th>TP%</th><th>SL%</th><th>门禁命中</th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in records" :key="`${row.ts}-${row.symbol}-${row.leverage}-${row.outcome}`">
+            <tr v-for="row in records" :key="`${row.ts}-${row.symbol}-${row.leverage}-${row.outcome}-${row.params}`">
               <td class="mono">{{ timeStr(row.ts) }}</td>
               <td class="mono">{{ row.symbol }}</td>
               <td :class="row.direction === 'long' ? 'up' : 'down'">{{ row.direction === 'long' ? '多' : '空' }}</td>
               <td>{{ SOURCE_LABEL[row.source] || row.source }}</td>
+              <td class="mono">{{ row.params || '—' }}</td>
               <td class="mono">{{ row.leverage }}x</td>
               <td><span class="tag" :class="row.outcome === 'win' ? 'tag-long' : row.outcome === 'loss' ? 'tag-short' : 'tag-dim'">{{ OUTCOME_LABEL[row.outcome] || row.outcome }}</span></td>
               <td class="mono" :class="row.roi >= 0 ? 'up' : 'down'">{{ row.roi.toFixed(2) }}%</td>
@@ -149,7 +153,7 @@ onMounted(load)
               <td class="mono">{{ row.sl_pct.toFixed(2) }}</td>
               <td class="mono" style="max-width: 220px; overflow: hidden; text-overflow: ellipsis">{{ row.gate_hits?.length ? JSON.stringify(row.gate_hits) : '—' }}</td>
             </tr>
-            <tr v-if="!records.length"><td colspan="11" class="empty">暂无记录</td></tr>
+            <tr v-if="!records.length"><td colspan="12" class="empty">暂无记录</td></tr>
           </tbody>
         </table>
       </div>

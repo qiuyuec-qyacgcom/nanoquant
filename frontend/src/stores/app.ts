@@ -6,6 +6,7 @@ export const useAppStore = defineStore('app', {
   state: () => ({
     settings: {} as Record<string, any>,
     defaults: {} as Record<string, any>,
+    riskWarnings: [] as any[],
     status: null as EngineStatus | null,
     events: [] as EventItem[],
     toast: { message: '', type: 'info', visible: false },
@@ -21,15 +22,18 @@ export const useAppStore = defineStore('app', {
       const res = await http.get('/settings')
       this.settings = res.groups
       this.defaults = res.defaults
+      this.riskWarnings = Array.isArray(res.risk_warnings) ? res.risk_warnings : []
     },
     async saveGroup(group: string, patch: Record<string, any>) {
       const res = await http.put(`/settings/${group}`, { patch })
       this.settings[group] = res.data
+      if (group === 'risk' && Array.isArray(res.warnings)) this.riskWarnings = res.warnings
       return res.data
     },
     async resetGroup(group: string) {
       const res = await http.post(`/settings/${group}/reset`)
       this.settings[group] = res.data
+      if (group === 'risk' && Array.isArray(res.warnings)) this.riskWarnings = res.warnings
       return res.data
     },
     async loadStatus() {

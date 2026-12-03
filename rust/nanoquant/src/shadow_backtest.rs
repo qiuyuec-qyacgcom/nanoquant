@@ -12,6 +12,8 @@ use crate::db::Db;
 
 const HORIZON_BARS: usize = 96;
 const LEVERAGES: [f64; 5] = [5.0, 8.0, 10.0, 12.0, 16.0];
+/// §12.5 标定档位：一次回放同时产出三档 SL，分别落库，避免重复拉 K 线。
+const STOP_TIERS: [f64; 3] = [1.6, 1.8, 2.0];
 
 pub fn routes() -> Router<Db> {
     Router::new()
@@ -46,7 +48,7 @@ struct Candidate {
     gate_hits: String,
     entry: f64,
     atr_pct: f64,
-    stop_pct: f64,
+
     ts: i64,
 }
 
@@ -54,7 +56,7 @@ fn load_candidates(
     conn: &Connection,
     start: i64,
     end: i64,
-    stop_mult: f64,
+
 ) -> Result<Vec<Candidate>, String> {
     let mut stmt = conn
         .prepare(
@@ -90,7 +92,7 @@ fn load_candidates(
         if !entry.is_finite() || entry <= 0.0 || atr_pct <= 0.0 {
             continue;
         }
-        let stop_pct = (stop_mult * atr_pct).clamp(0.5, 8.0);
+
         let source = if decision == "opened" {
             "candidate"
         } else if reject_reason.starts_with("败率特征门禁拒") {
@@ -110,7 +112,7 @@ fn load_candidates(
             gate_hits,
             entry,
             atr_pct,
-            stop_pct,
+
             ts,
         });
     }
@@ -122,11 +124,12 @@ fn replay(
     candles: &[crate::providers::CandleSnapshot],
     leverage: f64,
     take_profit_mult: f64,
+    stop_pct: f64,
 ) -> Option<(String, f64, f64, f64)> {
     let dir = if candidate.direction == "long" { 1.0 } else { -1.0 };
     let tp_pct = (take_profit_mult.max(0.1) * candidate.atr_pct).clamp(0.1, 50.0);
     let tp = candidate.entry * (1.0 + dir * tp_pct / 100.0);
-    let sl = candidate.entry * (1.0 - dir * candidate.stop_pct / 100.0);
+    let sl = candidate.entry * (1.0 - dir * stop_pct / 100.0);
     let window: Vec<_> = candles
         .iter()
         .filter(|bar| bar.close_time > candidate.ts)
@@ -162,7 +165,7 @@ fn replay(
         };
         // 同一根 bar 双触时保守按止损计。
         if hit_sl {
-            return Some(("loss".to_string(), -candidate.stop_pct * leverage, mae, mfe));
+            return Some(("loss".to_string(), -stop_pct * leverage, mae, mfe));
         }
         if hit_tp {
             return Some(("win".to_string(), tp_pct * leverage, mae, mfe));
@@ -193,21 +196,8 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0);
-    let risk: Value = conn
-        .query_row("SELECT value FROM app_settings WHERE key='risk'", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or(Value::Null);
-    let stop_mult = risk
-        .get("stop_distance_atr_mult")
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(1.8);
-    let candidates = load_candidates(conn, start, end, stop_mult)?;
+
+    let candidates = load_candidates(conn, start, end)?;
     if candidates.is_empty() {
         return Ok(0);
     }
@@ -219,36 +209,43 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                 Ok(candles) => candles,
                 Err(_) => continue,
             };
-        for leverage in LEVERAGES {
-            let Some((outcome, roi, _mae, _mfe)) =
-                replay(candidate, &candles, leverage, take_profit_mult)
-            else {
-                continue;
-            };
-            let tp_pct = (take_profit_mult * candidate.atr_pct).clamp(0.1, 50.0);
-            conn.execute(
-                "INSERT INTO shadow_records(ts,trade_date,symbol,direction,source,gate_hits,leverage,\
-                 horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-                params![
-                    candidate.ts,
-                    trade_date,
-                    candidate.symbol,
-                    candidate.direction,
-                    candidate.source,
-                    candidate.gate_hits,
+        for stop_mult in STOP_TIERS {
+            let stop_pct = (stop_mult * candidate.atr_pct).clamp(0.5, 8.0);
+            for leverage in LEVERAGES {
+                let Some((outcome, roi, _mae, _mfe)) = replay(
+                    candidate,
+                    &candles,
                     leverage,
-                    HORIZON_BARS as i64,
-                    outcome,
-                    roi,
-                    candidate.atr_pct,
-                    tp_pct,
-                    candidate.stop_pct,
-                    format!("tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
-                ],
-            )
-            .map_err(|error| format!("写入影子回测失败: {error}"))?;
-            written += 1;
+                    take_profit_mult,
+                    stop_pct,
+                ) else {
+                    continue;
+                };
+                let tp_pct = (take_profit_mult * candidate.atr_pct).clamp(0.1, 50.0);
+                conn.execute(
+                    "INSERT INTO shadow_records(ts,trade_date,symbol,direction,source,gate_hits,leverage,\
+                     horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                    params![
+                        candidate.ts,
+                        trade_date,
+                        candidate.symbol,
+                        candidate.direction,
+                        candidate.source,
+                        candidate.gate_hits,
+                        leverage,
+                        HORIZON_BARS as i64,
+                        outcome,
+                        roi,
+                        candidate.atr_pct,
+                        tp_pct,
+                        stop_pct,
+                        format!("tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
+                    ],
+                )
+                .map_err(|error| format!("写入影子回测失败: {error}"))?;
+                written += 1;
+            }
         }
     }
     Ok(written)
@@ -293,28 +290,29 @@ async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Jso
     let cutoff = day_start(crate::now()) - days * 86_400;
     let conn = db.lock();
     let mut stmt = match conn.prepare(
-        "SELECT leverage, source, \
+        "SELECT params_hash, leverage, source, \
          CASE WHEN ((ts + 28800) % 86400) / 3600 >= 12 AND ((ts + 28800) % 86400) / 3600 < 18 \
               THEN '12-18' ELSE 'other' END AS session, \
          COUNT(*), SUM(outcome='win'), SUM(outcome='timeout'), AVG(roi) \
-         FROM shadow_records WHERE ts>=?1 GROUP BY leverage, source, session \
-         ORDER BY leverage, source, session",
+         FROM shadow_records WHERE ts>=?1 GROUP BY params_hash, leverage, source, session \
+         ORDER BY params_hash, leverage, source, session",
     ) {
         Ok(stmt) => stmt,
         Err(error) => return Json(json!({"error": error.to_string()})),
     };
     let rows = stmt
         .query_map([cutoff], |row| {
-            let total: i64 = row.get(3)?;
-            let wins: i64 = row.get(4)?;
+            let total: i64 = row.get(4)?;
+            let wins: i64 = row.get(5)?;
             Ok(json!({
-                "leverage": row.get::<_, f64>(0)?,
-                "source": row.get::<_, String>(1)?,
-                "session": row.get::<_, String>(2)?,
+                "params": row.get::<_, String>(0)?,
+                "leverage": row.get::<_, f64>(1)?,
+                "source": row.get::<_, String>(2)?,
+                "session": row.get::<_, String>(3)?,
                 "samples": total,
                 "win_rate_pct": if total > 0 { wins as f64 / total as f64 * 100.0 } else { 0.0 },
-                "timeout_pct": if total > 0 { row.get::<_, i64>(5)? as f64 / total as f64 * 100.0 } else { 0.0 },
-                "avg_roi": row.get::<_, f64>(6)?,
+                "timeout_pct": if total > 0 { row.get::<_, i64>(6)? as f64 / total as f64 * 100.0 } else { 0.0 },
+                "avg_roi": row.get::<_, f64>(7)?,
             }))
         })
         .ok();
@@ -356,7 +354,7 @@ async fn records(State(db): State<Db>, Query(query): Query<RecordsQuery>) -> Jso
     let limit = query.limit.unwrap_or(200).clamp(1, 1000);
     let conn = db.lock();
     let mut stmt = match conn.prepare(
-        "SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct \
+        "SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash \
          FROM shadow_records ORDER BY ts DESC, id DESC LIMIT ?1",
     ) {
         Ok(stmt) => stmt,
@@ -377,6 +375,7 @@ async fn records(State(db): State<Db>, Query(query): Query<RecordsQuery>) -> Jso
                 "atr_pct": row.get::<_, f64>(9)?,
                 "tp_pct": row.get::<_, f64>(10)?,
                 "sl_pct": row.get::<_, f64>(11)?,
+                "params": row.get::<_, String>(12)?,
             }))
         })
         .ok();

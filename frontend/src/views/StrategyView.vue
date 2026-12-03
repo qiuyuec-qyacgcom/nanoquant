@@ -927,6 +927,11 @@ onUnmounted(() => {
         <!-- 风控: 日亏基准（充值/重置资金后必须对齐，否则会算出假 -99%） -->
         <div v-if="current === 'risk'" class="panel">
           <div class="panel-body">
+            <div v-if="app.riskWarnings.length" class="note warn" style="margin-bottom: 12px">
+              <div v-for="warning in app.riskWarnings" :key="warning.code">
+                {{ warning.message }}
+              </div>
+            </div>
             <RiskTab
               :app="app"
               :unprotected="unprotected"

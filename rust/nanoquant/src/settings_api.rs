@@ -71,7 +71,11 @@ async fn read_all(State(db): State<Db>) -> Json<Value> {
         groups.insert(name.to_string(), value);
         defaults.insert(name.to_string(), fallback);
     }
-    json!({ "groups": groups, "defaults": defaults }).into()
+    let risk_warnings = groups
+        .get("risk")
+        .map(|value| risk_warnings(&conn, value))
+        .unwrap_or_default();
+    json!({ "groups": groups, "defaults": defaults, "risk_warnings": risk_warnings }).into()
 }
 
 async fn catalog() -> Json<Value> {
@@ -210,6 +214,33 @@ async fn rollback_parameter_change(
     Ok(json!({ "ok": true }).into())
 }
 
+/// 风控预算只读告警：按最大杠杆与 1% ATR 估算，不拒单。
+fn risk_warnings(conn: &rusqlite::Connection, data: &Value) -> Vec<Value> {
+    let margin = data["margin_pct"].as_f64().unwrap_or(0.0);
+    let leverage = data["max_leverage"].as_f64().unwrap_or(0.0);
+    let stop_mult = data["stop_distance_atr_mult"].as_f64().unwrap_or(0.0);
+    let daily_limit = data["daily_loss_limit_pct"].as_f64().unwrap_or(0.0);
+    let max_positions = group_value(conn, "engine")["max_positions"]
+        .as_f64()
+        .unwrap_or(1.0)
+        .max(1.0);
+    let stop_pct = stop_mult * 1.0;
+    let per_trade = crate::risk::per_trade_equity_risk_pct(margin, leverage, stop_pct);
+    let worst_case = per_trade * max_positions;
+    if daily_limit <= 0.0 || worst_case <= daily_limit {
+        return Vec::new();
+    }
+    vec![json!({
+        "code": "equity_risk_budget",
+        "per_trade_pct": per_trade,
+        "worst_case_pct": worst_case,
+        "daily_limit_pct": daily_limit,
+        "message": format!(
+            "按最大杠杆 {leverage:.0}x、1% ATR 估算：单笔权益风险 {per_trade:.2}%，{max_positions:.0} 仓合计 {worst_case:.2}%，超过日亏上限 {daily_limit:.2}%。建议下调保证金占比、杠杆上限或止损距离。"
+        ),
+    })]
+}
+
 async fn read_group(
     State(db): State<Db>,
     Path(group): Path<String>,
@@ -218,7 +249,13 @@ async fn read_group(
         return Err(unknown(&group));
     }
     let conn = db.lock();
-    Ok(json!({ "group": group, "data": group_value(&conn, &group) }).into())
+    let data = group_value(&conn, &group);
+    let warnings = if group == "risk" {
+        risk_warnings(&conn, &data)
+    } else {
+        Vec::new()
+    };
+    Ok(json!({ "group": group, "data": data, "warnings": warnings }).into())
 }
 
 #[derive(Deserialize)]
@@ -285,7 +322,12 @@ async fn write_group(
         )
         .ok();
     }
-    Ok(json!({ "ok": true, "group": group, "data": candidate, "changed": changes.keys().cloned().collect::<Vec<_>>() }).into())
+    let warnings = if group == "risk" {
+        risk_warnings(&conn, &candidate)
+    } else {
+        Vec::new()
+    };
+    Ok(json!({ "ok": true, "group": group, "data": candidate, "changed": changes.keys().cloned().collect::<Vec<_>>(), "warnings": warnings }).into())
 }
 
 async fn reset_group(
@@ -344,11 +386,17 @@ async fn reset_group(
         )
         .ok();
     }
+    let warnings = if group == "risk" {
+        risk_warnings(&conn, &candidate)
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "ok": true,
         "group": group,
         "data": candidate,
         "changed": changes.keys().cloned().collect::<Vec<_>>(),
+        "warnings": warnings,
     })
     .into())
 }
@@ -811,6 +859,19 @@ mod tests {
     }
 
     
+
+    #[test]
+    fn risk_warning_flags_worst_case_over_daily_limit() {
+        let conn = test_conn();
+        let risk = group_value(&conn, "risk");
+        let warnings = risk_warnings(&conn, &risk);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning["code"] == "equity_risk_budget"),
+            "默认 19% 保证金 × 16x × 1.8% 止损 × 4 仓应超过 10% 日亏上限"
+        );
+    }
 
     #[test]
     fn cleanup_removes_dead_keys_but_keeps_reverse_entry() {

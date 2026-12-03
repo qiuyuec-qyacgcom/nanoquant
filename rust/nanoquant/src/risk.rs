@@ -136,6 +136,22 @@ pub const MARGIN_SAFETY: f64 = 0.90;
 /// 为跨过最小名义额缓冲，允许对目标名义额的最大放大倍数。
 const MAX_BUFFER_OVERSHOOT: f64 = 1.10;
 
+/// 单笔按止损计的权益风险百分比（只读派生量）：
+/// `margin_pct% × leverage × stop_pct%`。
+/// 用于设置面板的预算提示；不参与拒单，避免把行情相关假设写死成硬门禁。
+pub fn per_trade_equity_risk_pct(margin_pct: f64, leverage: f64, stop_pct: f64) -> f64 {
+    if !margin_pct.is_finite()
+        || !leverage.is_finite()
+        || !stop_pct.is_finite()
+        || margin_pct <= 0.0
+        || leverage <= 0.0
+        || stop_pct <= 0.0
+    {
+        return 0.0;
+    }
+    margin_pct / 100.0 * leverage * stop_pct
+}
+
 /// 保证金占比 → 名义额 → 数量，返回 `(qty, 说明)`。
 ///
 /// 仓位只由 `margin_pct`（单仓保证金占权益比例）决定：
@@ -403,6 +419,14 @@ mod tests {
         );
         assert!(!trading_window_open(&windows, 12 * 60));
         assert!(trading_window_open(&[], 12 * 60), "未配置窗口即全天可交易");
+    }
+
+    #[test]
+    fn per_trade_equity_risk_is_margin_times_leverage_times_stop() {
+        let risk = per_trade_equity_risk_pct(19.0, 10.0, 1.8);
+        assert!((risk - 3.42).abs() < 1e-9, "{risk}");
+        assert_eq!(per_trade_equity_risk_pct(0.0, 10.0, 1.8), 0.0);
+        assert_eq!(per_trade_equity_risk_pct(19.0, 0.0, 1.8), 0.0);
     }
 
     #[test]
