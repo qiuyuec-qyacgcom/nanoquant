@@ -405,8 +405,16 @@ fn unknown(group: &str) -> (StatusCode, Json<Value>) {
 }
 
 fn group_value(conn: &rusqlite::Connection, name: &str) -> Value {
-    let mut merged = defaults_of(name);
+    let defaults = defaults_of(name);
+    let mut merged = defaults.clone();
     deep_merge(&mut merged, &migrate(name, &stored(conn, name)));
+    // 只返回当前默认配置里存在的顶层键：旧版本遗留的字段（已删除功能、
+    // 旧心法/经验库/自动调参参数等）不能继续出现在参数页，也不能被再次保存。
+    // 动态映射字段（如 strategy.loss_signature.overrides）位于已存在的对象内部，
+    // 不在顶层裁剪范围内。
+    if let (Some(object), Some(allowed)) = (merged.as_object_mut(), defaults.as_object()) {
+        object.retain(|key, _| allowed.contains_key(key));
+    }
     merged
 }
 
@@ -774,6 +782,21 @@ mod tests {
     }
 
     
+
+    #[test]
+    fn stored_obsolete_top_level_keys_are_hidden_from_settings_reads() {
+        let conn = test_conn();
+        // test_conn 里 strategy 只存了已删除的 entry_threshold。
+        let value = group_value(&conn, "strategy");
+        assert!(
+            value.get("entry_threshold").is_none(),
+            "已删除字段不得出现在参数页/设置读取结果"
+        );
+        assert!(
+            value.get("timeframe").is_some(),
+            "当前默认字段必须正常合并返回"
+        );
+    }
 
     #[test]
     fn sensitive_mask_uses_the_same_registry() {

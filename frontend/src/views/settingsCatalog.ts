@@ -48,7 +48,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '出场与保护',
-      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 由模型建议距离给出；两者均与杠杆无关',
+      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；两者均与杠杆无关',
       fields: [
         'take_profit_atr_mult',
         'trailing_pct',
