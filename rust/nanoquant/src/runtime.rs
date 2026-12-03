@@ -2891,10 +2891,9 @@ fn managed_positions(
         } else {
             None
         };
-        let venue = if let Some(cached) = cached_positions {
-            cached
-        } else {
-            provider
+        let venue = match cached_positions {
+            Some(cached) if !cached.is_empty() || locals.is_empty() => cached,
+            _ => provider
                 .positions_only()
                 .await
                 .map_err(|error| match error {
@@ -2903,8 +2902,116 @@ fn managed_positions(
                     }
                     crate::providers::ProviderError::Unavailable(message)
                     | crate::providers::ProviderError::InvalidData(message) => message,
-                })?
+                })?,
         };
+        let now = crate::now();
+        // 交易所存在、本地缺失：接管成正式仓位，否则总览会完全看不到这笔风险。
+        let local_keys: std::collections::BTreeSet<(String, String)> = locals
+            .iter()
+            .map(|(symbol, side, _, _)| (symbol.clone(), side.clone()))
+            .collect();
+        let adoptable: Vec<_> = venue
+            .iter()
+            .filter(|position| {
+                position.qty > 0.0
+                    && !local_keys.contains(&(position.symbol.clone(), position.side.clone()))
+            })
+            .collect();
+        if !adoptable.is_empty() {
+            let fallback_leverage = self
+                .db
+                .setting("risk")
+                .ok()
+                .flatten()
+                .and_then(|risk| risk["local_leverage_base"].as_f64())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(8.0);
+            // 先把标记价取好，避免持有数据库锁时做网络请求。
+            let mut marks = Vec::with_capacity(adoptable.len());
+            for position in &adoptable {
+                let mark = provider
+                    .mark_price(&position.symbol)
+                    .await
+                    .ok()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(position.entry_price);
+                marks.push(mark);
+            }
+            let mut conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let mut adopted = Vec::new();
+            for (index, position) in adoptable.iter().enumerate() {
+                let leverage = tx
+                    .query_row(
+                        "SELECT leverage FROM positions WHERE mode='live' AND symbol=?1 \
+                         ORDER BY id DESC LIMIT 1",
+                        [position.symbol.as_str()],
+                        |row| row.get::<_, Option<f64>>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(fallback_leverage);
+                let margin = position.qty * position.entry_price / leverage;
+                let mark = marks[index];
+                let features = serde_json::json!({
+                    "adopted_venue": true,
+                    "symbol": position.symbol,
+                    "side": position.side,
+                    "qty": position.qty,
+                    "entry_price": position.entry_price,
+                    "mark_price": mark,
+                    "adopted_at": now,
+                })
+                .to_string();
+                tx.execute(
+                    "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,\
+                     sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,\
+                     opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,\
+                     venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,\
+                     trade_id,invalidation_price,features) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,0,0,?4,?4,0,0,?8,0,0,'',0,0,'open','live',\
+                     0,0,0,'',0,0,NULL,?9)",
+                    rusqlite::params![
+                        position.symbol,
+                        position.side,
+                        position.qty,
+                        position.entry_price,
+                        mark,
+                        leverage,
+                        margin,
+                        now,
+                        features,
+                    ],
+                )
+                .map_err(|error| format!("接管交易所持仓失败: {error}"))?;
+                // 交易所仍有仓，说明之前的本地“已平仓”是快照竞态；
+                // 连带清掉这笔误平仓写入的标的冷却，避免接管后仍被冷却挡住。
+                let _ = tx.execute(
+                    "DELETE FROM cooldowns WHERE symbol=?1 AND kind='symbol'",
+                    [position.symbol.as_str()],
+                );
+                adopted.push(serde_json::json!({
+                    "symbol": position.symbol,
+                    "side": position.side,
+                    "qty": position.qty,
+                    "entry_price": position.entry_price,
+                }));
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            self.events.record(
+                "warn",
+                "reconcile",
+                "交易所存在本地未记录持仓，已接管",
+                serde_json::json!({ "adopted": adopted }),
+            );
+        }
         let venue_keys: std::collections::BTreeSet<(&str, &str)> = venue
             .iter()
             .filter(|position| position.qty > 0.0)
@@ -2921,6 +3028,11 @@ fn managed_positions(
         let gateway = crate::live::HttpGateway::new();
         let mut gate = crate::submit::BanGate::with_until(0);
         for (symbol, side, stored_mark, opened_at) in locals {
+            // 刚开仓的 180 秒内，交易所快照/用户流可能还没反映新仓位；
+            // 此时不能把本地仓位当“交易所已平仓”处理，否则会立即写假成交并进冷却。
+            if opened_at > 0 && now.saturating_sub(opened_at) < 180 {
+                continue;
+            }
             if venue_keys.contains(&(symbol.as_str(), side.as_str())) {
                 continue;
             }
