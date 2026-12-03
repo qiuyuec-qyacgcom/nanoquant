@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::db::Db;
 
-const HORIZON_BARS: usize = 96;
+const HORIZON_HOURS: i64 = 24;
 const LEVERAGES: [f64; 5] = [5.0, 8.0, 10.0, 12.0, 16.0];
 /// §12.5 标定档位：一次回放同时产出三档 SL，分别落库，避免重复拉 K 线。
 const STOP_TIERS: [f64; 3] = [1.6, 1.8, 2.0];
@@ -125,6 +125,7 @@ fn replay(
     leverage: f64,
     take_profit_mult: f64,
     stop_pct: f64,
+    horizon_bars: usize,
 ) -> Option<(String, f64, f64, f64)> {
     let dir = if candidate.direction == "long" { 1.0 } else { -1.0 };
     let tp_pct = (take_profit_mult.max(0.1) * candidate.atr_pct).clamp(0.1, 50.0);
@@ -133,7 +134,7 @@ fn replay(
     let window: Vec<_> = candles
         .iter()
         .filter(|bar| bar.close_time > candidate.ts)
-        .take(HORIZON_BARS)
+        .take(horizon_bars)
         .collect();
     if window.is_empty() {
         return None;
@@ -196,6 +197,14 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0);
+    // 回放路径必须与 ATR 的 K 线周期一致：1h ATR 不能套 15m 路径。
+    let timeframe = strategy
+        .get("timeframe")
+        .and_then(Value::as_str)
+        .unwrap_or("15m")
+        .to_string();
+    let interval_ms = crate::history::interval_ms(&timeframe).unwrap_or(900_000);
+    let horizon_bars = ((HORIZON_HOURS * 3600 * 1000) / interval_ms).clamp(1, 288) as usize;
 
     let candidates = load_candidates(conn, start, end)?;
     if candidates.is_empty() {
@@ -204,8 +213,12 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
     let mut written = 0usize;
     for candidate in &candidates {
         let candles =
-            match crate::market_store::load_candles(conn, &candidate.symbol, "15m", HORIZON_BARS * 2)
-            {
+            match crate::market_store::load_candles(
+                conn,
+                &candidate.symbol,
+                &timeframe,
+                horizon_bars * 2,
+            ) {
                 Ok(candles) => candles,
                 Err(_) => continue,
             };
@@ -218,6 +231,7 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                     leverage,
                     take_profit_mult,
                     stop_pct,
+                    horizon_bars,
                 ) else {
                     continue;
                 };
@@ -234,13 +248,13 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                         candidate.source,
                         candidate.gate_hits,
                         leverage,
-                        HORIZON_BARS as i64,
+                        horizon_bars as i64,
                         outcome,
                         roi,
                         candidate.atr_pct,
                         tp_pct,
                         stop_pct,
-                        format!("tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
+                        format!("{timeframe}_tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
                     ],
                 )
                 .map_err(|error| format!("写入影子回测失败: {error}"))?;
