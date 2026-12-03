@@ -83,9 +83,10 @@ async function load() {
 }
 
 async function toggle(signature: Signature) {
+  const nextEnabled = !signature.enabled
   await http.post(`/loss-signatures/${signature.id}/status`, {
-    status: signature.status,
-    enabled: !signature.enabled,
+    status: nextEnabled ? 'active' : signature.status,
+    enabled: nextEnabled,
     reason: '库页面启停开关',
   })
   await load()
