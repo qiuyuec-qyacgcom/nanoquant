@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
-use crate::loss_signature::{load_all, load_by_id, normalize_operator, LossSignature, OPERATOR_GT};
+use crate::loss_signature::{load_all, load_by_id, normalize_operator, LossSignature};
 
 type ApiError = (StatusCode, Json<Value>);
 

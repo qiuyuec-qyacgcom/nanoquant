@@ -1123,7 +1123,7 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
         leverage: 1.0,
         partial_taken: false,
         score: 0.0,
-        held_minutes: 0.0,
+
 
     };
     let expected_qty = {

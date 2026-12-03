@@ -823,7 +823,7 @@ fn record_evolution_event(db: &Db, level: &str, message: &str, payload: serde_js
 pub(crate) fn record_tuning_event(
     db: &Db,
     domain: &str,
-    model_name: &str,
+    _model_name: &str,
     level: &str,
     message: &str,
     payload: serde_json::Value,

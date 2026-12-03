@@ -585,31 +585,7 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     let Some(object) = value.as_object() else {
         return Ok(());
     };
-    // 高周期过滤：空字符串表示关闭（默认）；其余只接受 history 支持的周期名，
-    // 避免运行时静默失效。
-    if group == "strategy" {
-        if let Some(candidate) = object.get("higher_timeframe") {
-            let Some(text) = candidate.as_str() else {
-                return Err("higher_timeframe: 必须是周期字符串".to_string());
-            };
-            if !text.trim().is_empty() {
-                let Some(higher_ms) = crate::history::interval_ms(text) else {
-                    return Err(format!("higher_timeframe: 不支持的周期 {text}"));
-                };
-                // 高周期必须严格大于基础周期，否则运行时只会返回 InsufficientData
-                // 并静默放行，用户会误以为过滤已开启。
-                if let Some(base) = object.get("timeframe").and_then(Value::as_str) {
-                    if let Some(base_ms) = crate::history::interval_ms(base) {
-                        if higher_ms <= base_ms {
-                            return Err(format!(
-                                "higher_timeframe: {text} 必须大于基础周期 {base}"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
+
     for (key, candidate) in object {
         let Some(meta) = crate::param_registry::find(group, key) else {
             continue;
@@ -767,30 +743,6 @@ mod tests {
         .await
     }
 
-    #[test]
-    fn higher_timeframe_must_be_greater_than_the_base_timeframe() {
-        assert!(
-            validate(
-                "strategy",
-                &json!({"timeframe": "1d", "higher_timeframe": "1h"})
-            )
-            .is_err(),
-            "1d 下填更小周期会在运行时静默放行，必须在保存前拒绝"
-        );
-        assert!(validate(
-            "strategy",
-            &json!({"timeframe": "1h", "higher_timeframe": "4h"})
-        )
-        .is_ok());
-        assert!(
-            validate(
-                "strategy",
-                &json!({"timeframe": "1d", "higher_timeframe": ""})
-            )
-            .is_ok(),
-            "留空表示关闭"
-        );
-    }
 
     fn test_conn() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -821,25 +773,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strategy_higher_timeframe_must_be_a_supported_interval() {
-        let mut value = defaults_of("strategy");
-        value["higher_timeframe"] = json!("7m");
-        assert!(validate("strategy", &value).is_err(), "非法周期必须拒绝");
-        value["higher_timeframe"] = json!(4);
-        assert!(validate("strategy", &value).is_err(), "非字符串必须拒绝");
-        value["higher_timeframe"] = json!("4h");
-        assert!(
-            validate("strategy", &value).is_err(),
-            "默认基础周期是 4h，同周期必须拒绝"
-        );
-        value["higher_timeframe"] = json!("1d");
-        assert!(validate("strategy", &value).is_ok());
-        value["higher_timeframe"] = json!("");
-        assert!(validate("strategy", &value).is_ok(), "空字符串表示关闭");
-        value["higher_timeframe"] = json!("  ");
-        assert!(validate("strategy", &value).is_ok(), "空白同样视为关闭");
-    }
+    
 
     #[test]
     fn sensitive_mask_uses_the_same_registry() {

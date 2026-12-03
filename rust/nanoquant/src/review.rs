@@ -1,7 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewAction {
     Agree,
-    Hold,
+
     Reject,
 }
 
@@ -457,26 +457,7 @@ fn apply_decision(
             provider: meta.provider.clone(),
             model: meta.model.clone(),
         }),
-        ReviewAction::Hold => Err(ReviewError {
-            reason: if decision.reason.is_empty() {
-                "AI 观望".to_string()
-            } else {
-                decision.reason
-            },
-            action: "hold".to_string(),
 
-            invalidation_price: meta.invalidation_price,
-            valid_bars: meta.valid_bars,
-            data_quality: meta.data_quality,
-            rr_target: meta.rr_target,
-            entry_price: meta.entry_price,
-            invalidation_text: meta.invalidation_text,
-            risk_text: meta.risk_text,
-            scale,
-            gate_hits: decision.gate_hits.clone(),
-            latency,
-            prompt_profile: meta.prompt_profile.clone(),
-        }),
         ReviewAction::Reject => Err(ReviewError {
             reason: if decision.reason.is_empty() {
                 "AI 拒绝".to_string()
@@ -641,32 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_returns_reason_without_an_entry() {
-        let hold = FakeReviewer(Ok(ReviewDecision {
-            action: ReviewAction::Hold,
-            side: None,
-            reason: "观望".to_string(),
-            gate_hits: Vec::new(),
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            latency: AiLatency::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
-        }));
-        let error = apply_review(&proposal(), Some(&hold), true).unwrap_err();
-        assert_eq!(error.action, "hold");
 
-        assert_eq!(error.reason, "观望");
-    }
-
-    #[test]
     fn missing_stop_is_rejected() {
         let mut bad = proposal();
         bad.stop_price = 0.0;

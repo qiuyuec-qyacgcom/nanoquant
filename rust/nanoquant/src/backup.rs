@@ -1794,7 +1794,7 @@ mod tests {
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
              CREATE TABLE ai_providers(id INTEGER);
              CREATE TABLE trading_symbols(symbol TEXT);
-             CREATE TABLE mantras(id INTEGER);
+
              CREATE TABLE trades(id INTEGER);
              CREATE TABLE positions(id INTEGER);
              CREATE TABLE backup_jobs(id INTEGER PRIMARY KEY, file_path TEXT, sha256 TEXT, encrypted INTEGER);

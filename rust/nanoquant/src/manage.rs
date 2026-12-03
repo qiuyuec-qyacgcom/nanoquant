@@ -45,8 +45,7 @@ pub struct ManagedPosition {
     pub partial_taken: bool,
     /// 当轮重算的方向分。开仓时写入的分数不会随行情反转。
     pub score: f64,
-    /// 持仓时长（分钟），用于时间阶梯止盈。
-    pub held_minutes: f64,
+
 
 }
 
@@ -205,7 +204,7 @@ mod tests {
             leverage: 10.0,
             partial_taken: false,
             score: 0.0,
-            held_minutes: 0.0,
+
 
         }
     }

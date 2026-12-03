@@ -808,13 +808,10 @@ mod tests {
         conn.execute_batch(&format!(
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
 CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER, created_at INTEGER, sort_order INTEGER); \
-             CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT, source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER, enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER); \
-             INSERT INTO app_settings VALUES('public','{{\"site_enabled\":{enabled},\"show_mantras\":true}}',0); \
+             INSERT INTO app_settings VALUES('public','{{\"site_enabled\":{enabled}}}',0); \
              INSERT INTO trading_symbols VALUES('ETHUSDT','ETH','tier_2',1,200,2); \
              INSERT INTO trading_symbols VALUES('BTCUSDT','BTC','tier_1',1,100,1); \
-             INSERT INTO trading_symbols VALUES('XRPUSDT','XRP','tier_3',0,300,3); \
-             INSERT INTO mantras VALUES(1,'突破追涨确认','当价格突破后追涨','[]','entry','manual',0.7,0.8,4,3,1,1,1,2,0,'{{}}',100,100,0); \
-             INSERT INTO mantras VALUES(2,'内部规则','不要外泄的正文','[]','risk','manual',0.9,0.9,1,1,0,1,1,1,0,'{{}}',200,200,0);",
+             INSERT INTO trading_symbols VALUES('XRPUSDT','XRP','tier_3',0,300,3);",
         ))
         .unwrap();
         drop(conn);
@@ -1070,7 +1067,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
              CREATE TABLE trades(mode TEXT, pnl REAL, hold_seconds INTEGER, closed_at INTEGER); \
              CREATE TABLE signals(mode TEXT); \
              CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-             INSERT INTO app_settings VALUES('public','{\"site_enabled\":true,\"show_mantras\":true,\"show_performance\":false}',0); \
+             INSERT INTO app_settings VALUES('public','{\"site_enabled\":true,\"show_performance\":false}',0); \
              INSERT INTO app_settings VALUES('engine','{\"mode\":\"demo\"}',0); \
              INSERT INTO engine_state VALUES('mode','demo',0);",
         )

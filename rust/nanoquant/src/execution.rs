@@ -1080,7 +1080,7 @@ mod tests {
                hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
                ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
-               features JSON, mantra_ids JSON, ai_tuning_set_id INTEGER
+               features JSON, ai_tuning_set_id INTEGER
              );",
         )
         .unwrap();
@@ -1248,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_fill_copies_injected_ids_into_the_trade_record() {
+    fn closing_fill_copies_entry_snapshot_into_the_trade_record() {
         let conn = db();
         conn.execute_batch(
             "ALTER TABLE positions ADD COLUMN features TEXT; \
@@ -1256,7 +1256,7 @@ mod tests {
              CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, \
              exit_price REAL, pnl REAL, opened_at INTEGER, closed_at INTEGER, hold_seconds INTEGER, \
              exit_reason TEXT, mode TEXT, features TEXT); \
-             UPDATE positions SET features='{\"injected_mantra_ids\":[1,2],\"injected_experience_ids\":[7],\"ai_review\":{\"reviewed\":true,\"action\":\"open_long\",\"reason\":\"test\"}}' WHERE id=1;",
+             UPDATE positions SET features='{\"note\":\"keep\",\"ai_review\":{\"reviewed\":true,\"action\":\"open_long\",\"reason\":\"test\"}}' WHERE id=1;",
         )
         .unwrap();
         let fill = DemoFill {
@@ -1290,18 +1290,17 @@ mod tests {
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&trade_features).unwrap();
         assert_eq!(
-            parsed["injected_mantra_ids"],
-            serde_json::json!([1, 2]),
-            "决策时的注入 ID 必须随成交记录落库，复盘时才能回写命中率"
+            parsed["entry_snapshot"]["note"],
+            serde_json::json!("keep"),
+            "开仓现场快照必须随成交记录落库"
         );
-        assert_eq!(parsed["injected_experience_ids"], serde_json::json!([7]));
         assert_eq!(
             parsed["entry_snapshot"]["ai_review"]["reviewed"],
             serde_json::json!(true),
             "开仓 AI 复核结论必须随成交记录落库，复盘时才能追溯: {trade_features}"
         );
         assert!(
-            features.contains("injected_experience_ids"),
+            features.contains("note"),
             "仓位开仓现场快照本身不能被平仓证据覆盖"
         );
         assert!(
@@ -1322,7 +1321,7 @@ mod tests {
              exit_reason,realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,\
              initial_sl_price,partial_taken_at,mode,status,trade_id,features) \
              VALUES('BTCUSDT','{side}',1,{entry},{entry},0,0,5,20,95,110,{peak},{trough},1,0,0,'',0,0,\
-             0,'',0,0,95,0,'demo','open',0,'{{\"rsi_1h\":55,\"injected_mantra_ids\":[1]}}');"
+             0,'',0,0,95,0,'demo','open',0,'{{\"rsi_1h\":55}}');"
         ))
         .unwrap();
     }
@@ -1462,7 +1461,7 @@ mod tests {
                hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
                ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
-               features JSON, mantra_ids JSON, ai_tuning_set_id INTEGER
+               features JSON, ai_tuning_set_id INTEGER
              );",
         )
         .unwrap();

@@ -33,13 +33,7 @@ CREATE TABLE ai_role_models(role TEXT PRIMARY KEY, provider_id INTEGER NOT NULL,
   model TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE strategy_profiles(id INTEGER PRIMARY KEY, name TEXT UNIQUE, description TEXT, rule TEXT,
   enabled INTEGER, priority INTEGER, filters TEXT, created_at INTEGER, updated_at INTEGER);
-CREATE TABLE mantras(id INTEGER PRIMARY KEY, title TEXT, rule TEXT, tags TEXT, category TEXT,
-  source TEXT, confidence REAL, health REAL, hits INTEGER, wins INTEGER, losses INTEGER,
-  enabled INTEGER, visible INTEGER, version INTEGER, superseded_by INTEGER, evidence TEXT,
-  created_at INTEGER, updated_at INTEGER, expires_at INTEGER);
-CREATE TABLE experiences(id INTEGER PRIMARY KEY, symbol TEXT, tags TEXT, scenario TEXT, lesson TEXT,
-  outcome TEXT, source_decision_id INTEGER, source TEXT, hits INTEGER, wins INTEGER, losses INTEGER,
-  enabled INTEGER, created_at INTEGER, updated_at INTEGER);
+
 
 "#;
 

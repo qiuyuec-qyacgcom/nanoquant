@@ -78,7 +78,7 @@ pub(crate) struct FastRiskInput<'a> {
     mark: f64,
     sl: f64,
     tp: f64,
-    leverage: f64,
+
     invalidation_price: Option<f64>,
 }
 
@@ -144,7 +144,7 @@ async fn fast_risk_cycle(
         }
         let mut stmt = conn
             .prepare(
-"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price \
+"SELECT id,symbol,side,entry_price,sl_price,tp_price,qty,invalidation_price \
                  FROM positions WHERE mode='live' AND status='open' AND qty > 0",
             )
             .map_err(|error| error.to_string())?;
@@ -157,9 +157,8 @@ async fn fast_risk_cycle(
                     row.get::<_, f64>(3)?,
                     row.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
                     row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
-                    row.get::<_, Option<f64>>(6)?.unwrap_or(1.0),
-                    row.get::<_, f64>(7)?,
-                    row.get::<_, Option<f64>>(8)?,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, Option<f64>>(7)?,
 
                 ))
             })
@@ -180,7 +179,7 @@ async fn fast_risk_cycle(
         .to_string();
     let provider =
         crate::providers::BinanceProvider::public(base).map_err(|error| format!("{error:?}"))?;
-    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price) in rows {
+    for (id, symbol, side, entry, sl, tp, qty, invalidation_price) in rows {
         if closing.contains(&id) {
             continue;
         }
@@ -202,7 +201,7 @@ async fn fast_risk_cycle(
             mark,
             sl,
             tp,
-            leverage,
+
             invalidation_price: gate_ai_value(invalidation_price, ai_cfg.use_invalidation_price),
 
         });
@@ -229,7 +228,7 @@ mod tests {
         mark: f64,
         sl: f64,
         tp: f64,
-        leverage: f64,
+        _leverage: f64,
         invalidation_price: Option<f64>,
         _global_stop_pct: f64,
         _global_tp_pct: f64,
@@ -240,7 +239,7 @@ mod tests {
             mark,
             sl,
             tp,
-            leverage,
+
             invalidation_price,
         }
     }

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain_for_model, AiState};
 
-pub(crate) const MIN_STRUCTURAL_SAMPLE: i64 = 10;
+
 pub(crate) const BATCH_REVIEW_LIMIT: i64 = 10;
 
 /// 复盘路由已并入 evolution_api，保留空路由以兼容主进程挂载。

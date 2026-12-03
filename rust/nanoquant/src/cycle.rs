@@ -218,7 +218,7 @@ mod tests {
             leverage: 1.0,
             partial_taken: false,
             score: 0.0,
-            held_minutes: 0.0,
+
 
         };
         let candidates = vec![Candidate {

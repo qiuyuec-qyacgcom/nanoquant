@@ -2045,7 +2045,7 @@ fn risk_adjusted(conn: &rusqlite::Connection, mode: &str) -> (f64, f64, f64) {
 fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
     let mut trades = 0_i64;
     let mut wins = 0_i64;
-    let mut losses = 0_i64;
+
     let mut realized_pnl = 0.0;
     if let Ok(mut stmt) =
         conn.prepare(&format!(
@@ -2058,8 +2058,7 @@ fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
                 realized_pnl += pnl;
                 if pnl > 0.0 {
                     wins += 1;
-                } else if pnl < 0.0 {
-                    losses += 1;
+
                 }
             }
         }
@@ -2170,8 +2169,8 @@ fn seed(path: &std::path::Path) -> Db {
          CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, entry_price REAL, \
          exit_price REAL, leverage REAL, notional REAL, pnl REAL, pnl_pct REAL, roi_pct REAL, fees REAL, \
          opened_at INTEGER, closed_at INTEGER, hold_seconds INTEGER, exit_reason TEXT, ai_confidence REAL, \
-         ai_reason TEXT, signal_score REAL, mode TEXT, reviewed INTEGER, review_note TEXT, mantra_ids TEXT, \
-         ai_action TEXT, ai_scale REAL, ai_reviewed INTEGER, ai_provider TEXT, ai_model TEXT, \
+ai_reason TEXT, signal_score REAL, mode TEXT, reviewed INTEGER, review_note TEXT, \
+          ai_action TEXT, ai_scale REAL, ai_reviewed INTEGER, ai_provider TEXT, ai_model TEXT, \
          ai_prompt_profile TEXT, ai_latency_ms INTEGER, regime TEXT, sub_regime TEXT, \
          strategy_type TEXT, regime_metrics JSON); \
          INSERT INTO engine_state VALUES('enabled','false',0); \
@@ -2712,9 +2711,9 @@ mod tests {
 mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, regime_metrics JSON); \
              CREATE TABLE equity_points(id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, wallet REAL, available REAL, \
              unrealized REAL, margin_used REAL, positions INTEGER); \
-             INSERT INTO trades VALUES(1,'BTCUSDT','long',1,100,110,10,100,10,10,100,0.2,1000,2000,1000,'tp',0.8,'ok',0.7,'demo',0,'','[]','open_long',0.7,1,'deepseek','deepseek-chat','full',1200,'range','volatile_range','mean_reversion',NULL); \
-             INSERT INTO trades VALUES(2,'ETHUSDT','short',1,100,105,5,100,-5,-5,-25,0.1,1100,2100,1000,'sl',0.4,'bad',0.3,'demo',1,'note','[1]','',0,0,'','','',0,'unknown','unknown','trend',NULL); \
-             INSERT INTO trades VALUES(3,'BTCUSDT','long',1,100,120,10,100,20,20,200,0.1,1200,2200,1000,'tp',0.9,'ok',0.8,'live',0,'','[]','open_long',1.0,1,'openai','gpt','slim',800,'unknown','unknown','trend',NULL); \
+             INSERT INTO trades VALUES(1,'BTCUSDT','long',1,100,110,10,100,10,10,100,0.2,1000,2000,1000,'tp',0.8,'ok',0.7,'demo',0,'','open_long',0.7,1,'deepseek','deepseek-chat','full',1200,'range','volatile_range','mean_reversion',NULL); \
+             INSERT INTO trades VALUES(2,'ETHUSDT','short',1,100,105,5,100,-5,-5,-25,0.1,1100,2100,1000,'sl',0.4,'bad',0.3,'demo',1,'note','',0,0,'','','',0,'unknown','unknown','trend',NULL); \
+             INSERT INTO trades VALUES(3,'BTCUSDT','long',1,100,120,10,100,20,20,200,0.1,1200,2200,1000,'tp',0.9,'ok',0.8,'live',0,'','open_long',1.0,1,'openai','gpt','slim',800,'unknown','unknown','trend',NULL); \
              INSERT INTO signals VALUES(1,100,'BTCUSDT','long',0.8,'{}','open',0.7,'r','rejected','波动过大','demo',2,'range','volatile_range','mean_reversion',NULL); \
              INSERT INTO signals VALUES(2,200,'ETHUSDT','flat',0.1,'{}','','0','','flat','','demo',1,'range','quiet_range','trend',NULL); \
              INSERT INTO signals VALUES(3,300,'BTCUSDT','long',0.9,'{}','open',0.9,'r','opened','','live',1,'unknown','unknown','trend',NULL); \

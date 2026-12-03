@@ -641,7 +641,7 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         &feature_values,
     );
     let engine_codes: Vec<String> = engine_hits.iter().map(|hit| hit.code.clone()).collect();
-    let mut engine_set: HashSet<String> = engine_codes.iter().cloned().collect();
+    let engine_set: HashSet<String> = engine_codes.iter().cloned().collect();
     let ai_set: HashSet<String> = ai_matched.iter().cloned().collect();
     let disagreement = engine_set != ai_set;
     let known_new = features

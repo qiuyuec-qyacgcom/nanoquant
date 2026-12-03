@@ -50,7 +50,7 @@ mod engine_actions;
 mod events;
 
 mod evolution_api;
-mod evolution_quality;
+
 mod evolution_review;
 mod exchange_time;
 mod exec_client;
@@ -1043,7 +1043,7 @@ mod tests {
             ("GET", "/api/v1/engine/signals"),
             ("GET", "/api/v1/engine/equity"),
             ("GET", "/api/v1/engine/stats"),
-            ("GET", "/api/v1/engine/ai-value"),
+
         ];
         for (method, path) in cases {
             let response = app

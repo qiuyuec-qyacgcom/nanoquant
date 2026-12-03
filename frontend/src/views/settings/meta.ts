@@ -36,12 +36,6 @@ export const PLAIN_HINTS: Record<string, string> = {
 export const BASE_META: Record<string, FieldMeta> = {
 
   label_after_sec: { label: '补打标窗口', unit: '秒', hint: '仅用于手动补打标历史待处理记录；新决策在对应仓位平仓后自动打标' },
-  inject_experiences: { label: '注入经验', hint: '关闭后经验库照常积累，但不会进入 AI 决策上下文' },
-  retrieve_top_k: { label: '注入条数', unit: '条', hint: '每次决策最多注入几条相似经验（经验库是 evolution 心法之外的场景化补充，不宜过多）' },
-  correct_threshold_pct: { label: '判对阈值', unit: '%', hint: '方向收益超过该值才算判对，低于视为 partial（partial 不归档成经验）' },
-
-  min_similarity: { label: '相似度阈值', unit: '', hint: '低于该相似度的经验不注入；调低=注入更多但相关性更弱' },
-  max_experiences: { label: '经验上限', unit: '条', hint: '超出后停用最旧条目（不删除）' },
 
 
   liquidation_warn_pct: { label: '强平价告警', unit: '%', hint: '标记价距强平价小于该百分比就告警；0=关闭' },
@@ -332,7 +326,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   strategy: {
     valid_bars: { label: '信号有效期', unit: '根 K 线', min: 1, max: 24, step: 1, hint: 'AI 给出的判断有效期（K 线根数）；1 根 = 1 个当前 K 线周期，仅供审计展示，不改变开仓行为' },
     min_entry_rr: { label: '最低开仓盈亏比', unit: 'R', min: 0, max: 10, step: 0.1, hint: 'AI 预期盈亏比低于该值时不开仓' },
-    higher_timeframe: { label: '高周期过滤', hint: '趋势仓只在该周期处于趋势时开仓；留空 = 关闭。高周期必须严格大于 K 线周期，1d 已是最高周期只能留空。启用后若聚合 K 线不足（如 15m 基础周期配 4h，需约 480 根原始 K 线），本轮会在特征里标记 insufficient_htf_data 并放行' },
+
   },
   ai: {
 

@@ -157,23 +157,6 @@ pub fn list(conn: &Connection, model_name: Option<&str>) -> Result<Vec<ModelVers
         .map_err(|error| format!("读取版本列表失败: {error}"))
 }
 
-/// 原地更新 active 版本的 manifest（仅参数快照通道使用，不改变版本号与二进制）。
-pub fn update_manifest(
-    conn: &Connection,
-    version_id: i64,
-    manifest_json: &str,
-) -> Result<(), String> {
-    let changed = conn
-        .execute(
-            "UPDATE model_versions SET manifest_json=?1 WHERE id=?2 AND status=?3",
-            params![manifest_json, version_id, STATUS_ACTIVE],
-        )
-        .map_err(|error| format!("更新模型参数快照失败: {error}"))?;
-    if changed != 1 {
-        return Err(format!("版本 {version_id} 不是 active，无法更新参数快照"));
-    }
-    Ok(())
-}
 
 /// 读取 active 版本与 `model_active.previous_version_id`。
 pub fn active(conn: &Connection, model_name: &str) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
@@ -516,24 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn update_manifest_updates_only_active_parameter_snapshot() {
-        let conn = setup();
-        let first = register(&conn, "1.0.0");
-        activate(&conn, "nq-qxqy", first, "manual").unwrap();
-        let snapshot = "{\"parameters\":{\"entry_threshold\":0.47}}";
-        update_manifest(&conn, first, snapshot).unwrap();
-        let version = get(&conn, first).unwrap().unwrap();
-        assert_eq!(version.manifest_json, snapshot);
-        assert_eq!(version.version, "1.0.0", "参数快照不改变版本号");
 
-        let second = register(&conn, "1.0.1");
-        assert!(
-            update_manifest(&conn, second, snapshot).is_err(),
-            "非 active 版本不允许原地更新参数"
-        );
-    }
-
-    #[test]
     fn activation_retires_previous_and_keeps_pointer() {
         let conn = setup();
         let first = register(&conn, "1.0.0");

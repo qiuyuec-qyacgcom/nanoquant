@@ -11,12 +11,7 @@ pub const MODEL_ROLE_SIGNAL: &str = "signal_generation";
 pub const MODEL_ROLE_AI_REVIEW: &str = "ai_review";
 pub const MODEL_ROLE_RISK: &str = "risk_judgement";
 pub const MODEL_ROLE_EXECUTION: &str = "execution_optimization";
-pub const MODEL_ROLES: &[&str] = &[
-    MODEL_ROLE_SIGNAL,
-    MODEL_ROLE_AI_REVIEW,
-    MODEL_ROLE_RISK,
-    MODEL_ROLE_EXECUTION,
-];
+
 
 pub mod adapter;
 

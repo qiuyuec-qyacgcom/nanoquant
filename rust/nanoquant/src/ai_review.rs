@@ -749,16 +749,7 @@ mod tests {
                INSERT INTO app_settings VALUES('strategy','{"timeframe":"15m"}',0);
                INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{"symbols":["BTCUSDT"],"side":"long"}',1,1);
 
-               INSERT INTO experiences(symbol,tags,scenario,lesson,outcome,source,hits,wins,losses,enabled,created_at,updated_at) VALUES
-                 ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp1','correct','review',1,1,0,1,1,1),
-                 ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp2','correct','review',1,1,0,1,2,2),
-                 ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp3','correct','review',1,1,0,1,3,3),
-                 ('BTCUSDT','["trend","dir:long"]','{"rsi":55,"adx":30,"atr_pct":1.2}','exp4','correct','review',1,1,0,1,4,4);
-               INSERT INTO mantras(id,title,rule,tags,category,source,confidence,health,hits,wins,losses,enabled,visible,version,superseded_by,evidence,created_at,updated_at,expires_at) VALUES
-                 (1,'m1','r1','[]','c','review',0.9,0.9,0,0,0,1,1,1,0,'{}',1,1,0),
-                 (2,'m2','r2','[]','c','review',0.9,0.9,0,0,0,1,1,1,0,'{}',2,2,0),
-                 (3,'m3','r3','[]','c','review',0.9,0.9,0,0,0,1,1,1,0,'{}',3,3,0),
-                 (4,'m4','r4','[]','c','review',0.9,0.9,0,0,0,1,1,1,0,'{}',4,4,0);
+
                INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1','','deepseek-v4',0.2,1024,'auto',5,1,1,10,'primary','{}',1,1);"#,
         ).unwrap();
         let cipher = crate::secret::encrypt_secret(MASTER_KEY, "sk-test").unwrap();
@@ -1129,12 +1120,7 @@ mod tests {
         }
     }
 
-    async fn review_context_with(inject: bool, tag: &str) -> Value {
-        review_with_profile(inject, None, tag).await.1
-    }
-
     async fn review_with_profile(
-        inject: bool,
         profile: Option<&str>,
         tag: &str,
     ) -> (ReviewDecision, Value) {
@@ -1152,7 +1138,6 @@ mod tests {
             "timeout_sec": 5,
             "decision_schema_version": 2,
 
-            "inject_mantras": inject,
         });
         if let Some(profile) = profile {
             ai_value["prompt_profile"] = json!(profile);
@@ -1188,22 +1173,10 @@ mod tests {
         (reviewed, context)
     }
 
-    fn mantra_lines(context: &Value) -> usize {
-        context["mantras"]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| {
-                line.chars()
-                    .next()
-                    .is_some_and(|first| first.is_ascii_digit())
-            })
-            .count()
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slim_profile_limits_klines() {
-        let (reviewed, context) = review_with_profile(true, Some("slim"), "slim").await;
+        let (reviewed, context) = review_with_profile(Some("slim"), "slim").await;
         assert_eq!(reviewed.prompt_profile.as_deref(), Some("slim"));
         assert_eq!(
             context["klines"].as_array().unwrap().len(),
@@ -1214,7 +1187,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn full_profile_keeps_default_context_sizes() {
-        let (reviewed, context) = review_with_profile(true, Some("full"), "full").await;
+        let (reviewed, context) = review_with_profile(Some("full"), "full").await;
         assert_eq!(reviewed.prompt_profile.as_deref(), Some("full"));
         assert_eq!(
             context["klines"].as_array().unwrap().len(),
@@ -1225,7 +1198,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prompt_profile_is_recorded_in_audit() {
-        let (reviewed, _) = review_with_profile(true, Some("weird"), "fallback").await;
+        let (reviewed, _) = review_with_profile(Some("weird"), "fallback").await;
         assert_eq!(
             reviewed.prompt_profile.as_deref(),
             Some("full"),

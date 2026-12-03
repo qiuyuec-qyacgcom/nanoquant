@@ -452,8 +452,7 @@ mod tests {
         });
         let value: Value = serde_json::from_str(&features.features_text).unwrap();
         assert_eq!(value["decision_id"], "demo:BTCUSDT:1700000000000:long");
-        assert!(value.get("injected_mantra_ids").is_none());
-        assert!(value.get("injected_experience_ids").is_none());
+
         assert_eq!(value["quant_side"], "long");
         assert_eq!(
             features.client_id, "demo-entry-1700000000000-BTCUSDT",

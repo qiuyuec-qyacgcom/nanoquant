@@ -138,11 +138,6 @@ impl AuditSignal {
         self
     }
 
-    /// AI 给出的最终方向；与量化方向并存，用于统计 AI 改向准确率。
-    pub fn with_ai_side(mut self, side: &str) -> Self {
-        self.ai_side = side.to_string();
-        self
-    }
 
     /// 往 features 里补一个字段（例如 client_order_id），不影响已有读数。
     pub fn with_feature(mut self, key: &str, value: Value) -> Self {
