@@ -418,6 +418,35 @@ fn group_value(conn: &rusqlite::Connection, name: &str) -> Value {
     merged
 }
 
+/// 清理 app_settings 里已不在当前默认配置中的顶层键。
+/// 幂等：每次启动都可执行；只做顶层删除，保留 `strategy.loss_signature.overrides` 等嵌套动态映射。
+/// `engine.reverse_entry` 是活的运行开关，虽然不在默认配置里也明确保留。
+pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), String> {
+    for group in GROUPS {
+        let raw = stored(conn, group);
+        let Some(object) = raw.as_object() else {
+            continue;
+        };
+        let defaults = defaults_of(group);
+        let Some(allowed) = defaults.as_object() else {
+            continue;
+        };
+        let mut cleaned = object.clone();
+        let before = cleaned.len();
+        cleaned.retain(|key, _| {
+            allowed.contains_key(key) || (group == "engine" && key == "reverse_entry")
+        });
+        if cleaned.len() != before {
+            conn.execute(
+                "UPDATE app_settings SET value=?1, updated_at=?2 WHERE key=?3",
+                rusqlite::params![Value::Object(cleaned).to_string(), crate::now(), group],
+            )
+            .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn stored(conn: &rusqlite::Connection, name: &str) -> Value {
     conn.query_row(
         "SELECT value FROM app_settings WHERE key = ?1",
@@ -782,6 +811,42 @@ mod tests {
     }
 
     
+
+    #[test]
+    fn cleanup_removes_dead_keys_but_keeps_reverse_entry() {
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO app_settings(key,value,updated_at) \
+             VALUES('engine','{\"reverse_entry\":true,\"mode\":\"live\",\"legacy_dead\":1}',0)",
+            [],
+        )
+        .unwrap();
+        cleanup_legacy_keys(&conn).unwrap();
+        let strategy: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='strategy'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(strategy.get("entry_threshold").is_none());
+        let engine: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='engine'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(engine["reverse_entry"], json!(true), "活的运行开关必须保留");
+        assert!(engine.get("legacy_dead").is_none());
+        assert_eq!(engine["mode"], json!("live"));
+    }
 
     #[test]
     fn stored_obsolete_top_level_keys_are_hidden_from_settings_reads() {

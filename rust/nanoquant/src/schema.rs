@@ -148,6 +148,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
 
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
+        crate::settings_api::cleanup_legacy_keys(conn)?;
         drop_legacy_removed_schema(conn)?;
         backfill_opened_signals(conn)?;
         Ok(())
