@@ -92,6 +92,9 @@ pub(crate) async fn review_trade_and_record(
     };
     if enabled {
         let result = review_trade_inner(&state, trade_id).await;
+        if let Err(error) = crate::loss_signature::observe_loss(&state, trade_id).await {
+            tracing::debug!(%error, %trade_id, "败率特征归因观察失败，不影响复盘");
+        }
         let (level, message, payload) = match result {
             Ok(value) => (
                 "info",

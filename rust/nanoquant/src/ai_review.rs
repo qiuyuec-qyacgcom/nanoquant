@@ -187,19 +187,41 @@ async fn review_entry(
     } else {
         Vec::new()
     };
-    let loss_cfg = crate::loss_signature::LossSignatureConfig::from_strategy(&strategy_cfg);
+    let overrides = crate::loss_signature::LossSignatureOverride::from_strategy(&strategy_cfg);
+    let signatures = {
+        let conn = state
+            .db
+            .conn
+            .lock()
+            .map_err(|_| "数据库锁不可用".to_string())?;
+        crate::loss_signature::ensure_tables(&conn)
+            .map_err(|error| format!("败率特征库不可用: {error}"))?;
+        crate::loss_signature::load_active(&conn)
+            .map_err(|error| format!("败率特征库不可用: {error}"))?
+    };
+    let loss_items: Vec<Value> = if overrides.enabled {
+        signatures
+            .iter()
+            .filter_map(|signature| {
+                overrides.effective_threshold(signature).map(|threshold| {
+                    json!({
+                        "code": signature.code,
+                        "name": signature.name,
+                        "rule_kind": signature.rule_kind.as_str(),
+                        "threshold": threshold,
+                        "unit": signature.unit,
+                        "meaning": signature.description,
+                    })
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let loss_signature_rubric = json!({
-        "enabled": loss_cfg.enabled,
-        "items": [
-            {"id": 1, "feature": "atr_pct", "condition": format!("< {:.4}", loss_cfg.atr_pct_min), "meaning": "波动不足，目标不可达"},
-            {"id": 2, "feature": "expected_edge_bps", "condition": format!("> {:.4}", loss_cfg.expected_edge_bps_max), "meaning": "边际过薄"},
-            {"id": 3, "feature": "chase_distance_pct", "condition": format!("> {:.4}", loss_cfg.chase_distance_pct_max), "meaning": "追在已走完的位置"},
-            {"id": 4, "feature": "trend_consistency", "condition": format!("> {:.4}", loss_cfg.trend_consistency_max), "meaning": "趋势一致率过高"},
-            {"id": 5, "feature": "spread_bps", "condition": format!("< {:.4}", loss_cfg.spread_bps_min), "meaning": "流动性差"},
-            {"id": 6, "feature": "volume_impact", "condition": format!("> {:.4}", loss_cfg.volume_impact_max), "meaning": "缩量进场"},
-            {"id": 7, "feature": "vol_ratio", "condition": format!("> {:.4}", loss_cfg.vol_ratio_max), "meaning": "量能不足"}
-        ],
-        "rule": "只有命中上述任一条时才允许 hold/reject，并在 gate_hits 中列出编号；未命中必须输出 open_long/open_short。"
+        "enabled": overrides.enabled,
+        "items": loss_items,
+        "rule": "只有命中 loss_signature_rubric 中任一 active 条目时才允许 hold/reject，并在 gate_hits 中列出条目 code；未命中必须输出 open_long/open_short。"
     });
 
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
@@ -434,7 +456,7 @@ fn decision_to_review(
         let codes = decision
             .gate_hits
             .iter()
-            .map(|code| format!("#{code}"))
+            .cloned()
             .collect::<Vec<_>>()
             .join("、");
         let detail = if decision.reason.trim().is_empty() {
@@ -596,12 +618,12 @@ mod tests {
     #[test]
     fn gate_hits_reject_even_when_ai_opens() {
         let mut item = decision("open_long", 0.9);
-        item.gate_hits = vec![1, 3];
+        item.gate_hits = vec!["S1".to_string(), "S3".to_string()];
         let result = decision_to_review(&proposal("long"), "any", &item, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("AI 命中败率特征拒"));
-        assert!(result.reason.contains("#1"));
-        assert!(result.reason.contains("#3"));
+        assert!(result.reason.contains("S1"));
+        assert!(result.reason.contains("S3"));
     }
 
     #[test]

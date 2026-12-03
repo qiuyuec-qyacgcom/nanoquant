@@ -73,12 +73,31 @@ export const BASE_META: Record<string, FieldMeta> = {
   loss_signature: {
     label: '败率特征门禁',
     widget: 'json',
-    hint: '7 条败率共同点阈值与单项开关的 JSON 配置；命中任一条即拒绝且不调用 AI，可一键放宽或整组关闭',
+    hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
   },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',
     hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.0，与止损同源',
+  },
+  observe_enabled: {
+    label: '归因观察开关',
+    hint: '开启后每笔亏损平仓在预算与去重允许时调用 AI 提取结构化特征；失败只记录不阻断',
+  },
+  observe_daily_budget: {
+    label: '每日归因预算',
+    unit: '次',
+    hint: '每天最多调用多少次 AI 归因；0=不限制',
+  },
+  observe_min_evidence_n: {
+    label: '候选最少样本',
+    unit: '条',
+    hint: '同一新判据累计多少条亏损观察后才提示候选达到证据门槛',
+  },
+  observe_cooldown_hours: {
+    label: '同标的同向去重',
+    unit: '小时',
+    hint: '同一 symbol+方向在窗口内只归因一次；0=不去重',
   },
   timezone_offset: { label: '时区偏移', unit: '小时', hint: '交易时段所用时区，中国为 +8；仅此一处生效' },
   order_type: {

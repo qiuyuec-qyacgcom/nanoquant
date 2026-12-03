@@ -39,8 +39,10 @@ pub(crate) struct EntryFeatureInput<'a> {
     pub(crate) vol_ratio: f64,
     pub(crate) quote_volume: f64,
     pub(crate) spread_bps: f64,
+    pub(crate) trend_consistency: f64,
+    pub(crate) volume_impact: f64,
+    pub(crate) chase_distance_pct: f64,
     pub(crate) signal: &'a EntrySignal,
-
 }
 
 /// 落库所需的特征文本与确定性标识。
@@ -185,6 +187,9 @@ pub(crate) fn entry_features(input: EntryFeatureInput<'_>) -> EntryFeatures {
         "vol_ratio": input.vol_ratio,
         "quote_volume": input.quote_volume,
         "spread_bps": input.spread_bps,
+        "trend_consistency": input.trend_consistency,
+        "volume_impact": input.volume_impact,
+        "chase_distance_pct": input.chase_distance_pct,
         "journal_snapshot": &signal.journal_snapshot,
         "quant_side": &signal.quant_side,
         "quant_score": signal.quant_score,
@@ -440,6 +445,9 @@ mod tests {
             vol_ratio: 1.2,
             quote_volume: 1000.0,
             spread_bps: 2.0,
+            trend_consistency: 0.2,
+            volume_impact: 0.5,
+            chase_distance_pct: 0.2,
             signal: &signal,
         });
         let value: Value = serde_json::from_str(&features.features_text).unwrap();

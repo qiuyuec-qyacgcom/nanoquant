@@ -259,6 +259,7 @@ pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
         return Ok(0);
     }
     let written = run_for_date(&conn, today - 86_400, today, &trade_date)?;
+    let _ = crate::loss_signature::refresh_evidence_from_shadow(&conn);
     let _ = conn.execute(
         "INSERT INTO engine_state(key,value,updated_at) VALUES('shadow.last_date',?1,?2) \
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",

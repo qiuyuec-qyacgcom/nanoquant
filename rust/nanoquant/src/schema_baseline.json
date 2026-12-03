@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 25,
-  "model_table_count": 25,
+  "table_count": 29,
+  "model_table_count": 29,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -44,7 +44,11 @@
     "news_messages",
     "model_versions",
     "model_active",
-    "shadow_records"
+    "shadow_records",
+    "loss_signatures",
+    "loss_signature_hits",
+    "loss_signature_observations",
+    "loss_signature_candidates"
   ],
   "tables": [
     {
@@ -3525,6 +3529,573 @@
           "unique": false,
           "origin": "c",
           "columns": [
+            {
+              "name": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "loss_signatures",
+      "sql": "CREATE TABLE loss_signatures (\n\tid INTEGER NOT NULL, \n\tcode TEXT NOT NULL UNIQUE, \n\tname TEXT NOT NULL, \n\tcategory TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\tthreshold REAL NOT NULL, \n\tunit TEXT NOT NULL DEFAULT '', \n\tdescription TEXT NOT NULL DEFAULT '', \n\tevidence_json TEXT NOT NULL DEFAULT '{}', \n\tstatus TEXT NOT NULL DEFAULT 'active', \n\tenabled INTEGER NOT NULL DEFAULT 1, \n\tversion INTEGER NOT NULL DEFAULT 1, \n\tsource TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "code",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "name",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "category",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "rule_kind",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "threshold",
+          "type": "REAL",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "unit",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "description",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "evidence_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "status",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'active'",
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "enabled",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "1",
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "version",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "1",
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "source",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_loss_signatures_status",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "status"
+            },
+            {
+              "name": "enabled"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "loss_signature_hits",
+      "sql": "CREATE TABLE loss_signature_hits (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_id INTEGER, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tphase TEXT NOT NULL, \n\tcode TEXT NOT NULL, \n\tactual_value REAL NOT NULL, \n\tthreshold REAL NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "trade_id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "symbol",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "direction",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "phase",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "code",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "actual_value",
+          "type": "REAL",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "threshold",
+          "type": "REAL",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_loss_signature_hits_ts",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ix_loss_signature_hits_code",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "code"
+            },
+            {
+              "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ix_loss_signature_hits_symbol",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "symbol"
+            },
+            {
+              "name": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "loss_signature_observations",
+      "sql": "CREATE TABLE loss_signature_observations (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_id INTEGER NOT NULL, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\texit_reason TEXT NOT NULL DEFAULT '', \n\troi_pct REAL NOT NULL DEFAULT 0, \n\tfeatures_json TEXT NOT NULL DEFAULT '[]', \n\tengine_matched TEXT NOT NULL DEFAULT '[]', \n\tai_matched TEXT NOT NULL DEFAULT '[]', \n\tverdict TEXT NOT NULL DEFAULT 'unknown', \n\tai_reason TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tai_disagreement INTEGER NOT NULL DEFAULT 0, \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "trade_id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "symbol",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "direction",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "exit_reason",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "roi_pct",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "features_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "engine_matched",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "ai_matched",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "verdict",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'unknown'",
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "ai_reason",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "ai_model",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "ai_latency_ms",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "ai_disagreement",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_loss_signature_observations_ts",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ix_loss_signature_observations_trade",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "trade_id"
+            }
+          ]
+        },
+        {
+          "name": "ix_loss_signature_observations_verdict",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "verdict"
+            },
+            {
+              "name": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "loss_signature_candidates",
+      "sql": "CREATE TABLE loss_signature_candidates (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tcode TEXT NOT NULL, \n\tname TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\tthreshold REAL NOT NULL, \n\tsource_observation_ids TEXT NOT NULL DEFAULT '[]', \n\tsample_n INTEGER NOT NULL DEFAULT 0, \n\tloss_rate REAL NOT NULL DEFAULT 0, \n\tstatus TEXT NOT NULL DEFAULT 'pending', \n\treviewed_at INTEGER, \n\treviewer TEXT NOT NULL DEFAULT '', \n\tnote TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "code",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "name",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "rule_kind",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "threshold",
+          "type": "REAL",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "source_observation_ids",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "sample_n",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "loss_rate",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "status",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'pending'",
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "reviewed_at",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "reviewer",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "note",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_loss_signature_candidates_status",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "status"
+            },
             {
               "name": "ts"
             }

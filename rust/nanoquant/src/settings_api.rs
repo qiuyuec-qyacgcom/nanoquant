@@ -32,7 +32,7 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 13] = [
+pub(crate) const GROUPS: [&str; 14] = [
     "engine",
     "risk",
     "strategy",
@@ -46,6 +46,7 @@ pub(crate) const GROUPS: [&str; 13] = [
     "security",
     "system",
     "public",
+    "loss_signature",
 ];
 
 async fn read_all(State(db): State<Db>) -> Json<Value> {

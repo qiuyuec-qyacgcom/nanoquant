@@ -38,7 +38,7 @@ const DEFAULT_TABLES: [&str; 5] = [
     "trades",
     "positions",
 ];
-const BACKUP_TABLES: [&str; 18] = [
+const BACKUP_TABLES: [&str; 22] = [
     "app_settings",
     "ai_providers",
     "ai_models",
@@ -57,6 +57,10 @@ const BACKUP_TABLES: [&str; 18] = [
     "backup_jobs",
     "model_versions",
     "model_active",
+    "loss_signatures",
+    "loss_signature_hits",
+    "loss_signature_observations",
+    "loss_signature_candidates",
 ];
 
 /// 从未执行过返回 0；否则是上次执行时间加一天。

@@ -68,6 +68,7 @@ export const routes: RouteRecordRaw[] = [
 
           { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
           { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },
+          { path: 'loss-signatures', name: 'ai-loss-signatures', component: () => import('../views/LossSignatureView.vue') },
         ],
       },
       {

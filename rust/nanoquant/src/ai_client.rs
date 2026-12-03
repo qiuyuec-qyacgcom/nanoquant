@@ -1201,8 +1201,8 @@ pub struct Decision {
     pub rr_target: Option<f64>,
     /// 建议入场价（>0，相对 mark 偏离 ≤0.5% 才保留）
     pub entry_price: Option<f64>,
-    /// AI 声称命中的败率特征编号（1–7）；为空表示未命中。
-    pub gate_hits: Vec<i64>,
+    /// AI 声称命中的败率特征 code（库内 S1…）；为空表示未命中。
+    pub gate_hits: Vec<String>,
 }
 
 impl Decision {
@@ -1281,12 +1281,8 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
             };
             items
                 .iter()
-                .filter_map(|item| {
-                    item.as_i64()
-                        .or_else(|| item.as_str().and_then(|text| text.parse::<i64>().ok()))
-                })
-                .filter(|code| (1..=7).contains(code))
-                .take(7)
+                .filter_map(gate_code)
+                .take(32)
                 .collect()
         })
         .unwrap_or_default();
@@ -1436,26 +1432,29 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
     out.insert("data_quality".to_string(), json!(opt("dq")));
     out.insert("rr_target".to_string(), json!(opt("rr")));
     out.insert("entry_price".to_string(), json!(opt("ep")));
-    let gate_hits: Vec<i64> = data
+    let gate_hits: Vec<String> = data
         .get("gh")
         .map(|value| match value {
-            Value::Array(items) => items
-                .iter()
-                .filter_map(|item| {
-                    item.as_i64()
-                        .or_else(|| item.as_str().and_then(|text| text.parse::<i64>().ok()))
-                })
-                .collect(),
-            Value::Number(_) | Value::String(_) => value
-                .as_i64()
-                .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
-                .into_iter()
-                .collect(),
+            Value::Array(items) => items.iter().filter_map(gate_code).collect(),
+            Value::Number(_) | Value::String(_) => gate_code(value).into_iter().collect(),
             _ => Vec::new(),
         })
         .unwrap_or_default();
     out.insert("gate_hits".to_string(), json!(gate_hits));
     out
+}
+
+/// 兼容旧协议的数字编号（1–7 → S1…S7）与新协议的字符串 code。
+fn gate_code(item: &Value) -> Option<String> {
+    if let Some(text) = item.as_str() {
+        let text = text.trim();
+        if !text.is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    item.as_i64()
+        .filter(|code| (1..=7).contains(code))
+        .map(|code| format!("S{code}"))
 }
 
 fn codes_text(values: Option<&Value>, table: &[(i64, &str)], limit: usize) -> Vec<String> {

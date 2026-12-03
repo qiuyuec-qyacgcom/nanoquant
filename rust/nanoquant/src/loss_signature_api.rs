@@ -1,0 +1,588 @@
+//! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rusqlite::OptionalExtension;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::db::Db;
+use crate::loss_signature::{load_all, load_by_id, LossSignature, RuleKind, RULE_KINDS};
+
+type ApiError = (StatusCode, Json<Value>);
+
+fn bad(message: impl Into<String>) -> ApiError {
+    (StatusCode::BAD_REQUEST, Json(json!({"detail": message.into()})))
+}
+
+fn internal(message: impl Into<String>) -> ApiError {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"detail": message.into()})),
+    )
+}
+
+fn not_found(message: impl Into<String>) -> ApiError {
+    (StatusCode::NOT_FOUND, Json(json!({"detail": message.into()})))
+}
+
+pub fn routes() -> Router<Db> {
+    Router::new()
+        .route("/loss-signatures", get(list))
+        .route("/loss-signatures/rule-kinds", get(rule_kinds))
+        .route("/loss-signatures/candidates", get(candidates))
+        .route(
+            "/loss-signatures/candidates/{id}/approve",
+            post(approve_candidate),
+        )
+        .route(
+            "/loss-signatures/candidates/{id}/reject",
+            post(reject_candidate),
+        )
+        .route("/loss-signatures/hits", get(hits))
+        .route("/loss-signatures/observations", get(observations))
+        .route("/loss-signatures/{id}", get(detail))
+        .route("/loss-signatures/{id}/threshold", post(update_threshold))
+        .route("/loss-signatures/{id}/status", post(update_status))
+}
+
+#[derive(Deserialize, Default)]
+struct ListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    enabled: Option<String>,
+}
+
+fn bool_from_text(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn signature_json(conn: &rusqlite::Connection, signature: &LossSignature) -> Value {
+    let hits_7d: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loss_signature_hits WHERE code=?1 AND ts>=?2",
+            rusqlite::params![signature.code, crate::now() - 7 * 86_400],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let (shadow_n, shadow_losses): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(outcome='loss'),0) FROM shadow_records \
+             WHERE gate_hits LIKE ?1",
+            [format!("%\"code\":\"{}\"%", signature.code)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+    json!({
+        "id": signature.id,
+        "code": signature.code,
+        "name": signature.name,
+        "category": signature.category,
+        "rule_kind": signature.rule_kind.as_str(),
+        "threshold": signature.threshold,
+        "unit": signature.unit,
+        "description": signature.description,
+        "evidence": signature.evidence,
+        "status": signature.status,
+        "enabled": signature.enabled,
+        "version": signature.version,
+        "source": signature.source,
+        "hits_7d": hits_7d,
+        "shadow": {
+            "samples": shadow_n,
+            "losses": shadow_losses,
+            "loss_rate_pct": if shadow_n > 0 { shadow_losses as f64 / shadow_n as f64 * 100.0 } else { 0.0 },
+        },
+    })
+}
+
+async fn list(
+    State(db): State<Db>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let mut items = load_all(&conn).map_err(internal)?;
+    if let Some(status) = query.status.as_deref().filter(|value| !value.is_empty()) {
+        items.retain(|item| item.status == status);
+    }
+    if let Some(enabled) = query
+        .enabled
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .and_then(bool_from_text)
+    {
+        items.retain(|item| item.enabled == enabled);
+    }
+    let rows: Vec<Value> = items
+        .iter()
+        .map(|item| signature_json(&conn, item))
+        .collect();
+    Ok(Json(json!({"items": rows})))
+}
+
+async fn rule_kinds() -> Json<Value> {
+    let items: Vec<Value> = RULE_KINDS
+        .iter()
+        .map(|kind| {
+            json!({
+                "value": kind.as_str(),
+                "label": kind.title(),
+                "category": kind.category(),
+                "unit": kind.unit(),
+                "op": kind.op(),
+                "threshold": kind.default_threshold(),
+            })
+        })
+        .collect();
+    Json(json!({"items": items}))
+}
+
+async fn detail(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let signature = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT ts,symbol,direction,phase,actual_value,threshold \
+             FROM loss_signature_hits WHERE code=?1 ORDER BY ts DESC LIMIT 50",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let hits: Vec<Value> = stmt
+        .query_map([&signature.code], |row| {
+            Ok(json!({
+                "ts": row.get::<_, i64>(0)?,
+                "symbol": row.get::<_, String>(1)?,
+                "direction": row.get::<_, String>(2)?,
+                "phase": row.get::<_, String>(3)?,
+                "actual_value": row.get::<_, f64>(4)?,
+                "threshold": row.get::<_, f64>(5)?,
+            }))
+        })
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+        .collect();
+    Ok(Json(json!({
+        "signature": signature_json(&conn, &signature),
+        "hits": hits,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ThresholdIn {
+    threshold: f64,
+    reason: String,
+}
+
+async fn update_threshold(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+    Json(body): Json<ThresholdIn>,
+) -> Result<Json<Value>, ApiError> {
+    if !body.threshold.is_finite() {
+        return Err(bad("threshold 必须是有限数值"));
+    }
+    if body.reason.trim().is_empty() {
+        return Err(bad("修改阈值必须填写 reason"));
+    }
+    let conn = db.lock();
+    let signature = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
+    conn.execute(
+        "UPDATE loss_signatures SET threshold=?1, version=version+1, updated_at=?2 WHERE id=?3",
+        rusqlite::params![body.threshold, crate::now(), id],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts,level,category,message,payload) \
+         VALUES(?1,'info','risk','败率特征阈值已人工修改',?2)",
+        rusqlite::params![
+            crate::now(),
+            json!({
+                "id": id,
+                "code": signature.code,
+                "old": signature.threshold,
+                "new": body.threshold,
+                "reason": body.reason,
+            })
+            .to_string()
+        ],
+    );
+    let updated = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found("败率特征不存在"))?;
+    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
+}
+
+#[derive(Deserialize)]
+struct StatusIn {
+    status: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn update_status(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+    Json(body): Json<StatusIn>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(body.status.as_str(), "active" | "candidate" | "stale" | "retired") {
+        return Err(bad("status 只能是 active/candidate/stale/retired"));
+    }
+    let conn = db.lock();
+    let signature = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
+    let enabled = body.enabled.unwrap_or(signature.enabled);
+    conn.execute(
+        "UPDATE loss_signatures SET status=?1, enabled=?2, version=version+1, updated_at=?3 WHERE id=?4",
+        rusqlite::params![body.status, i64::from(enabled), crate::now(), id],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts,level,category,message,payload) \
+         VALUES(?1,'info','risk','败率特征状态已人工修改',?2)",
+        rusqlite::params![
+            crate::now(),
+            json!({
+                "id": id,
+                "code": signature.code,
+                "status": body.status,
+                "enabled": enabled,
+                "reason": body.reason,
+            })
+            .to_string()
+        ],
+    );
+    let updated = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found("败率特征不存在"))?;
+    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
+}
+
+#[derive(Deserialize, Default)]
+struct CandidatesQuery {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+async fn candidates(
+    State(db): State<Db>,
+    Query(query): Query<CandidatesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let status = query.status.unwrap_or_else(|| "pending".to_string());
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,ts,code,name,rule_kind,threshold,source_observation_ids,sample_n,\
+             loss_rate,status,reviewed_at,reviewer,note FROM loss_signature_candidates \
+             WHERE (?1='' OR status=?1) ORDER BY ts DESC LIMIT 200",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let items: Vec<Value> = stmt
+        .query_map([&status], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "ts": row.get::<_, i64>(1)?,
+                "code": row.get::<_, String>(2)?,
+                "name": row.get::<_, String>(3)?,
+                "rule_kind": row.get::<_, String>(4)?,
+                "threshold": row.get::<_, f64>(5)?,
+                "source_observation_ids": serde_json::from_str::<Value>(&row.get::<_, String>(6)?)
+                    .unwrap_or_else(|_| json!([])),
+                "sample_n": row.get::<_, i64>(7)?,
+                "loss_rate": row.get::<_, f64>(8)?,
+                "status": row.get::<_, String>(9)?,
+                "reviewed_at": row.get::<_, Option<i64>>(10)?,
+                "reviewer": row.get::<_, String>(11)?,
+                "note": row.get::<_, String>(12)?,
+            }))
+        })
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+        .collect();
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loss_signature_candidates WHERE status='pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    Ok(Json(json!({"items": items, "pending": pending})))
+}
+
+#[derive(Deserialize)]
+struct ApproveIn {
+    code: String,
+    rule_kind: String,
+    threshold: f64,
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn approve_candidate(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+    Json(body): Json<ApproveIn>,
+) -> Result<Json<Value>, ApiError> {
+    let code = body.code.trim();
+    if code.is_empty() {
+        return Err(bad("批准时必须填写 code"));
+    }
+    let rule_kind = RuleKind::parse(&body.rule_kind)
+        .ok_or_else(|| bad(format!("未知 rule_kind: {}", body.rule_kind)))?;
+    if !body.threshold.is_finite() {
+        return Err(bad("批准时必须填写有限 threshold"));
+    }
+    let conn = db.lock();
+    let candidate: Option<(String, String, i64, f64)> = conn
+        .query_row(
+            "SELECT code,status,sample_n,loss_rate FROM loss_signature_candidates WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|error| internal(error.to_string()))?;
+    let Some((candidate_code, status, sample_n, loss_rate)) = candidate else {
+        return Err(not_found(format!("候选 {id} 不存在")));
+    };
+    if status != "pending" {
+        return Err(bad("只有 pending 候选可以批准"));
+    }
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM loss_signatures WHERE code=?1)",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if exists {
+        return Err(bad(format!("code {code} 已存在")));
+    }
+    let evidence = json!({
+        "n": sample_n,
+        "loss_rate": loss_rate,
+        "lift_pp": Value::Null,
+        "source_candidate": candidate_code,
+        "updated_at": crate::now(),
+    });
+    conn.execute(
+        "INSERT INTO loss_signatures(code,name,category,rule_kind,threshold,unit,description,\
+         evidence_json,status,enabled,version,source,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'active',1,1,'candidate',?9,?9)",
+        rusqlite::params![
+            code,
+            rule_kind.title(),
+            rule_kind.category(),
+            rule_kind.as_str(),
+            body.threshold,
+            rule_kind.unit(),
+            body.note.clone().unwrap_or_default(),
+            evidence.to_string(),
+            crate::now(),
+        ],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    conn.execute(
+        "UPDATE loss_signature_candidates SET status='approved', reviewed_at=?1, reviewer=?2, \
+         note=?3 WHERE id=?4",
+        rusqlite::params![
+            crate::now(),
+            body.reviewer.unwrap_or_else(|| "manual".to_string()),
+            body.note.unwrap_or_default(),
+            id
+        ],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts,level,category,message,payload) \
+         VALUES(?1,'info','risk','败率候选已人工批准并进入硬门禁',?2)",
+        rusqlite::params![
+            crate::now(),
+            json!({"candidate_id": id, "code": code, "rule_kind": rule_kind.as_str(), "threshold": body.threshold})
+                .to_string()
+        ],
+    );
+    Ok(Json(json!({"ok": true, "code": code})))
+}
+
+#[derive(Deserialize, Default)]
+struct RejectIn {
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn reject_candidate(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+    Json(body): Json<RejectIn>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let changed = conn
+        .execute(
+            "UPDATE loss_signature_candidates SET status='rejected', reviewed_at=?1, reviewer=?2, \
+             note=?3 WHERE id=?4 AND status='pending'",
+            rusqlite::params![
+                crate::now(),
+                body.reviewer.unwrap_or_else(|| "manual".to_string()),
+                body.note.unwrap_or_default(),
+                id
+            ],
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    if changed == 0 {
+        return Err(not_found("候选不存在或不是 pending"));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize, Default)]
+struct HitsQuery {
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+async fn hits(
+    State(db): State<Db>,
+    Query(query): Query<HitsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let days = query.days.unwrap_or(7).clamp(1, 365);
+    let cutoff = crate::now() - days * 86_400;
+    let symbol = query.symbol.filter(|value| !value.trim().is_empty());
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT ts,trade_id,symbol,direction,phase,code,actual_value,threshold \
+             FROM loss_signature_hits WHERE ts>=?2 AND (?1 IS NULL OR symbol=?1) \
+             ORDER BY ts DESC LIMIT 500",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let items: Vec<Value> = stmt
+        .query_map(rusqlite::params![symbol, cutoff], |row| {
+            Ok(json!({
+                "ts": row.get::<_, i64>(0)?,
+                "trade_id": row.get::<_, Option<i64>>(1)?,
+                "symbol": row.get::<_, String>(2)?,
+                "direction": row.get::<_, String>(3)?,
+                "phase": row.get::<_, String>(4)?,
+                "code": row.get::<_, String>(5)?,
+                "actual_value": row.get::<_, f64>(6)?,
+                "threshold": row.get::<_, f64>(7)?,
+            }))
+        })
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+        .collect();
+    let mut stats_stmt = conn
+        .prepare(
+            "SELECT code,COUNT(*),AVG(actual_value) FROM loss_signature_hits \
+             WHERE ts>=?1 GROUP BY code ORDER BY COUNT(*) DESC",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let stats: Vec<Value> = stats_stmt
+        .query_map([cutoff], |row| {
+            Ok(json!({
+                "code": row.get::<_, String>(0)?,
+                "hits": row.get::<_, i64>(1)?,
+                "avg_value": row.get::<_, Option<f64>>(2)?,
+            }))
+        })
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+        .collect();
+    Ok(Json(json!({"days": days, "items": items, "stats": stats})))
+}
+
+#[derive(Deserialize, Default)]
+struct ObservationsQuery {
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+async fn observations(
+    State(db): State<Db>,
+    Query(query): Query<ObservationsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let days = query.days.unwrap_or(7).clamp(1, 365);
+    let cutoff = crate::now() - days * 86_400;
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,ts,trade_id,symbol,direction,exit_reason,roi_pct,features_json,\
+             engine_matched,ai_matched,verdict,ai_reason,ai_model,ai_latency_ms,ai_disagreement \
+             FROM loss_signature_observations WHERE ts>=?1 ORDER BY ts DESC LIMIT 200",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let items: Vec<Value> = stmt
+        .query_map([cutoff], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "ts": row.get::<_, i64>(1)?,
+                "trade_id": row.get::<_, i64>(2)?,
+                "symbol": row.get::<_, String>(3)?,
+                "direction": row.get::<_, String>(4)?,
+                "exit_reason": row.get::<_, String>(5)?,
+                "roi_pct": row.get::<_, f64>(6)?,
+                "features": serde_json::from_str::<Value>(&row.get::<_, String>(7)?).unwrap_or_else(|_| json!([])),
+                "engine_matched": serde_json::from_str::<Value>(&row.get::<_, String>(8)?).unwrap_or_else(|_| json!([])),
+                "ai_matched": serde_json::from_str::<Value>(&row.get::<_, String>(9)?).unwrap_or_else(|_| json!([])),
+                "verdict": row.get::<_, String>(10)?,
+                "ai_reason": row.get::<_, String>(11)?,
+                "ai_model": row.get::<_, String>(12)?,
+                "ai_latency_ms": row.get::<_, i64>(13)?,
+                "ai_disagreement": row.get::<_, i64>(14)? != 0,
+            }))
+        })
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+        .collect();
+    let mut stats_stmt = conn
+        .prepare(
+            "SELECT verdict,COUNT(*) FROM loss_signature_observations WHERE ts>=?1 GROUP BY verdict",
+        )
+        .map_err(|error| internal(error.to_string()))?;
+    let mut verdicts = serde_json::Map::new();
+    for row in stats_stmt
+        .query_map([cutoff], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+        .map_err(|error| internal(error.to_string()))?
+        .flatten()
+    {
+        verdicts.insert(row.0, json!(row.1));
+    }
+    let (total, disagreements): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(ai_disagreement),0) \
+             FROM loss_signature_observations WHERE ts>=?1",
+            [cutoff],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+    Ok(Json(json!({
+        "days": days,
+        "items": items,
+        "stats": {
+            "verdicts": verdicts,
+            "total": total,
+            "ai_agreement_pct": if total > 0 { (1.0 - disagreements as f64 / total as f64) * 100.0 } else { 0.0 },
+        },
+    })))
+}

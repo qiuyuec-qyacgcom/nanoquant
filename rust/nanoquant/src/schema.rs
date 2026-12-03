@@ -144,6 +144,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_ai_single_provider(conn)?;
         ensure_position_context(conn)?;
         crate::shadow_backtest::ensure_table(conn)?;
+        crate::loss_signature::ensure_tables(conn)?;
 
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
@@ -505,9 +506,9 @@ mod tests {
     fn migrate_on_empty_database_creates_all_tables() {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 25);
+        assert_eq!(report.created_tables.len(), 29);
         // 基线表 + 迁移期内部表；模型与职责模型选择表一并计数。
-        assert_eq!(table_count(&conn), 31);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]
@@ -518,7 +519,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 31);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]

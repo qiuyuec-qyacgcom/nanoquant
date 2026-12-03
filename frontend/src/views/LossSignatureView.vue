@@ -1,0 +1,269 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { http } from '../api/client'
+import { timeStr } from '../utils/format'
+
+interface Signature {
+  id: number
+  code: string
+  name: string
+  category: string
+  rule_kind: string
+  threshold: number
+  unit: string
+  description: string
+  evidence: any
+  status: string
+  enabled: boolean
+  version: number
+  source: string
+  hits_7d: number
+  shadow: { samples: number; losses: number; loss_rate_pct: number }
+}
+
+interface Candidate {
+  id: number
+  ts: number
+  code: string
+  name: string
+  rule_kind: string
+  threshold: number
+  sample_n: number
+  loss_rate: number
+  status: string
+  note: string
+}
+
+const signatures = ref<Signature[]>([])
+const candidates = ref<Candidate[]>([])
+const observations = ref<any[]>([])
+const observationStats = ref<any>(null)
+const hits = ref<any[]>([])
+const hitsStats = ref<any[]>([])
+const ruleKinds = ref<any[]>([])
+const pending = ref(0)
+const loading = ref(false)
+const error = ref('')
+
+const enabledCount = computed(() => signatures.value.filter((item) => item.enabled && item.status === 'active').length)
+const staleCount = computed(() => signatures.value.filter((item) => Boolean(item.evidence?.stale)).length)
+
+const STATUS_LABEL: Record<string, string> = {
+  active: '生效',
+  candidate: '候选',
+  stale: '失效提示',
+  retired: '退役',
+}
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [lib, cand, obs, hit, kinds] = await Promise.all([
+      http.get('/loss-signatures'),
+      http.get('/loss-signatures/candidates?status=pending'),
+      http.get('/loss-signatures/observations?days=7'),
+      http.get('/loss-signatures/hits?days=7'),
+      http.get('/loss-signatures/rule-kinds'),
+    ])
+    signatures.value = lib.items || []
+    candidates.value = cand.items || []
+    pending.value = cand.pending || 0
+    observations.value = obs.items || []
+    observationStats.value = obs.stats || null
+    hits.value = hit.items || []
+    hitsStats.value = hit.stats || []
+    ruleKinds.value = kinds.items || []
+  } catch (err: any) {
+    error.value = err?.message || String(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function toggle(signature: Signature) {
+  await http.post(`/loss-signatures/${signature.id}/status`, {
+    status: signature.status,
+    enabled: !signature.enabled,
+    reason: '库页面启停开关',
+  })
+  await load()
+}
+
+async function editThreshold(signature: Signature) {
+  const raw = window.prompt(`修改 ${signature.code} 阈值（当前 ${signature.threshold} ${signature.unit}）`, String(signature.threshold))
+  if (raw === null || raw.trim() === '') return
+  const threshold = Number(raw)
+  if (!Number.isFinite(threshold)) {
+    window.alert('阈值必须是有限数值')
+    return
+  }
+  const reason = window.prompt('修改理由（必填）') || ''
+  if (!reason.trim()) {
+    window.alert('修改阈值必须填写理由')
+    return
+  }
+  await http.post(`/loss-signatures/${signature.id}/threshold`, { threshold, reason })
+  await load()
+}
+
+async function approve(candidate: Candidate) {
+  const code = window.prompt('批准后使用的 code（例如 S8）', candidate.code)
+  if (!code) return
+  const ruleKind = window.prompt('判据类型 rule_kind', candidate.rule_kind)
+  if (!ruleKind) return
+  const raw = window.prompt('阈值', String(candidate.threshold))
+  if (raw === null || !Number.isFinite(Number(raw))) {
+    window.alert('阈值必须是有限数值')
+    return
+  }
+  await http.post(`/loss-signatures/candidates/${candidate.id}/approve`, {
+    code,
+    rule_kind: ruleKind,
+    threshold: Number(raw),
+    reviewer: 'manual',
+    note: candidate.note,
+  })
+  await load()
+}
+
+async function reject(candidate: Candidate) {
+  const note = window.prompt('驳回理由', '') || ''
+  await http.post(`/loss-signatures/candidates/${candidate.id}/reject`, { reviewer: 'manual', note })
+  await load()
+}
+
+function statusClass(status: string) {
+  if (status === 'active') return 'tag-long'
+  if (status === 'stale') return 'tag-short'
+  return 'tag-dim'
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div class="stack" style="gap: 12px">
+    <div class="panel">
+      <div class="panel-hd">
+        <div class="stack" style="gap: 3px">
+          <span class="panel-title">败率特征库 · 硬门禁判据</span>
+          <span class="hint">
+            开仓前引擎读取 status=active 且 enabled=1 的条目，命中任一即拒绝且不调用 AI。
+            新增条目必须走候选审核并人工批准；阈值修改必须填写理由。
+          </span>
+        </div>
+        <div class="right">
+          <span class="tag tag-dim">生效 {{ enabledCount }}</span>
+          <span class="tag tag-short">失效提示 {{ staleCount }}</span>
+          <span class="tag tag-dim">待审 {{ pending }}</span>
+          <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
+        </div>
+      </div>
+      <div v-if="error" class="panel-body"><div class="note down">{{ error }}</div></div>
+      <div class="panel-body" style="overflow: auto">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>code</th><th>名称</th><th>判据</th><th>阈值</th><th>证据</th><th>7 天命中</th>
+              <th>影子回测</th><th>状态</th><th>开关</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in signatures" :key="row.id">
+              <td class="mono">{{ row.code }}</td>
+              <td>{{ row.name }}</td>
+              <td class="mono">{{ row.rule_kind }}</td>
+              <td class="mono">{{ row.threshold }} {{ row.unit }}</td>
+              <td class="mono">
+                n={{ row.evidence?.n ?? '--' }} · 亏损 {{ row.evidence?.loss_rate ?? '--' }}%
+                · 提升 {{ row.evidence?.lift_pp ?? '--' }}pp
+                <span v-if="row.evidence?.stale" class="tag tag-short" style="margin-left: 4px">stale</span>
+              </td>
+              <td class="mono">{{ row.hits_7d }}</td>
+              <td class="mono">
+                <template v-if="row.shadow.samples > 0">{{ row.shadow.samples }} 笔 / 亏 {{ row.shadow.loss_rate_pct.toFixed(1) }}%</template>
+                <template v-else>--</template>
+              </td>
+              <td><span class="tag" :class="statusClass(row.status)">{{ STATUS_LABEL[row.status] || row.status }}</span></td>
+              <td>
+                <div class="switch" :class="{ on: row.enabled }" @click="toggle(row)" />
+              </td>
+              <td><button class="btn btn-xs" @click="editThreshold(row)">改阈值</button></td>
+            </tr>
+            <tr v-if="!signatures.length"><td colspan="10" class="empty">库为空；检查 schema 种子是否写入</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">待审新特征</span>
+        <span class="tag tag-dim">{{ pending }} 条</span>
+      </div>
+      <div class="panel-body" style="overflow: auto">
+        <table class="table">
+          <thead>
+            <tr><th>时间</th><th>候选 code</th><th>判据</th><th>阈值</th><th>样本</th><th>说明</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in candidates" :key="row.id">
+              <td class="mono">{{ timeStr(row.ts) }}</td>
+              <td class="mono">{{ row.code }}</td>
+              <td class="mono">{{ row.rule_kind }}</td>
+              <td class="mono">{{ row.threshold }}</td>
+              <td class="mono">{{ row.sample_n }}</td>
+              <td>{{ row.note }}</td>
+              <td>
+                <button class="btn btn-xs" @click="approve(row)">批准</button>
+                <button class="btn btn-xs" style="margin-left: 4px" @click="reject(row)">驳回</button>
+              </td>
+            </tr>
+            <tr v-if="!candidates.length"><td colspan="7" class="empty">没有待审候选</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">平仓后归因观察 · 近 7 天</span>
+        <div class="right">
+          <span class="tag tag-dim">AI 一致率 {{ observationStats?.ai_agreement_pct?.toFixed?.(1) ?? '--' }}%</span>
+          <span class="tag tag-dim">总观察 {{ observationStats?.total ?? 0 }}</span>
+        </div>
+      </div>
+      <div class="panel-body" style="overflow: auto">
+        <table class="table">
+          <thead>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>退出</th><th>ROI%</th><th>引擎命中</th><th>AI 命中</th><th>verdict</th><th>AI 结论</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in observations" :key="row.id">
+              <td class="mono">{{ timeStr(row.ts) }}</td>
+              <td class="mono">{{ row.symbol }}</td>
+              <td :class="row.direction === 'long' ? 'up' : 'down'">{{ row.direction === 'long' ? '多' : '空' }}</td>
+              <td class="mono">{{ row.exit_reason }}</td>
+              <td class="mono" :class="row.roi_pct >= 0 ? 'up' : 'down'">{{ row.roi_pct.toFixed(2) }}</td>
+              <td class="mono">{{ (row.engine_matched || []).join(', ') || '—' }}</td>
+              <td class="mono">{{ (row.ai_matched || []).join(', ') || '—' }}</td>
+              <td>
+                <span class="tag" :class="row.verdict === 'same' ? 'tag-long' : row.verdict === 'new' ? 'tag-dim' : 'tag-short'">{{ row.verdict }}</span>
+                <span v-if="row.ai_disagreement" class="tag tag-short" style="margin-left: 4px">不一致</span>
+              </td>
+              <td style="max-width: 260px; overflow: hidden; text-overflow: ellipsis">{{ row.ai_reason || '—' }}</td>
+            </tr>
+            <tr v-if="!observations.length"><td colspan="9" class="empty">暂无归因观察</td></tr>
+          </tbody>
+        </table>
+        <div class="hint" style="margin-top: 8px">
+          最近 7 天命中流水：{{ hits.length }} 条 · 判据排行：
+          <span v-for="item in hitsStats.slice(0, 5)" :key="item.code" class="mono" style="margin-right: 12px">
+            {{ item.code }}={{ item.hits }}
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

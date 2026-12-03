@@ -71,6 +71,7 @@ export const WORKSPACES: readonly Workspace[] = [
       { path: '/admin/ai/runtime', name: 'ai-runtime', label: '运行模型' },
       { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
       { path: '/admin/ai/shadow', name: 'ai-shadow', label: '影子回测' },
+      { path: '/admin/ai/loss-signatures', name: 'ai-loss-signatures', label: '败率特征库' },
     ],
   },
   {

@@ -158,6 +158,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("system", "alert_digest_minutes", 1.0, 1440.0, 1.0),
     ("system", "api_rate_limit_per_min", 0.0, 100000.0, 1.0),
 
+    ("loss_signature", "observe_daily_budget", 0.0, 10000.0, 1.0),
+    ("loss_signature", "observe_min_evidence_n", 1.0, 10000.0, 1.0),
+    ("loss_signature", "observe_cooldown_hours", 0.0, 720.0, 1.0),
 ];
 
 

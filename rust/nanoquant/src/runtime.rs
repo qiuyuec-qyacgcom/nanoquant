@@ -3473,6 +3473,9 @@ fn managed_positions(
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
                 spread_bps: market.spread_bps,
+                trend_consistency,
+                volume_impact,
+                chase_distance_pct,
                 signal: &signal,
             });
             let mut features_text = entry.features_text;
@@ -3532,7 +3535,8 @@ fn managed_positions(
         Ok(drafts)
     }
 
-    /// 败率共同点硬门禁：命中任一条即拒绝，不进入 AI 复核。
+    /// 败率特征库硬门禁：从库读取 active+enabled 条目，命中任一即拒绝。
+    /// 配置组只作为本地覆盖层（放宽/停用），库读取失败按 fail-closed 处理。
     fn loss_signature_gate(
         tx: &rusqlite::Transaction<'_>,
         mode: &str,
@@ -3551,16 +3555,28 @@ fn managed_positions(
             .map_err(|error| error.to_string())?
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
-        let config = crate::loss_signature::LossSignatureConfig::from_strategy(&strategy);
-        if !config.enabled {
+        let overrides = crate::loss_signature::LossSignatureOverride::from_strategy(&strategy);
+        if !overrides.enabled {
             return Ok(drafts);
         }
+        let signatures = crate::loss_signature::load_active(tx).map_err(|error| {
+            let _ = tx.execute(
+                "INSERT INTO engine_events(ts,level,category,message,payload) \
+                 VALUES(?1,'error','risk','败率特征库读取失败，本轮 fail-closed',?2)",
+                rusqlite::params![
+                    crate::now(),
+                    serde_json::json!({"error": error}).to_string()
+                ],
+            );
+            format!("败率特征库读取失败，本轮 fail-closed: {error}")
+        })?;
         let mut kept = Vec::with_capacity(drafts.len());
         let mut rejected = Vec::new();
         for mut draft in drafts {
-            let hits = crate::loss_signature::evaluate(
-                &config,
-                &crate::loss_signature::LossSignatureInput {
+            let hits = crate::loss_signature::evaluate_library(
+                &signatures,
+                &overrides,
+                crate::loss_signature::LossSignatureInput {
                     atr_pct: draft.atr_pct,
                     expected_edge_bps: draft.expected_edge_bps,
                     chase_distance_pct: draft.chase_distance_pct,
@@ -3574,6 +3590,17 @@ fn managed_positions(
                 kept.push(draft);
                 continue;
             }
+            let side = draft.signal_side().unwrap_or("flat").to_string();
+            if let Err(error) = crate::loss_signature::record_hits(
+                tx,
+                None,
+                &draft.symbol,
+                &side,
+                "gate",
+                &hits,
+            ) {
+                tracing::warn!(%error, %side, symbol = %draft.symbol, "败率命中流水写入失败");
+            }
             draft.gate_hits = Value::Array(hits.iter().map(|hit| hit.to_json()).collect());
             let detail = hits
                 .iter()
@@ -3585,7 +3612,7 @@ fn managed_positions(
                 draft
                     .audit_row(
                         "rejected",
-                        draft.signal_side().unwrap_or("flat"),
+                        &side,
                         &reason,
                         "reject",
                         &reason,

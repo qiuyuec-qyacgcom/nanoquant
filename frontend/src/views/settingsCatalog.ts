@@ -22,6 +22,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'evolution', label: '自进化', hint: '平仓复盘与执行记录（心法/经验库已删除）' },
   { id: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
   { id: 'public', label: '公开站点', hint: '公开前台展示开关与文案' },
+  { id: 'loss_signature', label: '败率归因', hint: '平仓后 AI 特征归因观察、预算与去重' },
   { id: 'backup', label: '备份', hint: '保留与加密' },
   { id: 'security', label: '安全', hint: '登录与会话' },
 ]
@@ -42,7 +43,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '败率特征门禁',
-      hint: '7 条败率共同点；命中任一条即拒绝且不消耗 AI。阈值与单项开关均为 JSON 配置，可一键放宽或整组关闭',
+      hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
       fields: ['loss_signature'],
     },
     {
@@ -189,6 +190,9 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   public: [
     { title: '站点信息', fields: ['site_enabled', 'site_title', 'site_tagline', 'hero_note'] },
     { title: '展示项', fields: ['show_engine_status', 'show_performance'] },
+  ],
+  loss_signature: [
+    { title: '平仓后归因', hint: '只对亏损平仓触发；AI 只提取特征，命中判定由引擎完成；失败不阻断复盘', fields: ['observe_enabled', 'observe_daily_budget', 'observe_min_evidence_n', 'observe_cooldown_hours'] },
   ],
   backup: [{ title: '备份策略', fields: ['retention', 'encrypt', 'auto_daily', 'include_logs'] }],
   security: [{ title: '登录与会话', fields: ['username', 'require_login', 'session_ttl_hours', 'login_fail_limit', 'login_fail_window_sec'] }],

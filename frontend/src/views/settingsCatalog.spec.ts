@@ -21,6 +21,7 @@ describe('参数配置目录', () => {
       'evolution',
       'system',
       'public',
+      'loss_signature',
       'backup',
       'security',
     ])

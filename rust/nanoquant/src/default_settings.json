@@ -241,5 +241,11 @@
     "hero_note": "",
     "show_engine_status": true,
     "show_performance": false
+  },
+  "loss_signature": {
+    "observe_enabled": true,
+    "observe_daily_budget": 20,
+    "observe_min_evidence_n": 3,
+    "observe_cooldown_hours": 24
   }
 }

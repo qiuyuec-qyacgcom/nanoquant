@@ -67,6 +67,7 @@ mod interpreter_refs;
 mod kline_stream;
 mod live;
 mod loss_signature;
+mod loss_signature_api;
 mod manage;
 mod market_store;
 mod market_stream;
@@ -589,6 +590,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
             signal_model_api::SignalModelState::new(database.clone()),
         ));
         api = api.merge(shadow_backtest::routes().with_state(database.clone()));
+        api = api.merge(loss_signature_api::routes().with_state(database.clone()));
         // 限流挂在 api 内层：外层 require_token 先跑，静态前端不经过这里。
         api = api.layer(axum::middleware::from_fn_with_state(
             database.clone(),
