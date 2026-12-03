@@ -55,6 +55,23 @@ function sentimentClass(value: string): string {
   return 'tag tag-dim'
 }
 
+const newsTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+})
+
+function displayTime(item: { ts?: number; time?: string }): string {
+  const ms = item.ts ?? (item.time ? Date.parse(item.time) : Number.NaN)
+  if (!Number.isFinite(ms)) return item.time || '—'
+  return newsTimeFormat.format(new Date(ms))
+}
+
 function queryString(): string {
   return new URLSearchParams({ limit: String(LIST_LIMIT), hours: String(HOURS) }).toString()
 }
@@ -226,7 +243,7 @@ onBeforeUnmount(() => {
         <table class="table news-table">
           <thead>
             <tr>
-              <th style="width: 140px">时间</th>
+              <th style="width: 150px">时间（北京）</th>
               <th style="width: 70px">情绪</th>
               <th>标题 / 摘要</th>
               <th style="width: 130px">交易对</th>
@@ -235,7 +252,7 @@ onBeforeUnmount(() => {
           </thead>
           <tbody>
             <tr v-for="item in pagedItems" :key="item.id">
-              <td class="muted mono" style="font-size: 11px">{{ item.time || new Date(item.ts).toLocaleString() }}</td>
+              <td class="muted mono" style="font-size: 11px">{{ displayTime(item) }}</td>
               <td><span :class="sentimentClass(item.sentiment)">{{ sentimentLabel(item.sentiment) }}</span></td>
               <td>
                 <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer" class="mono">{{ item.title }}</a>
@@ -279,7 +296,7 @@ onBeforeUnmount(() => {
           <div class="row" style="gap: 6px">
             <span :class="sentimentClass(item.sentiment)">{{ sentimentLabel(item.sentiment) }}</span>
             <span class="muted mono" style="font-size: 11px">{{ item.source?.name || item.source?.id }}</span>
-            <span class="muted mono" style="font-size: 11px">{{ item.time }}</span>
+            <span class="muted mono" style="font-size: 11px">{{ displayTime(item) }}</span>
           </div>
           <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer">{{ item.title }}</a>
           <b v-else>{{ item.title }}</b>
