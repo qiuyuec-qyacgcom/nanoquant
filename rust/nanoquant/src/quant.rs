@@ -97,7 +97,14 @@ pub(crate) struct ModelEntryInput<'a> {
 pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     let action = input.signal.action;
     let side = action.as_str().to_string();
-    let score = input.signal.score.clamp(0.0, 1.0);
+    let strength = input.signal.score.clamp(0.0, 1.0);
+    // 方向分必须保留符号：多头正分、空头负分。
+    // 杠杆等强度逻辑统一对分数取绝对值，避免空头被当成 0 分或正分。
+    let score = match action {
+        Action::Short => -strength,
+        Action::Flat => 0.0,
+        Action::Long => strength,
+    };
     let upper = input.risk["max_leverage"]
         .as_i64()
         .unwrap_or(100)
@@ -341,6 +348,8 @@ mod tests {
             model_version: "nq-qxqy-1.0.0",
         });
         assert_eq!(entry.side, "short");
+        assert!((entry.score + 0.8).abs() < 1e-9, "空头信号分必须为负");
+        assert!((entry.quant_score.unwrap() + 0.8).abs() < 1e-9);
         assert!((entry.stop_price - 101.8).abs() < 1e-9);
         assert!((entry.take_profit - 98.0).abs() < 1e-9);
     }
