@@ -8,7 +8,8 @@ interface Signature {
   code: string
   name: string
   category: string
-  rule_kind: string
+  feature_key: string
+  operator: string
   threshold: number
   unit: string
   description: string
@@ -26,7 +27,8 @@ interface Candidate {
   ts: number
   code: string
   name: string
-  rule_kind: string
+  feature_key: string
+  operator: string
   threshold: number
   sample_n: number
   loss_rate: number
@@ -40,7 +42,7 @@ const observations = ref<any[]>([])
 const observationStats = ref<any>(null)
 const hits = ref<any[]>([])
 const hitsStats = ref<any[]>([])
-const ruleKinds = ref<any[]>([])
+
 const pending = ref(0)
 const loading = ref(false)
 const error = ref('')
@@ -59,12 +61,11 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [lib, cand, obs, hit, kinds] = await Promise.all([
+    const [lib, cand, obs, hit] = await Promise.all([
       http.get('/loss-signatures'),
       http.get('/loss-signatures/candidates?status=pending'),
       http.get('/loss-signatures/observations?days=7'),
       http.get('/loss-signatures/hits?days=7'),
-      http.get('/loss-signatures/rule-kinds'),
     ])
     signatures.value = lib.items || []
     candidates.value = cand.items || []
@@ -73,7 +74,7 @@ async function load() {
     observationStats.value = obs.stats || null
     hits.value = hit.items || []
     hitsStats.value = hit.stats || []
-    ruleKinds.value = kinds.items || []
+
   } catch (err: any) {
     error.value = err?.message || String(err)
   } finally {
@@ -110,8 +111,10 @@ async function editThreshold(signature: Signature) {
 async function approve(candidate: Candidate) {
   const code = window.prompt('批准后使用的 code（例如 S8）', candidate.code)
   if (!code) return
-  const ruleKind = window.prompt('判据类型 rule_kind', candidate.rule_kind)
-  if (!ruleKind) return
+  const featureKey = window.prompt('特征键 feature_key（候选 features 中的数值键，可任意命名）', candidate.feature_key)
+  if (!featureKey) return
+  const operator = window.prompt('方向：gt=大于阈值命中，lt=小于阈值命中', candidate.operator || 'gt')
+  if (!operator) return
   const raw = window.prompt('阈值', String(candidate.threshold))
   if (raw === null || !Number.isFinite(Number(raw))) {
     window.alert('阈值必须是有限数值')
@@ -119,12 +122,46 @@ async function approve(candidate: Candidate) {
   }
   await http.post(`/loss-signatures/candidates/${candidate.id}/approve`, {
     code,
-    rule_kind: ruleKind,
+    feature_key: featureKey,
+    operator,
     threshold: Number(raw),
     reviewer: 'manual',
     note: candidate.note,
   })
   await load()
+}
+
+async function createSignature() {
+  const code = window.prompt('新条目 code（唯一，例如 S8）') || ''
+  if (!code.trim()) return
+  const featureKey = window.prompt('特征键 feature_key（候选 features 中的数值键，可任意命名）') || ''
+  if (!featureKey.trim()) return
+  const operator = window.prompt('方向：gt=大于阈值命中，lt=小于阈值命中', 'gt') || ''
+  if (!operator.trim()) return
+  const raw = window.prompt('阈值', '0')
+  if (raw === null || !Number.isFinite(Number(raw))) {
+    window.alert('阈值必须是有限数值')
+    return
+  }
+  const name = window.prompt('名称（留空则用特征键）', featureKey) || featureKey
+  const reason = window.prompt('新增理由（必填）') || ''
+  if (!reason.trim()) {
+    window.alert('新增条目必须填写理由')
+    return
+  }
+  await http.post('/loss-signatures', {
+    code,
+    name,
+    feature_key: featureKey,
+    operator,
+    threshold: Number(raw),
+    reason,
+  })
+  await load()
+}
+
+function opText(operator: string) {
+  return operator === 'lt' ? '<' : '>'
 }
 
 async function reject(candidate: Candidate) {
@@ -157,6 +194,7 @@ onMounted(load)
           <span class="tag tag-dim">生效 {{ enabledCount }}</span>
           <span class="tag tag-short">失效提示 {{ staleCount }}</span>
           <span class="tag tag-dim">待审 {{ pending }}</span>
+          <button class="btn btn-sm" :disabled="loading" @click="createSignature">新增条目</button>
           <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
         </div>
       </div>
@@ -165,7 +203,7 @@ onMounted(load)
         <table class="table">
           <thead>
             <tr>
-              <th>code</th><th>名称</th><th>判据</th><th>阈值</th><th>证据</th><th>7 天命中</th>
+              <th>code</th><th>名称</th><th>特征键</th><th>方向</th><th>阈值</th><th>证据</th><th>7 天命中</th>
               <th>影子回测</th><th>状态</th><th>开关</th><th>操作</th>
             </tr>
           </thead>
@@ -173,7 +211,8 @@ onMounted(load)
             <tr v-for="row in signatures" :key="row.id">
               <td class="mono">{{ row.code }}</td>
               <td>{{ row.name }}</td>
-              <td class="mono">{{ row.rule_kind }}</td>
+              <td class="mono">{{ row.feature_key }}</td>
+              <td class="mono">{{ opText(row.operator) }}</td>
               <td class="mono">{{ row.threshold }} {{ row.unit }}</td>
               <td class="mono">
                 n={{ row.evidence?.n ?? '--' }} · 亏损 {{ row.evidence?.loss_rate ?? '--' }}%
@@ -191,7 +230,7 @@ onMounted(load)
               </td>
               <td><button class="btn btn-xs" @click="editThreshold(row)">改阈值</button></td>
             </tr>
-            <tr v-if="!signatures.length"><td colspan="10" class="empty">库为空；检查 schema 种子是否写入</td></tr>
+            <tr v-if="!signatures.length"><td colspan="11" class="empty">库为空；检查 schema 种子是否写入</td></tr>
           </tbody>
         </table>
       </div>
@@ -205,13 +244,14 @@ onMounted(load)
       <div class="panel-body" style="overflow: auto">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>候选 code</th><th>判据</th><th>阈值</th><th>样本</th><th>说明</th><th>操作</th></tr>
+            <tr><th>时间</th><th>候选 code</th><th>特征键</th><th>方向</th><th>阈值</th><th>样本</th><th>说明</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="row in candidates" :key="row.id">
               <td class="mono">{{ timeStr(row.ts) }}</td>
               <td class="mono">{{ row.code }}</td>
-              <td class="mono">{{ row.rule_kind }}</td>
+              <td class="mono">{{ row.feature_key }}</td>
+              <td class="mono">{{ opText(row.operator) }}</td>
               <td class="mono">{{ row.threshold }}</td>
               <td class="mono">{{ row.sample_n }}</td>
               <td>{{ row.note }}</td>

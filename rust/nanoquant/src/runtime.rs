@@ -270,6 +270,19 @@ impl EntryDraft {
             .unwrap_or(self.score)
     }
 
+    /// 候选的全部数值特征：库条目按 feature_key 自行取值，代码不预设判据字段。
+    fn loss_values(&self) -> std::collections::BTreeMap<String, f64> {
+        let mut out = std::collections::BTreeMap::new();
+        if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&self.features_text) {
+            for (key, value) in object {
+                if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
+                    out.insert(key, number);
+                }
+            }
+        }
+        out
+    }
+
     fn proposal(&self) -> crate::review::EntryProposal {
         crate::review::EntryProposal {
             symbol: self.symbol.clone(),
@@ -281,6 +294,7 @@ impl EntryDraft {
             stop_price: self.stop_price,
             take_profit: self.take_profit,
             mark_price: self.mark_price,
+            loss_values: self.loss_values(),
             strategy_type: self.strategy_type.clone(),
             regime: self.regime.clone(),
             sub_regime: self.sub_regime.clone(),
@@ -531,11 +545,21 @@ fn is_exchange_rate_limit(error: &str) -> bool {
         || error.contains("限流冷却中")
 }
 
-/// 缓存键：mode + symbol + 方向 + 0.05 粒度评分桶。
-/// mode 必须参与，避免 demo 与 live 同标的同桶复用 AI 结论。
-fn review_cache_key(mode: &str, symbol: &str, side: &str, score: f64) -> String {
+/// 缓存键：mode + symbol + 方向 + 0.05 粒度评分桶 + 价格/止损/止盈。
+/// 价格或保护价变化后必须重新复核，避免旧结论套到新提案。
+fn review_cache_key(
+    mode: &str,
+    symbol: &str,
+    side: &str,
+    score: f64,
+    mark_price: f64,
+    stop_price: f64,
+    take_profit: f64,
+) -> String {
     let bucket = (score * 20.0).round() as i64;
-    format!("{mode}:{symbol}:{side}:{bucket}")
+    format!(
+        "{mode}:{symbol}:{side}:{bucket}:{mark_price:.4}:{stop_price:.4}:{take_profit:.4}"
+    )
 }
 
 #[derive(Clone)]
@@ -2454,7 +2478,7 @@ impl EngineRuntime {
                 .unwrap_or(3_000_000.0),
             spread_bps_max,
             funding_veto_bps: strategy["funding_veto_bps"].as_f64().unwrap_or(5.0),
-            entry_threshold: strategy["entry_threshold"].as_f64().unwrap_or(0.3),
+
         }
     }
 
@@ -3573,18 +3597,10 @@ fn managed_positions(
         let mut kept = Vec::with_capacity(drafts.len());
         let mut rejected = Vec::new();
         for mut draft in drafts {
-            let hits = crate::loss_signature::evaluate_library(
+            let hits = crate::loss_signature::evaluate_library_values(
                 &signatures,
                 &overrides,
-                crate::loss_signature::LossSignatureInput {
-                    atr_pct: draft.atr_pct,
-                    expected_edge_bps: draft.expected_edge_bps,
-                    chase_distance_pct: draft.chase_distance_pct,
-                    trend_consistency: draft.trend_consistency,
-                    spread_bps: draft.spread_bps,
-                    volume_impact: draft.volume_impact,
-                    vol_ratio: draft.vol_ratio,
-                },
+                &draft.loss_values(),
             );
             if hits.is_empty() {
                 kept.push(draft);
@@ -3725,6 +3741,7 @@ fn managed_positions(
                 invalidation_text: None,
                 risk_text: None,
                 scale: None,
+                gate_hits: Vec::new(),
                 latency: crate::review::AiLatency::default(),
                 prompt_profile: None,
             })
@@ -3755,6 +3772,9 @@ fn managed_positions(
                         &draft.symbol,
                         draft.signal_side().unwrap_or("flat"),
                         score,
+                        draft.mark_price,
+                        draft.stop_price,
+                        draft.take_profit,
                     ),
                     ttl_sec: cache_ttl_sec,
                     now,
@@ -3884,6 +3904,15 @@ fn managed_positions(
                             ),
                         );
                     }
+                    if !error.gate_hits.is_empty() {
+                        draft.gate_hits = Value::Array(
+                            error
+                                .gate_hits
+                                .iter()
+                                .map(|code| serde_json::json!({"code": code}))
+                                .collect(),
+                        );
+                    }
                     audit.push(draft.audit_row(
                         "rejected",
                         draft.signal_side().unwrap_or("flat"),
@@ -3980,6 +4009,16 @@ fn managed_positions(
                         "loss_signature": if draft.gate_hits.is_null() { "passed" } else { "blocked" },
                         "gate_hits": draft.gate_hits,
                     }),
+                );
+                object.insert("regime".to_string(), serde_json::json!(draft.regime));
+                object.insert("sub_regime".to_string(), serde_json::json!(draft.sub_regime));
+                object.insert(
+                    "strategy_type".to_string(),
+                    serde_json::json!(draft.strategy_type),
+                );
+                object.insert(
+                    "regime_metrics".to_string(),
+                    draft.regime_metrics.clone(),
                 );
             }
             let features_text = serde_json::to_string(&features_value)
@@ -8400,6 +8439,7 @@ mod tests {
                 side: None,
 
             reason: "flat 候选不自动开仓".to_string(),
+            gate_hits: Vec::new(),
 
             invalidation_price: None,
                     valid_bars: None,
@@ -8420,6 +8460,7 @@ mod tests {
                 side: None,
 
                 reason: "test approve".to_string(),
+                gate_hits: Vec::new(),
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -9631,6 +9672,7 @@ mod tests {
                 side: None,
 
                 reason: "test reject".to_string(),
+                gate_hits: Vec::new(),
                 invalidation_price: Some(97.5),
                 valid_bars: Some(6),
                 data_quality: Some(0.3),
@@ -10199,6 +10241,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 side: None,
 
                 reason: "counted approve".to_string(),
+                gate_hits: Vec::new(),
                     invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10346,6 +10389,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 side: None,
 
                 reason: "slow approve".to_string(),
+                gate_hits: Vec::new(),
                     invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10393,6 +10437,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 action: crate::review::ReviewAction::Agree,
                 side: None,
                 reason: "alternating approve".to_string(),
+                gate_hits: Vec::new(),
                     invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10524,13 +10569,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[test]
     fn review_cache_key_includes_mode() {
         assert_eq!(
-            review_cache_key("demo", "BTCUSDT", "long", 0.6),
-            "demo:BTCUSDT:long:12",
-            "评分按 0.05 粒度分桶"
+            review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
+            "demo:BTCUSDT:long:12:100.0000:95.0000:110.0000",
+            "评分按 0.05 粒度分桶并带价格/止损/止盈"
         );
         assert_ne!(
-            review_cache_key("demo", "BTCUSDT", "long", 0.6),
-            review_cache_key("live", "BTCUSDT", "long", 0.6),
+            review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
+            review_cache_key("demo", "BTCUSDT", "long", 0.6, 101.0, 95.0, 110.0),
+            "价格变化后不得复用旧复核结论"
+        );
+        assert_ne!(
+            review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
+            review_cache_key("live", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
             "demo 与 live 不得共用缓存结论"
         );
     }
@@ -10576,6 +10626,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 side: None,
 
                 reason: "scale test".to_string(),
+                gate_hits: Vec::new(),
                     invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,

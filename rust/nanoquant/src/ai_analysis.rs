@@ -300,13 +300,13 @@ pub(crate) fn decision_messages_for_mode(compact: &Value) -> Vec<ChatMessage> {
 fn decision_system_prompt() -> String {
     [
         "Decision engine (loss-signature veto only). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
-     {\"a\":\"L|S|H\",\"gh\":[\"S1\"],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
+     {\"a\":\"L|S|H\",\"gh\":[\"<rubric code>\"],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
      \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
      \"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
      a: L=long S=short H=hold; gh: codes exactly as listed in loss_signature_rubric.items, empty array when none. \
      You have exactly one veto power: an active loss-signature item in loss_signature_rubric is hit. \
      If no item is hit, you MUST output L or S as the final direction; do not abstain. \
-     If you output H but gh is empty, the engine treats it as no hit and opens the quant direction. \
+     H or reject always means no entry (fail-closed); only L/S matching proposal.side can open. \
      The library entries, codes and thresholds are defined only by loss_signature_rubric; never invent codes, rules or thresholds. \
      dq: data quality 0..1; rr: expected reward/risk 0..10; both are audit-only and must NOT be veto reasons. \
      Direction, leverage, margin, stop loss and take profit are decided by the quant engine; \

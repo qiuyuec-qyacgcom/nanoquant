@@ -9,7 +9,7 @@ import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
 import { visibleEvents } from '../utils/events'
 import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
-import { resolveEvolutionStatus } from '../utils/evolutionStatus'
+
 import { duration, EXIT_LABELS, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { displayDirection, displayScore } from '../utils/signalAudit'
 
@@ -137,7 +137,7 @@ const exec = computed(() => {
   return {
     latency_p50_ms: Number(total.p50 || 0),
     latency_p95_ms: Number(total.p95 || 0),
-    avg_slippage_bps: Number(stats.value?.execution?.avg_slippage_bps || 0),
+
     order_count: Number(total.count || 0),
     guard: Number(stats.value?.stoploss_guard_remaining || 0),
   }
@@ -160,26 +160,15 @@ const p99 = computed(() => {
   }
 })
 
-/** 超短线执行指标: 近 N 笔的胜率/期望/持仓时长 + 当前点差闸门与阶梯止盈 */
+/** 超短线执行指标: 近 N 笔持仓时长 + 当前点差闸门 */
 const scalp = computed(() => {
   const list = trades.value || []
-  const wins = list.filter((t) => Number(t.pnl) > 0)
-  const losses = list.filter((t) => Number(t.pnl) <= 0)
-  const winRate = list.length ? wins.length / list.length : 0
-  const avgWin = wins.length ? wins.reduce((s, t) => s + Number(t.pnl), 0) / wins.length : 0
-  const avgLoss = losses.length ? Math.abs(losses.reduce((s, t) => s + Number(t.pnl), 0) / losses.length) : 0
-  const expectancy = winRate * avgWin - (1 - winRate) * avgLoss
   const avgHold = list.length ? list.reduce((s, t) => s + Number(t.hold_seconds || 0), 0) / list.length : 0
   const strat: any = app.settings.strategy || {}
-  const roi: number[][] = Array.isArray(strat.roi_table) ? strat.roi_table : []
   return {
     count: list.length,
-    winRate,
-    expectancy,
     avgHold,
     spread: Number(strat.max_spread_bps ?? 0),
-    roi,
-    roiTail: roi.length ? roi[roi.length - 1] : null,
   }
 })
 
@@ -189,10 +178,8 @@ const HALF_AI_GATE_LABELS: Record<string, string> = {
   news_veto: '负面资讯',
   direction_limit: '同向持仓上限',
   correlation_limit: '相关性上限',
-  score_split_low: '低分分流',
+  ai_loss_signature: '败率特征',
   ai_fail_open: 'AI 失败放行',
-  ai_dq: 'AI 数据质量',
-  ai_rr: 'AI 盈亏比',
 
   ai_direction: 'AI 方向',
   other: '其他',
@@ -300,7 +287,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs, evs, ms, mstat] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs, ms, mstat] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -310,7 +297,7 @@ async function load() {
     http.get('/engine/protection'),
     http.get('/engine/orders?limit=30'),
     http.get('/engine/stats'),
-    http.get('/evolution/stats'),
+
     http.get('/signal-model/status'),
     http.get('/signal-model/stats'),
   ])
@@ -472,25 +459,7 @@ useSilentRefresh(load, 3000)
               <span>{{ status.liveness_threshold_sec }}s / {{ status.cycle_interval_sec }}s</span>
             </div>
           </div>
-          <div v-if="status?.rate_limit?.banned" class="note warn" style="margin: 0">
-            <span class="down">
-              <template v-if="(status.rate_limit.declared_remaining ?? 0) > 0">
-                交易所封禁至 {{ status.rate_limit.declared_label }}（还需约
-                {{ Math.ceil((status.rate_limit.declared_remaining ?? 0) / 60) }} 分钟），
-                本地 {{ status.rate_limit.ban_remaining }}s 后试探
-              </template>
-              <template v-else>交易所限频冷却 {{ status.rate_limit.ban_remaining }}s</template>
-              （权重 {{ status.rate_limit.used_weight }}/{{ status.rate_limit.capacity }}）
-            </span>
-          </div>
-          <div v-if="status?.trade_mode?.need_hedge" class="note warn" style="margin: 0">
-            账户为单向持仓，系统按双向逐仓设计。
-            <router-link to="/admin/settings/params?group=engine">前往参数配置一键开启双向持仓</router-link>
-          </div>
-          <div v-else-if="status?.trade_mode?.need_isolated?.length" class="note warn" style="margin: 0">
-            有 {{ status.trade_mode.need_isolated.length }} 个标的仍是全仓，建议在
-            <router-link to="/admin/settings/params?group=engine">参数配置 → 交易模式</router-link> 切为逐仓。
-          </div>
+
           <div class="grid g3" style="gap: 10px">
 
             <div class="metric"><span>杠杆区间</span><span>{{ app.settings.risk?.min_leverage ?? '-' }}–{{ app.settings.risk?.max_leverage ?? '-' }}x</span></div>
@@ -519,28 +488,24 @@ useSilentRefresh(load, 3000)
       </div>
       <div class="panel-body stack" style="gap: 12px">
         <div class="metric-group-title">超短线指标</div>
-        <div class="grid g4" style="gap: 10px">
+        <div class="grid g3" style="gap: 10px">
           <div class="metric">
             <span>点差闸门</span>
             <span class="mono" :class="scalp.spread ? 'up' : 'flat'">{{ scalp.spread ? scalp.spread + ' bps' : '关闭' }}</span>
-          </div>
-          <div class="metric">
-            <span>阶梯止盈</span>
-            <span class="mono">{{ scalp.roi.length ? scalp.roi.length + ' 档' : '关闭' }}</span>
           </div>
           <div class="metric">
             <span>平均持仓</span>
             <span class="mono">{{ scalp.avgHold ? duration(scalp.avgHold) : '--' }}</span>
           </div>
           <div class="metric">
-            <span>单笔期望</span>
-            <span class="mono" :class="scalp.expectancy >= 0 ? 'up' : 'down'">
-              {{ scalp.count ? usdt(scalp.expectancy, 4) : '--' }}
+            <span>止损熔断</span>
+            <span class="mono" :class="exec.guard > 0 ? 'down' : 'up'">
+              {{ exec.guard > 0 ? '暂停 ' + exec.guard + 's' : '正常' }}
             </span>
           </div>
         </div>
         <div class="metric-group-title">执行质量</div>
-        <div class="grid g4" style="gap: 10px">
+        <div class="grid g2" style="gap: 10px">
           <div class="metric">
             <span>下单延迟 P50</span>
             <span class="mono">{{ exec.latency_p50_ms ? exec.latency_p50_ms + 'ms' : '--' }}</span>
@@ -548,18 +513,6 @@ useSilentRefresh(load, 3000)
           <div class="metric">
             <span>下单延迟 P95</span>
             <span class="mono">{{ exec.latency_p95_ms ? exec.latency_p95_ms + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>平均入场滑点</span>
-            <span class="mono" :class="exec.avg_slippage_bps > 0 ? 'down' : 'flat'">
-              {{ exec.order_count || exec.avg_slippage_bps ? exec.avg_slippage_bps + ' bps' : '--' }}
-            </span>
-          </div>
-          <div class="metric">
-            <span>止损熔断</span>
-            <span class="mono" :class="exec.guard > 0 ? 'down' : 'up'">
-              {{ exec.guard > 0 ? '暂停 ' + exec.guard + 's' : '正常' }}
-            </span>
           </div>
         </div>
         <div class="metric-group-title">延迟分段</div>
@@ -582,16 +535,7 @@ useSilentRefresh(load, 3000)
           </div>
         </div>
         <div class="hint">
-          阶梯止盈（越拿越容易止盈）：
-          <template v-if="scalp.roi.length">
-            <span v-for="(row, i) in scalp.roi" :key="i" class="tag tag-dim" style="margin-left: 6px">
-              ≥{{ row[0] }}min · {{ row[1] }}%
-            </span>
-          </template>
-          <template v-else>已关闭，仅按固定止盈 / 移动止损 / 超时出场</template>
-        </div>
-        <div class="hint">
-          点差闸门在开仓前用买一/卖一价校验；下单延迟与入场滑点来自最近成交的订单/交易，
+          点差闸门在开仓前用买一/卖一价校验；下单延迟来自最近成交的订单/交易，
           止损熔断在窗口内多次止损后全局暂停开仓。
         </div>
       </div>
@@ -767,7 +711,7 @@ useSilentRefresh(load, 3000)
               <th title="按逐仓公式估算的强平价, 仅供参考">强平(估)</th>
               <th title="与顶部「浮动盈亏」同一次请求实时读取 positionRisk，两者应一致；括号内为占保证金的收益率">浮盈亏 (ROI)</th>
               <th title="从开仓到现在的时长">持仓时长</th>
-              <th title="开仓时 AI 的复核理由">AI</th>
+
               <th></th>
             </tr>
           </thead>
@@ -802,16 +746,11 @@ useSilentRefresh(load, 3000)
                 >估算</span>
               </td>
               <td class="mono muted">{{ duration((Date.now() / 1000) - p.opened_at) }}</td>
-              <td>
-                <span v-if="p.ai_reason" class="tag tag-ai" :title="p.ai_reason">
-                  {{ p.ai_reason.slice(0, 6) }}
-                </span>
-                <span v-else class="muted">-</span>
-              </td>
+
               <td class="right"><button class="btn btn-xs btn-danger" @click.stop="closePosition(p.id)">平仓</button></td>
             </tr>
             <tr v-if="!positions.length">
-              <td colspan="14" class="empty">暂无持仓 · 引擎会在信号与风控同时满足时自动开仓</td>
+              <td colspan="13" class="empty">暂无持仓 · 引擎会在信号与风控同时满足时自动开仓</td>
             </tr>
           </tbody>
         </table>
@@ -936,7 +875,7 @@ useSilentRefresh(load, 3000)
       <div class="panel-body flush table-scroll" style="max-height: 260px">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>标的</th><th>方向</th><th>类型</th><th>用途</th><th>数量</th><th>价格</th><th>状态</th></tr>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>类型</th><th>数量</th><th>价格</th><th>状态</th></tr>
           </thead>
           <tbody>
             <tr v-for="o in orders" :key="o.id">
@@ -944,7 +883,7 @@ useSilentRefresh(load, 3000)
               <td><b>{{ o.symbol }}</b></td>
               <td><span class="tag" :class="o.side === 'BUY' ? 'tag-long' : 'tag-short'">{{ o.side === 'BUY' ? '买' : '卖' }}</span></td>
               <td class="muted">{{ o.order_type }}</td>
-              <td class="muted">{{ o.purpose }}</td>
+
               <td class="mono">{{ o.qty || '--' }}</td>
               <td class="mono">{{ o.price ? px(o.price) : '--' }}</td>
               <td>
@@ -958,7 +897,7 @@ useSilentRefresh(load, 3000)
                 >{{ o.status || '--' }}</span>
               </td>
             </tr>
-            <tr v-if="!orders.length"><td colspan="8" class="empty">暂无委托记录</td></tr>
+            <tr v-if="!orders.length"><td colspan="7" class="empty">暂无委托记录</td></tr>
           </tbody>
         </table>
       </div>

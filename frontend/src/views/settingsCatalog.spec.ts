@@ -92,7 +92,7 @@ describe('参数配置目录', () => {
       'trading_windows',
       'order_type',
       'timeframe',
-      'entry_threshold',
+      'exit_threshold',
 
       'trailing_pct',
       'partial_tp_at_r',
@@ -164,14 +164,14 @@ describe('参数配置目录', () => {
   })
 
   it('目录失败时只显示 section 显式字段', () => {
-    const keys = visibleSettingKeys('strategy', ['legacy_key', 'entry_threshold', 'timeframe'], new Set(), true)
-    expect(keys).toEqual(['entry_threshold', 'timeframe'])
+    const keys = visibleSettingKeys('strategy', ['legacy_key', 'exit_threshold', 'timeframe'], new Set(), true)
+    expect(keys).toEqual(['exit_threshold', 'timeframe'])
     expect(explicitKeys('strategy').has('legacy_key')).toBe(false)
   })
 
   it('目录正常时保留 section 之外的字段', () => {
-    const keys = visibleSettingKeys('strategy', ['ema_fast', 'entry_threshold'], new Set(), false)
-    expect(keys).toEqual(['ema_fast', 'entry_threshold'])
+    const keys = visibleSettingKeys('strategy', ['ema_fast', 'exit_threshold'], new Set(), false)
+    expect(keys).toEqual(['ema_fast', 'exit_threshold'])
   })
 
   it('valid_bars 紧跟 K 线周期与高周期过滤', () => {

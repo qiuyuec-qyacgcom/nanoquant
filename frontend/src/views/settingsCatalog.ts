@@ -39,7 +39,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '入场过滤',
       hint: '任一项不达标都不开仓',
-      fields: ['entry_threshold', 'exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps'],
+      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps'],
     },
     {
       title: '败率特征门禁',
@@ -107,11 +107,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
-      title: '止损',
-      hint: '止损价由波动保护（stop_distance_atr_mult × ATR%）给出，与杠杆无关',
-      fields: ['stop_distance_atr_mult'],
-    },
-    {
+
       title: '熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',
       fields: ['daily_loss_limit_pct', 'max_drawdown_pct', 'consecutive_loss_limit', 'cooldown_minutes', 'symbol_cooldown_minutes'],

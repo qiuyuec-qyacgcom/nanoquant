@@ -16,7 +16,7 @@ export const PLAIN_HINTS: Record<string, string> = {
   daily_loss_limit_pct: '当天亏到这个比例就停止开新仓',
   max_drawdown_pct: '权益从最高点回撤到这个比例就停机',
   drawdown_peak_window_days: '回撤基准只看最近几天的最高权益；0=用历史最高',
-  entry_threshold: '信号分超过多少才开仓；越高越保守',
+
   volume_ratio_min: '成交量低于该倍数时不参与',
   atr_pct_min: '波动太小（赚不回手续费）时不做',
   atr_pct_max: '波动太大（容易被扫止损）时不做',
@@ -117,11 +117,7 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '中心值 = 权益 × 该比例；引擎按 ATR 波动率在 0.25–2 倍内缩放，最终仍受可用余额与最小名义额约束；AI 只能缩下单数量',
   },
-  stop_distance_atr_mult: {
-    label: '开仓止损 ATR 倍数',
-    unit: '×',
-    hint: '开仓止损价格距离 = 该倍数 × ATR%，由引擎计算，与杠杆无关；1.3 表示至少 1.3 倍 ATR',
-  },
+
   min_leverage: {
     label: '杠杆下限', unit: 'x', min: 1,
     hint: '本地杠杆规则的下限：算出的杠杆低于该值会抬到此处',
@@ -199,7 +195,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   rsi_period: { label: 'RSI 周期', hint: 'RSI 计算使用的 K 线根数' },
   atr_period: { label: 'ATR 周期', hint: 'ATR 计算使用的 K 线根数' },
 
-  entry_threshold: { label: '开仓信号阈值', hint: '综合分绝对值高于该值才考虑开仓' },
+
   exit_threshold: { label: '反转平仓阈值', hint: '反向信号分超过该值就平掉当前仓位' },
   volume_ratio_min: { label: '最小量比', hint: '低于该值的信号被过滤' },
   atr_pct_min: { label: 'ATR 下限', unit: '%', hint: '波动太小不足以覆盖手续费' },

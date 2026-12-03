@@ -927,18 +927,7 @@ async fn reset_anchors(State(db): State<Db>) -> (StatusCode, Json<Value>) {
 }
 
 async fn status(State(db): State<Db>) -> Json<Value> {
-    let segments = match crate::exec_client::global() {
-        Some(client) => client.query_segments().await.ok().unwrap_or(Value::Null),
-        None => Value::Null,
-    };
-    let mode = current_mode(&db);
-    let order_rtt = db
-        .read()
-        .map(|conn| order_rtt_stats(&conn, &mode))
-        .unwrap_or(Value::Null);
-    let mut view = read_status(&db);
-    view["stats"]["execution"] = execution_view(&segments, &order_rtt);
-    Json(view)
+    Json(read_status(&db))
 }
 
 struct CachedValue {
@@ -1663,7 +1652,7 @@ fn evaluate_admission(db: &Db) -> Value {
             "max_leverage": max_leverage,
             "sl_estimate_pct": 0.5,
             "timeframe": strategy["timeframe"].as_str().unwrap_or("15m"),
-            "entry_threshold": strategy["entry_threshold"].as_f64().unwrap_or(0.3),
+
         },
         "symbols": rows,
         "tradeable_count": tradeable,
@@ -1740,14 +1729,11 @@ fn read_status(db: &Db) -> Value {
             "enabled": false,
             "reverse_entry": false,
             "mode": "demo",
-            "env": "demo",
             "env_label": "模拟盘 · 币安测试网",
             "running": false,
             "heartbeat_age": -1,
             "cycle_interval_sec": 0,
             "liveness_threshold_sec": 0,
-            "runtime_task": "",
-            "uptime": 0,
             "last_cycle_ts": 0,
             "last_cycle_ms": 0,
             "last_error": "",
@@ -1792,20 +1778,16 @@ fn read_status(db: &Db) -> Value {
     let cycle_interval_sec = crate::runtime::cycle_interval_sec(&conn);
     let liveness_threshold_sec = crate::runtime::liveness_threshold_sec(cycle_interval_sec);
     let running = (0..liveness_threshold_sec).contains(&heartbeat_age);
-    let started_at = get("service_started_at").parse::<i64>().unwrap_or(0);
+
     json!({
         "enabled": get("enabled") == "true",
         "reverse_entry": get("reverse_entry") == "true",
         "mode": mode,
-        "env": mode,
         "env_label": if mode == "live" { "实盘 · 币安主网" } else { "模拟盘 · 币安测试网" },
         "running": running,
         "heartbeat_age": heartbeat_age,
         "cycle_interval_sec": cycle_interval_sec,
         "liveness_threshold_sec": liveness_threshold_sec,
-        // 后台任务自己的状态：alive / stopped / panic / lock_failed
-        "runtime_task": get("runtime_task"),
-        "uptime": if started_at > 0 { (now - started_at).max(0) } else { 0 },
         // 前端只靠 enabled 分辨不出「后台任务是否真的跑过周期」，带上心跳便于判断
         "last_cycle_ts": last_cycle,
         "last_cycle_ms": get("last_cycle_ms").parse::<i64>().unwrap_or(0),
@@ -2149,21 +2131,11 @@ fn stats_view(conn: &rusqlite::Connection, mode: &str) -> Value {
             r.get::<_, i64>(0)
         })
         .unwrap_or(0);
-    // 执行质量不再读 `engine_state execution.%`：生产代码从未写过这些数字键，
-    // 读取只会恒定返回 0。真实七段指标由 `/engine/execution` 和调用方注入的
-    // `execution_view` 提供，这里保持 null 表示「本视图不负责执行指标」。
     // 风险调整指标与回测共用同一套 performance 实现，口径只由权益采样点决定。
-    let (sharpe, sortino, calmar) = risk_adjusted(conn, mode);
     json!({
         "trades": trades,
-        "trades_window": TRADE_STATS_LIMIT,
-        "wins": wins,
-        "losses": losses,
         "win_rate": win_rate,
         "realized_pnl": round4(realized_pnl),
-        "sharpe": sharpe,
-        "sortino": sortino,
-        "calmar": calmar,
         "consecutive_losses": consecutive_losses,
         "cooldowns": cooldowns,
         "stoploss_guard_remaining": stoploss_guard_remaining,

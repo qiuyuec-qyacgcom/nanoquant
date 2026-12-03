@@ -1444,17 +1444,13 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
     out
 }
 
-/// 兼容旧协议的数字编号（1–7 → S1…S7）与新协议的字符串 code。
+/// AI 只能引用库内 code；不接受数字编号，避免新增/改名后映射错位。
 fn gate_code(item: &Value) -> Option<String> {
-    if let Some(text) = item.as_str() {
-        let text = text.trim();
-        if !text.is_empty() {
-            return Some(text.to_string());
-        }
+    let text = item.as_str()?.trim();
+    if text.is_empty() {
+        return None;
     }
-    item.as_i64()
-        .filter(|code| (1..=7).contains(code))
-        .map(|code| format!("S{code}"))
+    Some(text.to_string())
 }
 
 fn codes_text(values: Option<&Value>, table: &[(i64, &str)], limit: usize) -> Vec<String> {

@@ -207,7 +207,8 @@ async fn review_entry(
                     json!({
                         "code": signature.code,
                         "name": signature.name,
-                        "rule_kind": signature.rule_kind.as_str(),
+                        "feature_key": signature.feature_key,
+                        "operator": signature.operator,
                         "threshold": threshold,
                         "unit": signature.unit,
                         "meaning": signature.description,
@@ -218,10 +219,14 @@ async fn review_entry(
     } else {
         Vec::new()
     };
+    let loss_codes: Vec<String> = loss_items
+        .iter()
+        .filter_map(|item| item.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
     let loss_signature_rubric = json!({
         "enabled": overrides.enabled,
         "items": loss_items,
-        "rule": "只有命中 loss_signature_rubric 中任一 active 条目时才允许 hold/reject，并在 gate_hits 中列出条目 code；未命中必须输出 open_long/open_short。"
+        "rule": "只依据 loss_metrics 与条目阈值判断；指标缺失的条目不得判定命中；命中任一 active 条目才允许 hold/reject，并在 gate_hits 中列出条目 code；未命中必须输出与 proposal.side 同向的 open_long/open_short，不得改变方向。"
     });
 
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
@@ -250,6 +255,7 @@ async fn review_entry(
         "strategy": profile,
         "st": st,
         "loss_signature_rubric": loss_signature_rubric,
+        "loss_metrics": proposal.loss_values,
         "symbol": proposal.symbol,
         "price": market.mark_price,
         "score": features["ema_gap_pct"].as_f64().map(|value| value / 0.22).unwrap_or(0.0),
@@ -288,15 +294,7 @@ async fn review_entry(
             "mark_price": proposal.mark_price,
         },
         "position_context": {
-            "strategy_type": proposal.strategy_type.as_str(),
-            "regime": proposal.regime.as_str(),
-            "sub_regime": proposal.sub_regime.as_str(),
-            "range": {"low": proposal.range_low, "high": proposal.range_high},
-            "boundary_distance": {
-                "lower": proposal.lower_distance,
-                "upper": proposal.upper_distance,
-            },
-            "breakout_risk": proposal.breakout_risk,
+
             "review_focus": "这是 NQ-QXQY 量化模型信号：只按败率特征清单复核；命中任一条才允许否决并给出编号，未命中必须给出最终方向，不得修改止损止盈。",
         },
     });
@@ -365,7 +363,7 @@ async fn review_entry(
         .unwrap_or("any");
     // AI 新协议字段照常落在审计里；`use_invalidation_price` / `use_entry_price`
     // 只在消费点（快速风控、限价开仓）决定是否采用，复核出口不得清空。
-    let mut reviewed = decision_to_review(&proposal, side_lock, &decision)?;
+    let mut reviewed = decision_to_review(&proposal, side_lock, &decision, &loss_codes)?;
     reviewed.latency = AiLatency {
         provider_ms: Some(provider_ms),
         parse_ms: Some(parse_ms),
@@ -403,6 +401,7 @@ fn reject(reason: impl Into<String>) -> ReviewDecision {
         invalidation_text: None,
         risk_text: None,
         scale: None,
+        gate_hits: Vec::new(),
         latency: AiLatency::default(),
         prompt_profile: None,
         provider: None,
@@ -427,7 +426,11 @@ fn text_fields(decision: &ai_client::Decision) -> (Option<String>, Option<String
 }
 
 /// 拒单时必须把 AI 自评字段一并带出，否则审计层拿不到 dq/rr。
-fn reject_with(reason: impl Into<String>, decision: &ai_client::Decision) -> ReviewDecision {
+fn reject_with(
+    reason: impl Into<String>,
+    decision: &ai_client::Decision,
+    gate_hits: &[String],
+) -> ReviewDecision {
     let (invalidation_text, risk_text) = text_fields(decision);
     ReviewDecision {
         action: ReviewAction::Reject,
@@ -439,32 +442,49 @@ fn reject_with(reason: impl Into<String>, decision: &ai_client::Decision) -> Rev
         entry_price: decision.entry_price,
         invalidation_text,
         risk_text,
+        gate_hits: gate_hits.to_vec(),
         ..reject(reason)
     }
 }
 
-/// 把 AI 输出收敛为「仅因命中败率特征而否决」：
-/// - 引用 1–7 任一编号 → 拒绝，理由写明编号；
-/// - 未引用编号的 hold/reject → 视为未命中，按提案方向放行；
-/// - open_long/open_short → 即最终方向，除策略 side lock 外不另设否决。
+/// 把 AI 输出收敛为「只批准/否决」：
+/// - 引用库内 active code → 拒绝并结构化落 gate_hits；
+/// - 引用库外 code → 拒绝（fail-closed），不信任模型自造编号；
+/// - 仅当 action 为与量化提案同向的 open_long/open_short 时同意，方向永远取提案；
+/// - hold/reject/空动作 → 拒绝（fail-closed）。
 fn decision_to_review(
     proposal: &EntryProposal,
     side_lock: &str,
     decision: &ai_client::Decision,
+    allowed_codes: &[String],
 ) -> Result<ReviewDecision, String> {
-    if !decision.gate_hits.is_empty() {
-        let codes = decision
-            .gate_hits
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("、");
+    let known: Vec<String> = decision
+        .gate_hits
+        .iter()
+        .filter(|code| allowed_codes.iter().any(|allowed| allowed == *code))
+        .cloned()
+        .collect();
+    let unknown: Vec<String> = decision
+        .gate_hits
+        .iter()
+        .filter(|code| !allowed_codes.iter().any(|allowed| allowed == *code))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return Ok(reject_with(
+            format!("AI 引用未授权败率特征编号: {}", unknown.join("、")),
+            decision,
+            &known,
+        ));
+    }
+    if !known.is_empty() {
+        let codes = known.join("、");
         let detail = if decision.reason.trim().is_empty() {
             format!("AI 命中败率特征拒: {codes}")
         } else {
             format!("AI 命中败率特征拒: {codes}；{}", decision.reason)
         };
-        return Ok(reject_with(detail, decision));
+        return Ok(reject_with(detail, decision, &known));
     }
     let action_side = match decision.action.as_str() {
         "open_long" => Some("long"),
@@ -472,33 +492,31 @@ fn decision_to_review(
         _ => None,
     };
     let Some(side) = action_side else {
-        return Ok(ReviewDecision {
-            action: ReviewAction::Agree,
-            side: Some(proposal.side.clone()),
-            reason: if decision.reason.trim().is_empty() {
-                "AI 未引用败率特征编号，按未命中放行".to_string()
-            } else {
-                format!("AI 未引用败率特征编号，按未命中放行：{}", decision.reason)
-            },
-            invalidation_price: decision.invalidation_price,
-            valid_bars: decision.valid_bars,
-            data_quality: decision.data_quality,
-            rr_target: decision.rr_target,
-            entry_price: decision.entry_price,
-            invalidation_text: text_fields(decision).0,
-            risk_text: text_fields(decision).1,
-            scale: None,
-            latency: AiLatency::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
-        });
+        let reason = if decision.reason.trim().is_empty() {
+            format!("AI 未批准开仓（{}），按 fail-closed 不开仓", decision.action)
+        } else {
+            format!(
+                "AI 未批准开仓（{}），按 fail-closed 不开仓：{}",
+                decision.action, decision.reason
+            )
+        };
+        return Ok(reject_with(reason, decision, &[]));
     };
+    if side != proposal.side {
+        return Ok(reject_with(
+            format!(
+                "AI 方向 {side} 与量化提案方向 {} 不一致，拒绝开仓",
+                proposal.side
+            ),
+            decision,
+            &[],
+        ));
+    }
     if side_lock == "long" && side == "short" {
-        return Ok(reject_with("策略只允许做多，AI 方向相反", decision));
+        return Ok(reject_with("策略只允许做多，AI 方向相反", decision, &[]));
     }
     if side_lock == "short" && side == "long" {
-        return Ok(reject_with("策略只允许做空，AI 方向相反", decision));
+        return Ok(reject_with("策略只允许做空，AI 方向相反", decision, &[]));
     }
     let (invalidation_text, risk_text) = text_fields(decision);
     Ok(ReviewDecision {
@@ -517,6 +535,7 @@ fn decision_to_review(
         invalidation_text,
         risk_text,
         scale: None,
+        gate_hits: Vec::new(),
         latency: AiLatency::default(),
         prompt_profile: None,
         provider: None,
@@ -539,6 +558,15 @@ mod tests {
             stop_price: if side == "long" { 95.0 } else { 105.0 },
             take_profit: if side == "long" { 110.0 } else { 90.0 },
             mark_price: 100.0,
+            loss_values: std::collections::BTreeMap::from([
+                ("atr_pct".to_string(), 2.0),
+                ("expected_edge_bps".to_string(), 20.0),
+                ("chase_distance_pct".to_string(), 0.2),
+                ("trend_consistency".to_string(), 0.2),
+                ("spread_bps".to_string(), 10.0),
+                ("volume_impact".to_string(), 0.5),
+                ("vol_ratio".to_string(), 0.9),
+            ]),
             strategy_type: "nq_qxqy".to_string(),
             regime: "range".to_string(),
             sub_regime: "volatile_range".to_string(),
@@ -574,7 +602,8 @@ mod tests {
         decision: &ai_client::Decision,
         _legacy_min_entry_rr: f64,
     ) -> Result<ReviewDecision, String> {
-        super::decision_to_review(proposal, side_lock, decision)
+        let codes: Vec<String> = (1..=8).map(|index| format!("S{index}")).collect();
+        super::decision_to_review(proposal, side_lock, decision, &codes)
     }
 
     #[test]
@@ -583,7 +612,12 @@ mod tests {
         item.invalidation = "   ".to_string();
         item.risk_flags = vec!["  ".to_string()];
         let hold = decision_to_review(&proposal("long"), "any", &item, 0.8).unwrap();
-        assert_eq!(hold.action, ReviewAction::Agree, "无编号 hold 按未命中放行");
+        assert_eq!(
+            hold.action,
+            ReviewAction::Reject,
+            "无编号 hold 也按 fail-closed 拒绝"
+        );
+        assert!(hold.reason.contains("未批准开仓"));
         assert_eq!(hold.invalidation_text, None, "空白失效文本不应落库");
         assert_eq!(hold.risk_text, None, "空白风险文本不应落库");
 
@@ -627,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_can_change_direction() {
+    fn ai_cannot_change_direction() {
         let result = decision_to_review(
             &proposal("long"),
             "any",
@@ -635,8 +669,12 @@ mod tests {
             0.8,
         )
         .unwrap();
-        assert_eq!(result.action, ReviewAction::Agree);
-        assert_eq!(result.side.as_deref(), Some("short"), "AI 输出方向即最终方向");
+        assert_eq!(result.action, ReviewAction::Reject);
+        assert!(
+            result.reason.contains("不一致"),
+            "方向只能由量化提案决定: {}",
+            result.reason
+        );
     }
 
     #[test]
@@ -678,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_without_gate_hits_is_approved() {
+    fn hold_without_gate_hits_is_rejected() {
         let hold = decision_to_review(
             &proposal("long"),
             "any",
@@ -686,9 +724,8 @@ mod tests {
             0.8,
         )
         .unwrap();
-        assert_eq!(hold.action, ReviewAction::Agree);
-        assert_eq!(hold.side.as_deref(), Some("long"), "沿用提案方向");
-        assert!(hold.reason.contains("未引用败率特征编号"));
+        assert_eq!(hold.action, ReviewAction::Reject);
+        assert!(hold.reason.contains("未批准开仓"), "{}", hold.reason);
     }
 
     #[test]
@@ -822,7 +859,7 @@ mod tests {
             Box::pin(async move {
                 Ok(crate::ai_client::HttpReply {
                     status: 200,
-                    body: r#"{"choices":[{"message":{"content":"{\"a\":\"H\",\"c\":0.9,\"p\":[{\"g\":\"strategy\",\"k\":\"atr_pct_min\",\"v\":0.7,\"w\":\"x\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
+                    body: r#"{"choices":[{"message":{"content":"{\"a\":\"L\",\"c\":0.9,\"p\":[{\"g\":\"strategy\",\"k\":\"atr_pct_min\",\"v\":0.7,\"w\":\"x\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
                 })
             })
         }
@@ -1035,20 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_can_change_direction_in_review() {
-        let result = decision_to_review(
-            &proposal("long"),
-            "any",
-            &decision("open_short", 0.9),
-            0.8,
-        )
-        .unwrap();
-        assert_eq!(result.action, ReviewAction::Agree);
-        assert_eq!(result.side.as_deref(), Some("short"));
-    }
-
-    #[test]
-    fn hold_and_close_without_gate_hits_are_approved() {
+    fn hold_and_close_without_gate_hits_are_rejected() {
         for action in ["hold", "close"] {
             let result = decision_to_review(
                 &proposal("long"),
@@ -1059,8 +1083,8 @@ mod tests {
             .unwrap();
             assert_eq!(
                 result.action,
-                ReviewAction::Agree,
-                "{action} 未引用败率特征编号时按未命中放行"
+                ReviewAction::Reject,
+                "{action} 不是明确同向批准，必须 fail-closed"
             );
             assert_eq!(result.scale, None);
         }

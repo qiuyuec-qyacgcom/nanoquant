@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
-use crate::loss_signature::{load_all, load_by_id, LossSignature, RuleKind, RULE_KINDS};
+use crate::loss_signature::{load_all, load_by_id, normalize_operator, LossSignature, OPERATOR_GT};
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -30,8 +30,8 @@ fn not_found(message: impl Into<String>) -> ApiError {
 
 pub fn routes() -> Router<Db> {
     Router::new()
-        .route("/loss-signatures", get(list))
-        .route("/loss-signatures/rule-kinds", get(rule_kinds))
+        .route("/loss-signatures", get(list).post(create))
+
         .route("/loss-signatures/candidates", get(candidates))
         .route(
             "/loss-signatures/candidates/{id}/approve",
@@ -85,7 +85,8 @@ fn signature_json(conn: &rusqlite::Connection, signature: &LossSignature) -> Val
         "code": signature.code,
         "name": signature.name,
         "category": signature.category,
-        "rule_kind": signature.rule_kind.as_str(),
+        "feature_key": signature.feature_key,
+        "operator": signature.operator,
         "threshold": signature.threshold,
         "unit": signature.unit,
         "description": signature.description,
@@ -127,22 +128,100 @@ async fn list(
     Ok(Json(json!({"items": rows})))
 }
 
-async fn rule_kinds() -> Json<Value> {
-    let items: Vec<Value> = RULE_KINDS
-        .iter()
-        .map(|kind| {
-            json!({
-                "value": kind.as_str(),
-                "label": kind.title(),
-                "category": kind.category(),
-                "unit": kind.unit(),
-                "op": kind.op(),
-                "threshold": kind.default_threshold(),
-            })
-        })
-        .collect();
-    Json(json!({"items": items}))
+#[derive(Deserialize)]
+struct CreateIn {
+    code: String,
+    name: String,
+    feature_key: String,
+    operator: String,
+    threshold: f64,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    reason: String,
 }
+
+/// 人工新增任意特征条目；feature_key 直接对应候选 features 中的数值键。
+async fn create(
+    State(db): State<Db>,
+    Json(body): Json<CreateIn>,
+) -> Result<Json<Value>, ApiError> {
+    let code = body.code.trim();
+    if code.is_empty() {
+        return Err(bad("必须填写 code"));
+    }
+    let feature_key = body.feature_key.trim();
+    if feature_key.is_empty() {
+        return Err(bad("必须填写 feature_key"));
+    }
+    let operator = normalize_operator(&body.operator)
+        .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
+    if !body.threshold.is_finite() {
+        return Err(bad("threshold 必须是有限数值"));
+    }
+    if body.reason.trim().is_empty() {
+        return Err(bad("新增条目必须填写 reason"));
+    }
+    let name = if body.name.trim().is_empty() {
+        feature_key.to_string()
+    } else {
+        body.name.trim().to_string()
+    };
+    let conn = db.lock();
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM loss_signatures WHERE code=?1)",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if exists {
+        return Err(bad(format!("code {code} 已存在")));
+    }
+    let now = crate::now();
+    conn.execute(
+        "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
+         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'{}','active',1,1,'manual',?9,?9)",
+        rusqlite::params![
+            code,
+            name,
+            body.category.as_deref().unwrap_or("custom"),
+            feature_key,
+            operator,
+            body.threshold,
+            body.unit.as_deref().unwrap_or(""),
+            body.description.as_deref().unwrap_or(""),
+            now,
+        ],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let id = conn.last_insert_rowid();
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts,level,category,message,payload) \
+         VALUES(?1,'info','risk','败率特征已人工新增',?2)",
+        rusqlite::params![
+            now,
+            json!({
+                "id": id,
+                "code": code,
+                "feature_key": feature_key,
+                "operator": operator,
+                "threshold": body.threshold,
+                "reason": body.reason,
+            })
+            .to_string()
+        ],
+    );
+    let created = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| internal("新增后读取失败"))?;
+    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &created)})))
+}
+
 
 async fn detail(
     State(db): State<Db>,
@@ -181,6 +260,8 @@ async fn detail(
 #[derive(Deserialize)]
 struct ThresholdIn {
     threshold: f64,
+    #[serde(default)]
+    operator: Option<String>,
     reason: String,
 }
 
@@ -195,13 +276,18 @@ async fn update_threshold(
     if body.reason.trim().is_empty() {
         return Err(bad("修改阈值必须填写 reason"));
     }
+    let operator = match body.operator.as_deref() {
+        Some(text) => Some(normalize_operator(text).ok_or_else(|| bad("operator 只能是 gt/lt"))?),
+        None => None,
+    };
     let conn = db.lock();
     let signature = load_by_id(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
+    let operator = operator.unwrap_or(signature.operator.as_str());
     conn.execute(
-        "UPDATE loss_signatures SET threshold=?1, version=version+1, updated_at=?2 WHERE id=?3",
-        rusqlite::params![body.threshold, crate::now(), id],
+        "UPDATE loss_signatures SET threshold=?1, operator=?2, version=version+1, updated_at=?3 WHERE id=?4",
+        rusqlite::params![body.threshold, operator, crate::now(), id],
     )
     .map_err(|error| internal(error.to_string()))?;
     let _ = conn.execute(
@@ -287,7 +373,7 @@ async fn candidates(
     let conn = db.lock();
     let mut stmt = conn
         .prepare(
-            "SELECT id,ts,code,name,rule_kind,threshold,source_observation_ids,sample_n,\
+            "SELECT id,ts,code,name,rule_kind,operator,threshold,source_observation_ids,sample_n,\
              loss_rate,status,reviewed_at,reviewer,note FROM loss_signature_candidates \
              WHERE (?1='' OR status=?1) ORDER BY ts DESC LIMIT 200",
         )
@@ -299,16 +385,17 @@ async fn candidates(
                 "ts": row.get::<_, i64>(1)?,
                 "code": row.get::<_, String>(2)?,
                 "name": row.get::<_, String>(3)?,
-                "rule_kind": row.get::<_, String>(4)?,
-                "threshold": row.get::<_, f64>(5)?,
-                "source_observation_ids": serde_json::from_str::<Value>(&row.get::<_, String>(6)?)
+                "feature_key": row.get::<_, String>(4)?,
+                "operator": row.get::<_, String>(5)?,
+                "threshold": row.get::<_, f64>(6)?,
+                "source_observation_ids": serde_json::from_str::<Value>(&row.get::<_, String>(7)?)
                     .unwrap_or_else(|_| json!([])),
-                "sample_n": row.get::<_, i64>(7)?,
-                "loss_rate": row.get::<_, f64>(8)?,
-                "status": row.get::<_, String>(9)?,
-                "reviewed_at": row.get::<_, Option<i64>>(10)?,
-                "reviewer": row.get::<_, String>(11)?,
-                "note": row.get::<_, String>(12)?,
+                "sample_n": row.get::<_, i64>(8)?,
+                "loss_rate": row.get::<_, f64>(9)?,
+                "status": row.get::<_, String>(10)?,
+                "reviewed_at": row.get::<_, Option<i64>>(11)?,
+                "reviewer": row.get::<_, String>(12)?,
+                "note": row.get::<_, String>(13)?,
             }))
         })
         .map_err(|error| internal(error.to_string()))?
@@ -327,8 +414,13 @@ async fn candidates(
 #[derive(Deserialize)]
 struct ApproveIn {
     code: String,
-    rule_kind: String,
+    feature_key: String,
+    operator: String,
     threshold: f64,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    unit: Option<String>,
     #[serde(default)]
     reviewer: Option<String>,
     #[serde(default)]
@@ -344,21 +436,25 @@ async fn approve_candidate(
     if code.is_empty() {
         return Err(bad("批准时必须填写 code"));
     }
-    let rule_kind = RuleKind::parse(&body.rule_kind)
-        .ok_or_else(|| bad(format!("未知 rule_kind: {}", body.rule_kind)))?;
+    let feature_key = body.feature_key.trim();
+    if feature_key.is_empty() {
+        return Err(bad("批准时必须填写 feature_key"));
+    }
+    let operator = normalize_operator(&body.operator)
+        .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
     if !body.threshold.is_finite() {
         return Err(bad("批准时必须填写有限 threshold"));
     }
     let conn = db.lock();
-    let candidate: Option<(String, String, i64, f64)> = conn
+    let candidate: Option<(String, String, i64, f64, String)> = conn
         .query_row(
-            "SELECT code,status,sample_n,loss_rate FROM loss_signature_candidates WHERE id=?1",
+            "SELECT code,status,sample_n,loss_rate,name FROM loss_signature_candidates WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .optional()
         .map_err(|error| internal(error.to_string()))?;
-    let Some((candidate_code, status, sample_n, loss_rate)) = candidate else {
+    let Some((candidate_code, status, sample_n, loss_rate, candidate_name)) = candidate else {
         return Err(not_found(format!("候选 {id} 不存在")));
     };
     if status != "pending" {
@@ -381,17 +477,23 @@ async fn approve_candidate(
         "source_candidate": candidate_code,
         "updated_at": crate::now(),
     });
+    let name = if candidate_name.trim().is_empty() {
+        feature_key
+    } else {
+        candidate_name.trim()
+    };
     conn.execute(
-        "INSERT INTO loss_signatures(code,name,category,rule_kind,threshold,unit,description,\
-         evidence_json,status,enabled,version,source,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'active',1,1,'candidate',?9,?9)",
+        "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
+         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',1,1,'candidate',?10,?10)",
         rusqlite::params![
             code,
-            rule_kind.title(),
-            rule_kind.category(),
-            rule_kind.as_str(),
+            name,
+            body.category.as_deref().unwrap_or("candidate"),
+            feature_key,
+            operator,
             body.threshold,
-            rule_kind.unit(),
+            body.unit.as_deref().unwrap_or(""),
             body.note.clone().unwrap_or_default(),
             evidence.to_string(),
             crate::now(),
@@ -414,7 +516,7 @@ async fn approve_candidate(
          VALUES(?1,'info','risk','败率候选已人工批准并进入硬门禁',?2)",
         rusqlite::params![
             crate::now(),
-            json!({"candidate_id": id, "code": code, "rule_kind": rule_kind.as_str(), "threshold": body.threshold})
+            json!({"candidate_id": id, "code": code, "feature_key": feature_key, "operator": operator, "threshold": body.threshold})
                 .to_string()
         ],
     );

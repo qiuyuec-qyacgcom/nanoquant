@@ -57,8 +57,7 @@
     "fee_rate_maker": 0.0002,
     "max_order_rtt_ms": 5000,
 
-    "auto_protect_external": false,
-    "stop_distance_atr_mult": 1.3
+    "auto_protect_external": false
   },
   "strategy": {
 
@@ -71,7 +70,6 @@
     "rsi_period": 14,
     "atr_period": 14,
 
-    "entry_threshold": 0.3,
 
     "exit_threshold": 0.1,
     "volume_ratio_min": 0.8,
@@ -92,21 +90,7 @@
     "funding_veto_bps": 5,
 
     "loss_signature": {
-      "enabled": true,
-      "atr_pct_min": 1.47,
-      "expected_edge_bps_max": 56.0,
-      "chase_distance_pct_max": 0.73,
-      "trend_consistency_max": 0.42,
-      "spread_bps_min": 6.36,
-      "volume_impact_max": 0.72,
-      "vol_ratio_max": 1.02,
-      "check_atr_pct": true,
-      "check_expected_edge": true,
-      "check_chase_distance": true,
-      "check_trend_consistency": true,
-      "check_spread": true,
-      "check_volume_impact": true,
-      "check_vol_ratio": true
+      "enabled": true
     }
   },
 

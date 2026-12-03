@@ -50,7 +50,6 @@ pub(crate) fn scan_gates(
     min_24h_quote_volume: f64,
     spread_bps_max: f64,
     funding_veto_bps: f64,
-    entry_threshold: f64,
 ) -> crate::scan::ScanGates {
     crate::scan::ScanGates {
         atr_pct_min,
@@ -59,7 +58,6 @@ pub(crate) fn scan_gates(
         min_24h_quote_volume,
         spread_bps_max,
         funding_veto_bps,
-        entry_threshold,
     }
 }
 

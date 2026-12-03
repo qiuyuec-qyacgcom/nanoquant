@@ -33,8 +33,7 @@ pub struct ScanGates {
     pub spread_bps_max: f64,
     /// 资金费率否决阈值（bp）。费率绝对值超过它且方向不利时拒绝开仓；0 表示关闭。
     pub funding_veto_bps: f64,
-    /// 触发阈值。强度按它归一化：越接近 1 越值得优先看。
-    pub entry_threshold: f64,
+
 }
 
 /// 风险闸门。返回拒绝原因，空串表示可交易。
@@ -73,16 +72,15 @@ pub fn risk_gate(c: &Candidate, g: &ScanGates) -> String {
     String::new()
 }
 
-/// 过闸门的候选按强度降序取前 `budget` 个。强度 = 方向分 / 触发阈值。
+/// 过闸门的候选按强度降序取前 `budget` 个。
 pub fn select<'a>(candidates: &'a [Candidate], g: &ScanGates, budget: usize) -> Vec<&'a Candidate> {
     let mut passed: Vec<&Candidate> = candidates
         .iter()
         .filter(|c| risk_gate(c, g).is_empty())
         .collect();
-    let threshold = g.entry_threshold.max(0.05);
     passed.sort_by(|a, b| {
-        (b.strength / threshold)
-            .partial_cmp(&(a.strength / threshold))
+        b.strength
+            .partial_cmp(&a.strength)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     passed.truncate(budget);
@@ -94,7 +92,7 @@ mod tests {
     use super::*;
 
     fn gates() -> ScanGates {
-        crate::test_support::scan_gates(0.3, 5.0, 0.8, 3e6, 8.0, 5.0, 0.5)
+        crate::test_support::scan_gates(0.3, 5.0, 0.8, 3e6, 8.0, 5.0)
     }
 
     fn candidate(symbol: &str, atr: f64, vol: f64, quote: f64, strength: f64) -> Candidate {

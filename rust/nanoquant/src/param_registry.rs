@@ -80,8 +80,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "symbol_cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
-    // 开仓止损距离下限：价格距离 = 该倍数 × ATR%，与杠杆无关。
-    ("risk", "stop_distance_atr_mult", 1.0, 4.0, 0.1),
+
     ("risk", "min_equity_usdt", 0.0, 100000.0, 0.1),
     ("risk", "fee_rate_taker", 0.0, 0.01, 0.0001),
     ("risk", "fee_rate_maker", 0.0, 0.01, 0.0001),
@@ -93,7 +92,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "rsi_period", 2.0, 100.0, 1.0),
     ("strategy", "atr_period", 2.0, 100.0, 1.0),
 
-    ("strategy", "entry_threshold", 0.01, 1.0, 0.01),
+
     ("strategy", "exit_threshold", 0.0, 1.0, 0.01),
     ("strategy", "volume_ratio_min", 0.0, 10.0, 0.1),
     ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
@@ -474,10 +473,7 @@ mod tests {
         );
         assert_eq!(find("risk", "max_leverage").unwrap().max, Some(100.0));
         assert_eq!(
-            find("risk", "stop_distance_atr_mult").unwrap().min,
-            Some(1.0)
-        );
-        assert_eq!(
+
             find("risk", "daily_loss_limit_pct").unwrap().min,
             Some(0.01)
         );
@@ -531,7 +527,7 @@ mod tests {
     fn ai_cannot_write_its_own_config_or_engine_mode() {
         assert!(!is_ai_writable("ai", "enabled"));
         assert!(!is_ai_writable("engine", "mode"));
-        assert!(is_ai_writable("strategy", "entry_threshold"));
+
     }
 
     #[test]
@@ -541,10 +537,7 @@ mod tests {
             "隐藏参数可写"
         );
         assert!(
-            find("strategy", "entry_threshold").unwrap().ai_writable,
-            "入场核心可写"
-        );
-        assert!(
+
             !find("risk", "max_leverage").unwrap().ai_writable,
             "风控核心不可写"
         );
@@ -575,11 +568,7 @@ mod tests {
                 .ai_writable
         );
         assert!(!is_ai_writable("risk", "future_hidden_field"));
-        assert!(
-            crate::param_registry::find("strategy", "entry_threshold")
-                .unwrap()
-                .ai_writable
-        );
+
     }
 
     #[test]

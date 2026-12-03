@@ -48,6 +48,8 @@ pub(crate) struct ReviewDecision {
     pub risk_text: Option<String>,
     /// 下单数量缩放系数（0~1）；None 表示不缩放。
     pub scale: Option<f64>,
+    /// AI 引用的败率特征编号（已按库内 active code 白名单过滤）。
+    pub gate_hits: Vec<String>,
     /// 复核分段耗时；wall_ms 由 runtime 补齐。
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
@@ -123,6 +125,8 @@ pub(crate) struct EntryProposal {
     pub stop_price: f64,
     pub take_profit: f64,
     pub mark_price: f64,
+    /// 候选的全部数值特征；库条目的 feature_key 直接从这里取值。
+    pub loss_values: std::collections::BTreeMap<String, f64>,
     /// MR/趋势语境：AI 只用来判断尾部风险，不得修改交易参数。
     pub strategy_type: String,
     pub regime: String,
@@ -268,6 +272,8 @@ pub(crate) struct ReviewError {
     pub risk_text: Option<String>,
     /// 下单数量缩放系数（0~1）；拒绝/观望时也留痕。
     pub scale: Option<f64>,
+    /// AI 引用的败率特征编号；仅白名单内的 code 会落库。
+    pub gate_hits: Vec<String>,
     /// 复核分段耗时；wall_ms 由 runtime 补齐。
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
@@ -288,6 +294,7 @@ impl ReviewError {
             invalidation_text: None,
             risk_text: None,
             scale: None,
+            gate_hits: Vec::new(),
             latency: AiLatency::default(),
             prompt_profile: None,
         }
@@ -307,6 +314,7 @@ impl ReviewError {
             .scale
             .filter(|value| value.is_finite() && *value > 0.0)
             .map(|value| value.clamp(0.5, 1.0));
+        self.gate_hits = decision.gate_hits.clone();
         self.latency = decision.latency;
         self.prompt_profile = meta.prompt_profile;
         self
@@ -320,6 +328,24 @@ fn action_for(side: &str) -> String {
         "short" => "open_short".to_string(),
         _ => "hold".to_string(),
     }
+}
+
+/// 止损必须在开仓价的亏损侧、止盈必须在盈利侧；方向错误一律拒绝。
+fn prices_aligned(proposal: &EntryProposal) -> bool {
+    proposal.mark_price.is_finite()
+        && proposal.mark_price > 0.0
+        && proposal.take_profit.is_finite()
+        && match proposal.side.as_str() {
+            "long" => {
+                proposal.stop_price < proposal.mark_price
+                    && proposal.take_profit > proposal.mark_price
+            }
+            "short" => {
+                proposal.stop_price > proposal.mark_price
+                    && proposal.take_profit < proposal.mark_price
+            }
+            _ => false,
+        }
 }
 
 pub(crate) trait AiReviewer: Send + Sync {
@@ -347,6 +373,12 @@ pub(crate) fn apply_review(
         }
         if proposal.stop_price <= 0.0 {
             return Err(ReviewError::new("缺少有效止损价，无法开仓", "reject"));
+        }
+        if !prices_aligned(proposal) {
+            return Err(ReviewError::new(
+                "止损/止盈方向与开仓方向不一致，拒绝开仓",
+                "reject",
+            ));
         }
         return Ok(ReviewedEntry {
             side: proposal.side.clone(),
@@ -394,12 +426,16 @@ fn apply_decision(
     if proposal.stop_price <= 0.0 {
         return Err(ReviewError::new("缺少有效止损价，无法开仓", "reject").with_meta(&decision));
     }
+    let side = proposal.side.clone();
+    let prices_ok = prices_aligned(proposal);
     match decision.action {
+        ReviewAction::Agree if !prices_ok => Err(ReviewError::new(
+            "止损/止盈方向与开仓方向不一致，拒绝开仓",
+            "reject",
+        )
+        .with_meta(&decision)),
         ReviewAction::Agree => Ok(ReviewedEntry {
-            side: decision
-                .side
-                .clone()
-                .unwrap_or_else(|| proposal.side.clone()),
+            side: side.clone(),
             leverage: proposal.leverage,
 
             stop_price: proposal.stop_price,
@@ -413,12 +449,7 @@ fn apply_decision(
             risk_text: decision.risk_text,
             reason: decision.reason,
             reviewed: true,
-            action: action_for(
-                decision
-                    .side
-                    .as_deref()
-                    .unwrap_or(&proposal.side),
-            ),
+            action: action_for(&side),
 
             scale,
             latency,
@@ -442,6 +473,7 @@ fn apply_decision(
             invalidation_text: meta.invalidation_text,
             risk_text: meta.risk_text,
             scale,
+            gate_hits: decision.gate_hits.clone(),
             latency,
             prompt_profile: meta.prompt_profile.clone(),
         }),
@@ -461,6 +493,7 @@ fn apply_decision(
             invalidation_text: meta.invalidation_text,
             risk_text: meta.risk_text,
             scale,
+            gate_hits: decision.gate_hits.clone(),
             latency,
             prompt_profile: meta.prompt_profile.clone(),
         }),
@@ -490,6 +523,15 @@ mod tests {
             stop_price: 95.0,
             take_profit: 110.0,
             mark_price: 100.0,
+            loss_values: std::collections::BTreeMap::from([
+                ("atr_pct".to_string(), 2.0),
+                ("expected_edge_bps".to_string(), 20.0),
+                ("chase_distance_pct".to_string(), 0.2),
+                ("trend_consistency".to_string(), 0.2),
+                ("spread_bps".to_string(), 10.0),
+                ("volume_impact".to_string(), 0.5),
+                ("vol_ratio".to_string(), 0.9),
+            ]),
             strategy_type: "nq_qxqy".to_string(),
             regime: "range".to_string(),
             sub_regime: "volatile_range".to_string(),
@@ -515,6 +557,7 @@ mod tests {
             invalidation_text: None,
             risk_text: None,
             scale: None,
+            gate_hits: Vec::new(),
             latency: AiLatency::default(),
             prompt_profile: None,
             provider: None,
@@ -584,6 +627,7 @@ mod tests {
             invalidation_text: None,
             risk_text: None,
             scale: None,
+            gate_hits: Vec::new(),
             latency: AiLatency::default(),
             prompt_profile: None,
             provider: None,
@@ -602,6 +646,7 @@ mod tests {
             action: ReviewAction::Hold,
             side: None,
             reason: "观望".to_string(),
+            gate_hits: Vec::new(),
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -635,29 +680,27 @@ mod tests {
     }
 
     #[test]
-    fn trend_entry_allowed_without_take_profit() {
-        // 趋势仓止盈交给 ROI 阶梯与快平任务，开仓只要求有效止损价。
+    fn missing_take_profit_is_rejected() {
+        // TP 已改为 ATR 同源，必须与止损一起构成有效区间；
+        // 缺少止盈价视为方向校验失败，不允许开仓。
         let mut no_tp = proposal();
         no_tp.take_profit = 0.0;
-        let reviewed = apply_review(
+        let error = apply_review(
             &no_tp,
             Some(&FakeReviewer(Ok(decision(ReviewAction::Agree)))),
             true,
         )
-        .expect("take_profit=0 的趋势仓必须允许开仓");
-        assert_eq!(reviewed.stop_price, 95.0);
-        assert_eq!(reviewed.take_profit, 0.0);
+        .unwrap_err();
+        assert_eq!(error.action, "reject");
     }
 
     #[test]
-    fn fail_open_branch_allows_missing_take_profit() {
-        // AI 不可用时的 fail-open 分支同样只查止损价，
-        // 否则表现为「AI 一超时就不开仓」。
+    fn fail_open_branch_also_rejects_missing_take_profit() {
         let mut no_tp = proposal();
         no_tp.take_profit = 0.0;
-        let reviewed =
-            apply_review(&no_tp, None, false).expect("fail-open 分支不得因 take_profit=0 拒单");
-        assert_eq!(reviewed.take_profit, 0.0);
+        let error = apply_review(&no_tp, None, false)
+            .expect_err("fail-open 分支同样要求止损/止盈方向有效");
+        assert_eq!(error.action, "reject");
     }
 
     #[test]

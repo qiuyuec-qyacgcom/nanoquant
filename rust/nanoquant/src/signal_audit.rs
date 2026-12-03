@@ -286,9 +286,8 @@ impl AuditSignal {
             "none" => return None,
             "funding_veto" => "funding_veto",
             "news_veto" => "news_veto",
-            "score_split_low" => "score_split_low",
             "ai_fail_open" => "ai_fail_open",
-            "ai_dq" | "ai_rr" | "ai_direction" => "ai_veto",
+            "ai_loss_signature" | "ai_direction" => "ai_veto",
             _ => "risk_gate",
         };
         Some(source.to_string())
@@ -300,12 +299,12 @@ fn classify_gate(reason: &str, _stage: &str) -> &'static str {
     const PREFIXES: [(&str, &str); 10] = [
         ("资金费率不利", "funding_veto"),
         ("负面事件否决", "news_veto"),
-        ("同方向持仓已达上限", "direction_limit"),
-        ("高相关同方向持仓过多", "correlation_limit"),
-        ("评分低于 AI 分流下限", "score_split_low"),
+        ("同向持仓", "direction_limit"),
+        ("高相关同向持仓", "correlation_limit"),
+        ("AI 命中败率特征拒", "ai_loss_signature"),
+        ("AI 引用未授权败率特征编号", "ai_loss_signature"),
         ("AI 复核失败", "ai_fail_open"),
-        ("AI 数据质量分", "ai_dq"),
-        ("AI 盈亏比", "ai_rr"),
+        ("AI 未批准开仓", "ai_direction"),
         ("方向不一致", "ai_direction"),
         ("AI 方向", "ai_direction"),
     ];
@@ -629,22 +628,20 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 11] = [
+const GATE_KEYS: [&str; 9] = [
     "funding_veto",
     "news_veto",
     "direction_limit",
     "correlation_limit",
-    "score_split_low",
+    "ai_loss_signature",
     "ai_fail_open",
-    "ai_dq",
-    "ai_rr",
     "ai_direction",
     "other",
     "none",
 ];
 
 /// AI 主动收紧/否决的闸门：命中即计入 AI 否决率。
-const AI_VETO_GATES: [&str; 3] = ["ai_dq", "ai_rr", "ai_direction"];
+const AI_VETO_GATES: [&str; 2] = ["ai_loss_signature", "ai_direction"];
 
 /// 最近窗口内一条信号在聚合时需要的字段。
 struct SignalMetricRow {
@@ -1096,7 +1093,7 @@ mod tests {
             now - 20,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"ai_dq"}}"#,
+            r#"{"filter_trace":{"gate":"ai_loss_signature"}}"#,
         );
         let value = half_ai_stats(&conn, "demo", now, 86_400);
         assert_eq!(value["signals_total"], 2);
@@ -1126,7 +1123,7 @@ mod tests {
             now - 30,
             "rejected",
             "reject",
-            r#"{"ai_scale":0.5,"filter_trace":{"gate":"ai_dq"}}"#,
+            r#"{"ai_scale":0.5,"filter_trace":{"gate":"ai_loss_signature"}}"#,
         );
         insert_signal(
             &conn,
@@ -1165,7 +1162,7 @@ mod tests {
         assert_eq!(value["scale_0_9_1"], 1);
         assert_eq!(value["scale_none"], 2);
         assert_eq!(value["gates"]["funding_veto"], 1);
-        assert_eq!(value["gates"]["ai_dq"], 1);
+        assert_eq!(value["gates"]["ai_loss_signature"], 1);
         assert_eq!(value["gates"]["ai_fail_open"], 1);
         assert_eq!(value["gates"]["none"], 2);
         assert_eq!(
@@ -1304,7 +1301,7 @@ mod tests {
             now - 30,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"ai_dq"}}"#,
+            r#"{"filter_trace":{"gate":"ai_loss_signature"}}"#,
         );
 
         let value = half_ai_stats(&conn, "demo", now, 86_400);
@@ -1330,7 +1327,7 @@ mod tests {
             now - 20,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"ai_dq"}}"#,
+            r#"{"filter_trace":{"gate":"ai_loss_signature"}}"#,
         );
         insert_signal_in(
             &conn,
@@ -1345,7 +1342,7 @@ mod tests {
         assert_eq!(demo["signals_total"], 2, "只统计当前模式");
         assert_eq!(demo["opened"], 1);
         assert_eq!(demo["rejected"], 1);
-        assert_eq!(demo["gates"]["ai_dq"], 1);
+        assert_eq!(demo["gates"]["ai_loss_signature"], 1);
         assert_eq!(
             demo["gates"]["direction_limit"], 0,
             "live 信号不能混进 demo"
@@ -1443,7 +1440,7 @@ mod tests {
         assert_eq!(value["ai_latency_samples"], 0);
         assert_eq!(value["ai_latency_by_provider"], json!({}));
         assert_eq!(value["gates"]["none"], 0);
-        assert_eq!(value["gates"]["ai_dq"], 0);
+        assert_eq!(value["gates"]["ai_loss_signature"], 0);
     }
 
     #[test]
@@ -1830,18 +1827,9 @@ mod tests {
         let row = AuditSignal::new("BTCUSDT")
             .with_stage("gate")
             .with_decision("rejected")
-            .with_reject_reason("同方向持仓已达上限 2");
+            .with_reject_reason("同向持仓 2 达到上限");
         let features = row.features_with_meta();
         assert_eq!(features["filter_trace"]["gate"], "direction_limit");
-    }
-
-    #[test]
-    fn filter_trace_classifies_score_split_low() {
-        let row = AuditSignal::new("BTCUSDT")
-            .with_decision("rejected")
-            .with_reject_reason("评分低于 AI 分流下限 0.200 < 0.450");
-        let features = row.features_with_meta();
-        assert_eq!(features["filter_trace"]["gate"], "score_split_low");
     }
 
     #[test]
@@ -1916,21 +1904,27 @@ mod tests {
         assert_eq!(classify_gate("", "gate"), "none");
         assert_eq!(classify_gate("资金费率不利 0.1%", ""), "funding_veto");
 
-        assert_eq!(classify_gate("同方向持仓已达上限 2", ""), "direction_limit");
+        assert_eq!(classify_gate("同向持仓 2 达到上限", ""), "direction_limit");
         assert_eq!(
-            classify_gate("高相关同方向持仓过多 3", ""),
+            classify_gate("高相关同向持仓 3 达到上限", ""),
             "correlation_limit"
-        );
-        assert_eq!(
-            classify_gate("评分低于 AI 分流下限 0.2", ""),
-            "score_split_low"
         );
         assert_eq!(
             classify_gate("AI 复核失败，按 fail-open 降仓: x", ""),
             "ai_fail_open"
         );
-        assert_eq!(classify_gate("AI 数据质量分 0.2 过低", ""), "ai_dq");
-        assert_eq!(classify_gate("AI 盈亏比 1.1 不足", ""), "ai_rr");
+        assert_eq!(
+            classify_gate("AI 命中败率特征拒: S1", ""),
+            "ai_loss_signature"
+        );
+        assert_eq!(
+            classify_gate("AI 引用未授权败率特征编号: X9", ""),
+            "ai_loss_signature"
+        );
+        assert_eq!(
+            classify_gate("AI 未批准开仓（hold），按 fail-closed 不开仓", ""),
+            "ai_direction"
+        );
 
         assert_eq!(classify_gate("方向不一致", ""), "ai_direction");
         assert_eq!(classify_gate("AI 方向为 short", ""), "ai_direction");
