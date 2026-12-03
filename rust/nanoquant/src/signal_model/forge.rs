@@ -57,7 +57,7 @@ pub fn contract_frame(as_of: i64) -> FeatureFrame {
         }],
         market: MarketContext {
             regime: "unknown".into(),
-            regime_confidence: 0.0,
+
             btc_return_24h: None,
             universe_size: 1,
             median_spread_bps: None,

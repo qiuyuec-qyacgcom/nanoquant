@@ -1,7 +1,7 @@
 //! NQ-全新全异 v1 信号模型。
 //!
 //! 输入 `FeatureFrame`（全市场点时特征），输出 `SignalBatch`。
-//! 所有专家只输出分数；方向、置信度、止损与失效价由元组合器统一生成。
+//! 所有专家只输出分数；方向、评分、止损与失效价由元组合器统一生成。
 
 pub mod experts;
 pub mod indicators;
@@ -119,7 +119,7 @@ mod tests {
             mode: "replay".into(),
             market: MarketContext {
                 regime: "range".into(),
-                regime_confidence: 0.5,
+
                 btc_return_24h: Some(2.0),
                 universe_size: symbols.len() as i64,
                 median_spread_bps: Some(2.0),
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(batch.signals.len(), 1);
         let signal = &batch.signals[0];
         assert_eq!(signal.action, nanoquant_model_sdk::Action::Long);
-        assert!(signal.confidence >= meta::MIN_CONFIDENCE);
+        assert!(signal.score > 0.0);
         assert!(signal.stop_distance_pct > 0.0);
         assert!(signal.invalidation_price < prices.last().copied().unwrap());
         assert!(!signal.expert_votes.is_empty());

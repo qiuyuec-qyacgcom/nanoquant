@@ -193,8 +193,7 @@ describe('参数配置目录', () => {
     for (const key of [
       'enabled',
       'provider_id',
-      'min_confidence',
-      'scale_on_confidence',
+
       'fail_open_scale',
       'high_score_threshold',
       'low_score_threshold',

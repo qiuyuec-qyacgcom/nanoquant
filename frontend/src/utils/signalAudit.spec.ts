@@ -7,7 +7,7 @@ describe('signal audit row rendering', () => {
       direction: 'long',
       score: 0.397,
       ai_action: 'hold',
-      ai_confidence: 0.62,
+
       features: { stage: 'evaluate' },
     }
     expect(isPreview(row)).toBe(true)
@@ -20,21 +20,10 @@ describe('signal audit row rendering', () => {
       direction: 'flat',
       score: 0,
       ai_action: 'hold',
-      ai_confidence: 0.62,
+
       features: { stage: 'evaluate' },
     }
     expect(displayDirection(row)).toEqual({ text: '观望', cls: 'flat' })
-    expect(displayScore(row)).toEqual({ text: '0.00', cls: 'flat' })
-  })
-
-  it('does not disguise AI confidence as a quant score', () => {
-    const row = {
-      direction: 'flat',
-      score: 0,
-      ai_action: 'reject',
-      ai_confidence: 0.62,
-      features: { stage: 'evaluate' },
-    }
     expect(displayScore(row)).toEqual({ text: '0.00', cls: 'flat' })
   })
 
@@ -43,7 +32,6 @@ describe('signal audit row rendering', () => {
       direction: 'flat',
       score: 0,
       ai_action: 'none',
-      ai_confidence: 0,
       features: { stage: 'gate' },
     }
     expect(displayScore(row)).toEqual({ text: '—', cls: 'flat' })

@@ -391,7 +391,7 @@ fn ensure_position_entry_fee(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 开仓 AI 复核结论独立成列：交易表要能直接按 reviewed/action/confidence/scale
+/// 开仓 AI 复核结论独立成列：交易表要能直接按 reviewed/action/scale
 /// 归因，不能再从退出原因或 features JSON 里猜。`trades.reviewed` 仍是复盘状态，
 /// 与 AI 是否复核无关，所以新列叫 `ai_reviewed`。
 fn ensure_ai_metadata(conn: &Connection) -> Result<(), String> {

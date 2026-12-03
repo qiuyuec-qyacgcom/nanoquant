@@ -1,4 +1,4 @@
-//! AI 增量价值：否决组 vs 采纳组的多窗口反事实对比、置信度校准、成本/延迟。
+//! AI 增量价值：否决组 vs 采纳组的多窗口反事实对比、成本/延迟。
 //!
 //! 只读 `signals` / `market_candles` / `trades` / `ai_call_logs`，
 //! 不发请求、不写库，供 `/engine/ai-value` 与复盘使用。
@@ -15,13 +15,6 @@ const HORIZONS: [(&str, i64); 3] = [("4h", 4 * 3600), ("8h", 8 * 3600), ("24h", 
 const SCORE_BUCKETS: [&str; 4] = ["<0.4", "0.4-0.5", "0.5-0.6", "0.6+"];
 const DEFAULT_SLIPPAGE_BPS: f64 = 2.0;
 
-/// 置信度分箱：下界、上界（含上界）、标签。
-const CONFIDENCE_BINS: [(f64, f64, &str); 4] = [
-    (0.0, 0.5, "0.00-0.50"),
-    (0.5, 0.7, "0.50-0.70"),
-    (0.7, 0.85, "0.70-0.85"),
-    (0.85, 1.000_001, "0.85-1.00"),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -113,7 +106,7 @@ pub(crate) fn stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) ->
         latest_evaluated = evaluated;
     }
 
-    let confidence = confidence_calibration(conn, mode, since);
+
     let cost = cost_stats(conn, mode, since);
     let cost_usd = cost["cost_usd"].as_f64().unwrap_or(0.0);
     let latest_horizon = horizons.get("24h").cloned().unwrap_or_else(|| json!({}));
@@ -146,7 +139,7 @@ pub(crate) fn stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) ->
         "counterfactual": counterfactual,
         "horizons": horizons,
         "buckets": buckets,
-        "confidence": confidence,
+
         "cost": cost,
         "value": {
             "avoided_loss_usd": round2(avoided_usd),
@@ -166,7 +159,7 @@ pub(crate) fn stats(conn: &Connection, mode: &str, now: i64, window_sec: i64) ->
 fn collect_samples(conn: &Connection, mode: &str, since: i64) -> Vec<Sample> {
     let mut samples = Vec::new();
     let Ok(mut stmt) = conn.prepare(
-        "SELECT ts, symbol, direction, decision, ai_action, ai_confidence, score, ai_reason, features \
+        "SELECT ts, symbol, direction, decision, ai_action, score, ai_reason, features \
          FROM signals WHERE mode=?1 AND ts>=?2 ORDER BY ts",
     ) else {
         return samples;
@@ -178,15 +171,14 @@ fn collect_samples(conn: &Connection, mode: &str, since: i64) -> Vec<Sample> {
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
-            row.get::<_, f64>(5)?,
-            row.get::<_, f64>(6).unwrap_or(0.0),
+            row.get::<_, f64>(5).unwrap_or(0.0),
+            row.get::<_, Option<String>>(6)?,
             row.get::<_, Option<String>>(7)?,
-            row.get::<_, Option<String>>(8)?,
         ))
     }) else {
         return samples;
     };
-    for (ts, symbol, direction, decision, ai_action, confidence, score, ai_reason, features) in
+    for (ts, symbol, direction, decision, ai_action, score, ai_reason, features) in
         rows.flatten()
     {
         let sign = match direction.as_str() {
@@ -197,7 +189,7 @@ fn collect_samples(conn: &Connection, mode: &str, since: i64) -> Vec<Sample> {
         let Some(group) = classify(
             &decision,
             &ai_action,
-            confidence,
+
             ai_reason.as_deref(),
             features.as_deref(),
         ) else {
@@ -227,7 +219,7 @@ fn collect_samples(conn: &Connection, mode: &str, since: i64) -> Vec<Sample> {
 fn classify(
     decision: &str,
     ai_action: &str,
-    confidence: f64,
+
     ai_reason: Option<&str>,
     features: Option<&str>,
 ) -> Option<Group> {
@@ -264,7 +256,7 @@ fn classify(
     }
     if decision == "opened"
         && matches!(ai_action.trim(), "open_long" | "open_short")
-        && confidence > 0.0
+
         && !fail_open
     {
         return Some(Group::Adopt);
@@ -474,92 +466,6 @@ fn average_notional(conn: &Connection, mode: &str, since: i64) -> f64 {
     .unwrap_or(0.0)
 }
 
-/// AI 置信度校准：按置信度分箱比较「声称的胜率」与「实际胜率」。
-fn confidence_calibration(conn: &Connection, mode: &str, since: i64) -> Value {
-    // [samples, sum_confidence, wins, sum_pnl_pct]
-    let mut bins = vec![[0.0_f64; 4]; CONFIDENCE_BINS.len()];
-    let mut samples = 0_i64;
-    let mut brier_sum = 0.0_f64;
-
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT ai_confidence, pnl, pnl_pct FROM trades \
-         WHERE mode=?1 AND closed_at>=?2 AND ai_confidence>0",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![mode, since], |row| {
-            Ok((
-                row.get::<_, f64>(0)?,
-                row.get::<_, f64>(1)?,
-                row.get::<_, Option<f64>>(2)?,
-            ))
-        }) {
-            for (confidence, pnl, pnl_pct) in rows.flatten() {
-                if !(0.0..=1.0).contains(&confidence) {
-                    continue;
-                }
-                let index = bin_index(confidence);
-                let win = i64::from(pnl > 0.0);
-                bins[index][0] += 1.0;
-                bins[index][1] += confidence;
-                bins[index][2] += win as f64;
-                bins[index][3] += pnl_pct.unwrap_or(0.0);
-                samples += 1;
-                let outcome = win as f64;
-                brier_sum += (confidence - outcome).powi(2);
-            }
-        }
-    }
-
-    let mut bin_rows = Vec::new();
-    let mut weighted_gap = 0.0_f64;
-    for (index, (_, _, label)) in CONFIDENCE_BINS.iter().enumerate() {
-        let [count, sum_confidence, wins, sum_pnl_pct] = bins[index];
-        if count == 0.0 {
-            bin_rows.push(json!({
-                "label": label,
-                "samples": 0,
-                "mean_confidence": 0.0,
-                "win_rate_pct": 0.0,
-                "avg_pnl_pct": 0.0,
-                "gap_pp": 0.0,
-            }));
-            continue;
-        }
-        let mean_confidence = sum_confidence / count;
-        let win_rate = wins / count * 100.0;
-        let gap_pp = mean_confidence * 100.0 - win_rate;
-        weighted_gap += gap_pp.abs() * count;
-        bin_rows.push(json!({
-            "label": label,
-            "samples": count as i64,
-            "mean_confidence": round4(mean_confidence),
-            "win_rate_pct": round2(win_rate),
-            "avg_pnl_pct": round4(sum_pnl_pct / count),
-            "gap_pp": round2(gap_pp),
-        }));
-    }
-
-    json!({
-        "samples": samples,
-        "bins": bin_rows,
-        "expected_calibration_error_pp": if samples == 0 {
-            0.0
-        } else {
-            round2(weighted_gap / samples as f64)
-        },
-        "brier_score": if samples == 0 {
-            0.0
-        } else {
-            round4(brier_sum / samples as f64)
-        },
-    })
-}
-
-fn bin_index(confidence: f64) -> usize {
-    CONFIDENCE_BINS
-        .iter()
-        .position(|(low, high, _)| confidence >= *low && confidence < *high)
-        .unwrap_or(CONFIDENCE_BINS.len() - 1)
-}
 
 /// AI 调用成本与延迟；优先按 mode 过滤，老库缺 mode 列时回退全环境。
 fn cost_stats(conn: &Connection, mode: &str, since: i64) -> Value {
@@ -656,10 +562,10 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE signals(ts INTEGER NOT NULL, symbol TEXT NOT NULL, direction TEXT NOT NULL, \
-               decision TEXT NOT NULL, ai_action TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0, \
+               decision TEXT NOT NULL, ai_action TEXT NOT NULL, \
                ai_reason TEXT, score REAL NOT NULL DEFAULT 0, features TEXT, mode TEXT NOT NULL); \
              CREATE TABLE market_candles(symbol TEXT NOT NULL, close_time INTEGER NOT NULL, close REAL NOT NULL); \
-             CREATE TABLE trades(pnl REAL NOT NULL, pnl_pct REAL, ai_confidence REAL NOT NULL, \
+             CREATE TABLE trades(pnl REAL NOT NULL, pnl_pct REAL, \
                notional REAL, closed_at INTEGER NOT NULL, mode TEXT NOT NULL, slippage_bps REAL NOT NULL DEFAULT 0); \
              CREATE TABLE ai_call_logs(ts INTEGER NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, cost_usd REAL NOT NULL);",
         )
@@ -667,6 +573,7 @@ mod tests {
         conn
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn signal(
         conn: &Connection,
         ts: i64,
@@ -674,15 +581,15 @@ mod tests {
         direction: &str,
         decision: &str,
         ai_action: &str,
-        confidence: f64,
+        _legacy: f64,
         score: f64,
         ai_reason: &str,
         features: &str,
     ) {
         conn.execute(
-            "INSERT INTO signals(ts,symbol,direction,decision,ai_action,ai_confidence,ai_reason,score,features,mode) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'demo')",
-            params![ts, symbol, direction, decision, ai_action, confidence, ai_reason, score, features],
+            "INSERT INTO signals(ts,symbol,direction,decision,ai_action,ai_reason,score,features,mode) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'demo')",
+            params![ts, symbol, direction, decision, ai_action, ai_reason, score, features],
         )
         .unwrap();
     }
@@ -704,7 +611,7 @@ mod tests {
 
     fn reviewed_veto(ts: i64, symbol: &str, score: f64) -> String {
         serde_json::json!({
-            "ai_review": {"reviewed": true, "action": "hold", "confidence": 0.8, "reason": "事件风险"},
+            "ai_review": {"reviewed": true, "action": "hold", "reason": "事件风险"},
             "insight": {"vetoed_by": "ai_veto"},
             "funding_rate": 0.0,
             "_test": {"ts": ts, "symbol": symbol, "score": score}
@@ -714,7 +621,7 @@ mod tests {
 
     fn reviewed_adopt(symbol: &str) -> String {
         serde_json::json!({
-            "ai_review": {"reviewed": true, "action": "open_long", "confidence": 0.8, "reason": "同意"},
+            "ai_review": {"reviewed": true, "action": "open_long", "reason": "同意"},
             "funding_rate": 0.0,
             "_test": {"symbol": symbol}
         })
@@ -744,7 +651,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO market_candles VALUES('BTCUSDT',900000,100.0); \
              INSERT INTO market_candles VALUES('BTCUSDT',87000000,95.0); \
-             INSERT INTO trades VALUES(10.0,2.0,0.9,500.0,50000,'demo',0);",
+             INSERT INTO trades VALUES(10.0,2.0,500.0,50000,'demo',0);",
         )
         .unwrap();
         vetoed_signal(
@@ -856,40 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn confidence_calibration_reports_bins_and_errors() {
-        let conn = conn();
-        conn.execute_batch(
-            "INSERT INTO trades VALUES(10.0,2.0,0.9,500.0,50000,'demo',0); \
-             INSERT INTO trades VALUES(-5.0,-1.0,0.9,500.0,50000,'demo',0); \
-             INSERT INTO trades VALUES(8.0,1.5,0.55,500.0,50000,'demo',0); \
-             INSERT INTO trades VALUES(-6.0,-1.2,0.55,500.0,50000,'demo',0);",
-        )
-        .unwrap();
 
-        let value = stats(&conn, "demo", 100_000, 1_000_000);
-        let confidence = &value["confidence"];
-
-        assert_eq!(confidence["samples"], 4);
-        assert_eq!(confidence["bins"][1]["samples"], 2);
-        assert_eq!(confidence["bins"][1]["win_rate_pct"], 50.0);
-        assert_eq!(confidence["bins"][3]["samples"], 2);
-        assert_eq!(confidence["bins"][3]["gap_pp"], 40.0);
-        assert!(
-            (confidence["expected_calibration_error_pp"]
-                .as_f64()
-                .unwrap()
-                - 22.5)
-                .abs()
-                < 1e-9,
-            "ECE 应为 (40+5)/2 = 22.5pp: {confidence}"
-        );
-        assert!(
-            (confidence["brier_score"].as_f64().unwrap() - 0.3313).abs() < 1e-3,
-            "Brier 分数必须反映置信度偏离: {confidence}"
-        );
-    }
-
-    #[test]
     fn cost_stats_sums_calls_cost_and_latency() {
         let conn = conn();
         conn.execute_batch(

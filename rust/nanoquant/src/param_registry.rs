@@ -128,7 +128,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
-    ("ai", "min_confidence", 0.0, 1.0, 0.01),
+
     ("ai", "param_tuning_min_interval_sec", 60.0, 604800.0, 60.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
 
@@ -154,7 +154,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
 
     ("evolution", "max_injected", 0.0, 100.0, 1.0),
     ("evolution", "ttl_days", 1.0, 365.0, 1.0),
-    ("evolution", "min_confidence", 0.0, 1.0, 0.01),
+
     ("evolution", "global_review_every_trades", 0.0, 1000.0, 1.0),
     ("evolution", "scheduler_interval_min", 5.0, 1440.0, 5.0),
     ("evolution", "max_rule_chars", 10.0, 10000.0, 10.0),
@@ -172,7 +172,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("system", "alert_cooldown_sec", 0.0, 86400.0, 1.0),
     ("system", "alert_digest_minutes", 1.0, 1440.0, 1.0),
     ("system", "api_rate_limit_per_min", 0.0, 100000.0, 1.0),
-    ("journal", "min_record_confidence", 0.0, 1.0, 0.01),
+
     ("journal", "label_after_sec", 1.0, 2592000.0, 3600.0),
     ("journal", "correct_threshold_pct", 0.0, 100.0, 0.01),
     ("journal", "retrieve_top_k", 1.0, 100.0, 1.0),

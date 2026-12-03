@@ -417,12 +417,7 @@ mod tests {
         let conn = Connection::open(&db).unwrap();
         let ai = stored_group(&conn, "ai");
         assert_eq!(ai["enabled"], false, "已有值不得被默认值覆盖");
-        assert_eq!(ai["min_confidence"], serde_json::json!(0.6));
 
-        assert_eq!(
-            ai["scale_on_confidence"], true,
-            "旧库必须补上 scale_on_confidence"
-        );
         assert_eq!(ai["fail_open_scale"], serde_json::json!(0.5));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -446,10 +441,7 @@ mod tests {
         initialize(&db, &key, Some("test-password")).unwrap();
         let conn = Connection::open(&db).unwrap();
         let ai = stored_group(&conn, "ai");
-        assert_eq!(
-            ai["scale_on_confidence"], false,
-            "用户显式关闭时不得被默认值改回"
-        );
+
         assert_eq!(ai["fail_open_scale"], serde_json::json!(0.5));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

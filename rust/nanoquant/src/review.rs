@@ -29,8 +29,7 @@ impl AiLatency {
 pub(crate) struct ReviewDecision {
     pub action: ReviewAction,
     pub reason: String,
-    /// AI 自报的置信度（0~1）；没有就 0。
-    pub confidence: f64,
+
     /// AI 给出的失效价（ip）；用于持仓失效平仓。
     pub invalidation_price: Option<f64>,
     /// AI 估计的有效 K 线根数（vb）。
@@ -61,7 +60,7 @@ pub(crate) struct ReviewDecision {
 pub(crate) struct AiEntryMeta {
     pub reviewed: bool,
     pub action: String,
-    pub confidence: f64,
+
     pub scale: Option<f64>,
     pub reason: String,
     pub provider: Option<String>,
@@ -75,7 +74,7 @@ impl AiEntryMeta {
         Self {
             reviewed: entry.reviewed,
             action: entry.action.clone(),
-            confidence: entry.confidence,
+
             scale: entry.scale,
             reason: entry.reason.clone(),
             provider: entry.provider.clone(),
@@ -98,7 +97,7 @@ impl AiEntryMeta {
         Self {
             reviewed: review["reviewed"].as_bool().unwrap_or(false),
             action: review["action"].as_str().unwrap_or("").to_string(),
-            confidence: review["confidence"].as_f64().unwrap_or(0.0),
+
             scale: review["scale"].as_f64(),
             reason: review["reason"].as_str().unwrap_or("").to_string(),
             provider: review["provider"].as_str().map(str::to_string),
@@ -145,7 +144,7 @@ pub(crate) struct ReviewedEntry {
     pub reviewed: bool,
     /// 归一化后的动作：open_long / open_short / hold。
     pub action: String,
-    pub confidence: f64,
+
     /// AI 给出的失效价（ip）；用于持仓失效平仓。
     pub invalidation_price: Option<f64>,
     /// AI 估计的有效 K 线根数（vb）。
@@ -249,14 +248,13 @@ impl From<&ReviewError> for AiMeta {
     }
 }
 
-/// AI 复核没给出可执行结论：原因、动作、置信度都要留痕，
+/// AI 复核没给出可执行结论：原因、动作都要留痕，
 /// 信号审计要能回答「为什么这一刀没开」。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReviewError {
     pub reason: String,
     /// none / reject / error。
     pub action: String,
-    pub confidence: f64,
     pub invalidation_price: Option<f64>,
     pub valid_bars: Option<i64>,
     pub data_quality: Option<f64>,
@@ -279,7 +277,7 @@ impl ReviewError {
         Self {
             reason: reason.into(),
             action: action.to_string(),
-            confidence: 0.0,
+
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -357,7 +355,7 @@ pub(crate) fn apply_review(
             reason: "AI 复核未启用".to_string(),
             reviewed: false,
             action: action_for(&proposal.side),
-            confidence: 0.0,
+
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -384,7 +382,7 @@ fn apply_decision(
     proposal: &EntryProposal,
     decision: ReviewDecision,
 ) -> Result<ReviewedEntry, ReviewError> {
-    let confidence = decision.confidence;
+
     let meta = AiMeta::from(&decision);
     let latency = decision.latency;
     let scale = decision
@@ -411,7 +409,7 @@ fn apply_decision(
             reason: decision.reason,
             reviewed: true,
             action: action_for(&proposal.side),
-            confidence,
+
             scale,
             latency,
             prompt_profile: meta.prompt_profile.clone(),
@@ -425,7 +423,7 @@ fn apply_decision(
                 decision.reason
             },
             action: "hold".to_string(),
-            confidence,
+
             invalidation_price: meta.invalidation_price,
             valid_bars: meta.valid_bars,
             data_quality: meta.data_quality,
@@ -444,7 +442,7 @@ fn apply_decision(
                 decision.reason
             },
             action: "reject".to_string(),
-            confidence,
+
             invalidation_price: meta.invalidation_price,
             valid_bars: meta.valid_bars,
             data_quality: meta.data_quality,
@@ -497,7 +495,7 @@ mod tests {
         ReviewDecision {
             action,
             reason: String::new(),
-            confidence: 0.0,
+
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -525,7 +523,7 @@ mod tests {
     #[test]
     fn ai_can_only_approve_reject_or_scale() {
         let mut approved = decision(ReviewAction::Agree);
-        approved.confidence = 0.8;
+
         approved.scale = Some(0.7);
         approved.reason = "AI 同意并降仓".to_string();
         let reviewed = apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap();
@@ -540,7 +538,7 @@ mod tests {
             "scale 是 AI 唯一能调整的仓位口径"
         );
         assert_eq!(reviewed.action, "open_long");
-        assert_eq!(reviewed.confidence, 0.8);
+
         assert_eq!(reviewed.reason, "AI 同意并降仓");
     }
 
@@ -565,7 +563,7 @@ mod tests {
         let reject = FakeReviewer(Ok(ReviewDecision {
             action: ReviewAction::Reject,
             reason: "行情不匹配".to_string(),
-            confidence: 0.0,
+
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -587,11 +585,10 @@ mod tests {
     }
 
     #[test]
-    fn hold_returns_ai_confidence_without_an_entry() {
+    fn hold_returns_reason_without_an_entry() {
         let hold = FakeReviewer(Ok(ReviewDecision {
             action: ReviewAction::Hold,
             reason: "观望".to_string(),
-            confidence: 0.62,
             invalidation_price: None,
             valid_bars: None,
             data_quality: None,
@@ -607,7 +604,7 @@ mod tests {
         }));
         let error = apply_review(&proposal(), Some(&hold), true).unwrap_err();
         assert_eq!(error.action, "hold");
-        assert!((error.confidence - 0.62).abs() < 1e-9);
+
         assert_eq!(error.reason, "观望");
     }
 
@@ -689,7 +686,7 @@ mod tests {
     #[test]
     fn rejected_review_carries_ai_meta() {
         let mut rejected = decision(ReviewAction::Reject);
-        rejected.confidence = 0.9;
+
         rejected.data_quality = Some(0.3);
         rejected.rr_target = Some(0.5);
         rejected.invalidation_price = Some(97.5);

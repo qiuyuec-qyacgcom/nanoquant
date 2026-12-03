@@ -23,7 +23,7 @@ pub struct AuditSignal {
     pub features: Value,
     /// AI 的动作：open_long / open_short / hold / reject / none。
     pub ai_action: String,
-    pub ai_confidence: f64,
+
     pub ai_reason: String,
     /// opened / rejected / flat / pending。
     pub decision: String,
@@ -71,7 +71,7 @@ impl AuditSignal {
             score: 0.0,
             features: json!({}),
             ai_action: "none".to_string(),
-            ai_confidence: 0.0,
+
             ai_reason: String::new(),
             decision: "flat".to_string(),
             reject_reason: String::new(),
@@ -111,9 +111,8 @@ impl AuditSignal {
         self
     }
 
-    pub fn with_ai(mut self, action: &str, confidence: f64, reason: &str) -> Self {
+    pub fn with_ai(mut self, action: &str, reason: &str) -> Self {
         self.ai_action = action.to_string();
-        self.ai_confidence = confidence;
         self.ai_reason = reason.to_string();
         self
     }
@@ -221,7 +220,7 @@ impl AuditSignal {
                 }
             }
             object.insert("filter_trace".into(), trace);
-            // 结构化洞察：方向、幅度、置信度、有效期、否决方一眼可读。
+            // 结构化洞察：方向、幅度、有效期、否决方一眼可读。
             object.insert("insight".into(), json!(self.insight()));
         }
         features
@@ -232,7 +231,7 @@ impl AuditSignal {
         crate::insight::Insight {
             direction: self.direction.clone(),
             magnitude: self.score.abs().clamp(0.0, 1.0),
-            confidence: self.ai_confidence,
+
             valid_bars: self.valid_bars.map(|value| value.max(0) as u64),
             vetoed_by: self.veto_source(),
             action: self.normalized_action(),
@@ -271,7 +270,7 @@ impl AuditSignal {
             "news_veto" => "news_veto",
             "score_split_low" => "score_split_low",
             "ai_fail_open" => "ai_fail_open",
-            "ai_dq" | "ai_rr" | "ai_confidence" | "ai_direction" => "ai_veto",
+            "ai_dq" | "ai_rr" | "ai_direction" => "ai_veto",
             _ => "risk_gate",
         };
         Some(source.to_string())
@@ -280,7 +279,7 @@ impl AuditSignal {
 
 /// 把拒绝原因归到稳定的闸门类别；前缀匹配保证同一类原因不会因数字变化而漂移。
 fn classify_gate(reason: &str, _stage: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 11] = [
+    const PREFIXES: [(&str, &str); 10] = [
         ("资金费率不利", "funding_veto"),
         ("负面事件否决", "news_veto"),
         ("同方向持仓已达上限", "direction_limit"),
@@ -289,7 +288,6 @@ fn classify_gate(reason: &str, _stage: &str) -> &'static str {
         ("AI 复核失败", "ai_fail_open"),
         ("AI 数据质量分", "ai_dq"),
         ("AI 盈亏比", "ai_rr"),
-        ("AI 置信度", "ai_confidence"),
         ("方向不一致", "ai_direction"),
         ("AI 方向", "ai_direction"),
     ];
@@ -443,14 +441,13 @@ pub fn record(
         if let Some((id, _)) = mergeable {
             if structured {
                 tx.execute(
-                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_confidence=?4, ai_reason=?5, \
-                     regime=?6, sub_regime=?7, strategy_type=?8, regime_metrics=?9, repeats=repeats+1 \
-                     WHERE id=?10",
+                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_reason=?4, \
+                     regime=?5, sub_regime=?6, strategy_type=?7, regime_metrics=?8, repeats=repeats+1 \
+                     WHERE id=?9",
                     rusqlite::params![
                         ts,
                         row.score,
                         features_text,
-                        row.ai_confidence,
                         row.ai_reason,
                         row.regime,
                         row.sub_regime,
@@ -462,13 +459,12 @@ pub fn record(
                 .map_err(|error| format!("合并信号审计失败: {error}"))?;
             } else {
                 tx.execute(
-                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_confidence=?4, ai_reason=?5, \
-                     repeats=repeats+1 WHERE id=?6",
+                    "UPDATE signals SET ts=?1, score=?2, features=?3, ai_reason=?4, \
+                     repeats=repeats+1 WHERE id=?5",
                     rusqlite::params![
                         ts,
                         row.score,
                         features_text,
-                        row.ai_confidence,
                         row.ai_reason,
                         id,
                     ],
@@ -477,9 +473,9 @@ pub fn record(
             }
         } else if structured {
             tx.execute(
-                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence, \
+                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action, \
                  ai_reason,decision,reject_reason,mode,repeats,regime,sub_regime,strategy_type,regime_metrics) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15)",
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,?11,?12,?13,?14)",
                 rusqlite::params![
                     ts,
                     row.symbol,
@@ -487,7 +483,6 @@ pub fn record(
                     row.score,
                     features_text,
                     row.ai_action,
-                    row.ai_confidence,
                     row.ai_reason,
                     row.decision,
                     row.reject_reason,
@@ -501,9 +496,9 @@ pub fn record(
             .map_err(|error| format!("写入信号审计失败: {error}"))?;
         } else {
             tx.execute(
-                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence, \
+                "INSERT INTO signals(ts,symbol,direction,score,features,ai_action, \
                  ai_reason,decision,reject_reason,mode,repeats) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1)",
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",
                 rusqlite::params![
                     ts,
                     row.symbol,
@@ -511,7 +506,6 @@ pub fn record(
                     row.score,
                     features_text,
                     row.ai_action,
-                    row.ai_confidence,
                     row.ai_reason,
                     row.decision,
                     row.reject_reason,
@@ -570,7 +564,7 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 12] = [
+const GATE_KEYS: [&str; 11] = [
     "funding_veto",
     "news_veto",
     "direction_limit",
@@ -579,14 +573,13 @@ const GATE_KEYS: [&str; 12] = [
     "ai_fail_open",
     "ai_dq",
     "ai_rr",
-    "ai_confidence",
     "ai_direction",
     "other",
     "none",
 ];
 
 /// AI 主动收紧/否决的闸门：命中即计入 AI 否决率。
-const AI_VETO_GATES: [&str; 4] = ["ai_dq", "ai_rr", "ai_confidence", "ai_direction"];
+const AI_VETO_GATES: [&str; 3] = ["ai_dq", "ai_rr", "ai_direction"];
 
 /// 最近窗口内一条信号在聚合时需要的字段。
 struct SignalMetricRow {
@@ -955,7 +948,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE signals(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, direction TEXT, \
-             score REAL, features TEXT, ai_action TEXT, ai_confidence REAL, ai_reason TEXT, \
+             score REAL, features TEXT, ai_action TEXT, ai_reason TEXT, \
              decision TEXT, reject_reason TEXT, mode TEXT, repeats INTEGER); \
              CREATE TABLE ai_call_logs(id INTEGER PRIMARY KEY, ts INTEGER, provider TEXT, model TEXT, \
              purpose TEXT, ok INTEGER, latency_ms INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, \
@@ -996,9 +989,9 @@ mod tests {
         features: &str,
     ) {
         conn.execute(
-            "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,ai_confidence,\
+            "INSERT INTO signals(ts,symbol,direction,score,features,ai_action,\
              ai_reason,decision,reject_reason,mode,repeats) \
-             VALUES(?1,'BTCUSDT','long',0.8,?2,?3,0.7,'',?4,'',?5,1)",
+             VALUES(?1,'BTCUSDT','long',0.8,?2,?3,'',?4,'',?5,1)",
             rusqlite::params![ts, features, ai_action, decision, mode],
         )
         .unwrap();
@@ -1009,14 +1002,14 @@ mod tests {
         let row = AuditSignal::new("BTCUSDT")
             .with_direction("long")
             .with_score(-0.4)
-            .with_ai("reject", 0.3, "弱势")
+            .with_ai("reject", "弱势")
             .with_decision("rejected")
             .with_stage("gate")
             .with_reject_reason("资金费率不利 0.1%");
         let features = row.features_with_meta();
         assert_eq!(features["insight"]["direction"], "long");
         assert_eq!(features["insight"]["magnitude"], 0.4);
-        assert_eq!(features["insight"]["confidence"], 0.3);
+
         assert_eq!(features["insight"]["action"], "reject");
         assert_eq!(features["insight"]["vetoed_by"], "funding_veto");
         assert_eq!(features["insight"]["reason"], "资金费率不利 0.1%");
@@ -1189,7 +1182,7 @@ mod tests {
 
         let mut row = AuditSignal::new("BTCUSDT").with_decision("opened").with_ai(
             "open_long",
-            0.0,
+
             "AI 复核未启用",
         );
         row.scale = Some(0.5);
@@ -1602,7 +1595,7 @@ mod tests {
 
     #[test]
     fn audit_signal_persists_ai_meta_in_features() {
-        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.8, "趋势向上");
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", "趋势向上");
         row.data_quality = Some(0.77);
         row.rr_target = Some(1.6);
         row.valid_bars = Some(6);
@@ -1649,7 +1642,7 @@ mod tests {
 
     #[test]
     fn audit_signal_persists_ai_text_fields() {
-        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.8, "趋势向上");
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", "趋势向上");
         row.invalidation_text = Some("跌破 97.5 失效".to_string());
         row.risk_text = Some("高位放量；资金费率抬升".to_string());
         let features = row.features_with_meta();
@@ -1675,7 +1668,7 @@ mod tests {
     fn record_persists_ai_meta_in_signals() {
         let mut conn = table();
         let tx = conn.transaction().unwrap();
-        let mut row = AuditSignal::new("ETHUSDT").with_ai("open_long", 0.8, "趋势向上");
+        let mut row = AuditSignal::new("ETHUSDT").with_ai("open_long", "趋势向上");
         row.data_quality = Some(0.77);
         row.rr_target = Some(1.6);
         row.valid_bars = Some(6);
@@ -1798,7 +1791,7 @@ mod tests {
     #[test]
     fn filter_trace_marks_fail_open_scaled_open() {
         let mut row = AuditSignal::new("BTCUSDT")
-            .with_ai("open_long", 0.6, "AI 复核失败，按 fail-open 降仓: timeout")
+            .with_ai("open_long", "AI 复核失败，按 fail-open 降仓: timeout")
             .with_decision("opened");
         row.scale = Some(0.5);
         let features = row.features_with_meta();
@@ -1823,7 +1816,7 @@ mod tests {
 
     #[test]
     fn filter_trace_high_score_skip_is_not_fail_open() {
-        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.0, "ai_skip=high_score");
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", "ai_skip=high_score");
         row.scale = Some(1.0);
         let features = row.features_with_meta();
         assert_eq!(features["filter_trace"]["skip"], true);
@@ -1835,7 +1828,7 @@ mod tests {
 
     #[test]
     fn filter_trace_persists_scale() {
-        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.8, "趋势向上");
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", "趋势向上");
         row.scale = Some(0.5);
         let features = row.features_with_meta();
         assert_eq!(features["ai_scale"], 0.5);
@@ -1845,7 +1838,7 @@ mod tests {
 
     #[test]
     fn filter_trace_marks_high_score_skip() {
-        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", 0.0, "ai_skip=high_score");
+        let mut row = AuditSignal::new("BTCUSDT").with_ai("open_long", "ai_skip=high_score");
         row.scale = Some(1.0);
         let features = row.features_with_meta();
         assert_eq!(features["filter_trace"]["gate"], "none");
@@ -1873,7 +1866,7 @@ mod tests {
         );
         assert_eq!(classify_gate("AI 数据质量分 0.2 过低", ""), "ai_dq");
         assert_eq!(classify_gate("AI 盈亏比 1.1 不足", ""), "ai_rr");
-        assert_eq!(classify_gate("AI 置信度 0.3 过低", ""), "ai_confidence");
+
         assert_eq!(classify_gate("方向不一致", ""), "ai_direction");
         assert_eq!(classify_gate("AI 方向为 short", ""), "ai_direction");
         assert_eq!(classify_gate("量能不足", ""), "other");

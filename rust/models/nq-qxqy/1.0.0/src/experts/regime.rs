@@ -1,4 +1,4 @@
-//! 行情状态闸门：输出趋势/震荡/混乱状态与置信度，不单独给方向。
+//! 行情状态闸门：输出趋势/震荡/混乱状态，不单独给方向。
 //!
 //! 数据不足时回退到主进程提供的 `MarketContext`，两者都不可用则视为 unknown。
 
@@ -9,7 +9,6 @@ use crate::indicators::{adx, atr_pct, closes, ema_last, hurst};
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub regime: String,
-    pub confidence: f64,
 }
 
 pub fn classify(symbol: &SymbolFeatures) -> Option<State> {
@@ -38,20 +37,13 @@ pub fn classify(symbol: &SymbolFeatures) -> Option<State> {
     } else {
         "range"
     };
-    let confidence = if regime == "chaos" {
-        0.50
-    } else {
-        (0.40 + 0.40 * (adx / 40.0).min(1.0)).min(0.90)
-    };
     Some(State {
         regime: regime.to_string(),
-        confidence,
     })
 }
 
 pub fn from_market(market: &MarketContext) -> State {
     State {
         regime: market.regime.clone(),
-        confidence: market.regime_confidence,
     }
 }

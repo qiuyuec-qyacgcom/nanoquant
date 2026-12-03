@@ -18,7 +18,7 @@ interface SignalRow {
   score: number
   features: Record<string, any> | null
   ai_action: string
-  ai_confidence: number
+
   ai_reason: string
   decision: string
   reject_reason: string
@@ -64,9 +64,8 @@ function featureLine(row: SignalRow): string {
   const ret = f.ret_5 != null ? `5m ${pct(Number(f.ret_5))}` : ''
   const regime = f.regime && f.regime !== 'unknown' ? `regime ${f.regime}` : ''
   const strategy = f.strategy_type && f.strategy_type !== 'unknown' ? `策略 ${f.strategy_type}` : ''
-  const confidence = insight.confidence ? `模型置信 ${Number(insight.confidence).toFixed(2)}` : ''
   const stage = trace.stage ? `阶段 ${trace.stage}` : ''
-  return [rsi, atr, vol, ret, regime, strategy, confidence, stage].filter(Boolean).join(' · ') || '--'
+  return [rsi, atr, vol, ret, regime, strategy, stage].filter(Boolean).join(' · ') || '--'
 }
 
 const modelUnavailable = computed(
@@ -227,9 +226,7 @@ onMounted(load)
                   <span v-if="isGate(row)" class="muted" style="font-size: 10.5px">— 未进入</span>
                   <div v-else class="stack" style="gap: 2px">
                     <span class="mono" style="font-size: 10.5px">{{ row.ai_action || '—' }}</span>
-                    <span v-if="row.ai_confidence" class="muted" style="font-size: 9.5px">
-                      conf {{ (row.ai_confidence * 100).toFixed(0) }}%
-                    </span>
+
                   </div>
                 </td>
                 <td>

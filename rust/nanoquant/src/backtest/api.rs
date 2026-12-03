@@ -533,10 +533,10 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
         .or_else(|| run["result"]["result"]["trades"].as_array())
         .cloned()
         .unwrap_or_default();
-    let mut csv = String::from("symbol,side,entry_ts,exit_ts,entry,exit,qty,pnl,pnl_pct,roi_pct,fees,funding,bars,exit_reason,model_version,confidence\n");
+    let mut csv = String::from("symbol,side,entry_ts,exit_ts,entry,exit,qty,pnl,pnl_pct,roi_pct,fees,funding,bars,exit_reason,model_version\n");
     for trade in trades {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             trade["symbol"].as_str().unwrap_or(""),
             trade["side"].as_str().unwrap_or(""),
             trade["entry_ts"].as_i64().unwrap_or(0),
@@ -552,7 +552,7 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
             trade["bars"].as_u64().unwrap_or(0),
             trade["exit_reason"].as_str().unwrap_or(""),
             trade["model_version"].as_str().unwrap_or(""),
-            trade["confidence"].as_f64().unwrap_or(0.0),
+
         ));
     }
     Response::builder()

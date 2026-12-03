@@ -65,7 +65,7 @@ impl AiReviewer for ModelAiReviewer {
         Ok(ReviewDecision {
             action,
             reason: reply.reason,
-            confidence: reply.confidence.clamp(0.0, 1.0),
+
             invalidation_price: reply.invalidation_price,
             valid_bars: reply.valid_bars,
             data_quality: reply.data_quality,

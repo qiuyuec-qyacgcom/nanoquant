@@ -89,7 +89,7 @@ struct TradeRow {
     hold_seconds: i64,
     closed_at: i64,
     exit_reason: String,
-    ai_confidence: f64,
+
     ai_reason: String,
     signal_score: f64,
     features: Value,
@@ -98,7 +98,7 @@ struct TradeRow {
 
 const TRADE_COLUMNS: &str =
     "id, symbol, side, leverage, qty, entry_price, exit_price, pnl, pnl_pct, \
-     roi_pct, fees, hold_seconds, exit_reason, ai_confidence, ai_reason, signal_score, \
+     roi_pct, fees, hold_seconds, exit_reason, ai_reason, signal_score, \
      features, mantra_ids, closed_at";
 
 impl TradeRow {
@@ -158,18 +158,17 @@ fn load_trades(
             fees: row.get(10)?,
             hold_seconds: row.get(11)?,
             exit_reason: row.get(12)?,
-            ai_confidence: row.get(13)?,
-            ai_reason: row.get(14)?,
-            signal_score: row.get(15)?,
+            ai_reason: row.get(13)?,
+            signal_score: row.get(14)?,
             features: row
-                .get::<_, Option<String>>(16)?
+                .get::<_, Option<String>>(15)?
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!({})),
             mantra_ids: row
-                .get::<_, Option<String>>(17)?
+                .get::<_, Option<String>>(16)?
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!([])),
-            closed_at: row.get(18)?,
+            closed_at: row.get(17)?,
         })
     };
     let rows = if mode.is_empty() {
@@ -198,7 +197,7 @@ fn trade_payload(trade: &TradeRow, compact: bool) -> Value {
         "hold_seconds": trade.hold_seconds,
         "exit_reason": trade.exit_reason,
         "signal_score": trade.signal_score,
-        "ai_confidence": trade.ai_confidence,
+
         "ai_reason": trade.ai_reason.chars().take(if compact { 120 } else { 300 }).collect::<String>(),
     });
     if !compact {
@@ -356,15 +355,7 @@ fn upsert_lesson(
         .and_then(Value::as_str)
         .unwrap_or("entry")
         .to_string();
-    let confidence = item
-        .get("confidence")
-        .and_then(|value| {
-            value
-                .as_f64()
-                .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
-        })
-        .unwrap_or(0.55);
-    if let Some(reason) = audit(&title, &rule, &category, confidence, cfg) {
+    if let Some(reason) = audit(&title, &rule, &category, cfg) {
         return json!({"action": "rejected", "reason": reason, "title": title});
     }
     let rows = load_mantras(conn);
@@ -405,7 +396,7 @@ fn upsert_lesson(
                     "mantra": {"id": row.id, "title": row.title},
                 });
             }
-            if confidence > row.confidence || should_replace {
+            if should_replace || !fresh {
                 let evidence = merged_evidence(row, run_evidence, sample_size);
                 return insert_lesson(
                     conn,
@@ -413,7 +404,6 @@ fn upsert_lesson(
                     &title,
                     &rule,
                     &category,
-                    confidence,
                     source,
                     &evidence,
                     Some(row.id),
@@ -422,7 +412,7 @@ fn upsert_lesson(
             }
             return json!({
                 "action": "rejected",
-                "reason": format!("与已存在心法 #{}「{}」语义重复且置信度不更高", row.id, row.title),
+                "reason": format!("与已存在心法 #{}「{}」语义重复", row.id, row.title),
                 "title": title,
             });
         }
@@ -437,7 +427,7 @@ fn upsert_lesson(
         "batch": run_evidence,
     });
     insert_lesson(
-        conn, cfg, &title, &rule, &category, confidence, source, &evidence, None, 1,
+        conn, cfg, &title, &rule, &category, source, &evidence, None, 1,
     )
 }
 
@@ -454,7 +444,6 @@ fn insert_lesson(
     title: &str,
     rule: &str,
     category: &str,
-    confidence: f64,
     source: &str,
     evidence: &Value,
     supersedes: Option<i64>,
@@ -463,15 +452,14 @@ fn insert_lesson(
     let now = crate::now();
     let expires = now + (cfg.ttl_days as i64) * 86_400;
     conn.execute(
-        "INSERT INTO mantras(title, rule, tags, category, source, confidence, health, hits, wins, \
+        "INSERT INTO mantras(title, rule, tags, category, source, health, hits, wins, \
          losses, enabled, visible, version, superseded_by, evidence, created_at, updated_at, expires_at) \
-         VALUES(?1,?2,'[]',?3,?4,?5,0,0,0,0,1,1,?6,0,?7,?8,?8,?9)",
+         VALUES(?1,?2,'[]',?3,?4,0,0,0,0,1,1,?5,0,?6,?7,?7,?8)",
         (
             title,
             rule,
             category,
             source,
-            confidence,
             version,
             serde_json::to_string(evidence).unwrap_or_else(|_| "{}".to_string()),
             now,
@@ -489,7 +477,7 @@ fn insert_lesson(
     }
     json!({
         "action": if supersedes.is_some() { "replaced" } else { "created" },
-        "mantra": {"id": id, "title": title, "rule": rule, "confidence": confidence, "version": version},
+        "mantra": {"id": id, "title": title, "rule": rule, "version": version},
     })
 }
 
@@ -604,8 +592,8 @@ fn score_cohort(
         0.0
     };
     let raw = (50.0 + (win_rate - 50.0) * 0.5 + expectancy * 30.0).clamp(0.0, 100.0);
-    let confidence = (sample as f64 / (2.0 * min_sample.max(1) as f64)).min(1.0);
-    let health = (50.0 + (raw - 50.0) * confidence) / 100.0;
+    let sample_factor = (sample as f64 / (2.0 * min_sample.max(1) as f64)).min(1.0);
+    let health = (50.0 + (raw - 50.0) * sample_factor) / 100.0;
     Some((health.clamp(0.0, 1.0), sample, win_rate, expectancy))
 }
 
@@ -904,10 +892,10 @@ fn review_messages(stats: &Value, trades: &[Value], existing: &[String]) -> Vec<
             "你是交易复盘引擎。只输出一个 JSON 对象：{\"change_status\":\"CHANGE|NO_CHANGE\",\
              \"verdict\":\"...\",\"score\":0,\"diagnosis\":[\"...\"],\
              \"lessons\":[{\"title\":\"...\",\"rule\":\"...\",\"category\":\"entry|exit|risk|timing|position|market\",\
-             \"confidence\":0.0,\"evidence\":\"...\",\"replaces\":\"\"}]}。\
+             \"evidence\":\"...\",\"replaces\":\"\"}]}。\
              示例格式：{\"change_status\":\"CHANGE\",\"verdict\":\"...\",\"score\":60,\"diagnosis\":[\"...\"],\
              \"lessons\":[{\"title\":\"硬止损执行\",\"rule\":\"当空头仓位 ROE 低于 -12% 时必须立即市价平仓\",\
-             \"category\":\"risk\",\"confidence\":0.7,\"evidence\":\"3 笔止损记录\"}]}。\
+             \"category\":\"risk\",\"evidence\":\"3 笔止损记录\"}]}。\
              lessons.rule 必须是字符串；禁止输出数组、空字符串或 title=null；每条规则必须含当/若/如果/一旦。\
              规则必须含触发条件（当/若/如果/一旦）。没有明确逐笔证据或规则无法验证时必须返回 NO_CHANGE 且 lessons 为空；\
 不要仅因样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。\
@@ -932,7 +920,7 @@ fn global_messages(stats: &Value, trades: &[Value], existing: &[Value]) -> Vec<C
             "system",
             "你是跨交易全局复盘引擎。只输出一个 JSON 对象：{\"change_status\":\"CHANGE|NO_CHANGE\",\
              \"diagnosis\":[\"...\"],\"lessons\":[{\"title\":\"...\",\"rule\":\"...\",\
-             \"category\":\"entry|exit|risk|timing|position|market\",\"confidence\":0.0,\
+             \"category\":\"entry|exit|risk|timing|position|market\",\
              \"evidence\":\"...\",\"replaces\":\"\"}],\"retire\":[{\"title\":\"...\",\"reason\":\"...\"}]}。\
              规则必须含触发条件；没有明确逐笔证据或规则无法验证时返回 NO_CHANGE；\
              不要仅因分组样本少于 10 笔就拒绝证据充分的单条规则，但不得把单笔极值或小样本分组统计外推为长期规律。\
@@ -2443,7 +2431,7 @@ mod tests {
             "测试规则",
             "当价格突破前高时入场",
             "entry",
-            0.7,
+
             "manual",
             &json!({}),
             None,
@@ -2801,7 +2789,6 @@ mod tests {
             "title": "突破确认",
             "rule": "当突破前高并且量比放大时追多",
             "category": "entry",
-            "confidence": 0.9,
             "evidence": "同场景再次验证",
         });
         let merged = upsert_lesson(&conn, &cfg, &item, "test", 3, &json!({}));
@@ -2817,7 +2804,7 @@ mod tests {
         let replaced = upsert_lesson(&conn, &cfg, &item, "test", 3, &json!({}));
         assert_eq!(
             replaced["action"], "replaced",
-            "过了 6 小时且置信度更高才允许替代: {replaced}"
+            "过了 6 小时应允许替代: {replaced}"
         );
         let old_id: i64 = replaced["mantra"]["id"].as_i64().unwrap();
         drop(conn);

@@ -278,7 +278,7 @@ async fn review_entry(
             "margin_pct": margin_base,
             "margin_min_pct": margin_min,
             "margin_max_pct": margin_max,
-            "min_confidence": cfg.min_confidence,
+
         },
 
         "news": news,
@@ -376,9 +376,7 @@ async fn review_entry(
         &proposal,
         side_lock,
         &decision,
-        cfg.min_confidence,
         min_entry_rr,
-        cfg.scale_on_confidence,
     )?;
     reviewed.latency = AiLatency {
         provider_ms: Some(provider_ms),
@@ -404,13 +402,13 @@ fn fill_default_valid_bars(mut reviewed: ReviewDecision, strategy_cfg: &Value) -
 }
 
 const DEFAULT_MIN_ENTRY_RR: f64 = 0.8;
+const MIN_DATA_QUALITY: f64 = 0.45;
 
 fn reject(reason: impl Into<String>) -> ReviewDecision {
     ReviewDecision {
         action: ReviewAction::Reject,
 
         reason: reason.into(),
-        confidence: 0.0,
         invalidation_price: None,
         valid_bars: None,
         data_quality: None,
@@ -461,27 +459,9 @@ fn decision_to_review(
     proposal: &EntryProposal,
     side_lock: &str,
     decision: &ai_client::Decision,
-    min_confidence: f64,
     min_entry_rr: f64,
-    scale_on_confidence: bool,
 ) -> Result<ReviewDecision, String> {
-    if decision.confidence < min_confidence {
-        let mut rejected = reject_with(
-            format!(
-                "AI 置信度 {:.2} 低于 {:.2}",
-                decision.confidence, min_confidence
-            ),
-            decision,
-        );
-        rejected.confidence = decision.confidence;
-        return Ok(rejected);
-    }
     let action = decision.action.as_str();
-    let scale = if scale_on_confidence {
-        Some((0.5 + 0.5 * decision.confidence).clamp(0.5, 1.0))
-    } else {
-        None
-    };
     let side = match action {
         "open_long" => "long",
         "open_short" => "short",
@@ -495,7 +475,6 @@ fn decision_to_review(
                 } else {
                     decision.reason.clone()
                 },
-                confidence: decision.confidence,
                 invalidation_price: decision.invalidation_price,
                 valid_bars: decision.valid_bars,
                 data_quality: decision.data_quality,
@@ -513,23 +492,19 @@ fn decision_to_review(
     };
     // 复核前置拒单：仅对开仓决策生效，hold/close 不因门槛被改写为 Reject。
     if let Some(dq) = decision.data_quality {
-        if dq.is_finite() && dq < min_confidence {
-            let mut rejected = reject_with(
-                format!("AI 数据质量分 {dq:.2} 低于 {min_confidence:.2}"),
+        if dq.is_finite() && dq < MIN_DATA_QUALITY {
+            return Ok(reject_with(
+                format!("AI 数据质量分 {dq:.2} 低于 {MIN_DATA_QUALITY:.2}"),
                 decision,
-            );
-            rejected.confidence = decision.confidence;
-            return Ok(rejected);
+            ));
         }
     }
     if let Some(rr) = decision.rr_target {
         if rr.is_finite() && rr < min_entry_rr {
-            let mut rejected = reject_with(
+            return Ok(reject_with(
                 format!("AI 盈亏比 {rr:.2} 低于 {min_entry_rr:.2}"),
                 decision,
-            );
-            rejected.confidence = decision.confidence;
-            return Ok(rejected);
+            ));
         }
     }
     if side_lock == "long" && side == "short" {
@@ -550,7 +525,6 @@ fn decision_to_review(
         } else {
             decision.reason.clone()
         },
-        confidence: decision.confidence,
         invalidation_price: decision.invalidation_price,
         valid_bars: decision.valid_bars,
         data_quality: decision.data_quality,
@@ -558,7 +532,7 @@ fn decision_to_review(
         entry_price: decision.entry_price,
         invalidation_text,
         risk_text,
-        scale,
+        scale: None,
         latency: AiLatency::default(),
         prompt_profile: None,
         provider: None,
@@ -592,10 +566,9 @@ mod tests {
         }
     }
 
-    fn decision(action: &str, confidence: f64) -> ai_client::Decision {
+    fn decision(action: &str, _legacy: f64) -> ai_client::Decision {
         ai_client::Decision {
             action: action.to_string(),
-            confidence,
 
             reason: "test".to_string(),
             risk_flags: Vec::new(),
@@ -614,16 +587,17 @@ mod tests {
         let mut item = decision("hold", 0.9);
         item.invalidation = "   ".to_string();
         item.risk_flags = vec!["  ".to_string()];
-        let hold = decision_to_review(&proposal("long"), "any", &item, 0.45, 0.8, false).unwrap();
+        let hold = decision_to_review(&proposal("long"), "any", &item, 0.8).unwrap();
         assert_eq!(hold.action, ReviewAction::Hold);
         assert_eq!(hold.invalidation_text, None, "空白失效文本不应落库");
         assert_eq!(hold.risk_text, None, "空白风险文本不应落库");
 
         let mut rejected = decision("open_long", 0.2);
+        rejected.data_quality = Some(0.1);
         rejected.invalidation = "\t ".to_string();
         rejected.risk_flags = vec![" ".to_string(), String::new()];
         let rejected =
-            decision_to_review(&proposal("long"), "any", &rejected, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "any", &rejected, 0.8).unwrap();
         assert_eq!(rejected.action, ReviewAction::Reject);
         assert_eq!(
             rejected.invalidation_text, None,
@@ -634,7 +608,7 @@ mod tests {
         let mut mixed = decision("hold", 0.9);
         mixed.invalidation = " 跌破 EMA ".to_string();
         mixed.risk_flags = vec![" ".to_string(), " 上方套牢 ".to_string(), String::new()];
-        let mixed = decision_to_review(&proposal("long"), "any", &mixed, 0.45, 0.8, false).unwrap();
+        let mixed = decision_to_review(&proposal("long"), "any", &mixed, 0.8).unwrap();
         assert_eq!(
             mixed.invalidation_text.as_deref(),
             Some("跌破 EMA"),
@@ -653,9 +627,7 @@ mod tests {
             &proposal("short"),
             "long",
             &decision("open_short", 0.8),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
@@ -668,9 +640,7 @@ mod tests {
             &proposal("long"),
             "short",
             &decision("open_long", 0.8),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
@@ -683,39 +653,22 @@ mod tests {
             &proposal("long"),
             "long",
             &decision("open_long", 0.8),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(result.action, ReviewAction::Agree);
     }
 
     #[test]
-    fn low_confidence_is_rejected_and_hold_keeps_ai_confidence() {
-        let low = decision_to_review(
-            &proposal("long"),
-            "any",
-            &decision("open_long", 0.2),
-            0.45,
-            0.8,
-            false,
-        )
-        .unwrap();
-        assert_eq!(low.action, ReviewAction::Reject);
-        assert!((low.confidence - 0.2).abs() < 1e-9);
-
+    fn hold_keeps_verdict_without_an_entry() {
         let hold = decision_to_review(
             &proposal("long"),
             "any",
             &decision("hold", 0.9),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(hold.action, ReviewAction::Hold);
-        assert!((hold.confidence - 0.9).abs() < 1e-9);
         assert_eq!(hold.reason, "test");
     }
 
@@ -724,17 +677,13 @@ mod tests {
         let mut item = decision("open_long", 0.9);
         item.data_quality = Some(0.2);
         let result =
-            decision_to_review(&proposal("long"), "long", &item, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("数据质量"));
         assert_eq!(
             result.data_quality,
             Some(0.2),
             "门槛拒单必须保留 AI 自评数据质量，供审计落 ai_dq"
-        );
-        assert!(
-            (result.confidence - 0.9).abs() < 1e-9,
-            "门槛拒单必须保留 AI 置信度"
         );
     }
 
@@ -744,7 +693,7 @@ mod tests {
         let mut item = decision("open_long", 0.9);
         item.data_quality = Some(0.2);
         let result =
-            decision_to_review(&proposal("long"), "long", &item, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("数据质量"));
     }
@@ -754,7 +703,7 @@ mod tests {
         let mut item = decision("open_long", 0.9);
         item.rr_target = Some(0.4);
         let result =
-            decision_to_review(&proposal("long"), "long", &item, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("盈亏比"));
         assert_eq!(
@@ -762,10 +711,7 @@ mod tests {
             Some(0.4),
             "门槛拒单必须保留 AI 自估盈亏比，供审计落 ai_rr"
         );
-        assert!(
-            (result.confidence - 0.9).abs() < 1e-9,
-            "门槛拒单必须保留 AI 置信度"
-        );
+
     }
 
     #[test]
@@ -773,13 +719,13 @@ mod tests {
         let mut dq_equal = decision("open_long", 0.9);
         dq_equal.data_quality = Some(0.45);
         let result =
-            decision_to_review(&proposal("long"), "long", &dq_equal, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &dq_equal, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Agree, "dq 等于门槛应放行");
 
         let mut rr_equal = decision("open_long", 0.9);
         rr_equal.rr_target = Some(0.8);
         let result =
-            decision_to_review(&proposal("long"), "long", &rr_equal, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &rr_equal, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Agree, "rr 等于门槛应放行");
     }
 
@@ -789,9 +735,7 @@ mod tests {
             &proposal("long"),
             "long",
             &decision("open_long", 0.9),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(result.action, ReviewAction::Agree, "dq/rr 缺省时不做门槛");
@@ -802,7 +746,7 @@ mod tests {
         let mut item = decision("open_long", 0.9);
         item.data_quality = Some(0.449);
         let result =
-            decision_to_review(&proposal("long"), "long", &item, 0.45, 0.8, false).unwrap();
+            decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("数据质量"));
     }
@@ -814,7 +758,7 @@ mod tests {
             item.data_quality = Some(0.1);
             item.rr_target = Some(0.1);
             let result =
-                decision_to_review(&proposal("long"), "long", &item, 0.45, 0.8, false).unwrap();
+                decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
             assert_eq!(
                 result.action,
                 ReviewAction::Hold,
@@ -828,7 +772,7 @@ mod tests {
     fn fixture(path: &std::path::Path) -> crate::db::Db {
         let db = crate::test_support::temp_db(path, crate::test_support::AI_SCHEMA);
         db.lock().execute_batch(
-            r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"min_confidence":0.45,"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5,"decision_schema_version":2}',0);
+            r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5,"decision_schema_version":2}',0);
                INSERT INTO app_settings VALUES('risk','{"max_leverage":20}',0);
                INSERT INTO app_settings VALUES('strategy','{"timeframe":"15m"}',0);
                INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{"symbols":["BTCUSDT"],"side":"long"}',1,1);
@@ -1045,7 +989,7 @@ mod tests {
             .review(&proposal("long"))
             .unwrap();
         assert_eq!(reviewed.action, ReviewAction::Hold);
-        assert!((reviewed.confidence - 0.9).abs() < 1e-9);
+
         assert_eq!(
             parameter_change_count(&db),
             before,
@@ -1133,9 +1077,9 @@ mod tests {
     #[test]
     fn ai_cannot_change_side_leverage_margin_stop_or_take_profit() {
         let ai = decision("open_long", 0.9);
-        let reviewed = decision_to_review(&proposal("long"), "any", &ai, 0.45, 0.8, false).unwrap();
+        let reviewed = decision_to_review(&proposal("long"), "any", &ai, 0.8).unwrap();
         assert_eq!(reviewed.action, ReviewAction::Agree);
-        assert_eq!(reviewed.confidence, 0.9);
+
 
         struct Fixed(ReviewDecision);
         impl crate::review::AiReviewer for Fixed {
@@ -1156,14 +1100,12 @@ mod tests {
     }
 
     #[test]
-    fn ai_opposite_direction_is_rejected_regardless_of_confidence() {
+    fn ai_opposite_direction_is_rejected_regardless_of_direction() {
         let result = decision_to_review(
             &proposal("long"),
             "any",
             &decision("open_short", 0.9),
-            0.45,
             0.8,
-            false,
         )
         .unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
@@ -1177,9 +1119,7 @@ mod tests {
                 &proposal("long"),
                 "any",
                 &decision(action, 0.9),
-                0.45,
                 0.8,
-                false,
             )
             .unwrap();
             assert_eq!(result.action, ReviewAction::Hold, "{action} 必须转为观望");
@@ -1187,23 +1127,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn confidence_equal_to_threshold_is_accepted() {
-        let result = decision_to_review(
-            &proposal("long"),
-            "any",
-            &decision("open_long", 0.45),
-            0.45,
-            0.8,
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            result.action,
-            ReviewAction::Agree,
-            "置信度等于门槛时应放行，而不是被 < 误杀"
-        );
-    }
 
     struct CapturingTransport {
         bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,

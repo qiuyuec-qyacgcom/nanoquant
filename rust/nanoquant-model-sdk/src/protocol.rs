@@ -91,7 +91,7 @@ mod tests {
             signals: vec![Signal {
                 symbol: "BTCUSDT".into(),
                 action: Action::Long,
-                confidence: 0.7,
+                score: 0.7,
                 expected_edge_bps: 12.0,
                 horizon_bars: 8,
                 stop_distance_pct: 1.5,

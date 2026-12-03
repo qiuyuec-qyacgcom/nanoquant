@@ -80,9 +80,9 @@ pub fn evaluate(symbol: &SymbolFeatures, context: &Context) -> Option<Vote> {
         }
         None => 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score,
     };
-    let confidence = (0.40 + 0.40 * (context.universe as f64 / 200.0).min(1.0)).min(0.9);
+    let weight = (0.40 + 0.40 * (context.universe as f64 / 200.0).min(1.0)).min(0.9);
     if score.abs() < 0.08 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, weight))
 }

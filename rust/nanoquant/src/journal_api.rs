@@ -45,7 +45,7 @@ async fn list_journal(State(db): State<Db>, Query(q): Query<JournalQuery>) -> Js
     };
     let mut stmt = conn
         .prepare(
-            "SELECT id, ts, symbol, direction, confidence, entry_price, target_pct, reason, snapshot, \
+            "SELECT id, ts, symbol, direction, entry_price, target_pct, reason, snapshot, \
              decision, signal_id, injected_experience_ids, status, outcome, actual_price, actual_pct, \
              labeled_at, archived, mode FROM decision_journal \
              WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR symbol = ?2) AND (?3 = '' OR mode = ?3) \
@@ -64,28 +64,27 @@ async fn list_journal(State(db): State<Db>, Query(q): Query<JournalQuery>) -> Js
 }
 
 fn serialize_journal(r: &rusqlite::Row) -> rusqlite::Result<Value> {
-    let snapshot: String = r.get::<_, String>(8).unwrap_or_default();
-    let injected: String = r.get::<_, String>(11).unwrap_or_default();
+    let snapshot: String = r.get::<_, String>(7).unwrap_or_default();
+    let injected: String = r.get::<_, String>(10).unwrap_or_default();
     Ok(json!({
         "id": r.get::<_, i64>(0)?,
         "ts": r.get::<_, i64>(1)?,
         "symbol": r.get::<_, String>(2)?,
         "direction": r.get::<_, String>(3)?,
-        "confidence": r.get::<_, f64>(4)?,
-        "entry_price": r.get::<_, f64>(5)?,
-        "target_pct": r.get::<_, f64>(6)?,
-        "reason": r.get::<_, String>(7)?,
+        "entry_price": r.get::<_, f64>(4)?,
+        "target_pct": r.get::<_, f64>(5)?,
+        "reason": r.get::<_, String>(6)?,
         "snapshot": serde_json::from_str::<Value>(&snapshot).unwrap_or(json!({})),
-        "decision": r.get::<_, String>(9)?,
-        "signal_id": r.get::<_, i64>(10)?,
+        "decision": r.get::<_, String>(8)?,
+        "signal_id": r.get::<_, i64>(9)?,
         "injected_experience_ids": serde_json::from_str::<Value>(&injected).unwrap_or(json!([])),
-        "status": r.get::<_, String>(12)?,
-        "outcome": r.get::<_, String>(13)?,
-        "actual_price": r.get::<_, f64>(14)?,
-        "actual_pct": r.get::<_, f64>(15)?,
-        "labeled_at": r.get::<_, i64>(16)?,
-        "archived": r.get::<_, i64>(17)? != 0,
-        "mode": r.get::<_, String>(18)?,
+        "status": r.get::<_, String>(11)?,
+        "outcome": r.get::<_, String>(12)?,
+        "actual_price": r.get::<_, f64>(13)?,
+        "actual_pct": r.get::<_, f64>(14)?,
+        "labeled_at": r.get::<_, i64>(15)?,
+        "archived": r.get::<_, i64>(16)? != 0,
+        "mode": r.get::<_, String>(17)?,
     }))
 }
 

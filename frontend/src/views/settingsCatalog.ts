@@ -63,10 +63,10 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   ai: [
-    { title: '模块与供应商', fields: ['enabled', 'provider_id', 'min_confidence', 'decision_schema_version'] },
+    { title: '模块与供应商', fields: ['enabled', 'provider_id', 'decision_schema_version'] },
     { title: '自动调参', hint: '总开关关闭后停止每小时模型调参与系统参数调参；信号模型调参仍必须通过回测门禁，连续失败会自动暂停 24 小时', fields: ['allow_param_tuning', 'param_tuning_min_interval_sec'] },
     { title: '复核行为', hint: '受 AI 总开关控制；开启后生效于下一轮开仓复核；复核超时独立于模型请求超时，复核时限耗尽后剩余候选直接降级为量化', fields: ['use_invalidation_price', 'use_entry_price', 'review_timeout_sec', 'review_budget_sec'] },
-    { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['scale_on_confidence', 'fail_open_scale'] },
+    { title: '否决与降仓', hint: 'AI 只能同意/否决/降仓，不改写方向、杠杆、保证金、止损止盈', fields: ['fail_open_scale'] },
     { title: '评分分流与缓存', hint: '高分直接放行、低分直接拒绝，仅中间区调用 AI；中间区结论按标的+方向+评分桶缓存；中间区复核按并发上限并行执行', fields: ['high_score_threshold', 'low_score_threshold', 'review_cache_ttl_sec', 'review_concurrency'] },
     { title: '供应商熔断', hint: '单个供应商连续失败达到阈值后暂停调用，避免反复打 503/超时', fields: ['circuit_breaker_failures', 'circuit_breaker_sec'] },
     { title: '调用限制', fields: ['max_calls_per_hour', 'timeout_sec', 'temperature'] },
@@ -159,11 +159,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ],
   evolution: [
     { title: '开关与复盘', fields: ['enabled', 'review_on_close', 'scheduler_enabled', 'scheduler_interval_min', 'global_review_every_trades', 'start_time'] },
-    { title: '心法库', fields: ['max_injected', 'ttl_days', 'min_confidence', 'max_rule_chars', 'guard_strict', 'auto_disable_negative', 'max_active_mantras', 'archive_health_threshold', 'min_lesson_sample', 'min_health_sample'] },
+    { title: '心法库', fields: ['max_injected', 'ttl_days', 'max_rule_chars', 'guard_strict', 'auto_disable_negative', 'max_active_mantras', 'archive_health_threshold', 'min_lesson_sample', 'min_health_sample'] },
     { title: '复盘模型参数', hint: '自进化使用哪个模型已迁到「AI 治理 → 运行模型」统一选择；这里只调整复盘推理参数', fields: ['reasoning_effort', 'thinking_timeout', 'analysis_depth'] },
   ],
   journal: [
-    { title: '记录与打标', fields: ['enabled', 'min_record_confidence', 'label_after_sec', 'correct_threshold_pct'] },
+    { title: '记录与打标', fields: ['enabled', 'label_after_sec', 'correct_threshold_pct'] },
     { title: '经验注入', fields: ['retrieve_top_k', 'inject_experiences', 'max_experiences', 'min_similarity'] },
   ],
   system: [

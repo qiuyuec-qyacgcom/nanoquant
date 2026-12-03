@@ -160,14 +160,14 @@ onMounted(load)
       <div class="panel-body flush table-scroll" style="max-height: 440px">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>标的</th><th>方向</th><th>信心</th><th>目标</th><th>实际</th><th>结论</th><th>状态</th></tr>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>目标</th><th>实际</th><th>结论</th><th>状态</th></tr>
           </thead>
           <tbody>
             <tr v-for="r in journal" :key="r.id">
               <td class="mono muted">{{ timeStr(r.ts, false) }}</td>
               <td class="mono">{{ r.symbol }}</td>
               <td><span class="tag" :class="r.direction === 'long' ? 'tag-long' : r.direction === 'short' ? 'tag-short' : 'tag-dim'">{{ DIR_LABEL[r.direction] || r.direction }}</span></td>
-              <td class="mono">{{ (r.confidence * 100).toFixed(0) }}%</td>
+
               <td class="mono muted">{{ r.target_pct > 0 ? '+' : '' }}{{ r.target_pct?.toFixed(2) }}%</td>
               <td class="mono" :class="r.actual_pct >= 0 ? 'up' : 'down'">{{ r.actual_price ? (r.actual_pct > 0 ? '+' : '') + r.actual_pct.toFixed(2) + '%' : '—' }}</td>
               <td>

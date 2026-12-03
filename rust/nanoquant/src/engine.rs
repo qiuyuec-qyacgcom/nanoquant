@@ -65,7 +65,7 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
     args.push(limit.to_string());
     let sql = format!(
         "SELECT id, symbol, side, qty, entry_price, exit_price, leverage, notional, pnl, pnl_pct, roi_pct, \
-         fees, opened_at, closed_at, hold_seconds, exit_reason, ai_confidence, ai_reason, signal_score, \
+         fees, opened_at, closed_at, hold_seconds, exit_reason, ai_reason, signal_score, \
          mode, reviewed, review_note, mantra_ids, ai_action, ai_scale, ai_reviewed, ai_provider, \
          ai_model, ai_prompt_profile, ai_latency_ms, regime, sub_regime, strategy_type, regime_metrics \
          FROM trades {where_sql} ORDER BY closed_at DESC LIMIT ?{}",
@@ -82,7 +82,7 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
     let rows = match stmt.query_map(params, |r| {
         // mantra_ids 是历史遗留的可空列，旧成交没有注入记录，
         // 不能因为一行 NULL 让整个成交接口 panic 成 502。
-        let mantra_raw: Option<String> = r.get(22)?;
+        let mantra_raw: Option<String> = r.get(21)?;
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
             "symbol": r.get::<_, String>(1)?,
@@ -100,36 +100,35 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
             "closed_at": r.get::<_, i64>(13)?,
             "hold_seconds": r.get::<_, i64>(14)?,
             "exit_reason": r.get::<_, Option<String>>(15)?.unwrap_or_default(),
-            "ai_confidence": r.get::<_, Option<f64>>(16)?.unwrap_or(0.0),
-            "ai_reason": r.get::<_, Option<String>>(17)?.unwrap_or_default(),
-            "signal_score": r.get::<_, Option<f64>>(18)?.unwrap_or(0.0),
-            "mode": r.get::<_, String>(19)?,
-            "reviewed": r.get::<_, i64>(20)? != 0,
-            "review_note": r.get::<_, Option<String>>(21)?.unwrap_or_default(),
+            "ai_reason": r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+            "signal_score": r.get::<_, Option<f64>>(17)?.unwrap_or(0.0),
+            "mode": r.get::<_, String>(18)?,
+            "reviewed": r.get::<_, i64>(19)? != 0,
+            "review_note": r.get::<_, Option<String>>(20)?.unwrap_or_default(),
             "mantra_ids": mantra_raw
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!([])),
-            "ai_action": r.get::<_, Option<String>>(23)?.unwrap_or_default(),
-            "ai_scale": r.get::<_, Option<f64>>(24)?.unwrap_or(0.0),
-            "ai_reviewed": r.get::<_, Option<i64>>(25)?.unwrap_or(0) != 0,
-            "ai_provider": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
-            "ai_model": r.get::<_, Option<String>>(27)?.unwrap_or_default(),
-            "ai_prompt_profile": r.get::<_, Option<String>>(28)?.unwrap_or_default(),
-            "ai_latency_ms": r.get::<_, Option<i64>>(29)?.unwrap_or(0),
+            "ai_action": r.get::<_, Option<String>>(22)?.unwrap_or_default(),
+            "ai_scale": r.get::<_, Option<f64>>(23)?.unwrap_or(0.0),
+            "ai_reviewed": r.get::<_, Option<i64>>(24)?.unwrap_or(0) != 0,
+            "ai_provider": r.get::<_, Option<String>>(25)?.unwrap_or_default(),
+            "ai_model": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
+            "ai_prompt_profile": r.get::<_, Option<String>>(27)?.unwrap_or_default(),
+            "ai_latency_ms": r.get::<_, Option<i64>>(28)?.unwrap_or(0),
             "regime": r
-                .get::<_, Option<String>>(30)?
+                .get::<_, Option<String>>(29)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "sub_regime": r
-                .get::<_, Option<String>>(31)?
+                .get::<_, Option<String>>(30)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "strategy_type": r
-                .get::<_, Option<String>>(32)?
+                .get::<_, Option<String>>(31)?
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "unknown".into()),
             "regime_metrics": r
-                .get::<_, Option<String>>(33)?
+                .get::<_, Option<String>>(32)?
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .unwrap_or(json!({})),
         }))
@@ -292,7 +291,7 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
     }
     args.push(limit.to_string());
     let sql = format!(
-        "SELECT id, ts, symbol, direction, score, features, ai_action, ai_confidence, ai_reason, decision, \
+        "SELECT id, ts, symbol, direction, score, features, ai_action, ai_reason, decision, \
          reject_reason, repeats, regime, sub_regime, strategy_type, regime_metrics \
          FROM signals {where_sql} ORDER BY ts DESC LIMIT ?{}",
         args.len()
@@ -320,16 +319,15 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!({})),
             "ai_action": r.get::<_, String>(6)?,
-            "ai_confidence": r.get::<_, f64>(7)?,
-            "ai_reason": r.get::<_, String>(8)?,
-            "decision": r.get::<_, String>(9)?,
-            "reject_reason": r.get::<_, String>(10)?,
-            "repeats": r.get::<_, i64>(11)?.max(1),
-            "regime": r.get::<_, String>(12)?,
-            "sub_regime": r.get::<_, String>(13)?,
-            "strategy_type": r.get::<_, String>(14)?,
+            "ai_reason": r.get::<_, String>(7)?,
+            "decision": r.get::<_, String>(8)?,
+            "reject_reason": r.get::<_, String>(9)?,
+            "repeats": r.get::<_, i64>(10)?.max(1),
+            "regime": r.get::<_, String>(11)?,
+            "sub_regime": r.get::<_, String>(12)?,
+            "strategy_type": r.get::<_, String>(13)?,
             "regime_metrics": r
-                .get::<_, Option<String>>(15)?
+                .get::<_, Option<String>>(14)?
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .unwrap_or(json!({})),
         }))
@@ -984,7 +982,7 @@ fn cached_value(key: String, ttl_sec: i64, compute: impl FnOnce() -> Value) -> V
     value
 }
 
-/// AI 增量价值：否决信号的反事实收益、置信度校准、成本/延迟对比。
+/// AI 增量价值：否决信号的反事实收益、成本/延迟对比。
 async fn ai_value(State(db): State<Db>) -> Json<Value> {
     let mode = current_mode(&db);
     let Ok(conn) = db.read() else {
@@ -2528,7 +2526,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ai_value_endpoint_returns_counterfactual_confidence_and_cost() {
+    async fn ai_value_endpoint_returns_counterfactual_and_cost() {
         let path = std::env::temp_dir().join("nq-ai-value.db");
         let db = seed(&path);
         db.lock()
@@ -2558,7 +2556,7 @@ mod tests {
             body["counterfactual"]["vetoed_signals"].is_number(),
             "{body}"
         );
-        assert!(body["confidence"]["samples"].is_number(), "{body}");
+
         assert_eq!(body["cost"]["scope"], "all_modes");
         assert!(body["value"]["net_usd"].is_number(), "{body}");
         let _ = std::fs::remove_file(&path);

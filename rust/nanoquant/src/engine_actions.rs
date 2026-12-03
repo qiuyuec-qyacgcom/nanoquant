@@ -578,8 +578,8 @@ mod tests {
     fn insert_position(db: &crate::db::Db, id: i64, symbol: &str, mode: &str) {
         db.lock()
             .execute(
-                "INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_confidence,ai_reason,entry_slippage_bps,trade_id) \
-                 VALUES(?1,?2,'long',1,100,100,5,20,95,110,100,95,0.5,0,0,0,'',0,0,'open',?3,0,0,0,0,'',0,0)",
+                "INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,trade_id) \
+                 VALUES(?1,?2,'long',1,100,100,5,20,95,110,100,95,0.5,0,0,0,'',0,0,'open',?3,0,0,0,'',0,0)",
                 rusqlite::params![id, symbol, mode],
             )
             .unwrap();

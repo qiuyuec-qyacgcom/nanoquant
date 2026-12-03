@@ -4,7 +4,7 @@ export interface SignalAuditRow {
   direction?: string | null
   score?: number | null
   ai_action?: string | null
-  ai_confidence?: number | null
+
   features?: Record<string, unknown> | null
 }
 

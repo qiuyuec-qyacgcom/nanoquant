@@ -23,7 +23,7 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
             score += (oi_change / 25.0).clamp(-0.6, 0.6) * result_24h.signum() * 0.3;
         }
     }
-    let confidence = if percentile > 0.9 || percentile < 0.1 {
+    let weight = if percentile > 0.9 || percentile < 0.1 {
         0.80
     } else {
         0.50
@@ -31,5 +31,5 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
     if score.abs() < 0.05 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, weight))
 }

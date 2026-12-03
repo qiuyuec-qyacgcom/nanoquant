@@ -33,8 +33,7 @@ const aiCfg = reactive<any>({
   enabled: true,
   provider_id: 0,
   model_id: 0,
-  min_confidence: 0.45,
-  scale_on_confidence: true,
+
   fail_open_scale: 0.5,
   prompt_profile: 'full',
   max_calls_per_hour: 30,
@@ -398,11 +397,7 @@ onMounted(loadAll)
                 <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
               </select>
             </div>
-            <div class="field">
-              <span class="label">最低置信度</span>
-              <input v-model.number="aiCfg.min_confidence" type="number" step="0.05" min="0" max="1" class="input mono" />
-              <span class="hint">低于该值的模型裁决不采纳</span>
-            </div>
+
           </div>
         </div>
 
@@ -420,10 +415,7 @@ onMounted(loadAll)
         <div class="config-section">
           <div class="config-section-title">复核行为</div>
           <div class="row row-wrap" style="gap: 18px">
-            <div class="row" style="gap: 6px">
-              <div class="switch" :class="{ on: aiCfg.scale_on_confidence }" @click="aiCfg.scale_on_confidence = !aiCfg.scale_on_confidence" />
-              <span class="label">按置信度缩放仓位</span>
-            </div>
+
             <div class="field" style="min-width: 150px">
               <span class="label">AI 不可用降仓系数</span>
               <input v-model.number="aiCfg.fail_open_scale" type="number" step="0.05" min="0" max="1" class="input mono" />

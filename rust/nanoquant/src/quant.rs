@@ -87,7 +87,7 @@ pub(crate) fn local_leverage(
         .round()
 }
 
-/// NQ-QXQY 模型方向的输入：模型只给方向/置信度/止损建议，杠杆与仓位仍由本地风控计算。
+/// NQ-QXQY 模型方向的输入：模型只给方向/评分/止损建议，杠杆与仓位仍由本地风控计算。
 pub(crate) struct ModelEntryInput<'a> {
     pub(crate) signal: &'a Signal,
     pub(crate) mark_price: f64,
@@ -102,7 +102,7 @@ pub(crate) struct ModelEntryInput<'a> {
 pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     let action = input.signal.action;
     let side = action.as_str().to_string();
-    let score = input.signal.confidence.clamp(0.0, 1.0);
+    let score = input.signal.score.clamp(0.0, 1.0);
     let upper = input.risk["max_leverage"]
         .as_i64()
         .unwrap_or(100)
@@ -168,7 +168,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         preview_score: Some(score),
         quant_passed: true,
         reason: Some(format!(
-            "nq_qxqy:{version}:confidence={score:.3}:edge_bps={edge:.1}",
+            "nq_qxqy:{version}:score={score:.3}:edge_bps={edge:.1}",
             version = input.model_version,
             edge = input.signal.expected_edge_bps
         )),
@@ -179,7 +179,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         scale,
         journal_snapshot: json!({
             "model_version": input.model_version,
-            "model_confidence": score,
+            "model_score": score,
             "expert_votes": votes,
             "expected_edge_bps": input.signal.expected_edge_bps,
             "horizon_bars": input.signal.horizon_bars,
@@ -238,7 +238,7 @@ mod tests {
         Signal {
             symbol: "BTCUSDT".into(),
             action,
-            confidence: 0.8,
+            score: 0.8,
             expected_edge_bps: 18.0,
             horizon_bars: 8,
             stop_distance_pct: 1.5,

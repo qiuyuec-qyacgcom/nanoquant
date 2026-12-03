@@ -121,10 +121,10 @@
     "provider_id": 0,
     "model_id": 0,
     "fallback_provider_ids": [],
-    "min_confidence": 0.45,
+
     "allow_param_tuning": true,
     "param_tuning_min_interval_sec": 3600,
-    "scale_on_confidence": true,
+
     "fail_open_scale": 0.5,
     "high_score_threshold": 0.75,
     "low_score_threshold": 0.45,
@@ -191,7 +191,7 @@
     "review_on_close": true,
     "max_injected": 8,
     "ttl_days": 7,
-    "min_confidence": 0.5,
+
     "global_review_every_trades": 10,
     "scheduler_enabled": false,
     "scheduler_interval_min": 60,
@@ -260,7 +260,7 @@
 
   "journal": {
     "enabled": true,
-    "min_record_confidence": 0.45,
+
     "label_after_sec": 3600,
     "correct_threshold_pct": 0.15,
     "retrieve_top_k": 5,

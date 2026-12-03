@@ -300,10 +300,10 @@ pub(crate) fn decision_messages_for_mode(compact: &Value) -> Vec<ChatMessage> {
 fn decision_system_prompt() -> String {
     [
         "Decision engine (veto mode). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
-     {\"a\":\"L|S|H|C\",\"c\":0..1,\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
+     {\"a\":\"L|S|H|C\",\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
      \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
      \"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
-     a: L=long S=short H=hold C=close; c=confidence; dq: data quality 0..1; rr: expected reward/risk 0..10. \
+     a: L=long S=short H=hold C=close; dq: data quality 0..1; rr: expected reward/risk 0..10. \
      You only veto or reduce size. Direction, leverage, margin, stop loss and take profit are decided by the quant engine; \
      never output or try to override them. \
      If you disagree with the proposed direction, answer H or C; never open the opposite side. \
@@ -769,7 +769,7 @@ mod tests {
             );
         }
         assert!(system.contains("\"a\""), "动作仍是必需字段");
-        assert!(system.contains("\"c\""), "置信度仍是必需字段");
+
     }
 
     #[test]
@@ -939,7 +939,7 @@ mod tests {
         };
         let data = format!(
             "INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{{\"symbols\":[\"BTCUSDT\"],\"side\":\"long\"}}',1,1); \
-             INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"min_confidence\":0.45,\"max_calls_per_hour\":30,\"temperature\":0.2,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
+             INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"max_calls_per_hour\":30,\"temperature\":0.2,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO app_settings VALUES('risk','{{\"max_leverage\":20}}',0); \
              INSERT INTO app_settings VALUES('strategy','{{\"timeframe\":\"15m\"}}',0); \
              {provider_sql}"

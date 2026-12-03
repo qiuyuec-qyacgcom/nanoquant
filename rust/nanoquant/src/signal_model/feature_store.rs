@@ -303,7 +303,7 @@ mod tests {
     fn market() -> MarketContext {
         MarketContext {
             regime: "range".into(),
-            regime_confidence: 0.6,
+
             btc_return_24h: Some(0.1),
             universe_size: 1,
             median_spread_bps: Some(2.0),

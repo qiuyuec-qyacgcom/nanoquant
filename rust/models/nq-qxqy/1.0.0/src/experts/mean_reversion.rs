@@ -39,9 +39,9 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
     if donchian.abs() > 0.9 {
         score *= 0.25;
     }
-    let confidence = (0.65 - 0.5 * (adx / 40.0).min(0.5)).clamp(0.2, 0.9);
+    let weight = (0.65 - 0.5 * (adx / 40.0).min(0.5)).clamp(0.2, 0.9);
     if score.abs() < 0.05 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, weight))
 }

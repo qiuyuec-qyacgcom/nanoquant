@@ -40,7 +40,7 @@ interface Position {
   roi_pct?: number
   liquidation_price?: number
   liquidation_estimated?: boolean
-  ai_confidence?: number
+
   ai_reason?: string
   signal_score?: number
   mode: string
@@ -181,7 +181,7 @@ export interface Mantra {
   tags: string[]
   category: string
   source: string
-  confidence: number
+
   health: number
   hits: number
   wins: number
@@ -245,7 +245,7 @@ export interface Trade {
   closed_at: number
   hold_seconds: number
   exit_reason: string
-  ai_confidence: number
+
   ai_reason: string
   signal_score: number
   mode: string

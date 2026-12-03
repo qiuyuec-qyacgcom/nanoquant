@@ -215,7 +215,7 @@ pub(crate) fn label_due(
 ///
 /// 不再等时间窗口或周期快照价；决策行与仓位在同一事务里写入，所以按
 /// 「环境 + 标的 + 方向 + 开仓价」匹配、再用开仓时间就近消歧即可。
-/// 低置信度未留痕、历史数据或测试夹具缺表时静默跳过，绝不能影响平仓事务。
+/// 历史数据或测试夹具缺表时静默跳过，绝不能影响平仓事务。
 pub(crate) fn label_on_close(
     conn: &Connection,
     mode: &str,
@@ -289,14 +289,14 @@ pub(crate) fn record_decision(
     mode: &str,
     symbol: &str,
     direction: &str,
-    confidence: f64,
+    score: f64,
     entry_price: f64,
     target_pct: f64,
     reason: &str,
     snapshot: &Value,
 ) -> Option<i64> {
-    // 调用方传的是带符号评分：空头为负。置信度只取强度，方向由 direction 单独表达。
-    let confidence = confidence.abs();
+    // 调用方传的是带符号评分：空头为负。取强度作为洞察幅度，方向由 direction 单独表达。
+    let score = score.abs();
     if !matches!(direction, "long" | "short")
         || !entry_price.is_finite()
         || entry_price <= 0.0
@@ -304,14 +304,10 @@ pub(crate) fn record_decision(
     {
         return None;
     }
-    if confidence < journal_min_record_confidence(conn) {
-        return None;
-    }
     // 结构化洞察与 signals.features.insight 同形，便于两张表交叉对照。
     let insight = crate::insight::Insight {
         direction: direction.to_string(),
-        magnitude: confidence.abs().clamp(0.0, 1.0),
-        confidence,
+        magnitude: score.clamp(0.0, 1.0),
         valid_bars: None,
         vetoed_by: None,
         action: format!("open_{direction}"),
@@ -322,15 +318,14 @@ pub(crate) fn record_decision(
         object.insert("insight".to_string(), serde_json::json!(insight));
     }
     conn.execute(
-        "INSERT INTO decision_journal(ts, symbol, direction, confidence, entry_price, target_pct, \
+        "INSERT INTO decision_journal(ts, symbol, direction, entry_price, target_pct, \
          reason, snapshot, decision, signal_id, injected_experience_ids, status, outcome, \
          actual_price, actual_pct, labeled_at, archived, mode) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,'[]','pending','',0,0,0,0,?10)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,'[]','pending','',0,0,0,0,?9)",
         (
             crate::now(),
             symbol,
             direction,
-            confidence.clamp(0.0, 1.0),
             entry_price,
             target_pct,
             reason.chars().take(900).collect::<String>(),
@@ -587,12 +582,12 @@ async fn journal_archive(State(db): State<Db>) -> Json<Value> {
     let conn = db.lock();
     let mut stmt = conn
         .prepare(
-            "SELECT id, symbol, direction, confidence, outcome, snapshot, actual_pct, target_pct \
+            "SELECT id, symbol, direction, outcome, snapshot, actual_pct, target_pct \
              FROM decision_journal WHERE status = 'labeled' AND archived = 0 AND outcome IN ('correct','wrong') \
              ORDER BY labeled_at ASC LIMIT 200",
         )
         .expect("prepare due");
-    let due: Vec<(i64, String, String, f64, String, String, f64, f64)> = stmt
+    let due: Vec<(i64, String, String, String, String, f64, f64)> = stmt
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -602,7 +597,6 @@ async fn journal_archive(State(db): State<Db>) -> Json<Value> {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get(7)?,
             ))
         })
         .expect("query due")
@@ -612,7 +606,7 @@ async fn journal_archive(State(db): State<Db>) -> Json<Value> {
     let now = crate::now();
     let mut created = 0;
     let mut merged = 0;
-    for (id, symbol, direction, confidence, outcome, snapshot, actual_pct, target_pct) in due {
+    for (id, symbol, direction, outcome, snapshot, actual_pct, target_pct) in due {
         let snap: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
         let tags = derive_tags(&symbol, &snap, &direction);
         let verdict = if outcome == "correct" { "win" } else { "loss" };
@@ -633,7 +627,7 @@ async fn journal_archive(State(db): State<Db>) -> Json<Value> {
                     &symbol,
                     serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string()),
                     derive_scenario(&snap).to_string(),
-                    lesson_text(&symbol, &snap, &direction, &outcome, actual_pct, target_pct, confidence),
+                    lesson_text(&symbol, &snap, &direction, &outcome, actual_pct, target_pct),
                     verdict,
                     id,
                     i64::from(verdict == "win"),
@@ -668,19 +662,6 @@ pub(crate) fn experience_capacity(conn: &Connection) -> usize {
     .clamp(1, 5_000) as usize
 }
 
-fn journal_min_record_confidence(conn: &Connection) -> f64 {
-    conn.query_row(
-        "SELECT value FROM app_settings WHERE key = 'journal'",
-        [],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    .and_then(|value| value.get("min_record_confidence").and_then(Value::as_f64))
-    .filter(|value| value.is_finite())
-    .unwrap_or(0.45)
-    .clamp(0.0, 1.0)
-}
 
 /// 超容量按健康度（胜率，样本不足取先验 0.5）与时间淘汰；手动停用的最先出局。
 pub(crate) fn prune_experiences(conn: &Connection, capacity: usize) -> usize {
@@ -805,7 +786,7 @@ fn lesson_text(
     outcome: &str,
     actual_pct: f64,
     target_pct: f64,
-    confidence: f64,
+
 ) -> String {
     let mut scene = Vec::new();
     if let Some(rsi) = snapshot.get("rsi").and_then(|v| v.as_f64()) {
@@ -827,7 +808,7 @@ fn lesson_text(
     };
     let side = if direction == "long" { "L" } else { "S" };
     let verdict = if outcome == "correct" { "✓" } else { "✗" };
-    format!("{symbol}{ctx} {side}{verdict} Δ{actual_pct:+.2}% →{target_pct:+.2}% c{confidence:.2}")
+    format!("{symbol}{ctx} {side}{verdict} Δ{actual_pct:+.2}% →{target_pct:+.2}%")
 }
 
 /// 测试夹具：建一张只含本模块用到的表的最小库。
@@ -1376,8 +1357,8 @@ mod tests {
     }
 
     #[test]
-    fn record_decision_skips_entries_below_min_confidence() {
-        let path = std::env::temp_dir().join("nq-journal-min-confidence.db");
+    fn record_decision_writes_signed_score_magnitude() {
+        let path = std::env::temp_dir().join("nq-journal-score-magnitude.db");
         let db = seed(&path);
         {
             let conn = db.lock();
@@ -1387,11 +1368,6 @@ mod tests {
                  ALTER TABLE decision_journal ADD COLUMN signal_id INTEGER; \
                  ALTER TABLE decision_journal ADD COLUMN injected_experience_ids TEXT; \
                  ALTER TABLE decision_journal ADD COLUMN actual_price REAL;",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO app_settings(key,value,updated_at) VALUES('journal','{\"min_record_confidence\":0.6}',0)",
-                [],
             )
             .unwrap();
             assert!(
@@ -1406,23 +1382,8 @@ mod tests {
                     "",
                     &json!({})
                 )
-                .is_none(),
-                "低于阈值的方向判断不应写入决策日志"
-            );
-            assert!(
-                record_decision(
-                    &conn,
-                    "demo",
-                    "BTCUSDT",
-                    "long",
-                    0.7,
-                    100.0,
-                    3.0,
-                    "",
-                    &json!({})
-                )
                 .is_some(),
-                "达到阈值应正常写入"
+                "常规评分应正常写入"
             );
             let short_id = record_decision(
                 &conn,
@@ -1436,17 +1397,18 @@ mod tests {
                 &json!({}),
             )
             .expect("空头负分必须写入决策日志");
-            let (direction, confidence): (String, f64) = conn
+            let (direction, snapshot): (String, String) = conn
                 .query_row(
-                    "SELECT direction, confidence FROM decision_journal WHERE id=?1",
+                    "SELECT direction, snapshot FROM decision_journal WHERE id=?1",
                     [short_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .unwrap();
             assert_eq!(direction, "short", "方向必须保留为空头");
+            let snap: Value = serde_json::from_str(&snapshot).unwrap();
             assert!(
-                (confidence - 0.7).abs() < 1e-9,
-                "负分必须按强度存为正值: {confidence}"
+                (snap["insight"]["magnitude"].as_f64().unwrap() - 0.7).abs() < 1e-9,
+                "负分应按强度记为正的 magnitude: {snap}"
             );
         }
         let _ = std::fs::remove_file(&path);

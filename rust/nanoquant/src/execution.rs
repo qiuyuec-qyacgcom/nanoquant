@@ -314,7 +314,7 @@ fn position_entry_fee(tx: &Transaction<'_>, position_id: i64) -> f64 {
 struct PositionAiMeta {
     leverage: f64,
     signal_score: f64,
-    confidence: f64,
+
     reason: String,
     action: String,
     scale: f64,
@@ -330,7 +330,7 @@ impl Default for PositionAiMeta {
         Self {
             leverage: 1.0,
             signal_score: 0.0,
-            confidence: 0.0,
+
             reason: String::new(),
             action: String::new(),
             scale: 0.0,
@@ -354,7 +354,7 @@ fn position_ai_meta(
     if column_exists(tx, "positions", "ai_action") {
         let row = tx
             .query_row(
-                "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), COALESCE(ai_confidence,0.0), \
+                "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), \
                  COALESCE(ai_reason,''), COALESCE(ai_action,''), COALESCE(ai_scale,0), COALESCE(ai_reviewed,0), \
                  COALESCE(ai_provider,''), COALESCE(ai_model,''), COALESCE(ai_prompt_profile,''), \
                  COALESCE(ai_latency_ms,0) \
@@ -364,15 +364,14 @@ fn position_ai_meta(
                     Ok(PositionAiMeta {
                         leverage: row.get(0)?,
                         signal_score: row.get(1)?,
-                        confidence: row.get(2)?,
-                        reason: row.get(3)?,
-                        action: row.get(4)?,
-                        scale: row.get(5)?,
-                        reviewed: row.get::<_, i64>(6)? != 0,
-                        provider: row.get(7)?,
-                        model: row.get(8)?,
-                        prompt_profile: row.get(9)?,
-                        latency_ms: row.get(10)?,
+                        reason: row.get(2)?,
+                        action: row.get(3)?,
+                        scale: row.get(4)?,
+                        reviewed: row.get::<_, i64>(5)? != 0,
+                        provider: row.get(6)?,
+                        model: row.get(7)?,
+                        prompt_profile: row.get(8)?,
+                        latency_ms: row.get(9)?,
                     })
                 },
             )
@@ -385,7 +384,7 @@ fn position_ai_meta(
     }
     tx.query_row(
         "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), \
-         COALESCE(ai_confidence,0.0), COALESCE(ai_reason,'') \
+         COALESCE(ai_reason,'') \
          FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' \
          ORDER BY id LIMIT 1",
         (symbol, position_side, mode),
@@ -393,8 +392,7 @@ fn position_ai_meta(
             Ok(PositionAiMeta {
                 leverage: row.get(0)?,
                 signal_score: row.get(1)?,
-                confidence: row.get(2)?,
-                reason: row.get(3)?,
+                reason: row.get(2)?,
                 ..PositionAiMeta::default()
             })
         },
@@ -525,7 +523,7 @@ fn record_trade(
         "pnl_pct",
         "roi_pct",
         "fees",
-        "ai_confidence",
+
         "ai_reason",
         "signal_score",
         "slippage_bps",
@@ -552,8 +550,8 @@ fn record_trade(
         let roi_pct = pnl_pct * leverage;
         let ai_reason = ai.reason.clone();
         tx.execute(
-            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_confidence,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note,features,mantra_ids) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,0,'',?21,'[]')",
+            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note,features,mantra_ids) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,0,'',?20,'[]')",
             rusqlite::params![
                 symbol,
                 position_side,
@@ -570,7 +568,6 @@ fn record_trade(
                 now,
                 now.saturating_sub(opened_at),
                 reason,
-                ai.confidence,
                 ai_reason,
                 ai.signal_score,
                 0.0_f64,
@@ -1039,7 +1036,7 @@ mod tests {
                entry_price REAL NOT NULL, exit_price REAL NOT NULL, leverage REAL NOT NULL,
                notional REAL NOT NULL, pnl REAL NOT NULL, pnl_pct REAL NOT NULL, roi_pct REAL NOT NULL,
                fees REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
-               hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL,
+               hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
                ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
                features JSON, mantra_ids JSON, ai_tuning_set_id INTEGER
@@ -1060,34 +1057,17 @@ mod tests {
             .unwrap()
             .1
             .expect("生产 schema 下平仓必须能写入成交");
-        let (leverage, fees, pnl_pct, roi_pct, ai_confidence, ai_reason): (
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            String,
-        ) = conn
+        let (leverage, fees, pnl_pct, roi_pct, ai_reason): (f64, f64, f64, f64, String) = conn
             .query_row(
-                "SELECT leverage,fees,pnl_pct,roi_pct,ai_confidence,ai_reason FROM trades WHERE id=?1",
+                "SELECT leverage,fees,pnl_pct,roi_pct,ai_reason FROM trades WHERE id=?1",
                 [trade_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .unwrap();
         assert_eq!(leverage, 5.0);
         assert!((fees - 98_500.0 * 0.25 * 0.0005).abs() < 1e-9);
         assert!(pnl_pct < 0.0);
         assert!((roi_pct - pnl_pct * 5.0).abs() < 1e-9);
-        assert_eq!(ai_confidence, 0.6);
         assert_eq!(ai_reason, "test");
     }
 
@@ -1476,7 +1456,7 @@ mod tests {
                entry_price REAL NOT NULL, exit_price REAL NOT NULL, leverage REAL NOT NULL,
                notional REAL NOT NULL, pnl REAL NOT NULL, pnl_pct REAL NOT NULL, roi_pct REAL NOT NULL,
                fees REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
-               hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL,
+               hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
                ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
                features JSON, mantra_ids JSON, ai_tuning_set_id INTEGER

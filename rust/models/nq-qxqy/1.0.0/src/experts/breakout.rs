@@ -37,10 +37,10 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
     if breakout && volume <= 1.1 {
         score *= 0.7;
     }
-    let confidence =
+    let weight =
         (0.35 + 0.30 * (volume.min(2.0) / 2.0) + if squeeze < 0.8 { 0.25 } else { 0.0 }).min(1.0);
     if score.abs() < 0.08 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, weight))
 }

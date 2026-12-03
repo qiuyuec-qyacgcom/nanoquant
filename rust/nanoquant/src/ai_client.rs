@@ -895,7 +895,7 @@ pub struct AiConfig {
     pub provider_id: i64,
     pub model_id: i64,
     pub fallback_provider_ids: Vec<i64>,
-    pub min_confidence: f64,
+
     pub max_calls_per_hour: i64,
 
     pub timeout_sec: i64,
@@ -904,8 +904,7 @@ pub struct AiConfig {
     pub inject_news: bool,
     pub inject_mantras: bool,
 
-    /// 是否按 AI 置信度缩放仓位（0.5 + 0.5 * c）。
-    pub scale_on_confidence: bool,
+
     /// AI 不可用/复核失败时的降仓系数。
     pub fail_open_scale: f64,
     /// 一轮周期里 AI 复核的派发预算（秒）：耗尽后不再发起新请求，
@@ -933,7 +932,7 @@ impl Default for AiConfig {
             provider_id: 0,
             model_id: 0,
             fallback_provider_ids: Vec::new(),
-            min_confidence: 0.45,
+
             max_calls_per_hour: 30,
 
             timeout_sec: 45,
@@ -942,7 +941,7 @@ impl Default for AiConfig {
             inject_news: true,
             inject_mantras: true,
 
-            scale_on_confidence: true,
+
             fail_open_scale: 0.5,
             review_budget_sec: 20,
             provider_order_mode: "fastest".to_string(),
@@ -989,9 +988,7 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     if let Some(items) = value.get("fallback_provider_ids").and_then(Value::as_array) {
         cfg.fallback_provider_ids = items.iter().filter_map(Value::as_i64).collect();
     }
-    if let Some(item) = value.get("min_confidence").and_then(Value::as_f64) {
-        cfg.min_confidence = item;
-    }
+
     if let Some(item) = value.get("max_calls_per_hour").and_then(Value::as_i64) {
         cfg.max_calls_per_hour = item;
     }
@@ -1013,9 +1010,7 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
         cfg.inject_mantras = item;
     }
 
-    if let Some(item) = value.get("scale_on_confidence").and_then(Value::as_bool) {
-        cfg.scale_on_confidence = item;
-    }
+
     if let Some(item) = value.get("fail_open_scale").and_then(Value::as_f64) {
         if item.is_finite() {
             cfg.fail_open_scale = item.clamp(0.0, 1.0);
@@ -1195,12 +1190,11 @@ fn normalize_free_text(text: &str) -> String {
     trim_display(&replaced).to_string()
 }
 
-/// AI 决策只表达动作、置信度与审计字段；仓位结构（杠杆/保证金/止损/止盈）
+/// AI 决策只表达动作与审计字段；仓位结构（杠杆/保证金/止损/止盈）
 /// 一律由量化引擎决定，模型输出中的对应字段会被忽略。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Decision {
     pub action: String,
-    pub confidence: f64,
     pub reason: String,
     pub risk_flags: Vec<String>,
     pub invalidation: String,
@@ -1230,7 +1224,7 @@ impl Decision {
             "open_long" | "open_short" | "hold" | "close" => action.to_string(),
             _ => "hold".to_string(),
         };
-        self.confidence = self.confidence.clamp(0.0, 1.0);
+
 
         self.reason = self.reason.chars().take(TEXT_BUDGET).collect();
         self.risk_flags.truncate(6);
@@ -1240,23 +1234,13 @@ impl Decision {
 }
 
 /// v1（中文详细 JSON）与 v2（英文短键）自动探测，统一产出中文字段。
-/// 模型输出里的 `p`/`params` 参数建议直接忽略：AI 只表达动作、置信度与审计字段。
+/// 模型输出里的 `p`/`params` 参数建议直接忽略：AI 只表达动作与审计字段。
 pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, String> {
     let data = extract_json(text)?;
     let localized = if is_compact_payload(&data) {
         localize(&data, ctx)
     } else {
         data
-    };
-    let float = |key: &str| {
-        localized
-            .get(key)
-            .and_then(|value| {
-                value
-                    .as_f64()
-                    .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
-            })
-            .unwrap_or(0.0)
     };
     let text_of = |key: &str| {
         localized
@@ -1295,7 +1279,6 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
     };
     Ok(Decision {
         action: text_of("action"),
-        confidence: float("confidence"),
 
         reason: text_of("reason"),
         risk_flags: flags,
@@ -1414,19 +1397,10 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
         inv_text
     };
 
-    let number = |key: &str| {
-        data.get(key)
-            .and_then(|value| {
-                value
-                    .as_f64()
-                    .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
-            })
-            .unwrap_or(0.0)
-    };
 
     let mut out = Map::new();
     out.insert("action".to_string(), json!(action));
-    out.insert("confidence".to_string(), json!(number("c")));
+
 
     out.insert(
         "reason".to_string(),
@@ -1761,10 +1735,9 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn ai_config_default_scales_on_confidence() {
+    fn ai_config_default_fail_open_scale() {
         let cfg = AiConfig::default();
 
-        assert!(cfg.scale_on_confidence, "默认必须按置信度降仓");
         assert_eq!(cfg.fail_open_scale, 0.5);
     }
 
@@ -1920,16 +1893,14 @@ mod tests {
 
     #[test]
     fn parses_v1_and_v2_decisions_into_chinese_fields() {
-        let v1 = r#"{"action":"LONG","confidence":1.4,"reason":"突破","risk_flags":["a"]}"#;
+        let v1 = r#"{"action":"LONG","reason":"突破","risk_flags":["a"]}"#;
         let decision = parse_decision(v1, None).unwrap();
         assert_eq!(decision.action, "open_long");
-        assert_eq!(decision.confidence, 1.0);
 
         let v2 =
-            r#"{"a":"S","c":0.72,"r":[1,9],"k":[16],"x":2,"n":{"rsi":71.25},"f":"fade rally"}"#;
+            r#"{"a":"S","r":[1,9],"k":[16],"x":2,"n":{"rsi":71.25},"f":"fade rally"}"#;
         let decision = parse_decision(v2, None).unwrap();
         assert_eq!(decision.action, "open_short");
-        assert_eq!(decision.confidence, 0.72);
         assert!(decision.reason.contains("趋势结构与信号方向一致"));
         assert!(decision.reason.contains("预期波动不足以覆盖双边手续费"));
         assert!(decision.reason.contains("RSI 71.25"));
@@ -1941,19 +1912,17 @@ mod tests {
     #[test]
     fn legacy_ai_leverage_and_stop_fields_are_ignored() {
         let ctx = json!({"price": 100.0});
-        let v2 = r#"{"a":"S","c":0.72,"l":12,"m":20,"s":1.5,"t":3,"r":[1],"k":[9],"x":2}"#;
+        let v2 = r#"{"a":"S","l":12,"m":20,"s":1.5,"t":3,"r":[1],"k":[9],"x":2}"#;
         let decision = parse_decision(v2, Some(&ctx)).unwrap();
         assert_eq!(
             decision.action, "open_short",
             "遗留仓位字段不应影响动作解析"
         );
-        assert_eq!(decision.confidence, 0.72);
         assert!(!decision.reason.is_empty(), "理由仍应正常生成");
 
-        let v1 = r#"{"action":"long","confidence":0.6,"leverage":12,"margin_pct":20,"sl_pct":1.5,"tp_pct":3,"reason":"突破"}"#;
+        let v1 = r#"{"action":"long","leverage":12,"margin_pct":20,"sl_pct":1.5,"tp_pct":3,"reason":"突破"}"#;
         let decision = parse_decision(v1, Some(&ctx)).unwrap();
         assert_eq!(decision.action, "open_long");
-        assert_eq!(decision.confidence, 0.6);
         assert_eq!(decision.reason, "突破");
     }
 
@@ -2239,7 +2208,7 @@ mod tests {
     #[test]
     fn v1_payload_still_parses() {
         let ctx = json!({"price": 100.0});
-        let text = r#"{"action":"hold","confidence":0.4,"reason":"观望"}"#;
+        let text = r#"{"action":"hold","reason":"观望"}"#;
         let d = parse_decision(text, Some(&ctx)).unwrap();
         assert_eq!(d.action, "hold");
         assert_eq!(d.data_quality, None);

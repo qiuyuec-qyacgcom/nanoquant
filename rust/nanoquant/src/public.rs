@@ -1117,7 +1117,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         assert_eq!(body["enabled"], true);
         assert_eq!(body["items"][0]["title"], "内部规则", "健康度高的排前面");
         assert_eq!(
-            body["items"][0]["health"], 0.2122,
+            body["items"][0]["health"], 0.1833,
             "公开健康度使用有效健康度，而不是原始字段"
         );
         assert_eq!(body["stats"]["total"], 2);

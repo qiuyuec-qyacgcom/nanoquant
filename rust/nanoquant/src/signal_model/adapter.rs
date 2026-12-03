@@ -88,7 +88,7 @@ pub fn build_frame(
     candles_4h: &HashMap<String, Vec<CandleSnapshot>>,
     candles_1d: &HashMap<String, Vec<CandleSnapshot>>,
     regime: &str,
-    regime_confidence: f64,
+
     extras: &SymbolExtras,
 ) -> Result<FrameBuild, String> {
     let mut returns: BTreeMap<String, f64> = BTreeMap::new();
@@ -119,7 +119,7 @@ pub fn build_frame(
 
     let context = MarketContext {
         regime: regime.to_string(),
-        regime_confidence: regime_confidence.clamp(0.0, 1.0),
+
         btc_return_24h: btc_return,
         universe_size: markets.len() as i64,
         median_spread_bps: median(spreads),
@@ -185,7 +185,7 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             "range",
-            0.6,
+
             &extras,
         )
         .unwrap();
@@ -218,7 +218,7 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 "range",
-                0.6,
+
                 &extras,
             )
             .unwrap();
@@ -257,7 +257,7 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             "unknown",
-            0.0,
+
             &SymbolExtras::default(),
         )
         .unwrap();

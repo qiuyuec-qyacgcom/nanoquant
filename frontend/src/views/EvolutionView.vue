@@ -33,7 +33,7 @@ const busy = ref(false)
 const showForm = ref(false)
 const editing = ref<Mantra | null>(null)
 const reviewResult = ref<any>(null)
-const form = reactive({ title: '', rule: '', category: 'entry', confidence: 0.55 })
+const form = reactive({ title: '', rule: '', category: 'entry' })
 
 /** 复盘开始时间：原生 datetime-local，写回后端需要的 "YYYY-MM-DD HH:MM:SS"。 */
 const evoStartLocal = computed({
@@ -59,7 +59,7 @@ const deduping = ref(false)
 
 /** 一次性整理存量重复心法（新复盘已会自动替代，这里清历史遗留） */
 async function dedupe() {
-  if (!confirm('把语义重复的旧心法标记为「被替代」？保留每组中置信度最高的一条。')) return
+  if (!confirm('把语义重复的旧心法标记为「被替代」？保留每组中最早的一条。')) return
   deduping.value = true
   try {
     const res = await http.post('/evolution/mantras/dedupe', {})
@@ -137,13 +137,13 @@ async function testEvolutionModel() {
 
 function openCreate() {
   editing.value = null
-  Object.assign(form, { title: '', rule: '', category: 'entry', confidence: 0.55 })
+  Object.assign(form, { title: '', rule: '', category: 'entry' })
   showForm.value = true
 }
 
 function openEdit(m: Mantra) {
   editing.value = m
-  Object.assign(form, { title: m.title, rule: m.rule, category: m.category, confidence: m.confidence })
+  Object.assign(form, { title: m.title, rule: m.rule, category: m.category })
   showForm.value = true
 }
 
@@ -546,7 +546,7 @@ onMounted(load)
       <div class="panel-body flush table-scroll" style="max-height: 560px">
         <table class="table mantra-table">
           <thead>
-            <tr><th>标题 / 规则</th><th>分类</th><th>置信</th><th>健康</th><th>命中/胜负</th><th>版本</th><th>来源</th><th>状态</th><th>操作</th></tr>
+            <tr><th>标题 / 规则</th><th>分类</th><th>健康</th><th>命中/胜负</th><th>版本</th><th>来源</th><th>状态</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="m in filtered" :key="m.id">
@@ -555,7 +555,7 @@ onMounted(load)
                 <div class="muted" style="font-size: 11px; line-height: 1.6; margin-top: 2px">{{ m.rule }}</div>
               </td>
               <td><span class="tag tag-dim">{{ CATEGORY_LABELS[m.category] || m.category }}</span></td>
-              <td class="mono">{{ (m.confidence * 100).toFixed(0) }}%</td>
+
               <td>
                 <div class="row" style="gap: 6px">
                   <div class="bar-track" style="width: 46px"><div class="bar-fill" :style="{ width: Math.round(m.health * 100) + '%' }" /></div>
@@ -578,7 +578,7 @@ onMounted(load)
                 </div>
               </td>
             </tr>
-            <tr v-if="!filtered.length"><td colspan="9" class="empty">心法库为空 · 平仓后系统会自动复盘生成，也可手工新增</td></tr>
+            <tr v-if="!filtered.length"><td colspan="8" class="empty">心法库为空 · 平仓后系统会自动复盘生成，也可手工新增</td></tr>
           </tbody>
         </table>
       </div>
@@ -621,7 +621,7 @@ onMounted(load)
               <option v-for="(label, key) in CATEGORY_LABELS" :key="key" :value="key">{{ label }}</option>
             </select>
           </div>
-          <div class="field"><span class="label">置信度</span><input v-model.number="form.confidence" type="number" step="0.05" min="0" max="1" class="input mono" /></div>
+
         </div>
         <div class="hint">手工录入豁免样本量门槛，但仍受宪法门禁：抬升杠杆 / 放宽止损 / 下调风控阈值 / 硬编码绝对金额 / 引用不可观测因子一律拒收。</div>
       </div>

@@ -39,7 +39,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   inject_experiences: { label: '注入经验', hint: '关闭后经验库照常积累，但不会进入 AI 决策上下文' },
   retrieve_top_k: { label: '注入条数', unit: '条', hint: '每次决策最多注入几条相似经验（经验库是 evolution 心法之外的场景化补充，不宜过多）' },
   correct_threshold_pct: { label: '判对阈值', unit: '%', hint: '方向收益超过该值才算判对，低于视为 partial（partial 不归档成经验）' },
-  min_record_confidence: { label: '记录门槛', hint: 'AI 置信度低于该值的方向判断不留痕（journal），避免用低质量判断训练经验库' },
+
   min_similarity: { label: '相似度阈值', unit: '', hint: '低于该相似度的经验不注入；调低=注入更多但相关性更弱' },
   max_experiences: { label: '经验上限', unit: '条', hint: '超出后停用最旧条目（不删除）' },
 
@@ -208,7 +208,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   review_on_close: { label: '平仓即复盘', hint: '每笔平仓后自动做一次复盘' },
   max_injected: { label: '最多注入心法', unit: '条', hint: '每次决策最多注入几条心法' },
   ttl_days: { label: '心法有效期', unit: '天', hint: '过期自动退出注入' },
-  min_confidence: { label: '心法最低置信度', hint: '低于该置信度的复盘结论不进入心法库' },
+
   global_review_every_trades: { label: '全局复盘间隔', unit: '笔', hint: '闭环交易累计每多少笔做一次全局复盘；0=关闭自动触发' },
   guard_strict: { label: '严格防污染', hint: '拦截放宽风控类结论' },
   auto_disable_negative: { label: '负向心法自动降权', hint: '命中后表现持续为负的心法自动降低注入权重，避免反复污染决策' },
@@ -299,7 +299,7 @@ export const BASE_META: Record<string, FieldMeta> = {
 }
 
 // BASE_META 是按"字段名"索引的扁平表，但有些 key 在多个分组里语义不同。
-// 这里按分组覆盖，避免 ai.min_confidence 等字段串成
+// 这里按分组覆盖，避免同名字段串成
 // "信号模型 trend/meanrev"这种完全不对的标签和选项。
 export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   strategy: {
@@ -319,10 +319,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       min: 60, max: 604800, step: 60,
       hint: '默认 3600 秒；信号模型调参必须同时满足样本 ≥30 笔并通过回测门禁',
     },
-    scale_on_confidence: {
-      label: '按置信度降仓',
-      hint: 'AI 同意时按置信度把下单数量缩放到 50%–100%；关闭则保持满仓',
-    },
+
     fail_open_scale: {
       label: 'AI 不可用时仓位',
       unit: '×',
@@ -398,7 +395,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       hint: 'AI 输出协议版本；建议保持 v2，切换前确认模型提示词兼容',
     },
 
-    min_confidence: { label: 'AI 最低置信度', hint: '低于该值的模型裁决不采纳' },
+
     use_invalidation_price: { label: '启用 AI 失效价平仓', hint: '开启后持仓触及 AI 失效价即平仓' },
     use_entry_price: { label: '启用 AI 建议限价', hint: '仅只做 Maker 模式生效；偏离现价超过 0.5% 或方向不符（BUY 高于现价 / SELL 低于现价）时忽略' },
     provider_order_mode: {
@@ -424,7 +421,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
 
   },
   evolution: {
-    min_confidence: { label: '心法最低置信度', hint: '低于该值的复盘结论不进入心法库' },
+
     model_id: { label: '自进化模型', widget: 'model', hint: 'auto=跟随启用的供应商，也可指定某个已添加模型；选择入口已迁到「AI 治理 → 运行模型」' },
     reasoning_effort: {
       label: '推理强度',

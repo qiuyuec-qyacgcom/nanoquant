@@ -155,7 +155,7 @@ pub fn signals_at(
         symbols,
         market: MarketContext {
             regime: "unknown".into(),
-            regime_confidence: 0.0,
+
             btc_return_24h: btc_return,
             universe_size: symbols_at.len() as i64,
             median_spread_bps: Some(config.costs.spread_bps),

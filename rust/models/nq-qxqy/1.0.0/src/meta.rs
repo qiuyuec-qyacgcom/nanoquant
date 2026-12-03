@@ -1,4 +1,4 @@
-//! 元组合器：按 regime 动态加权、冲突处理、成本感知与置信度校准。
+//! 元组合器：按 regime 动态加权、冲突处理与成本感知。
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub const REGIME_ROWS: [&str; 3] = ["trend", "range", "default"];
 
 /// 默认阈值与参数；manifest 未提供时使用，保证与历史行为一致。
 pub const ENTRY_THRESHOLD: f64 = 0.45;
-pub const MIN_CONFIDENCE: f64 = 0.40;
+
 pub const MIN_COVERAGE: f64 = 0.25;
 pub const HORIZON_BARS: i64 = 8;
 pub const MAX_HOLD_MINUTES: i64 = 480;
@@ -30,7 +30,7 @@ pub const MAX_HOLD_MINUTES: i64 = 480;
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetaParams {
     pub entry_threshold: f64,
-    pub min_confidence: f64,
+
     pub min_coverage: f64,
     pub stop_atr_multiple: f64,
     pub horizon_bars: i64,
@@ -43,7 +43,7 @@ impl Default for MetaParams {
     fn default() -> Self {
         Self {
             entry_threshold: ENTRY_THRESHOLD,
-            min_confidence: MIN_CONFIDENCE,
+
             min_coverage: MIN_COVERAGE,
             stop_atr_multiple: 1.2,
             horizon_bars: HORIZON_BARS,
@@ -64,9 +64,7 @@ impl MetaParams {
         if let Some(value) = map.get("entry_threshold") {
             params.entry_threshold = value.clamp(0.20, 0.80);
         }
-        if let Some(value) = map.get("min_confidence") {
-            params.min_confidence = value.clamp(0.20, 0.80);
-        }
+
         if let Some(value) = map.get("min_coverage") {
             params.min_coverage = value.clamp(0.05, 0.80);
         }
@@ -101,7 +99,7 @@ impl MetaParams {
     pub fn to_map(&self) -> BTreeMap<String, f64> {
         let mut map = BTreeMap::new();
         map.insert("entry_threshold".into(), self.entry_threshold);
-        map.insert("min_confidence".into(), self.min_confidence);
+
         map.insert("min_coverage".into(), self.min_coverage);
         map.insert("stop_atr_multiple".into(), self.stop_atr_multiple);
         map.insert("base_horizon_bars".into(), self.horizon_bars as f64);
@@ -137,7 +135,7 @@ impl MetaParams {
 #[derive(Debug, Clone)]
 pub struct Decision {
     pub action: Action,
-    pub confidence: f64,
+    pub score: f64,
     pub edge_bps: f64,
     pub stop_pct: f64,
     pub invalidation: f64,
@@ -171,7 +169,6 @@ pub fn combine_with(
     }
     let mut composite = 0.0;
     let mut used = 0.0;
-    let mut confidence_sum = 0.0;
     let mut positive = 0.0;
     let mut negative = 0.0;
     let mut output = Vec::new();
@@ -183,13 +180,12 @@ pub fn combine_with(
         else {
             continue;
         };
-        let effective = weight * vote.confidence;
+        let effective = weight * vote.weight;
         if effective <= 0.0 {
             continue;
         }
         composite += vote.score * effective;
         used += effective;
-        confidence_sum += effective;
         if vote.score > 0.0 {
             positive += effective;
         } else {
@@ -210,9 +206,8 @@ pub fn combine_with(
     } else {
         0.0
     };
-    let average_confidence = confidence_sum / used;
-    let confidence = (coverage * average_confidence * (1.0 - conflict)).clamp(0.0, 1.0);
-    if composite.abs() < params.entry_threshold || confidence < params.min_confidence {
+    let score = (coverage * (1.0 - conflict)).clamp(0.0, 1.0);
+    if composite.abs() < params.entry_threshold {
         return None;
     }
     let action = if composite > 0.0 {
@@ -230,7 +225,7 @@ pub fn combine_with(
     let edge_bps = (composite.abs() * atr_pct * 100.0 * 0.6).max(1.0);
     Some(Decision {
         action,
-        confidence,
+        score,
         edge_bps,
         stop_pct,
         invalidation,
@@ -247,7 +242,7 @@ pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Si
     Signal {
         symbol: symbol.to_string(),
         action: decision.action,
-        confidence: decision.confidence,
+        score: decision.score,
         expected_edge_bps: decision.edge_bps,
         horizon_bars: params.horizon_bars,
         stop_distance_pct: decision.stop_pct,
@@ -262,12 +257,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conflicting_experts_produce_flat() {
+    fn conflicting_experts_suppress_score() {
         let votes = [
             ("trend", Some(Vote::new(0.8, 1.0))),
             ("mean_reversion", Some(Vote::new(-0.8, 1.0))),
         ];
-        assert!(combine("range", &votes, 0.5, 100.0).is_none());
+        let decision = combine("range", &votes, 0.5, 100.0).unwrap();
+        assert!(
+            decision.score < 0.35,
+            "冲突专家应显著压低评分，而不是给出强信号: {decision:?}"
+        );
     }
 
     #[test]
@@ -278,7 +277,7 @@ mod tests {
         ];
         let decision = combine("trend_up", &votes, 0.5, 100.0).unwrap();
         assert_eq!(decision.action, Action::Long);
-        assert!(decision.confidence >= MIN_CONFIDENCE);
+        assert!(decision.score > 0.0);
         assert!(decision.invalidation < 100.0);
         let signal = signal("BTCUSDT", &decision);
         assert!(signal.validate().is_ok());

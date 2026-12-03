@@ -223,8 +223,7 @@ fn check_optional_range(
 pub struct MarketContext {
     /// 主导行情状态：`trend_up` / `trend_down` / `range` / `chaos` / `unknown`。
     pub regime: String,
-    /// 行情状态置信度，`[0,1]`。
-    pub regime_confidence: f64,
+
     /// BTC 24 小时收益率，百分比；`None` = 数据缺失。
     pub btc_return_24h: Option<f64>,
     /// 本帧进入特征面的标的数量。
@@ -242,12 +241,7 @@ impl MarketContext {
                 self.regime
             )));
         }
-        if !(0.0..=1.0).contains(&self.regime_confidence) {
-            return Err(ModelError::invalid_frame(format!(
-                "regime_confidence 越界: {}",
-                self.regime_confidence
-            )));
-        }
+
         check_optional_range("market", "btc_return_24h", self.btc_return_24h, None)?;
         check_optional_range(
             "market",
@@ -325,15 +319,15 @@ impl FeatureFrame {
     }
 }
 
-/// 单标的信号。方向、置信度与风险建议均由模型给出，风险层保留裁剪权。
+/// 单标的信号。方向、评分与风险建议均由模型给出，风险层保留裁剪权。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Signal {
     /// 标的符号。
     pub symbol: String,
     /// 方向动作。
     pub action: Action,
-    /// 置信度，`[0,1]`。
-    pub confidence: f64,
+    /// 信号评分，`[0,1]`。
+    pub score: f64,
     /// 预期边际（未扣实际成交成本），bp。
     pub expected_edge_bps: f64,
     /// 预期持有周期数，以 1h bar 计。
@@ -353,10 +347,10 @@ impl Signal {
         if self.symbol.trim().is_empty() {
             return Err(ModelError::invalid_output("signal symbol 为空"));
         }
-        if !(0.0..=1.0).contains(&self.confidence) {
+        if !(0.0..=1.0).contains(&self.score) {
             return Err(ModelError::invalid_output(format!(
-                "{} confidence 越界: {}",
-                self.symbol, self.confidence
+                "{} score 越界: {}",
+                self.symbol, self.score
             )));
         }
         if !self.expected_edge_bps.is_finite() {
@@ -475,8 +469,7 @@ pub struct ReviewReply {
     pub action: String,
     pub reason: String,
     #[serde(default)]
-    pub confidence: f64,
-    #[serde(default)]
+
     pub invalidation_price: Option<f64>,
     #[serde(default)]
     pub valid_bars: Option<i64>,
@@ -725,7 +718,7 @@ mod tests {
             }],
             market: MarketContext {
                 regime: "trend_up".into(),
-                regime_confidence: 0.7,
+
                 btc_return_24h: Some(1.2),
                 universe_size: 1,
                 median_spread_bps: Some(2.0),
@@ -752,11 +745,11 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_confidences_are_rejected() {
+    fn out_of_range_scores_are_rejected() {
         let signal = Signal {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
-            confidence: 1.5,
+            score: 1.5,
             expected_edge_bps: 10.0,
             horizon_bars: 8,
             stop_distance_pct: 1.5,
@@ -775,7 +768,7 @@ mod tests {
         let signal = Signal {
             symbol: "BTCUSDT".into(),
             action: Action::Flat,
-            confidence: 0.9,
+            score: 0.9,
             expected_edge_bps: 0.0,
             horizon_bars: 0,
             stop_distance_pct: 0.0,

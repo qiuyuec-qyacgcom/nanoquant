@@ -31,9 +31,9 @@ pub fn evaluate(symbol: &SymbolFeatures, btc_return_24h: Option<f64>) -> Option<
         _ => momentum_score,
     };
     let score = 0.35 * ema_score + 0.25 * momentum_score + 0.20 * donchian + 0.20 * residual_score;
-    let confidence = (0.35 + 0.65 * (adx / 30.0).min(1.0)).clamp(0.0, 1.0);
+    let weight = (0.35 + 0.65 * (adx / 30.0).min(1.0)).clamp(0.0, 1.0);
     if score.abs() < 0.05 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, weight))
 }

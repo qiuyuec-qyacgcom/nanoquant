@@ -127,7 +127,7 @@ pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
         }],
         market: nanoquant_model_sdk::MarketContext {
             regime: "unknown".into(),
-            regime_confidence: 0.0,
+
             btc_return_24h: None,
             universe_size: 1,
             median_spread_bps: None,
@@ -148,7 +148,7 @@ mod tests {
             signals: vec![Signal {
                 symbol: "BTCUSDT".into(),
                 action: Action::Flat,
-                confidence: 0.5,
+                score: 0.5,
                 expected_edge_bps: 0.0,
                 horizon_bars: 0,
                 stop_distance_pct: 0.0,

@@ -296,7 +296,7 @@ impl EntryDraft {
         direction: &str,
         reject_reason: &str,
         ai_action: &str,
-        ai_confidence: f64,
+
         ai_reason: &str,
         ai_meta: Option<&crate::review::AiMeta>,
     ) -> crate::signal_audit::AuditSignal {
@@ -321,7 +321,7 @@ impl EntryDraft {
             .with_direction(direction)
             .with_score(self.signal_score())
             .with_features(features)
-            .with_ai(ai_action, ai_confidence, ai_reason)
+            .with_ai(ai_action, ai_reason)
             .with_decision(decision)
             .with_reject_reason(reject_reason);
         row.regime = self.regime.clone();
@@ -2659,8 +2659,8 @@ fn managed_positions(
                         .find(|signal| signal.symbol == symbol)
                 })
                 .map(|signal| match signal.action {
-                    nanoquant_model_sdk::Action::Long => signal.confidence,
-                    nanoquant_model_sdk::Action::Short => -signal.confidence,
+                    nanoquant_model_sdk::Action::Long => signal.score,
+                    nanoquant_model_sdk::Action::Short => -signal.score,
                     nanoquant_model_sdk::Action::Flat => 0.0,
                 })
                 .unwrap_or(signal_score);
@@ -3117,7 +3117,7 @@ fn managed_positions(
                         signal.symbol == market.symbol && signal.action.is_directional()
                     })
                 })
-                .map(|signal| (signal.confidence, Some(signal.action.as_str())))
+                .map(|signal| (signal.score, Some(signal.action.as_str())))
                 .unwrap_or((0.0, None));
             crate::scan::Candidate {
                 symbol: market.symbol.clone(),
@@ -3513,7 +3513,7 @@ fn managed_positions(
                             object.insert("model_available".into(), json!(true));
                             object.insert("model_signal".into(), json!(true));
                             object.insert("model_version".into(), json!(state.model_version));
-                            object.insert("model_confidence".into(), json!(model_signal.confidence));
+                            object.insert("model_score".into(), json!(model_signal.score));
                             object.insert("expert_votes".into(), json!(model_signal.expert_votes));
                             object.insert(
                                 "expected_edge_bps".into(),
@@ -3581,7 +3581,7 @@ fn managed_positions(
                         draft.signal_side().unwrap_or("flat"),
                         &reason,
                         "reject",
-                        0.0,
+
                         &reason,
                         None,
                     )
@@ -3723,7 +3723,7 @@ fn managed_positions(
                 );
                 results[idx] = Some(ReviewedDraft { draft, result });
             } else if split_enabled && strength < low_score_threshold {
-                // 低分直接拒绝，不花 AI 调用；评分保留在 confidence 里供审计。
+                // 低分直接拒绝，不花 AI 调用；评分保留在审计里。
                 results[idx] = Some(ReviewedDraft {
                     draft,
                     result: Err(crate::review::ReviewError {
@@ -3731,7 +3731,7 @@ fn managed_positions(
                             "{SCORE_SPLIT_LOW_PREFIX} |{score:.3}| < {low_score_threshold:.3}"
                         ),
                         action: "reject".to_string(),
-                        confidence: strength.clamp(0.0, 1.0),
+
                         invalidation_price: None,
                         valid_bars: None,
                         data_quality: None,
@@ -3888,7 +3888,7 @@ fn managed_positions(
                         draft.signal_side().unwrap_or("flat"),
                         &error.reason,
                         &error.action,
-                        error.confidence,
+
                         &error.reason,
                         Some(&crate::review::AiMeta::from(&error)),
                     ));
@@ -3937,7 +3937,7 @@ fn managed_positions(
                         "reason": ai_reason,
                         "reviewed": reviewed.reviewed,
                         "action": reviewed.action,
-                        "confidence": reviewed.confidence,
+
                         "leverage": reviewed.leverage,
                         "margin_pct": margin_pct,
                         "stop_price": stop_price,
@@ -4018,7 +4018,7 @@ fn managed_positions(
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             &reply.reason,
                             &reviewed.action,
-                            reviewed.confidence,
+
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         ));
@@ -4076,7 +4076,7 @@ fn managed_positions(
                     draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                     &reason,
                     &reviewed.action,
-                    reviewed.confidence,
+
                     &reviewed.reason,
                     Some(&crate::review::AiMeta::from(&reviewed)),
                 ));
@@ -4099,7 +4099,7 @@ fn managed_positions(
                         draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                         "已有未完成的实盘开仓挂单，等待成交或对账",
                         &reviewed.action,
-                        reviewed.confidence,
+
                         &reviewed.reason,
                         Some(&crate::review::AiMeta::from(&reviewed)),
                     ));
@@ -4304,7 +4304,7 @@ fn managed_positions(
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             "",
                             &reviewed.action,
-                            reviewed.confidence,
+
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         )
@@ -4372,7 +4372,7 @@ fn managed_positions(
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             "",
                             &reviewed.action,
-                            reviewed.confidence,
+
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         )
@@ -4407,7 +4407,7 @@ fn managed_positions(
                     draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                     "同一根 K 线已开过单，忽略重复开仓",
                     &reviewed.action,
-                    reviewed.confidence,
+
                     &reviewed.reason,
                     Some(&crate::review::AiMeta::from(&reviewed)),
                 ));
@@ -4460,7 +4460,7 @@ fn managed_positions(
                 final_side.as_str(),
                 "",
                 &reviewed.action,
-                reviewed.confidence,
+
                 &reviewed.reason,
                 Some(&crate::review::AiMeta::from(&reviewed)),
             ));
@@ -4488,7 +4488,7 @@ fn managed_positions(
         decision_id: Option<&str>,
         ai_meta: Option<&crate::review::AiEntryMeta>,
     ) -> Result<(), String> {
-        tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_confidence,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
         let position_id = tx.last_insert_rowid();
         // 开仓费单独存一列：部分平仓要按比例分摊，不能从累计 fees 反推。
         // 旧库/测试夹具缺列时忽略，平仓侧会按 0 回退。
@@ -4500,11 +4500,10 @@ fn managed_positions(
             // 旧库/测试夹具可能没有这些列：忽略即可，不能因为审计字段缺列拖垮开仓。
             let scale = ai.scale.unwrap_or(if ai.reviewed { 1.0 } else { 0.0 });
             let _ = tx.execute(
-                "UPDATE positions SET ai_confidence=?1, ai_reason=?2, ai_action=?3, ai_scale=?4, \
-                 ai_reviewed=?5, ai_provider=?6, ai_model=?7, ai_prompt_profile=?8, ai_latency_ms=?9 \
-                 WHERE id=?10",
+                "UPDATE positions SET ai_reason=?1, ai_action=?2, ai_scale=?3, \
+                 ai_reviewed=?4, ai_provider=?5, ai_model=?6, ai_prompt_profile=?7, ai_latency_ms=?8 \
+                 WHERE id=?9",
                 (
-                    ai.confidence,
                     &ai.reason,
                     &ai.action,
                     scale,
@@ -6338,7 +6337,7 @@ fn managed_positions(
             &candles_4h,
             &candles_1d,
             "unknown",
-            0.0,
+
             &extras,
         ) {
             Ok(build) => build,
@@ -8224,7 +8223,6 @@ mod tests {
         let ai = crate::review::AiEntryMeta {
             reviewed: true,
             action: "open_long".to_string(),
-            confidence: 0.8,
             scale: Some(0.7),
             reason: "AI 同意".to_string(),
             provider: Some("deepseek".to_string()),
@@ -8248,7 +8246,7 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        let (action, scale, reviewed, provider, model, profile, latency, reason, confidence): (
+        let (action, scale, reviewed, provider, model, profile, latency, reason): (
             String,
             f64,
             i64,
@@ -8257,11 +8255,10 @@ mod tests {
             String,
             i64,
             String,
-            f64,
         ) = conn
             .query_row(
                 "SELECT ai_action,ai_scale,ai_reviewed,ai_provider,ai_model,ai_prompt_profile,\
-                 ai_latency_ms,ai_reason,ai_confidence FROM positions WHERE symbol='BTCUSDT'",
+                 ai_latency_ms,ai_reason FROM positions WHERE symbol='BTCUSDT'",
                 [],
                 |row| {
                     Ok((
@@ -8273,7 +8270,6 @@ mod tests {
                         row.get(5)?,
                         row.get(6)?,
                         row.get(7)?,
-                        row.get(8)?,
                     ))
                 },
             )
@@ -8286,7 +8282,6 @@ mod tests {
         assert_eq!(profile, "full");
         assert_eq!(latency, 1200);
         assert_eq!(reason, "AI 同意");
-        assert!((confidence - 0.8).abs() < 1e-9);
     }
 
     #[test]
@@ -8681,9 +8676,9 @@ mod tests {
                 return Ok(crate::review::ReviewDecision {
                     action: crate::review::ReviewAction::Reject,
 
-                    reason: "flat 候选不自动开仓".to_string(),
-                    confidence: 0.0,
-                    invalidation_price: None,
+            reason: "flat 候选不自动开仓".to_string(),
+
+            invalidation_price: None,
                     valid_bars: None,
                     data_quality: None,
                     rr_target: None,
@@ -8701,7 +8696,6 @@ mod tests {
                 action: crate::review::ReviewAction::Agree,
 
                 reason: "test approve".to_string(),
-                confidence: 0.0,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -9038,7 +9032,7 @@ mod tests {
             "signals": [{
                 "symbol": symbol,
                 "action": "long",
-                "confidence": 0.8,
+                "score": 0.8,
                 "expected_edge_bps": 18.0,
                 "horizon_bars": 8,
                 "stop_distance_pct": 1.5,
@@ -9933,7 +9927,6 @@ mod tests {
                 action: crate::review::ReviewAction::Reject,
 
                 reason: "test reject".to_string(),
-                confidence: 0.0,
                 invalidation_price: Some(97.5),
                 valid_bars: Some(6),
                 data_quality: Some(0.3),
@@ -10502,8 +10495,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 action: crate::review::ReviewAction::Agree,
 
                 reason: "counted approve".to_string(),
-                confidence: 0.8,
-                invalidation_price: None,
+                    invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -10643,8 +10635,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 action: crate::review::ReviewAction::Agree,
 
                 reason: "slow approve".to_string(),
-                confidence: 0.8,
-                invalidation_price: None,
+                    invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -10690,8 +10681,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Agree,
                 reason: "alternating approve".to_string(),
-                confidence: 0.8,
-                invalidation_price: None,
+                    invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -10839,11 +10829,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             "拒绝原因要带上评分口径: {}",
             error.reason
         );
-        assert!(
-            (error.confidence - 0.2).abs() < 1e-9,
-            "低分区拒单保留评分置信度: {}",
-            error.confidence
-        );
+
     }
 
     #[test]
@@ -10875,11 +10861,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .expect_err("空头 -0.2 应低分拒绝");
         assert_eq!(low.action, "reject");
         assert!(
-            (low.confidence - 0.2).abs() < 1e-9,
-            "低分拒单保留绝对强度: {}",
-            low.confidence
-        );
-        assert!(
+
             low.reason.contains("|-0.200|"),
             "拒绝原因要显示带符号评分和绝对值: {}",
             low.reason
@@ -10967,8 +10949,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 action: crate::review::ReviewAction::Agree,
 
                 reason: "scale test".to_string(),
-                confidence: 0.8,
-                invalidation_price: None,
+                    invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -11082,14 +11063,14 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .unwrap();
     }
 
-    fn install_model_signal(db: &Db, mode: &str, symbol: &str, action: &str, confidence: f64) {
+    fn install_model_signal(db: &Db, mode: &str, symbol: &str, action: &str, score: f64) {
         let signals = if action == "flat" {
             serde_json::json!([])
         } else {
             serde_json::json!([{
                 "symbol": symbol,
                 "action": action,
-                "confidence": confidence,
+                "score": score,
                 "expected_edge_bps": 18.0,
                 "horizon_bars": 8,
                 "stop_distance_pct": 1.5,
@@ -12591,7 +12572,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             vec![input],
             nanoquant_model_sdk::MarketContext {
                 regime: "unknown".into(),
-                regime_confidence: 0.0,
+
                 btc_return_24h: None,
                 universe_size: 1,
                 median_spread_bps: None,

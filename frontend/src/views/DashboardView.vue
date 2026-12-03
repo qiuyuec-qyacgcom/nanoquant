@@ -64,8 +64,7 @@ function aiTradeLabel(trade: any): string {
       ? '空'
       : (trade.ai_action || 'AI')
   const parts = [side]
-  const confidence = Number(trade.ai_confidence || 0)
-  if (confidence > 0) parts.push(`${(confidence * 100).toFixed(0)}%`)
+
   const scale = Number(trade.ai_scale || 0)
   if (scale > 0 && Math.abs(scale - 1) > 1e-9) parts.push(`×${scale.toFixed(2)}`)
   return parts.join(' · ')
@@ -197,7 +196,7 @@ const HALF_AI_GATE_LABELS: Record<string, string> = {
   ai_fail_open: 'AI 失败放行',
   ai_dq: 'AI 数据质量',
   ai_rr: 'AI 盈亏比',
-  ai_confidence: 'AI 置信度',
+
   ai_direction: 'AI 方向',
   other: '其他',
   none: '无闸门',
@@ -773,7 +772,7 @@ useSilentRefresh(load, 3000)
           </div>
         </div>
         <div class="hint">
-          最近 24 小时口径：AI 否决率 = AI 复核信号中否决占比（数据质量、盈亏比、置信度、方向，
+          最近 24 小时口径：AI 否决率 = AI 复核信号中否决占比（数据质量、盈亏比、方向，
           或 AI 明确 reject/hold）；fail-open 为 AI 复核失败后放行；
           排队 = 总耗时 - 供应商耗时 - 解析耗时，下限 0；
           盘口 stale 为本地 WebSocket 盘口过期并回退 REST 的进程累计比例。
@@ -876,7 +875,7 @@ useSilentRefresh(load, 3000)
               <th title="按逐仓公式估算的强平价, 仅供参考">强平(估)</th>
               <th title="与顶部「浮动盈亏」同一次请求实时读取 positionRisk，两者应一致；括号内为占保证金的收益率">浮盈亏 (ROI)</th>
               <th title="从开仓到现在的时长">持仓时长</th>
-              <th title="开仓时 AI 的置信度, 悬浮可看理由">AI</th>
+              <th title="开仓时 AI 的复核理由">AI</th>
               <th></th>
             </tr>
           </thead>
@@ -912,8 +911,8 @@ useSilentRefresh(load, 3000)
               </td>
               <td class="mono muted">{{ duration((Date.now() / 1000) - p.opened_at) }}</td>
               <td>
-                <span v-if="p.ai_confidence" class="tag tag-ai" :title="p.ai_reason">
-                  {{ (p.ai_confidence * 100).toFixed(0) }}%
+                <span v-if="p.ai_reason" class="tag tag-ai" :title="p.ai_reason">
+                  {{ p.ai_reason.slice(0, 6) }}
                 </span>
                 <span v-else class="muted">-</span>
               </td>
@@ -1094,7 +1093,7 @@ useSilentRefresh(load, 3000)
               </td>
               <td class="mono">{{ displayScore(s).text }}</td>
               <td>
-                <span v-if="s.ai_action" class="tag tag-ai">{{ s.ai_action }} · {{ ((s.ai_confidence || 0) * 100).toFixed(0) }}%</span>
+                <span v-if="s.ai_action" class="tag tag-ai">{{ s.ai_action }}</span>
                 <span v-else class="muted">-</span>
               </td>
               <td>

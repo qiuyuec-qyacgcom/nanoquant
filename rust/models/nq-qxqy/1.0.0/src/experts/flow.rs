@@ -29,21 +29,21 @@ pub fn evaluate(symbol: &SymbolFeatures) -> Option<Vote> {
         return None;
     }
     let mut score = weighted / weight;
-    let mut confidence = 0.45 + 0.25 * weight;
+    let mut vote_weight = 0.45 + 0.25 * weight;
     if let Some(spread) = symbol.spread_bps {
         if spread > 8.0 {
             score *= 0.3;
-            confidence *= 0.5;
+            vote_weight *= 0.5;
         }
     }
     if let Some(depth) = symbol.depth_usd {
         if depth < 50_000.0 {
             score *= 0.3;
-            confidence *= 0.5;
+            vote_weight *= 0.5;
         }
     }
     if score.abs() < 0.05 {
         return None;
     }
-    Some(Vote::new(score, confidence))
+    Some(Vote::new(score, vote_weight))
 }
