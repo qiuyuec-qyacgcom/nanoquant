@@ -232,7 +232,8 @@ async fn review_entry(
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
         json!({
             "side": side,
-            "score": proposal.quant_score,
+            // 方向分对空头是负数；AI 只应看到 0~1 的强度，方向由 side 表达。
+            "score": proposal.quant_score.map(f64::abs),
             "stop_price": proposal.stop_price,
             "take_profit": proposal.take_profit,
             "mark_price": proposal.mark_price,
