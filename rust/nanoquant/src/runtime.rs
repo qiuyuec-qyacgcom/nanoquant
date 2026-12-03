@@ -3025,6 +3025,7 @@ fn managed_positions(
             .and_then(|risk| risk["fee_rate_taker"].as_f64())
             .unwrap_or(0.0005);
         let mut closed = Vec::new();
+        let mut review_ids = Vec::new();
         let gateway = crate::live::HttpGateway::new();
         let mut gate = crate::submit::BanGate::with_until(0);
         for (symbol, side, stored_mark, opened_at) in locals {
@@ -3108,6 +3109,19 @@ fn managed_positions(
                 &reason,
             )? {
                 tx.commit().map_err(|error| error.to_string())?;
+                // 交易所止损/手动平仓也必须进入复盘与败率归因，
+                // 否则快速对账路径会漏掉 observe_loss。
+                if let Ok(Some(trade_id)) = conn
+                    .query_row(
+                        "SELECT id FROM trades WHERE mode='live' AND symbol=?1 AND side=?2 \
+                         ORDER BY id DESC LIMIT 1",
+                        (&symbol, &side),
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()
+                {
+                    review_ids.push(trade_id);
+                }
                 closed.push(serde_json::json!({
                     "symbol": symbol,
                     "side": side,
@@ -3116,6 +3130,9 @@ fn managed_positions(
                     "evidence": evidence,
                 }));
             }
+        }
+        if !review_ids.is_empty() {
+            self.spawn_reviews(&review_ids);
         }
         if !closed.is_empty() {
             self.events.record(
