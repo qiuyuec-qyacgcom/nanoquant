@@ -39,6 +39,10 @@
     "local_leverage_base": 10,
 
     "local_leverage_score_weight": 10,
+    "atr_leverage_enabled": true,
+    "atr_leverage_buffer_pct": 0.8,
+    "atr_leverage_min": 5,
+    "atr_leverage_max": 16,
     "margin_pct": 50.0,
     "max_exposure_pct": 2000.0,
     "max_same_direction": 0,
@@ -89,6 +93,9 @@
     "partial_tp_ratio": 0.5,
     "max_spread_bps": 8.0,
     "funding_veto_bps": 5,
+    "entry_position_guard_enabled": true,
+    "entry_position_guard_pct": 0.75,
+    "entry_position_guard_max_leverage": 10,
 
     "loss_signature": {
       "enabled": true

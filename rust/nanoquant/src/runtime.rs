@@ -3591,7 +3591,36 @@ let locals: Vec<(String, String, f64, i64)> = {
                         .iter()
                         .find(|signal| signal.symbol == *symbol)
                 });
-            let signal = match model_signal {
+            // 入场语境：前 24h 区间位置与趋势，用于高位追多保护和审计追溯。
+            let interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
+            let lookback = ((24 * 3600 * 1000) / interval_ms).max(2) as usize;
+            let prior = &market.candles[market.candles.len().saturating_sub(lookback)..];
+            let (range_low, range_high, prior_trend_pct) = if prior.is_empty() {
+                (0.0, 0.0, 0.0)
+            } else {
+                let low = prior
+                    .iter()
+                    .map(|candle| candle.low)
+                    .filter(|value| value.is_finite())
+                    .fold(f64::MAX, f64::min);
+                let high = prior
+                    .iter()
+                    .map(|candle| candle.high)
+                    .filter(|value| value.is_finite())
+                    .fold(f64::MIN, f64::max);
+                let base = prior[0].close;
+                (
+                    low,
+                    high,
+                    if base > 0.0 { (price / base - 1.0) * 100.0 } else { 0.0 },
+                )
+            };
+            let range_pos = if range_high > range_low && range_low.is_finite() {
+                ((price - range_low) / (range_high - range_low)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let mut signal = match model_signal {
                 Some(model_signal) => {
                     let input = crate::quant::ModelEntryInput {
                         signal: model_signal,
@@ -3656,6 +3685,23 @@ let locals: Vec<(String, String, f64, i64)> = {
                     continue;
                 }
             };
+            // 高位追多保护：多头在 24h 区间上沿附近时只降杠杆，不直接禁单。
+            let guard_enabled = strategy["entry_position_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true);
+            let guard_pct = strategy["entry_position_guard_pct"]
+                .as_f64()
+                .unwrap_or(0.75)
+                .clamp(0.5, 1.0);
+            let guard_max_leverage = strategy["entry_position_guard_max_leverage"]
+                .as_f64()
+                .unwrap_or(10.0)
+                .clamp(1.0, 100.0);
+            let guard_capped =
+                guard_enabled && signal.side == "long" && range_pos >= guard_pct;
+            if guard_capped {
+                signal.leverage = signal.leverage.min(guard_max_leverage);
+            }
             // 严格执行：量化没有方向就不开仓，也不再交给 AI 补方向。
             // 仍写一条 flat 审计，保留预览方向/评分，便于解释“扫描过但没开仓”。
             if signal.quant_side.is_none() {
@@ -3737,7 +3783,17 @@ let locals: Vec<(String, String, f64, i64)> = {
                 regime: regime.clone().unwrap_or_else(|| "unknown".to_string()),
                 sub_regime: "unknown".to_string(),
                 strategy_type: "nq_qxqy".to_string(),
-                regime_metrics: Value::Null,
+                regime_metrics: serde_json::json!({
+                    "range_low_24h": range_low,
+                    "range_high_24h": range_high,
+                    "range_pos_24h": range_pos,
+                    "prior_24h_trend_pct": prior_trend_pct,
+                    "entry_guard": {
+                        "enabled": guard_enabled,
+                        "capped": guard_capped,
+                        "max_leverage": guard_max_leverage,
+                    },
+                }),
                 score: signal.score,
                 mark_price: price,
                 filter: *filter,

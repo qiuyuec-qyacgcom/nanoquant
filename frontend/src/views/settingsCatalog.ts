@@ -39,7 +39,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '入场过滤',
       hint: '任一项不达标都不开仓',
-      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps'],
+      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage'],
     },
     {
       title: '败率特征门禁',
@@ -100,6 +100,10 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'max_leverage',
         'local_leverage_base',
         'local_leverage_score_weight',
+        'atr_leverage_enabled',
+        'atr_leverage_buffer_pct',
+        'atr_leverage_min',
+        'atr_leverage_max',
         'max_exposure_pct',
         'max_same_direction',
         'correlation_limit',

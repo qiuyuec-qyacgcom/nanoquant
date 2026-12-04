@@ -81,6 +81,40 @@ pub(crate) fn local_leverage(
         .round()
 }
 
+/// ATR 动态杠杆上限：让 1.8×ATR 的止损距离始终小于强平距离。
+///
+/// `allowed = floor(100 / (stop_atr_mult × atr_pct + buffer_pct))`，
+/// 其中 buffer 覆盖维持保证金与滑点/跳空；结果夹到配置的上下限。
+pub(crate) fn atr_leverage_cap(risk: &Value, atr_pct: f64) -> Option<f64> {
+    if !risk["atr_leverage_enabled"].as_bool().unwrap_or(true) {
+        return None;
+    }
+    if !(atr_pct.is_finite() && atr_pct > 0.0) {
+        return None;
+    }
+    let stop_mult = risk["stop_distance_atr_mult"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.8);
+    let buffer = risk["atr_leverage_buffer_pct"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(0.8);
+    let min_cap = risk["atr_leverage_min"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(5.0);
+    let max_cap = risk["atr_leverage_max"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(16.0);
+    let distance_pct = stop_mult * atr_pct + buffer;
+    if !(distance_pct.is_finite() && distance_pct > 0.0) {
+        return None;
+    }
+    Some((100.0 / distance_pct).floor().clamp(min_cap, max_cap))
+}
+
 /// NQ-QXQY 模型方向的输入：模型只给方向/评分/止损建议，杠杆与仓位仍由本地风控计算。
 pub(crate) struct ModelEntryInput<'a> {
     pub(crate) signal: &'a Signal,
@@ -128,6 +162,9 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         lower as f64,
         upper as f64,
     );
+    // ATR 越高，1.8×ATR 止损离强平价越近；用动态上限把杠杆压在爆仓线以内。
+    let leverage = atr_leverage_cap(input.risk, input.atr_pct)
+        .map_or(leverage, |cap| leverage.min(cap));
     let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
     // 止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，不再按保证金收益率换算。
     let take_profit_mult = input.strategy["take_profit_atr_mult"]
@@ -395,6 +432,23 @@ mod tests {
             first,
             decision_id_of("demo", "BTCUSDT", 1_700_000_000_000, "short"),
             "方向不同是两次决策"
+        );
+    }
+
+    #[test]
+    fn atr_leverage_cap_keeps_stop_inside_liquidation_distance() {
+        let risk = json!({
+            "stop_distance_atr_mult": 1.8,
+            "atr_leverage_buffer_pct": 0.8,
+            "atr_leverage_min": 5.0,
+            "atr_leverage_max": 16.0,
+        });
+        assert_eq!(atr_leverage_cap(&risk, 1.0), Some(16.0));
+        assert_eq!(atr_leverage_cap(&risk, 5.0), Some(10.0));
+        assert_eq!(atr_leverage_cap(&risk, 10.0), Some(5.0));
+        assert_eq!(
+            atr_leverage_cap(&json!({"atr_leverage_enabled": false}), 2.0),
+            None
         );
     }
 

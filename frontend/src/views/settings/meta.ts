@@ -140,6 +140,39 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: '评分相对 0.5 每高 1.0 增加的杠杆；0=评分不影响杠杆',
   },
+  atr_leverage_enabled: {
+    label: 'ATR 动态杠杆',
+    hint: '按 ATR 止损距离自动压低杠杆，保证止损距离小于强平距离；关闭后只受上下限约束',
+  },
+  atr_leverage_buffer_pct: {
+    label: '强平缓冲',
+    unit: '%',
+    hint: 'ATR 止损之外的强平缓冲，覆盖维持保证金与滑点；0.8 表示 0.8%',
+  },
+  atr_leverage_min: {
+    label: 'ATR 杠杆下限',
+    unit: 'x',
+    hint: 'ATR 动态上限的最低值；高波动时杠杆不会低于该值',
+  },
+  atr_leverage_max: {
+    label: 'ATR 杠杆上限',
+    unit: 'x',
+    hint: 'ATR 动态上限的最高值；低波动时杠杆不会高于该值',
+  },
+  entry_position_guard_enabled: {
+    label: '高位追多保护',
+    hint: '多头价格位于前 24h 区间高位时自动压低杠杆，不直接禁单',
+  },
+  entry_position_guard_pct: {
+    label: '高位阈值',
+    unit: '%',
+    hint: '价格位于前 24h 区间上方的比例；75 表示进入区间最高 25% 时触发保护',
+  },
+  entry_position_guard_max_leverage: {
+    label: '高位杠杆上限',
+    unit: 'x',
+    hint: '触发高位追多保护后允许的最大杠杆；建议 8–10',
+  },
   max_exposure_pct: { label: '总敞口上限', unit: '%', hint: '所有持仓名义额 / 权益' },
   max_same_direction: {
     label: '同向持仓上限',
