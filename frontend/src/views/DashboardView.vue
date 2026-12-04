@@ -7,7 +7,6 @@ import EnvironmentSwitch from '../components/EnvironmentSwitch.vue'
 import EventFeed from '../components/EventFeed.vue'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
-import { visibleEvents } from '../utils/events'
 import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
 
 import { duration, EXIT_LABELS, fmt, numClass, px, timeStr, usdt } from '../utils/format'
@@ -16,7 +15,7 @@ import { displayDirection, displayScore } from '../utils/signalAudit'
 interface EquityPoint { ts: number; wallet: number; unrealized: number; available: number; margin_used: number; positions: number }
 
 const app = useAppStore()
-const visibleAppEvents = computed(() => visibleEvents(app.events))
+const visibleAppEvents = computed(() => app.events)
 const equity = ref<EquityPoint[]>([])
 const trades = ref<any[]>([])
 const signals = ref<any[]>([])

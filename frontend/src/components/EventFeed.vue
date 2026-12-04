@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { EventItem } from '../types'
-import { visibleEvents } from '../utils/events'
 import { timeStr } from '../utils/format'
 
 const props = defineProps<{ events: EventItem[]; height?: string }>()
-const visible = computed(() => visibleEvents(props.events))
+const visible = computed(() => props.events)
 </script>
 
 <template>
