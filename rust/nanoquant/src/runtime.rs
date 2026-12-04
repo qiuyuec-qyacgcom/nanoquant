@@ -7523,7 +7523,9 @@ let locals: Vec<(String, String, f64, i64)> = {
         snapshot: &crate::providers::TradingSnapshot,
     ) -> Result<Value, String> {
         type OrderIdentity = (String, String, String);
-        let mut stmt = conn.prepare("SELECT symbol, client_order_id, exchange_order_id FROM orders WHERE mode=?1 AND lower(status) IN ('new','pending','partially_filled') ORDER BY id")
+        // 只对账开仓单：保护单走 Algo 接口，不在 /fapi/v1/openOrders 里；
+        // 把保护单算进来会永久制造 local_only，进而阻断所有新开仓与审计。
+        let mut stmt = conn.prepare("SELECT symbol, client_order_id, exchange_order_id FROM orders WHERE mode=?1 AND purpose='entry' AND lower(status) IN ('new','pending','partially_filled') ORDER BY id")
             .map_err(|error| error.to_string())?;
         let rows = stmt
             .query_map([mode], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -7531,9 +7533,11 @@ let locals: Vec<(String, String, f64, i64)> = {
         let local = rows
             .collect::<Result<Vec<OrderIdentity>, _>>()
             .map_err(|error| error.to_string())?;
+        // 交易所侧同样排除 reduce-only（保护腿），只保留可能重复开仓的普通单。
         let venue: Vec<OrderIdentity> = snapshot
             .open_orders
             .iter()
+            .filter(|order| !order.reduce_only)
             .map(|order| {
                 (
                     order.symbol.clone(),
@@ -11398,8 +11402,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .collect();
         db.lock()
             .execute_batch(
-                "INSERT INTO orders(symbol,client_order_id,exchange_order_id,mode,status) \
-                 VALUES('BTCUSDT','entry-1','','demo','pending');",
+                "INSERT INTO orders(symbol,client_order_id,exchange_order_id,mode,status,purpose) \
+                 VALUES('BTCUSDT','entry-1','','demo','pending','entry');",
             )
             .unwrap();
         runtime.persist_snapshot("demo", &fresh).unwrap();
@@ -12325,14 +12329,45 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
+    async fn protection_orders_do_not_create_phantom_local_only_differences() {
+        use crate::providers::{DemoProvider, SnapshotProvider};
+        let db = test_db();
+        // 保护单是 Algo 单，不在 /fapi/v1/openOrders 里；不能因此阻断新开仓。
+        db.lock()
+            .execute_batch(
+                "INSERT INTO orders(symbol, client_order_id, exchange_order_id, mode, status, purpose, reduce_only) VALUES
+                 ('BTCUSDT','aos_stop','4000001','live','NEW','stop_loss',1),
+                 ('BTCUSDT','aos_tp','4000002','live','NEW','take_profit',1);",
+            )
+            .unwrap();
+        let snapshot = DemoProvider::new().snapshot().await.unwrap();
+        test_runtime(&db)
+            .persist_snapshot("live", &snapshot)
+            .unwrap();
+        let conn = db.lock();
+        let report: String = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='order_differences.live'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&report).unwrap(),
+            serde_json::json!({"local_only": [], "venue_only": []}),
+            "保护单不是开仓单，不能计入本地幽灵单"
+        );
+    }
+
+    #[tokio::test]
     async fn missing_open_order_remains_pending_and_is_reported() {
         use crate::providers::{DemoProvider, SnapshotProvider};
         let db = test_db();
         db.lock().execute_batch(
-            "INSERT INTO orders(symbol, client_order_id, exchange_order_id, mode, status) VALUES
-             ('BTCUSDT','entry-1','','demo','pending'),
-             ('BTCUSDT','live-1','','live','NEW'),
-             ('BTCUSDT','done-1','15','demo','FILLED');",
+            "INSERT INTO orders(symbol, client_order_id, exchange_order_id, mode, status, purpose) VALUES
+             ('BTCUSDT','entry-1','','demo','pending','entry'),
+             ('BTCUSDT','live-1','','live','NEW','entry'),
+             ('BTCUSDT','done-1','15','demo','FILLED','entry');",
         ).unwrap();
         let snapshot = DemoProvider::new().snapshot().await.unwrap();
         test_runtime(&db)
