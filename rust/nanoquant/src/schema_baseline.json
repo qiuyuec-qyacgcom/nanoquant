@@ -3980,7 +3980,7 @@
     },
     {
       "name": "loss_signature_candidates",
-      "sql": "CREATE TABLE loss_signature_candidates (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tcode TEXT NOT NULL, \n\tname TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\toperator TEXT NOT NULL DEFAULT 'gt', \n\tthreshold REAL NOT NULL, \n\tsource_observation_ids TEXT NOT NULL DEFAULT '[]', \n\tsample_n INTEGER NOT NULL DEFAULT 0, \n\tloss_rate REAL NOT NULL DEFAULT 0, \n\tstatus TEXT NOT NULL DEFAULT 'pending', \n\treviewed_at INTEGER, \n\treviewer TEXT NOT NULL DEFAULT '', \n\tnote TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE loss_signature_candidates (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tcode TEXT NOT NULL, \n\tname TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\toperator TEXT NOT NULL DEFAULT 'gt', \n\tthreshold REAL NOT NULL, \n\tsource_observation_ids TEXT NOT NULL DEFAULT '[]', \n\tsample_n INTEGER NOT NULL DEFAULT 0, \n\tloss_rate REAL NOT NULL DEFAULT 0, \n\tstatus TEXT NOT NULL DEFAULT 'watching', \n\treviewed_at INTEGER, \n\treviewer TEXT NOT NULL DEFAULT '', \n\tnote TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
       "columns": [
         {
           "cid": 0,
@@ -4067,7 +4067,7 @@
           "name": "status",
           "type": "TEXT",
           "notnull": true,
-          "default": "'pending'",
+          "default": "'watching'",
           "pk": false
         },
         {

@@ -1,4 +1,4 @@
-//! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
+﻿//! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
-use crate::loss_signature::{load_all, load_by_id, normalize_operator, LossSignature};
+use crate::loss_signature::{
+    load_all, load_by_id, normalize_operator, observation_config, operator_hits,
+    parse_entry_features, LossSignature,
+};
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -359,6 +362,78 @@ async fn update_status(
     Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
 }
 
+fn candidate_control_stats(
+    conn: &rusqlite::Connection,
+    feature_key: &str,
+    operator: &str,
+    threshold: f64,
+) -> Value {
+    let empty = json!({
+        "match_n": 0,
+        "match_loss_rate": null,
+        "control_n": 0,
+        "control_loss_rate": null,
+        "lift_pp": null,
+    });
+    let cutoff = crate::now() - 30 * 86_400;
+    let mut stmt = match conn.prepare(
+        "SELECT pnl, features FROM trades WHERE closed_at>=?1 AND features IS NOT NULL",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return empty,
+    };
+    let rows = match stmt.query_map([cutoff], |row| {
+        Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
+    }) {
+        Ok(rows) => rows,
+        Err(_) => return empty,
+    };
+    let mut match_n = 0i64;
+    let mut match_loss = 0i64;
+    let mut control_n = 0i64;
+    let mut control_loss = 0i64;
+    for (pnl, raw) in rows.flatten() {
+        let value: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let features = parse_entry_features(&value);
+        let hit = features
+            .get(feature_key)
+            .copied()
+            .is_some_and(|value| operator_hits(operator, value, threshold));
+        if hit {
+            match_n += 1;
+            if pnl <= 0.0 {
+                match_loss += 1;
+            }
+        } else {
+            control_n += 1;
+            if pnl <= 0.0 {
+                control_loss += 1;
+            }
+        }
+    }
+    let match_rate = if match_n > 0 {
+        Some((match_loss as f64 / match_n as f64 * 100.0 * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    let control_rate = if control_n > 0 {
+        Some((control_loss as f64 / control_n as f64 * 100.0 * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    let lift_pp = match (match_rate, control_rate) {
+        (Some(a), Some(b)) => Some(((a - b) * 100.0).round() / 100.0),
+        _ => None,
+    };
+    json!({
+        "match_n": match_n,
+        "match_loss_rate": match_rate,
+        "control_n": control_n,
+        "control_loss_rate": control_rate,
+        "lift_pp": lift_pp,
+    })
+}
+
 #[derive(Deserialize, Default)]
 struct CandidatesQuery {
     #[serde(default)]
@@ -371,15 +446,20 @@ async fn candidates(
 ) -> Result<Json<Value>, ApiError> {
     let status = query.status.unwrap_or_else(|| "pending".to_string());
     let conn = db.lock();
+    let config = observation_config(&conn);
     let mut stmt = conn
         .prepare(
             "SELECT id,ts,code,name,rule_kind,operator,threshold,source_observation_ids,sample_n,\
              loss_rate,status,reviewed_at,reviewer,note FROM loss_signature_candidates \
-             WHERE (?1='' OR status=?1) ORDER BY ts DESC LIMIT 200",
+             WHERE (?1='' OR \
+                    (?1='pending' AND status='pending' AND sample_n>=?2) OR \
+                    (?1='watching' AND (status='watching' OR (status='pending' AND sample_n<?2))) OR \
+                    (?1 NOT IN ('pending','watching') AND status=?1)) \
+             ORDER BY sample_n DESC, ts DESC LIMIT 200",
         )
         .map_err(|error| internal(error.to_string()))?;
-    let items: Vec<Value> = stmt
-        .query_map([&status], |row| {
+    let mut items: Vec<Value> = stmt
+        .query_map(rusqlite::params![&status, config.min_evidence_n], |row| {
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
                 "ts": row.get::<_, i64>(1)?,
@@ -401,14 +481,53 @@ async fn candidates(
         .map_err(|error| internal(error.to_string()))?
         .flatten()
         .collect();
+    for item in &mut items {
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        let feature_key = object
+            .get("feature_key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let operator = object
+            .get("operator")
+            .and_then(Value::as_str)
+            .unwrap_or("gt")
+            .to_string();
+        let threshold = object.get("threshold").and_then(Value::as_f64).unwrap_or(0.0);
+        let stats = candidate_control_stats(&conn, &feature_key, &operator, threshold);
+        if let Some(stats) = stats.as_object() {
+            for (key, value) in stats {
+                object.insert(key.clone(), value.clone());
+            }
+            if let Some(value) = stats.get("match_loss_rate") {
+                object.insert("loss_rate".to_string(), value.clone());
+            }
+        }
+    }
     let pending: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM loss_signature_candidates WHERE status='pending'",
-            [],
+            "SELECT COUNT(*) FROM loss_signature_candidates \
+             WHERE status='pending' AND sample_n>=?1",
+            [config.min_evidence_n],
             |row| row.get(0),
         )
         .unwrap_or(0);
-    Ok(Json(json!({"items": items, "pending": pending})))
+    let watching: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loss_signature_candidates \
+             WHERE status='watching' OR (status='pending' AND sample_n<?1)",
+            [config.min_evidence_n],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    Ok(Json(json!({
+        "items": items,
+        "pending": pending,
+        "watching": watching,
+        "min_evidence_n": config.min_evidence_n,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -446,19 +565,25 @@ async fn approve_candidate(
         return Err(bad("批准时必须填写有限 threshold"));
     }
     let conn = db.lock();
-    let candidate: Option<(String, String, i64, f64, String)> = conn
+    let candidate: Option<(String, String, i64, String)> = conn
         .query_row(
-            "SELECT code,status,sample_n,loss_rate,name FROM loss_signature_candidates WHERE id=?1",
+            "SELECT code,status,sample_n,name FROM loss_signature_candidates WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|error| internal(error.to_string()))?;
-    let Some((candidate_code, status, sample_n, loss_rate, candidate_name)) = candidate else {
+    let Some((candidate_code, status, sample_n, candidate_name)) = candidate else {
         return Err(not_found(format!("候选 {id} 不存在")));
     };
     if status != "pending" {
         return Err(bad("只有 pending 候选可以批准"));
+    }
+    let min_evidence = observation_config(&conn).min_evidence_n;
+    if sample_n < min_evidence {
+        return Err(bad(format!(
+            "证据不足：当前 {sample_n} 条亏损样本，至少需要 {min_evidence} 条独立亏损样本"
+        )));
     }
     let exists: bool = conn
         .query_row(
@@ -470,10 +595,12 @@ async fn approve_candidate(
     if exists {
         return Err(bad(format!("code {code} 已存在")));
     }
+    let stats = candidate_control_stats(&conn, &feature_key, &operator, body.threshold);
     let evidence = json!({
         "n": sample_n,
-        "loss_rate": loss_rate,
-        "lift_pp": Value::Null,
+        "loss_rate": stats["match_loss_rate"].clone(),
+        "control_loss_rate": stats["control_loss_rate"].clone(),
+        "lift_pp": stats["lift_pp"].clone(),
         "source_candidate": candidate_code,
         "updated_at": crate::now(),
     });
@@ -540,7 +667,7 @@ async fn reject_candidate(
     let changed = conn
         .execute(
             "UPDATE loss_signature_candidates SET status='rejected', reviewed_at=?1, reviewer=?2, \
-             note=?3 WHERE id=?4 AND status='pending'",
+             note=?3 WHERE id=?4 AND status IN ('pending','watching')",
             rusqlite::params![
                 crate::now(),
                 body.reviewer.unwrap_or_else(|| "manual".to_string()),

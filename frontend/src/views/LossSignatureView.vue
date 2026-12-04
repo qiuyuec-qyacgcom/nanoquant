@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
 import { timeStr } from '../utils/format'
@@ -31,19 +31,28 @@ interface Candidate {
   operator: string
   threshold: number
   sample_n: number
-  loss_rate: number
+  loss_rate: number | null
+  match_n?: number
+  match_loss_rate?: number | null
+  control_n?: number
+  control_loss_rate?: number | null
+  lift_pp?: number | null
   status: string
   note: string
 }
 
 const signatures = ref<Signature[]>([])
 const candidates = ref<Candidate[]>([])
+const watching = ref<Candidate[]>([])
 const observations = ref<any[]>([])
 const observationStats = ref<any>(null)
 const hits = ref<any[]>([])
 const hitsStats = ref<any[]>([])
 
 const pending = ref(0)
+const watchingCount = ref(0)
+const minEvidence = ref(3)
+const showWatching = ref(false)
 const loading = ref(false)
 const error = ref('')
 
@@ -61,15 +70,19 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [lib, cand, obs, hit] = await Promise.all([
+    const [lib, cand, watch, obs, hit] = await Promise.all([
       http.get('/loss-signatures'),
       http.get('/loss-signatures/candidates?status=pending'),
+      http.get('/loss-signatures/candidates?status=watching'),
       http.get('/loss-signatures/observations?days=7'),
       http.get('/loss-signatures/hits?days=7'),
     ])
     signatures.value = lib.items || []
     candidates.value = cand.items || []
+    watching.value = watch.items || []
     pending.value = cand.pending || 0
+    watchingCount.value = watch.watching || watching.value.length
+    minEvidence.value = cand.min_evidence_n || 3
     observations.value = obs.items || []
     observationStats.value = obs.stats || null
     hits.value = hit.items || []
@@ -110,6 +123,10 @@ async function editThreshold(signature: Signature) {
 }
 
 async function approve(candidate: Candidate) {
+  if (candidate.sample_n < minEvidence.value) {
+    window.alert(`证据不足：当前 ${candidate.sample_n} 条，至少需要 ${minEvidence.value} 条独立亏损样本`)
+    return
+  }
   const code = window.prompt('批准后使用的 code（例如 S8）', candidate.code)
   if (!code) return
   const featureKey = window.prompt('特征键 feature_key（候选 features 中的数值键，可任意命名）', candidate.feature_key)
@@ -165,6 +182,17 @@ function opText(operator: string) {
   return operator === 'lt' ? '<' : '>'
 }
 
+function fmtPct(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)}%` : '—'
+}
+
+
+function fmtLift(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? `${value > 0 ? '+' : ''}${value.toFixed(1)}pp`
+    : '—'
+}
+
 async function reject(candidate: Candidate) {
   const note = window.prompt('驳回理由', '') || ''
   await http.post(`/loss-signatures/candidates/${candidate.id}/reject`, { reviewer: 'manual', note })
@@ -195,6 +223,7 @@ onMounted(load)
           <span class="tag tag-dim">生效 {{ enabledCount }}</span>
           <span class="tag tag-short">失效提示 {{ staleCount }}</span>
           <span class="tag tag-dim">待审 {{ pending }}</span>
+          <span class="tag tag-dim">观察中 {{ watchingCount }}</span>
           <button class="btn btn-sm" :disabled="loading" @click="createSignature">新增条目</button>
           <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
         </div>
@@ -239,13 +268,16 @@ onMounted(load)
 
     <div class="panel">
       <div class="panel-hd">
-        <span class="panel-title">待审新特征</span>
+        <div class="stack" style="gap: 3px">
+          <span class="panel-title">待审新特征</span>
+          <span class="hint">只有累计 ≥ {{ minEvidence }} 条独立亏损样本才会进入待审；先看亏率、对照亏率和提升再决定。</span>
+        </div>
         <span class="tag tag-dim">{{ pending }} 条</span>
       </div>
       <div class="panel-body" style="overflow: auto">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>候选 code</th><th>特征键</th><th>方向</th><th>阈值</th><th>样本</th><th>说明</th><th>操作</th></tr>
+            <tr><th>时间</th><th>候选 code</th><th>特征键</th><th>方向</th><th>阈值</th><th>样本</th><th>亏率</th><th>对照亏率</th><th>提升</th><th>说明</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="row in candidates" :key="row.id">
@@ -255,13 +287,50 @@ onMounted(load)
               <td class="mono">{{ opText(row.operator) }}</td>
               <td class="mono">{{ row.threshold }}</td>
               <td class="mono">{{ row.sample_n }}</td>
+              <td class="mono">{{ fmtPct(row.match_loss_rate) }}</td>
+              <td class="mono">{{ fmtPct(row.control_loss_rate) }}</td>
+              <td class="mono" :class="(row.lift_pp ?? 0) > 0 ? 'up' : (row.lift_pp ?? 0) < 0 ? 'down' : ''">{{ fmtLift(row.lift_pp) }}</td>
               <td>{{ row.note }}</td>
               <td>
-                <button class="btn btn-xs" @click="approve(row)">批准</button>
+                <button class="btn btn-xs" :disabled="row.sample_n < minEvidence" @click="approve(row)">批准</button>
                 <button class="btn btn-xs" style="margin-left: 4px" @click="reject(row)">驳回</button>
               </td>
             </tr>
-            <tr v-if="!candidates.length"><td colspan="7" class="empty">没有待审候选</td></tr>
+            <tr v-if="!candidates.length"><td colspan="11" class="empty">没有达到证据门槛的待审候选</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <div class="stack" style="gap: 3px">
+          <span class="panel-title">观察中特征</span>
+          <span class="hint">同一笔亏损可能提取多条特征；未达到 {{ minEvidence }} 条独立亏损样本前只观察，不进入待审。</span>
+        </div>
+        <div class="right">
+          <span class="tag tag-dim">{{ watchingCount }} 条</span>
+          <button class="btn btn-sm" @click="showWatching = !showWatching">{{ showWatching ? '收起' : '查看' }}</button>
+        </div>
+      </div>
+      <div v-if="showWatching" class="panel-body" style="overflow: auto">
+        <table class="table">
+          <thead>
+            <tr><th>时间</th><th>特征键</th><th>方向</th><th>阈值</th><th>样本</th><th>亏率</th><th>对照亏率</th><th>说明</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in watching" :key="row.id">
+              <td class="mono">{{ timeStr(row.ts) }}</td>
+              <td class="mono">{{ row.feature_key }}</td>
+              <td class="mono">{{ opText(row.operator) }}</td>
+              <td class="mono">{{ row.threshold }}</td>
+              <td class="mono">{{ row.sample_n }}</td>
+              <td class="mono">{{ fmtPct(row.match_loss_rate) }}</td>
+              <td class="mono">{{ fmtPct(row.control_loss_rate) }}</td>
+              <td>{{ row.note }}</td>
+              <td><button class="btn btn-xs" @click="reject(row)">忽略</button></td>
+            </tr>
+            <tr v-if="!watching.length"><td colspan="9" class="empty">没有观察中的特征</td></tr>
           </tbody>
         </table>
       </div>

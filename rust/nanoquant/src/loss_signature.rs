@@ -171,7 +171,7 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
          rule_kind TEXT NOT NULL, operator TEXT NOT NULL DEFAULT 'gt', threshold REAL NOT NULL, \
          source_observation_ids TEXT NOT NULL DEFAULT '[]', \
          sample_n INTEGER NOT NULL DEFAULT 0, loss_rate REAL NOT NULL DEFAULT 0, \
-         status TEXT NOT NULL DEFAULT 'pending', reviewed_at INTEGER, reviewer TEXT NOT NULL DEFAULT '', \
+         status TEXT NOT NULL DEFAULT 'watching', reviewed_at INTEGER, reviewer TEXT NOT NULL DEFAULT '', \
          note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL); \
          CREATE INDEX IF NOT EXISTS ix_loss_signature_candidates_status ON loss_signature_candidates(status, ts);",
     )
@@ -573,16 +573,27 @@ fn day_start(now: i64) -> i64 {
     (local / 86_400) * 86_400 - 8 * 3600
 }
 
-fn parse_entry_features(features: &Value) -> BTreeMap<String, f64> {
+pub(crate) fn parse_entry_features(features: &Value) -> BTreeMap<String, f64> {
     let source = features
         .get("entry_snapshot")
         .filter(|value| value.is_object())
         .unwrap_or(features);
     let mut out = BTreeMap::new();
-    if let Some(object) = source.as_object() {
+    for container in [features, source] {
+        let Some(object) = container.as_object() else {
+            continue;
+        };
         for (key, value) in object {
             if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
                 out.insert(key.clone(), number);
+            }
+        }
+        // 模型评分/边际等字段在 journal_snapshot 里，也必须能作为可回测特征。
+        if let Some(snapshot) = object.get("journal_snapshot").and_then(Value::as_object) {
+            for (key, value) in snapshot {
+                if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
+                    out.insert(key.clone(), number);
+                }
             }
         }
     }
@@ -695,8 +706,12 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         "roi_pct": trade.2,
         "entry": entry_values,
         "library": library,
-        "instruction": "只提取可量化特征，输出 JSON: {\"features\":[{\"key\":\"<特征键>\",\"value\":1.2,\"operator\":\"gt|lt\",\"note\":\"一句话\"}],\"summary\":\"中文结论\",\"existing\":[\"库内命中的条目 code\"]}。key 可自由命名但须与 entry 中的字段同义；不得建议放宽风控、加杠杆或修改止损。",
+        "instruction": "只提取最多 3 个可量化特征，优先复用 library 已有的 feature_key 和 entry 中存在的字段；输出 JSON: {\"features\":[{\"key\":\"<特征键>\",\"value\":1.2,\"operator\":\"gt|lt\",\"note\":\"一句话\"}],\"summary\":\"中文结论\",\"existing\":[\"库内命中的条目 code\"]}。不得提出无法从 entry 计算的指标；不得建议放宽风控、加杠杆或修改止损。",
     });
+    let measurable: HashSet<String> = match context.get("entry").and_then(Value::as_object) {
+        Some(entry) => entry.keys().cloned().collect(),
+        None => HashSet::new(),
+    };
     let start = std::time::Instant::now();
     let ai = ai_observe(state, &context).await;
     let latency = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
@@ -704,6 +719,11 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         Ok(value) => (value.0, value.1, value.2, value.3, String::new()),
         Err(error) => (BTreeMap::new(), String::new(), Vec::new(), String::new(), error),
     };
+    // AI 可能返回同义键或无法回测的键；只保留 entry 里可计算、或库内已经使用的特征键。
+    let features: BTreeMap<String, (f64, String, String)> = features
+        .into_iter()
+        .filter(|(key, _)| measurable.contains(key) || active.iter().any(|s| s.feature_key == *key))
+        .collect();
     let ai_values: Value = features
         .iter()
         .map(|(key, (value, note, operator))| {
@@ -826,6 +846,9 @@ async fn ai_observe(
     let mut features = BTreeMap::new();
     if let Some(items) = data.get("features").and_then(Value::as_array) {
         for item in items {
+            if features.len() >= 3 {
+                break;
+            }
             let Some(key) = item.get("key").and_then(Value::as_str) else {
                 continue;
             };
@@ -864,42 +887,35 @@ fn seed_candidates(
         {
             continue;
         }
-        let existing: Option<(i64, String, i64)> = conn
+        let existing: Option<(i64, String, i64, String)> = conn
             .query_row(
-                "SELECT id,code,sample_n FROM loss_signature_candidates \
-                 WHERE rule_kind=?1 AND status='pending' ORDER BY id LIMIT 1",
+                "SELECT id,code,sample_n,status FROM loss_signature_candidates \
+                 WHERE rule_kind=?1 AND status IN ('watching','pending') ORDER BY id LIMIT 1",
                 [key.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
         let now = crate::now();
-        if let Some((id, _code, sample_n)) = existing {
+        if let Some((id, _code, sample_n, _status)) = existing {
             let sample_n = sample_n.saturating_add(1);
-            if sample_n >= config.min_evidence_n {
-                conn.execute(
-                    "UPDATE loss_signature_candidates SET sample_n=?1, threshold=?2, operator=?3, \
-                     source_observation_ids=json_insert(COALESCE(source_observation_ids,'[]'),'$[#]',?4), \
-                     note=?5 WHERE id=?6",
-                    params![
-                        sample_n,
-                        value,
-                        operator,
-                        observation_id,
-                        format!("累计 {sample_n} 条亏损样本，达到最少证据门槛，待人工确认"),
-                        id
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
+            let next_status = if sample_n >= config.min_evidence_n {
+                "pending"
             } else {
-                conn.execute(
-                    "UPDATE loss_signature_candidates SET sample_n=?1, threshold=?2, operator=?3, \
-                     source_observation_ids=json_insert(COALESCE(source_observation_ids,'[]'),'$[#]',?4) \
-                     WHERE id=?5",
-                    params![sample_n, value, operator, observation_id, id],
-                )
-                .map_err(|error| error.to_string())?;
-            }
+                "watching"
+            };
+            let note = if next_status == "pending" {
+                format!("累计 {sample_n} 条亏损样本，达到最少证据门槛，待人工确认")
+            } else {
+                format!("观察中：累计 {sample_n}/{} 条亏损样本", config.min_evidence_n)
+            };
+            conn.execute(
+                "UPDATE loss_signature_candidates SET sample_n=?1, threshold=?2, operator=?3, \
+                 source_observation_ids=json_insert(COALESCE(source_observation_ids,'[]'),'$[#]',?4), \
+                 status=?5, note=?6 WHERE id=?7",
+                params![sample_n, value, operator, observation_id, next_status, note, id],
+            )
+            .map_err(|error| error.to_string())?;
             continue;
         }
         let next: i64 = conn
@@ -910,10 +926,16 @@ fn seed_candidates(
                 |row| row.get(0),
             )
             .unwrap_or(8);
+        let initial_status = if config.min_evidence_n <= 1 { "pending" } else { "watching" };
+        let initial_note = if initial_status == "pending" {
+            "达到最少证据门槛，待人工确认"
+        } else {
+            "观察中：首条亏损样本，等待重复出现"
+        };
         conn.execute(
             "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,operator,threshold,\
              source_observation_ids,sample_n,loss_rate,status,note,created_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,json_array(?7),1,100.0,'pending',?8,?1)",
+             VALUES(?1,?2,?3,?4,?5,?6,json_array(?7),1,0.0,?8,?9,?1)",
             params![
                 now,
                 format!("S{next}"),
@@ -922,11 +944,8 @@ fn seed_candidates(
                 operator,
                 value,
                 observation_id,
-                if config.min_evidence_n <= 1 {
-                    "达到最少证据门槛，待人工确认"
-                } else {
-                    "AI 归因提取的新特征，待人工确认并积累证据"
-                }
+                initial_status,
+                initial_note
             ],
         )
         .map_err(|error| format!("写入败率候选失败: {error}"))?;
@@ -1327,7 +1346,7 @@ mod tests {
             .unwrap();
         assert_eq!(code, "S7");
         assert_eq!(sample_n, 1);
-        assert_eq!(status, "pending");
+        assert_eq!(status, "watching", "首条证据只能进入观察区，不能直接待审");
 
         seed_candidates(&conn, 2, &features, &active, config).unwrap();
         let (sample_n, status, ids, note): (i64, String, String, String) = conn

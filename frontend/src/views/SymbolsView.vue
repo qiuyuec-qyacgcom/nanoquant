@@ -39,9 +39,7 @@ interface Candidate {
   tick_sz: string
   min_sz: string
   min_notional: number
-  contract_type?: string
-  underlying_type?: string
-  is_equity?: boolean
+
   in_pool: boolean
 }
 
@@ -330,7 +328,7 @@ onMounted(loadPool)
               <tr v-for="c in candidates" :key="c.symbol">
                 <td>
                   <b class="mono">{{ c.symbol }}</b>
-                  <span v-if="c.is_equity" class="tag tag-warn" style="margin-left: 6px">股票</span>
+
                   <div class="muted" style="font-size: 10px">{{ c.name }}</div>
                 </td>
                 <td><span class="tag" :class="c.tier === 'tier_1_bluechip' ? 'tag-blue' : 'tag-dim'">{{ c.tier_label }}</span></td>
