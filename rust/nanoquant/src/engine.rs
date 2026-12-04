@@ -971,11 +971,11 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// 下单请求到回报的端到端延迟分布（最近 500 笔有样本的订单）。
+/// 开仓下单请求到回报的端到端延迟分布（最近 500 笔开仓订单）。
 fn order_rtt_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
     let mut latencies: Vec<f64> = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT latency_ms FROM orders WHERE mode=?1 AND latency_ms>0 \
+        "SELECT latency_ms FROM orders WHERE mode=?1 AND purpose='entry' AND latency_ms>0 \
          ORDER BY ts DESC LIMIT 500",
     ) {
         if let Ok(rows) = stmt.query_map([mode], |row| row.get::<_, i64>(0)) {
@@ -2390,13 +2390,14 @@ mod tests {
     fn order_rtt_stats_reports_percentiles() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE orders(ts INTEGER, mode TEXT, latency_ms INTEGER); \
-             INSERT INTO orders VALUES(1,'live',100); \
-             INSERT INTO orders VALUES(2,'live',200); \
-             INSERT INTO orders VALUES(3,'live',300); \
-             INSERT INTO orders VALUES(4,'live',400); \
-             INSERT INTO orders VALUES(5,'live',500); \
-             INSERT INTO orders VALUES(6,'demo',9999);",
+            "CREATE TABLE orders(ts INTEGER, mode TEXT, purpose TEXT, latency_ms INTEGER); \
+             INSERT INTO orders VALUES(1,'live','entry',100); \
+             INSERT INTO orders VALUES(2,'live','entry',200); \
+             INSERT INTO orders VALUES(3,'live','entry',300); \
+             INSERT INTO orders VALUES(4,'live','entry',400); \
+             INSERT INTO orders VALUES(5,'live','entry',500); \
+             INSERT INTO orders VALUES(6,'live','close',9999); \
+             INSERT INTO orders VALUES(7,'demo','entry',9999);",
         )
         .unwrap();
         let value = order_rtt_stats(&conn, "live");

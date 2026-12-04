@@ -135,11 +135,15 @@ const dlq = computed(() => stats.value?.dead_letters || { pending: 0, stuck: 0, 
 /** 执行质量 (下单延迟 / 入场滑点) + 止损熔断状态 */
 const exec = computed(() => {
   const total = stages.value?.segments?.total || {}
+  const rtt = stages.value?.order_rtt || {}
+  const segmentCount = Number(total.count || 0)
+  const orderCount = Number(rtt.samples || 0)
   return {
-    latency_p50_ms: Number(total.p50 || 0),
-    latency_p95_ms: Number(total.p95 || 0),
-
-    order_count: Number(total.count || 0),
+    // exec-core 没有本轮入场样本时，回退到订单表里的开仓 RTT，避免整块显示 --。
+    latency_p50_ms: segmentCount ? Number(total.p50 || 0) : Number(rtt.p50 || 0),
+    latency_p95_ms: segmentCount ? Number(total.p95 || 0) : Number(rtt.p95 || 0),
+    latency_p99_ms: segmentCount ? Number(total.p99 || 0) : Number(rtt.p99 || 0),
+    order_count: segmentCount || orderCount,
     guard: Number(stats.value?.stoploss_guard_remaining || 0),
   }
 })
@@ -154,6 +158,9 @@ const p99 = computed(() => {
     persist: Number(seg.persist?.p99 || 0),
     protect: Number(seg.protect?.p99 || 0),
     sign: Number(seg.sign?.p99 || 0),
+    persistCount: Number(seg.persist?.count || 0),
+    protectCount: Number(seg.protect?.count || 0),
+    signCount: Number(seg.sign?.count || 0),
     orderCount: Number(rtt.samples || 0),
     order50: Number(rtt.p50 || 0),
     order95: Number(rtt.p95 || 0),
@@ -530,7 +537,7 @@ useSilentRefresh(load, 3000)
           </div>
         </div>
         <div class="metric-group-title">执行质量</div>
-        <div class="grid g2" style="gap: 10px">
+        <div class="grid g3" style="gap: 10px">
           <div class="metric">
             <span>下单延迟 P50</span>
             <span class="mono">{{ exec.latency_p50_ms ? exec.latency_p50_ms + 'ms' : '--' }}</span>
@@ -539,28 +546,38 @@ useSilentRefresh(load, 3000)
             <span>下单延迟 P95</span>
             <span class="mono">{{ exec.latency_p95_ms ? exec.latency_p95_ms + 'ms' : '--' }}</span>
           </div>
+          <div class="metric">
+            <span>下单延迟 P99</span>
+            <span class="mono">{{ exec.latency_p99_ms ? exec.latency_p99_ms + 'ms' : '--' }}</span>
+          </div>
         </div>
         <div class="metric-group-title">延迟分段</div>
         <div class="grid g4" style="gap: 10px">
           <div class="metric">
-            <span title="下单请求到回报的端到端延迟，最近 500 笔订单的 p50 / p95 / p99">下单 RTT</span>
-            <span class="mono">{{ p99.orderCount ? `${p99.order50} / ${p99.order95} / ${p99.order99}ms` : '--' }}</span>
+            <span title="开仓请求到回报的端到端延迟，最近 500 笔开仓订单的 p50 / p95 / p99">下单 RTT</span>
+            <span class="mono">
+              {{
+                p99.orderCount
+                  ? `${p99.order50} / ${p99.order95} / ${p99.order99}ms · n=${p99.orderCount}`
+                  : '--'
+              }}
+            </span>
           </div>
           <div class="metric">
             <span>写库 p99</span>
-            <span class="mono">{{ p99.count ? p99.persist + 'ms' : '--' }}</span>
+            <span class="mono">{{ p99.persistCount ? p99.persist + 'ms' : '--' }}</span>
           </div>
           <div class="metric">
             <span>保护单 p99</span>
-            <span class="mono">{{ p99.count ? p99.protect + 'ms' : '--' }}</span>
+            <span class="mono">{{ p99.protectCount ? p99.protect + 'ms' : '--' }}</span>
           </div>
           <div class="metric">
             <span>签名 p99</span>
-            <span class="mono">{{ p99.count ? p99.sign + 'ms' : '--' }}</span>
+            <span class="mono">{{ p99.signCount ? p99.sign + 'ms' : '--' }}</span>
           </div>
         </div>
         <div class="hint">
-          点差闸门在开仓前用买一/卖一价校验；下单延迟来自最近成交的订单/交易，
+          点差闸门在开仓前用买一/卖一价校验；执行内核无入场样本时，下单延迟 P50/P95/P99 回退到开仓订单 RTT。
           止损熔断在窗口内多次止损后全局暂停开仓。
         </div>
       </div>
