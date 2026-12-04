@@ -5382,7 +5382,8 @@ let locals: Vec<(String, String, f64, i64)> = {
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
         conn.execute(
-            "UPDATE orders SET status=?1, exchange_order_id=?2 WHERE client_order_id=?3 AND mode='live'",
+            "UPDATE orders SET status=?1, exchange_order_id=CASE WHEN ?2='' THEN exchange_order_id ELSE ?2 END \
+             WHERE client_order_id=?3 AND mode='live'",
             (status, exchange_order_id, client_order_id),
         )
         .map(|_| ())
@@ -5604,7 +5605,17 @@ let locals: Vec<(String, String, f64, i64)> = {
         gateway: &dyn crate::live::Gateway,
         symbol: &str,
         client_order_id: &str,
+        order_type: &str,
     ) -> crate::live::Reply {
+        // 条件单走 Algo 接口，普通订单查询接口按 clientOrderId 查不到它。
+        if order_type.eq_ignore_ascii_case("STOP_MARKET") {
+            if let Some(reply) = self
+                .query_algo_entry(creds, gateway, symbol, client_order_id)
+                .await
+            {
+                return reply;
+            }
+        }
         let mut gate = self.ban_gate();
         for attempt in 0..4 {
             let params = crate::live::query_params(symbol, client_order_id, creds.recv_window_ms);
@@ -5628,6 +5639,74 @@ let locals: Vec<(String, String, f64, i64)> = {
             }
         }
         crate::live::Reply::Unknown
+    }
+
+    /// 按 clientAlgoId 查询条件单；已触发时继续查实际订单的成交结果。
+    /// 返回 None 表示 Algo 查询不可用或查不到，交给普通订单查询兜底。
+    async fn query_algo_entry(
+        &self,
+        creds: &LiveCreds,
+        gateway: &dyn crate::live::Gateway,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> Option<crate::live::Reply> {
+        let mut gate = self.ban_gate();
+        let params = vec![
+            ("clientAlgoId".to_string(), client_order_id.to_string()),
+            ("recvWindow".to_string(), creds.recv_window_ms.to_string()),
+        ];
+        let request = self
+            .build_live(&mut gate, creds, "GET", crate::live::ALGO_PATH, &params)
+            .await
+            .ok()?;
+        let raw = gateway.send(&request).await;
+        if raw.transport_failed || !(200..300).contains(&raw.status) {
+            return None;
+        }
+        let body: Value = serde_json::from_str(&raw.body).ok()?;
+        let algo_id = body["algoId"]
+            .as_i64()
+            .map(|id| id.to_string())
+            .or_else(|| body["algoId"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let actual_order_id = body["actualOrderId"]
+            .as_i64()
+            .map(|id| id.to_string())
+            .or_else(|| body["actualOrderId"].as_str().map(str::to_string))
+            .filter(|id| !id.is_empty() && id != "0");
+        if let Some(actual_order_id) = actual_order_id {
+            // 条件单已触发：成交结果以实际订单为准。
+            let params = vec![
+                ("symbol".to_string(), symbol.to_string()),
+                ("orderId".to_string(), actual_order_id),
+                ("recvWindow".to_string(), creds.recv_window_ms.to_string()),
+            ];
+            let request = self
+                .build_live(&mut gate, creds, "GET", crate::live::ORDER_PATH, &params)
+                .await
+                .ok()?;
+            let raw = gateway.send(&request).await;
+            if raw.transport_failed {
+                return Some(crate::live::Reply::Unknown);
+            }
+            return Some(crate::live::classify_reply("GET", raw.status, &raw.body));
+        }
+        let status = body["algoStatus"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        match status.as_str() {
+            "" => None,
+            "REJECTED" => Some(crate::live::Reply::Rejected {
+                code: -1,
+                message: "条件单被交易所拒绝".into(),
+            }),
+            _ => Some(crate::live::Reply::Accepted {
+                order_id: algo_id,
+                status,
+            }),
+        }
     }
 
     /// 全局逐仓开单开关：只在参数配置显式开启时生效。
@@ -6048,14 +6127,15 @@ let locals: Vec<(String, String, f64, i64)> = {
                 price: plan.price,
                 post_only: plan.order_type.is_post_only(),
             };
+            // STOP_MARKET 必须走 Algo 接口：普通下单接口会 -4120 拒绝。
+            let algo_params = spec.algo_params(&filter, creds.recv_window_ms);
+            let order_params = spec.params(&filter, creds.recv_window_ms);
+            let (path, params) = match &algo_params {
+                Some(params) => (crate::live::ALGO_PATH, params),
+                None => (crate::live::ORDER_PATH, &order_params),
+            };
             let request = match self
-                .build_live(
-                    &mut gate,
-                    creds,
-                    "POST",
-                    crate::live::ORDER_PATH,
-                    &spec.params(&filter, creds.recv_window_ms),
-                )
+                .build_live(&mut gate, creds, "POST", path, params)
                 .await
             {
                 Ok(request) => request,
@@ -6077,6 +6157,27 @@ let locals: Vec<(String, String, f64, i64)> = {
             let t_http = Instant::now();
             let mut reply = crate::live::submit(gateway, &request).await;
             let http_ms = elapsed_ms(t_http);
+            // Algo 接口明确拒绝时才回落老接口；结果未知时回落会再下一单。
+            if algo_params.is_some() {
+                if let crate::live::Reply::Rejected { .. } = &reply {
+                    let legacy_params = spec.params(&filter, creds.recv_window_ms);
+                    match self
+                        .build_live(
+                            &mut gate,
+                            creds,
+                            "POST",
+                            crate::live::ORDER_PATH,
+                            &legacy_params,
+                        )
+                        .await
+                    {
+                        Ok(legacy) => reply = crate::live::submit(gateway, &legacy).await,
+                        Err(error) => {
+                            tracing::warn!(%error, symbol = %plan.symbol, "条件单回落老接口签名失败")
+                        }
+                    }
+                }
+            }
             if let crate::live::Reply::Rejected {
                 code: -1003,
                 message,
@@ -6088,7 +6189,13 @@ let locals: Vec<(String, String, f64, i64)> = {
             let t_wait = Instant::now();
             if reply == crate::live::Reply::Unknown {
                 reply = self
-                    .resolve_live(creds, gateway, &plan.symbol, &client_order_id)
+                    .resolve_live(
+                        creds,
+                        gateway,
+                        &plan.symbol,
+                        &client_order_id,
+                        &spec.order_type,
+                    )
                     .await;
             }
             let wait_ms = elapsed_ms(t_wait);
@@ -6210,10 +6317,11 @@ let locals: Vec<(String, String, f64, i64)> = {
         let mut failures = Vec::new();
         for (client_order_id, symbol, side, purpose, order_type, ts) in pending {
             let reply = self
-                .resolve_live(creds, gateway, &symbol, &client_order_id)
+                .resolve_live(creds, gateway, &symbol, &client_order_id, &order_type)
                 .await;
             let limit_entry = order_type == "LIMIT" && purpose == "entry";
             let stop_entry = order_type == "STOP_MARKET" && purpose == "entry_stop";
+            let label = if stop_entry { "条件开仓" } else { "限价开仓" };
             let timed_out = (limit_entry && now.saturating_sub(ts) >= timeout_sec)
                 || (stop_entry && now.saturating_sub(ts) >= stop_ttl_sec);
             let plan = LivePlan {
@@ -6271,17 +6379,17 @@ let locals: Vec<(String, String, f64, i64)> = {
                             self.events.record(
                                 "warn",
                                 "trade",
-                                &format!("{symbol} 限价开仓超时且交易所无此单，已标记取消"),
+                                &format!("{symbol} {label}超时且交易所无此单，已标记取消"),
                                 json!({"symbol": symbol, "client_order_id": client_order_id}),
                             );
                         } else {
                             // 结果未知时不能撤单也不能重发：保持 UNKNOWN，人工确认前不放开。
                             self.update_order_status(&client_order_id, "UNKNOWN", "")?;
-                            failures.push(format!("{symbol} 限价开仓超时但结果未知，未撤单未重发"));
+                            failures.push(format!("{symbol} {label}超时但结果未知，未撤单未重发"));
                             self.events.record(
                                 "warn",
                                 "trade",
-                                &format!("{symbol} 限价开仓超时但结果未知，保持 UNKNOWN 不重发"),
+                                &format!("{symbol} {label}超时但结果未知，保持 UNKNOWN 不重发"),
                                 json!({"symbol": symbol, "client_order_id": client_order_id}),
                             );
                         }
@@ -6289,27 +6397,35 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }
                 crate::live::Reply::Accepted { status, .. } => {
                     let partial = status.eq_ignore_ascii_case("PARTIALLY_FILLED");
-                    if timed_out && !partial {
-                        match self
-                            .cancel_limit_order(creds, gateway, gate, &symbol, &client_order_id)
-                            .await
-                        {
+                    let terminal = matches!(
+                        status.to_ascii_uppercase().as_str(),
+                        "CANCELED" | "EXPIRED" | "REJECTED"
+                    );
+                    if timed_out && !partial && !terminal {
+                        let cancel = if stop_entry {
+                            self.cancel_stop_entry(creds, gateway, gate, &client_order_id)
+                                .await
+                        } else {
+                            self.cancel_limit_order(creds, gateway, gate, &symbol, &client_order_id)
+                                .await
+                        };
+                        match cancel {
                             Ok(()) => {
                                 self.update_order_status(&client_order_id, "CANCELED", "")?;
                                 self.events.record(
                                     "warn",
                                     "trade",
-                                    &format!("{symbol} 限价开仓超时，已撤单"),
+                                    &format!("{symbol} {label}超时，已撤单"),
                                     json!({"symbol": symbol, "client_order_id": client_order_id}),
                                 );
                             }
                             Err(error) => {
                                 self.update_order_status(&client_order_id, "UNKNOWN", "")?;
-                                failures.push(format!("{symbol} 限价开仓撤单失败: {error}"));
+                                failures.push(format!("{symbol} {label}撤单失败: {error}"));
                                 self.events.record(
                                     "warn",
                                     "trade",
-                                    &format!("{symbol} 限价开仓撤单失败，保持 UNKNOWN 不重发"),
+                                    &format!("{symbol} {label}撤单失败，保持 UNKNOWN 不重发"),
                                     json!({
                                         "symbol": symbol,
                                         "client_order_id": client_order_id,
@@ -6362,9 +6478,39 @@ let locals: Vec<(String, String, f64, i64)> = {
         Ok(())
     }
 
+    /// 撤掉未触发的 STOP_MARKET 入场单。Algo 接口支持按 clientAlgoId 撤单。
+    /// 任何超时/网络不确定都返回 Err，调用方保持 UNKNOWN。
+    async fn cancel_stop_entry(
+        &self,
+        creds: &LiveCreds,
+        gateway: &dyn crate::live::Gateway,
+        gate: &mut crate::submit::BanGate,
+        client_order_id: &str,
+    ) -> Result<(), String> {
+        let params = vec![
+            ("clientAlgoId".to_string(), client_order_id.to_string()),
+            ("recvWindow".to_string(), creds.recv_window_ms.to_string()),
+        ];
+        let request = self
+            .build_live(gate, creds, "DELETE", crate::live::ALGO_PATH, &params)
+            .await?;
+        let reply = gateway.send(&request).await;
+        if reply.transport_failed {
+            return Err("撤单结果未知: 传输失败".into());
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(format!(
+                "撤单失败 HTTP {}: {}",
+                reply.status,
+                truncate_body(&reply.body)
+            ));
+        }
+        Ok(())
+    }
+
     /// 需要补挂保护单的仓位。
     ///
-    /// 默认只接管引擎自己开过的仓（本地有 `entry` 委托）；手上手动开的仓
+    /// 默认只接管引擎自己开过的仓（本地有 `entry` / `entry_stop` 委托）；手上手动开的仓
     /// 要等 `risk.auto_protect_external` 打开，否则会替别人的仓位擅自挂单。
     fn protection_targets(&self) -> Result<Vec<(String, String, f64, f64, bool, bool)>, String> {
         let risk = self
@@ -6378,7 +6524,7 @@ let locals: Vec<(String, String, f64, i64)> = {
         let ownership = if auto_external {
             ""
         } else {
-            "AND EXISTS(SELECT 1 FROM orders e WHERE e.mode=p.mode AND e.symbol=p.symbol AND e.purpose='entry')"
+            "AND EXISTS(SELECT 1 FROM orders e WHERE e.mode=p.mode AND e.symbol=p.symbol AND e.purpose IN ('entry','entry_stop'))"
         };
         // 按腿分别判断是否已存在：止损成功、止盈被拒时不能因为“有一条腿”
         // 就跳过整个 symbol，否则止盈腿永远不会补挂。
@@ -9873,6 +10019,166 @@ mod tests {
             EngineRuntime::live_entry_inflight(&tx, "BTCUSDT").unwrap()
         };
         assert!(!inflight, "撤单成功后同标的 inflight 必须解除");
+    }
+
+    fn stop_entry_plan() -> LivePlan {
+        LivePlan {
+            symbol: "BTCUSDT".into(),
+            position_side: "long".into(),
+            side: "BUY".into(),
+            qty: 1.0,
+            purpose: "entry_stop".into(),
+            mark_price: 100.0,
+            order_type: LiveOrderType::Stop,
+            price: Some(101.0),
+            entry: Some(EntryTerms {
+                leverage: 5.0,
+                stop: 95.0,
+                take_profit: 110.0,
+                score: 0.9,
+                invalidation_price: None,
+            }),
+            features: None,
+            decision_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_market_entry_is_sent_to_the_algo_endpoint() {
+        let db = test_db();
+        let runtime = test_runtime(&db);
+        runtime.mark_leverage("BTCUSDT", 5);
+        let gateway = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (200, r#"{"algoId":88,"algoStatus":"NEW"}"#),
+            (200, r#"{"algoId":88,"algoStatus":"NEW"}"#),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &gateway, vec![stop_entry_plan()])
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let urls = gateway.sent_urls();
+        assert!(urls[1].contains("/fapi/v1/algoOrder"), "{urls:?}");
+        assert!(urls[1].contains("algoType=CONDITIONAL"), "{urls:?}");
+        assert!(urls[1].contains("triggerPrice=101"), "{urls:?}");
+        assert!(!urls[1].contains("/fapi/v1/order"), "{urls:?}");
+        let (status, exchange_id): (String, String) = db
+            .lock()
+            .query_row(
+                "SELECT status, exchange_order_id FROM orders WHERE purpose='entry_stop'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "NEW");
+        assert_eq!(exchange_id, "88");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_stop_entry_falls_back_to_the_legacy_order_endpoint() {
+        let db = test_db();
+        let runtime = test_runtime(&db);
+        runtime.mark_leverage("BTCUSDT", 5);
+        let gateway = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (
+                400,
+                r#"{"code":-4120,"msg":"Please use the Algo Order API endpoints instead."}"#,
+            ),
+            (
+                200,
+                r#"{"orderId":42,"status":"NEW","executedQty":"0","avgPrice":"0"}"#,
+            ),
+            (400, r#"{"code":-2013,"msg":"Order does not exist."}"#),
+            (
+                200,
+                r#"{"orderId":42,"status":"NEW","executedQty":"0","avgPrice":"0"}"#,
+            ),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &gateway, vec![stop_entry_plan()])
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let urls = gateway.sent_urls();
+        assert!(urls[1].contains("/fapi/v1/algoOrder"), "{urls:?}");
+        assert!(urls[2].contains("/fapi/v1/order"), "{urls:?}");
+        assert!(urls[2].contains("type=STOP_MARKET"), "{urls:?}");
+        assert!(urls[2].contains("stopPrice=101"), "{urls:?}");
+        let (status, exchange_id): (String, String) = db
+            .lock()
+            .query_row(
+                "SELECT status, exchange_order_id FROM orders WHERE purpose='entry_stop'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "NEW");
+        assert_eq!(exchange_id, "42");
+    }
+
+    #[tokio::test]
+    async fn a_triggered_stop_entry_settles_the_actual_fill() {
+        let db = test_db();
+        db.lock()
+            .execute_batch(
+                "ALTER TABLE positions ADD COLUMN ai_reason TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE positions ADD COLUMN entry_slippage_bps REAL NOT NULL DEFAULT 0;",
+            )
+            .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO orders(ts,symbol,side,order_type,qty,price,status,purpose,\
+                 client_order_id,exchange_order_id,reduce_only,mode,latency_ms) \
+                 VALUES(?1,'BTCUSDT','BUY','STOP_MARKET',1,101,'NEW','entry_stop',\
+                 'nq-stop-old','77',0,'live',0)",
+                [crate::now()],
+            )
+            .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO engine_state(key,value,updated_at) VALUES('entry_terms.nq-stop-old',?1,0)",
+                [r#"{"leverage":5.0,"stop":95.0,"take_profit":110.0,"score":0.9}"#],
+            )
+            .unwrap();
+        let runtime = test_runtime(&db);
+        let gateway = FakeLiveGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#),
+            (
+                200,
+                r#"{"algoId":77,"algoStatus":"TRIGGERED","actualOrderId":"501"}"#,
+            ),
+            (
+                200,
+                r#"{"orderId":501,"status":"FILLED","executedQty":"1","avgPrice":"102"}"#,
+            ),
+            (200, r#"{"algoId":90}"#),
+            (200, r#"{"algoId":91}"#),
+        ]);
+        let failures = runtime
+            .run_live_with(&live_creds(), &gateway, vec![])
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let conn = db.lock();
+        let (status, exchange_id): (String, String) = conn
+            .query_row(
+                "SELECT status, exchange_order_id FROM orders WHERE client_order_id='nq-stop-old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "FILLED");
+        assert_eq!(exchange_id, "501");
+        let position: (String, f64, f64) = conn
+            .query_row(
+                "SELECT side,qty,entry_price FROM positions WHERE mode='live'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(position, ("long".into(), 1.0, 102.0));
     }
 
     #[tokio::test]
