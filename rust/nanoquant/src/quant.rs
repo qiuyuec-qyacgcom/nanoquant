@@ -95,7 +95,7 @@ pub(crate) fn atr_leverage_cap(risk: &Value, atr_pct: f64) -> Option<f64> {
     let stop_mult = risk["stop_distance_atr_mult"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(1.8);
+        .unwrap_or(2.0);
     let buffer = risk["atr_leverage_buffer_pct"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)
@@ -170,7 +170,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     let take_profit_mult = input.strategy["take_profit_atr_mult"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(2.0);
+        .unwrap_or(2.5);
     let tp_move_pct = (take_profit_mult * input.atr_pct).clamp(0.1, 50.0);
     let base_price = input.mark_price;
     let take_profit = if take_profit_mult > 0.0 && input.atr_pct > 0.0 {
@@ -186,7 +186,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     let stop_mult = input.risk["stop_distance_atr_mult"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(1.8);
+        .unwrap_or(2.0);
     let stop_pct = (stop_mult * input.atr_pct).clamp(0.5, 8.0);
     let stop_price = match action {
         Action::Long => base_price * (1.0 - stop_pct / 100.0),

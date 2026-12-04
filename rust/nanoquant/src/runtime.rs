@@ -74,6 +74,38 @@ fn reverse_entry_terms(
     (reverse.to_string(), mirror(stop_price), mirror(take_profit))
 }
 
+/// 股票代币开仓过滤：返回拒绝原因表示直接拒单。
+///
+/// 依据 `docs/SIGNAL_AUDIT_WINRATE_REPORT.md`：样本内股票空单胜率 25%、
+/// 平均 -19.09%；股票高位追多胜率 35%、平均 -7.49%。两个开关都可在设置里关闭。
+pub(crate) fn stock_entry_block_reason(
+    strategy: &Value,
+    asset_class: &str,
+    side: &str,
+    range_pos: f64,
+    guard_pct: f64,
+) -> Option<&'static str> {
+    if asset_class != "stock" {
+        return None;
+    }
+    if side == "short"
+        && strategy["stock_short_filter_enabled"]
+            .as_bool()
+            .unwrap_or(true)
+    {
+        return Some("股票代币空单过滤：样本胜率 25%、平均 -19.09%");
+    }
+    if side == "long"
+        && range_pos >= guard_pct
+        && strategy["stock_long_high_block_enabled"]
+            .as_bool()
+            .unwrap_or(true)
+    {
+        return Some("股票代币高位追多过滤：前 24h 区间位置 ≥75%");
+    }
+    None
+}
+
 fn reverse_entry_enabled(tx: &rusqlite::Transaction<'_>) -> Result<bool, String> {
     let value: Option<String> = tx
         .query_row(
@@ -1653,6 +1685,8 @@ impl EngineRuntime {
             trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(1.5),
             exit_threshold: strategy["exit_threshold"].as_f64().unwrap_or(0.6),
             breakeven_at_r: strategy["breakeven_at_r"].as_f64().unwrap_or(1.0),
+            stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(8.0),
+            stale_min_r: strategy["stale_min_r"].as_f64().unwrap_or(1.0),
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
             min_qty: strategy["min_qty"].as_f64().unwrap_or(0.001),
         }
@@ -2612,13 +2646,28 @@ fn managed_positions(
             initial_sl,
             signal_score,
             partial,
-            _opened_at,
+            opened_at,
             leverage,
 
         ) in rows
         {
             if blocked.contains(symbol.as_str()) {
                 continue;
+            }
+            // 交易所已无该仓位、正在等归因窗口：不要按本地行情再生成管仓单，
+            // 否则会对一个不存在的仓位反复发平仓请求。
+            if mode == "live" {
+                let marker = format!("venue_missing.live.{symbol}.{side}");
+                let pending = tx
+                    .query_row("SELECT 1 FROM engine_state WHERE key=?1", [&marker], |_| {
+                        Ok(())
+                    })
+                    .optional()
+                    .map_err(|error| error.to_string())?
+                    .is_some();
+                if pending {
+                    continue;
+                }
             }
             let Some(market) = snapshot
                 .markets
@@ -2693,8 +2742,7 @@ fn managed_positions(
                 leverage: leverage.max(1.0),
                 partial_taken: partial.is_some(),
                 score,
-
-
+                age_sec: crate::now().saturating_sub(opened_at),
             });
         }
         Ok((symbols, positions))
@@ -2750,8 +2798,32 @@ let locals: Vec<(String, String, f64, i64)> = {
             if opened_at > 0 && now.saturating_sub(opened_at) < 180 {
                 continue;
             }
+            let marker = format!("venue_missing.live.{symbol}.{side}");
             if venue.contains(&(symbol.as_str(), side.as_str())) {
+                // 仓位仍在交易所：清掉缺失标记，避免影响下一次开仓。
+                let _ = tx.execute("DELETE FROM engine_state WHERE key=?1", [&marker]);
                 continue;
+            }
+            // 先给 15s 归因任务留出窗口，让它按交易所真实成交价平仓；
+            // 只有连续 60s 都没能归因时，才退回标记价补记。
+            let missing_since = tx
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key=?1",
+                    [&marker],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok());
+            match missing_since {
+                None => {
+                    let _ = tx.execute(
+                        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,?2,?3)",
+                        rusqlite::params![marker, now.to_string(), now],
+                    );
+                    continue;
+                }
+                Some(since) if now.saturating_sub(since) < 60 => continue,
+                Some(_) => {}
             }
 
             let mark = snapshot
@@ -2775,6 +2847,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                 mark,
                 "venue_sync",
             )? {
+                let _ = tx.execute("DELETE FROM engine_state WHERE key=?1", [&marker]);
                 closed.push(serde_json::json!({
                     "symbol": symbol,
                     "side": side,
@@ -3571,11 +3644,16 @@ let locals: Vec<(String, String, f64, i64)> = {
 
             // 量化内核只接收已加载好的行情与参数，输出候选信号；
             // 取数（配置/交易所上限/注入 ID）与落库仍留在 runtime。
-            let Some(exchange_max): Option<Option<i64>> = tx
+            let Some((exchange_max, asset_class, symbol_note)): Option<(
+                Option<i64>,
+                String,
+                String,
+            )> = tx
                 .query_row(
-                    "SELECT max_leverage FROM trading_symbols WHERE symbol=?1 AND enabled!=0",
+                    "SELECT max_leverage, COALESCE(asset_class,''), COALESCE(note,'') \
+                     FROM trading_symbols WHERE symbol=?1 AND enabled!=0",
                     [symbol],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?
@@ -3733,6 +3811,41 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }
                 continue;
             }
+            // P2：股票代币过滤。样本内股票空单胜率 25%、股票高位追多胜率 35%，
+            // 两项都显著差于基线；用显式开关控制，默认开启，关闭后行为回到纯杠杆保护。
+            // asset_class 为空时用备注兜底，下一轮换池会从合约表回填精确类别。
+            let effective_class = if !asset_class.is_empty() {
+                asset_class.as_str()
+            } else if symbol_note.contains("股票") {
+                "stock"
+            } else {
+                ""
+            };
+            if let Some(reason) = stock_entry_block_reason(
+                &strategy,
+                effective_class,
+                &signal.side,
+                range_pos,
+                guard_pct,
+            ) {
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction(&signal.side)
+                    .with_score(signal.score)
+                    .with_stage("evaluate")
+                    .with_features(serde_json::json!({
+                        "atr_pct": metric.atr_pct,
+                        "range_pos_24h": range_pos,
+                        "prior_24h_trend_pct": prior_trend_pct,
+                        "asset_class": effective_class,
+                        "stock_filter": reason,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "股票代币过滤审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
                 loss_signature_candle_metrics(&market.candles, &signal.side, price);
@@ -3788,6 +3901,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     "range_high_24h": range_high,
                     "range_pos_24h": range_pos,
                     "prior_24h_trend_pct": prior_trend_pct,
+                    "asset_class": effective_class,
                     "entry_guard": {
                         "enabled": guard_enabled,
                         "capped": guard_capped,
@@ -11037,8 +11151,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES('strategy','{"loss_signature":{"enabled":false}}',0);
             UPDATE app_settings SET value=json_set(value,'$.loss_signature.enabled',false) WHERE key='strategy';
             INSERT INTO app_settings VALUES('risk','{"min_leverage":10,"max_leverage":20,"margin_pct":10,"rsi_long_max":100.1}',0);
-            CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL);
-            INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5);
+            CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL,note TEXT,asset_class TEXT);
+            INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5,'','crypto');
             CREATE TABLE IF NOT EXISTS cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT);"#,
         ).unwrap();
 
@@ -11419,8 +11533,28 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let conn = db.lock();
         let tx = conn.unchecked_transaction().unwrap();
         let closed = EngineRuntime::close_missing_positions(&tx, "live", &snapshot).unwrap();
+        assert!(
+            closed.is_empty(),
+            "首次缺失只登记归因窗口，避免抢在 15s 成交归因前按标记价结算"
+        );
+        // 模拟 60 秒归因窗口已过仍无本地仓位。
+        tx.execute(
+            "UPDATE engine_state SET value=?1 WHERE key='venue_missing.live.BTCUSDT.long'",
+            [(crate::now() - 61).to_string()],
+        )
+        .unwrap();
+        let closed = EngineRuntime::close_missing_positions(&tx, "live", &snapshot).unwrap();
         assert_eq!(closed.len(), 1, "交易所有空头不代表本地的多头还在");
         assert_eq!(closed[0]["side"], "long");
+        let marker: Option<String> = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='venue_missing.live.BTCUSDT.long'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(marker.is_none(), "结算成功后必须清理归因标记");
         let status: String = tx
             .query_row(
                 "SELECT status FROM positions WHERE mode='live'",
@@ -11443,6 +11577,25 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .snapshot()
             .await
             .unwrap();
+        let plans = runtime.persist_snapshot("live", &snapshot).unwrap();
+        assert!(plans.is_empty(), "交易所已无此仓，不能再发平仓单");
+        // 首次只登记归因窗口：给 15s 归因任务按真实成交价平仓的机会。
+        {
+            let conn = db.lock();
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM positions WHERE mode='live'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "open", "归因窗口内不能立即按标记价结算");
+            conn.execute(
+                "UPDATE engine_state SET value=?1 WHERE key='venue_missing.live.BTCUSDT.long'",
+                [(crate::now() - 61).to_string()],
+            )
+            .unwrap();
+        }
         let plans = runtime.persist_snapshot("live", &snapshot).unwrap();
         assert!(plans.is_empty(), "交易所已无此仓，不能再发平仓单");
         let conn = db.lock();
@@ -12574,6 +12727,26 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert_eq!(metrics["lifetime_failures"], 1);
         assert_eq!(metrics["last_available"], false);
         assert_eq!(metrics["last_latency_ms"], 30);
+    }
+
+    #[test]
+    fn stock_entry_filter_blocks_stock_shorts_and_high_longs() {
+        let strategy = serde_json::json!({});
+        assert!(stock_entry_block_reason(&strategy, "stock", "short", 0.1, 0.75).is_some());
+        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.8, 0.75).is_some());
+        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.5, 0.75).is_none());
+        assert!(stock_entry_block_reason(&strategy, "crypto", "short", 0.1, 0.75).is_none());
+        assert!(stock_entry_block_reason(&strategy, "commodity", "long", 0.9, 0.75).is_none());
+    }
+
+    #[test]
+    fn stock_entry_filter_can_be_switched_off() {
+        let strategy = serde_json::json!({
+            "stock_short_filter_enabled": false,
+            "stock_long_high_block_enabled": false,
+        });
+        assert!(stock_entry_block_reason(&strategy, "stock", "short", 0.1, 0.75).is_none());
+        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.9, 0.75).is_none());
     }
 
     fn test_db() -> Db {

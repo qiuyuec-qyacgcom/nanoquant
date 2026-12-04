@@ -184,8 +184,8 @@ pub(crate) fn upsert_contract_row_conn(
         )
         .unwrap_or(1);
     conn.execute(
-        "INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,1,0,?10,?11,?12,?12)",
-        rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("tier_2_momentum"), row["sl_atr_mult"].as_f64().unwrap_or(2.2), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), note, order, crate::now()],
+        "INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at,asset_class) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,1,0,?10,?11,?12,?12,?13)",
+        rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("tier_2_momentum"), row["sl_atr_mult"].as_f64().unwrap_or(2.2), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), note, order, crate::now(), row["asset_class"].as_str().unwrap_or("crypto")],
     )
     .map_err(|error| match error {
         rusqlite::Error::SqliteFailure(err, _)
@@ -435,6 +435,12 @@ fn build_pool_row(raw: &Value, leverage_cap: i64) -> Option<Value> {
         "tier_2_momentum"
     };
     let sl = if tier == "tier_1_bluechip" { 1.8 } else { 2.2 };
+    // 资产类别用于股票代币空单/追多过滤；币安用 underlyingType 区分股票与商品。
+    let asset_class = match raw["underlyingType"].as_str().unwrap_or("") {
+        "EQUITY" => "stock",
+        "COMMODITY" => "commodity",
+        _ => "crypto",
+    };
     let step = filter_value(raw, "LOT_SIZE", "stepSize", "0.001");
     let min_qty = filter_value(raw, "LOT_SIZE", "minQty", &step);
     let tick = filter_value(raw, "PRICE_FILTER", "tickSize", "0.0001");
@@ -443,6 +449,7 @@ fn build_pool_row(raw: &Value, leverage_cap: i64) -> Option<Value> {
         .ok()?;
     Some(
         json!({"symbol":symbol,"name":base,"tier":tier,"sl_atr_mult":sl,
+        "asset_class":asset_class,
         "max_leverage":leverage_cap.clamp(1, 100),"precision":decimal_precision(&step),"tick_sz":tick,
         "min_sz":min_qty,"min_notional":min_notional,"ct_val":1.0}),
     )
@@ -777,9 +784,9 @@ fn seed(path: &std::path::Path) -> Db {
          CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL, \
          enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT, \
          min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER, \
-         created_at INTEGER, updated_at INTEGER); \
+         created_at INTEGER, updated_at INTEGER, asset_class TEXT); \
          CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT); \
-         INSERT INTO trading_symbols VALUES('BTCUSDT','BTC','tier_1',2.0,1,20,2,'0.1','0.001',5.0,1.0,0.0,'',1,100,100);",
+         INSERT INTO trading_symbols VALUES('BTCUSDT','BTC','tier_1',2.0,1,20,2,'0.1','0.001',5.0,1.0,0.0,'',1,100,100,'crypto');",
     )
     .unwrap();
     drop(conn);

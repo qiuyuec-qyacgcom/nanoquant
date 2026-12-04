@@ -1123,8 +1123,7 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
         leverage: 1.0,
         partial_taken: false,
         score: 0.0,
-
-
+        age_sec: 0,
     };
     let expected_qty = {
         let raw = base.qty * cfg.partial_tp_ratio;

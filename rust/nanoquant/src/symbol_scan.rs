@@ -728,6 +728,24 @@ fn apply_plan(
     contracts: &[Value],
 ) -> Result<AppliedPlan, String> {
     let mut applied = AppliedPlan::default();
+    // 旧库标的没有资产类别：用合约表统一刷新，股票代币过滤才能生效。
+    // 只写 asset_class，不动用户配置（启用状态、评分门槛、备注等）。
+    for contract in contracts {
+        let Some(symbol) = contract["symbol"].as_str() else {
+            continue;
+        };
+        let asset_class = match contract["underlyingType"].as_str().unwrap_or("") {
+            "EQUITY" => "stock",
+            "COMMODITY" => "commodity",
+            _ => "crypto",
+        };
+        conn.execute(
+            "UPDATE trading_symbols SET asset_class=?1 \
+             WHERE symbol=?2 AND IFNULL(asset_class,'')!=?1",
+            (asset_class, symbol),
+        )
+        .map_err(|error| format!("刷新 {symbol} 资产类别失败: {error}"))?;
+    }
     for symbol in &plan.delete {
         let open: i64 = conn
             .query_row(
@@ -1129,7 +1147,7 @@ mod tests {
              CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL,
                enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT,
                min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER,
-               created_at INTEGER, updated_at INTEGER);
+               created_at INTEGER, updated_at INTEGER, asset_class TEXT);
              CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT);
              INSERT INTO app_settings VALUES('risk','{\"max_leverage\":50}',0);
              INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
@@ -1202,7 +1220,7 @@ mod tests {
              CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL,
                enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT,
                min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER,
-               created_at INTEGER, updated_at INTEGER);
+               created_at INTEGER, updated_at INTEGER, asset_class TEXT);
              CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT);
              INSERT INTO app_settings VALUES('risk','{\"max_leverage\":50}',0);
              INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)

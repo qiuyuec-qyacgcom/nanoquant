@@ -173,6 +173,24 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: '触发高位追多保护后允许的最大杠杆；建议 8–10',
   },
+  stock_short_filter_enabled: {
+    label: '股票代币空单过滤',
+    hint: '信号审计样本内股票代币空单胜率仅 25%；开启后直接拒单，可随时关闭',
+  },
+  stock_long_high_block_enabled: {
+    label: '股票代币追多过滤',
+    hint: '股票代币多头位于前 24h 区间高位（≥高位阈值）时直接拒单；样本胜率 35%',
+  },
+  stale_exit_hours: {
+    label: '时间止损小时',
+    unit: 'h',
+    hint: '持仓超过该时长仍未达到时间止损 R 时，把止损收紧到保本；0=关闭',
+  },
+  stale_min_r: {
+    label: '时间止损 R',
+    unit: 'R',
+    hint: '超时后浮盈低于该 R 才收紧止损；1 表示未到 1R 才处理',
+  },
   max_exposure_pct: { label: '总敞口上限', unit: '%', hint: '所有持仓名义额 / 权益' },
   max_same_direction: {
     label: '同向持仓上限',

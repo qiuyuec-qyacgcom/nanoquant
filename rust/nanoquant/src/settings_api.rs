@@ -517,6 +517,37 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
         )
         .map_err(|error| format!("写入普通市价回退标记失败: {error}"))?;
     }
+    // 胜率报告：TP2.5×ATR / SL2.0×ATR 在完整样本中期望更高。
+    // 仅把仍是旧默认值的配置迁移到新默认，用户自定义值保持不变。
+    let tuned = conn
+        .query_row(
+            "SELECT 1 FROM engine_state WHERE key='migration.expectancy_tp_sl_v1'",
+            [],
+            |_| Ok(()),
+        )
+        .ok()
+        .is_some();
+    if !tuned {
+        let now = crate::now();
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.take_profit_atr_mult',2.5), updated_at=?1 \
+             WHERE key='strategy' AND json_extract(value,'$.take_profit_atr_mult')=2.0",
+            [now],
+        )
+        .map_err(|error| format!("迁移止盈倍数失败: {error}"))?;
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.stop_distance_atr_mult',2.0), updated_at=?1 \
+             WHERE key='risk' AND json_extract(value,'$.stop_distance_atr_mult')=1.8",
+            [now],
+        )
+        .map_err(|error| format!("迁移止损倍数失败: {error}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+             VALUES('migration.expectancy_tp_sl_v1','done',?1)",
+            [now],
+        )
+        .map_err(|error| format!("写入止盈止损迁移标记失败: {error}"))?;
+    }
     Ok(())
 }
 

@@ -143,6 +143,8 @@ mod tests {
             trailing_arm_r: 1.5,
             exit_threshold: 0.6,
             breakeven_at_r: 1.0,
+            stale_exit_hours: 0.0,
+            stale_min_r: 1.0,
             qty_step: 0.001,
             min_qty: 0.001,
         }
@@ -218,8 +220,7 @@ mod tests {
             leverage: 1.0,
             partial_taken: false,
             score: 0.0,
-
-
+            age_sec: 0,
         };
         let candidates = vec![Candidate {
             symbol: "BTCUSDT".to_string(),

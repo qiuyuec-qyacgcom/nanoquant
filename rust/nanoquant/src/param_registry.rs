@@ -41,6 +41,7 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
 pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[
     ("strategy", "valid_bars"),
     ("strategy", "entry_position_guard_max_leverage"),
+    ("strategy", "stale_exit_hours"),
 ];
 pub(crate) fn is_soft(group: &str, key: &str) -> bool {
     SOFT_PARAMS.contains(&(group, key))
@@ -115,6 +116,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),
     ("strategy", "trailing_arm_r", 0.0, 20.0, 0.1),
     ("strategy", "breakeven_at_r", 0.0, 20.0, 0.1),
+    ("strategy", "stale_exit_hours", 0.0, 72.0, 1.0),
+    ("strategy", "stale_min_r", 0.0, 5.0, 0.1),
     ("strategy", "max_data_gaps", 0.0, 10.0, 1.0),
     ("strategy", "data_stale_mult", 1.0, 10.0, 0.1),
     ("strategy", "partial_tp_at_r", 0.0, 20.0, 0.1),

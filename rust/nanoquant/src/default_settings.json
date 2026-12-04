@@ -60,7 +60,7 @@
     "fee_rate_taker": 0.0005,
     "fee_rate_maker": 0.0002,
     "max_order_rtt_ms": 5000,
-    "stop_distance_atr_mult": 1.8,
+    "stop_distance_atr_mult": 2.0,
 
     "auto_protect_external": false
   },
@@ -82,10 +82,12 @@
     "atr_pct_max": 4.0,
     "min_24h_quote_volume": 3000000,
 
-    "take_profit_atr_mult": 2.0,
+    "take_profit_atr_mult": 2.5,
     "trailing_pct": 0.8,
     "trailing_arm_r": 1.0,
     "breakeven_at_r": 1.0,
+    "stale_exit_hours": 8.0,
+    "stale_min_r": 1.0,
     "max_data_gaps": 1,
     "data_stale_mult": 2.0,
 
@@ -96,6 +98,8 @@
     "entry_position_guard_enabled": true,
     "entry_position_guard_pct": 0.75,
     "entry_position_guard_max_leverage": 10,
+    "stock_short_filter_enabled": true,
+    "stock_long_high_block_enabled": true,
 
     "loss_signature": {
       "enabled": true

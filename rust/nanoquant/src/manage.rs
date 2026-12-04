@@ -45,8 +45,8 @@ pub struct ManagedPosition {
     pub partial_taken: bool,
     /// 当轮重算的方向分。开仓时写入的分数不会随行情反转。
     pub score: f64,
-
-
+    /// 持仓时长（秒）：8h 仍未达到 1R 时收紧止损。
+    pub age_sec: i64,
 }
 
 /// 管仓参数。
@@ -64,6 +64,10 @@ pub struct ManageConfig {
     pub exit_threshold: f64,
     /// 浮盈达到多少个 R 时把止损上移到保本，0 表示关闭。
     pub breakeven_at_r: f64,
+    /// 持仓超过该小时数仍未达到 stale_min_r 时，把止损收紧到保本；0=关闭。
+    pub stale_exit_hours: f64,
+    /// 时间止损要求的最低 R；低于它才收紧。
+    pub stale_min_r: f64,
     pub qty_step: f64,
     pub min_qty: f64,
 }
@@ -127,6 +131,25 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
         return ManageAction::Close {
             reason: ExitReason::SignalFlip.as_str().to_string(),
         };
+    }
+
+    // 时间止损：持仓超过 stale_exit_hours 仍未达到 stale_min_r，把止损收到保本。
+    // 只处理已转正但未到 1R 的仓位：水下仓位把止损放到成本价上方会变成立即市价平仓，
+    // 与「不直接全平」的建议相违背。
+    if cfg.stale_exit_hours > 0.0 && pos.sl_price > 0.0 {
+        let stale = (cfg.stale_exit_hours * 3600.0) as i64;
+        if pos.age_sec >= stale {
+            let risk = (pos.entry_price - pos.initial_sl).abs().max(1e-9);
+            let r = (pos.mark_price - pos.entry_price) * direction / risk;
+            if r >= 0.0 && r < cfg.stale_min_r {
+                let new_sl = pos.entry_price * (1.0 + 0.0004 * direction);
+                let tighter = (direction > 0.0 && new_sl > pos.sl_price)
+                    || (direction < 0.0 && new_sl < pos.sl_price);
+                if tighter {
+                    return ManageAction::MoveToBreakeven { new_sl };
+                }
+            }
+        }
     }
 
     if pos.sl_price > 0.0 && cfg.breakeven_at_r > 0.0 {
@@ -204,8 +227,7 @@ mod tests {
             leverage: 10.0,
             partial_taken: false,
             score: 0.0,
-
-
+            age_sec: 0,
         }
     }
 
@@ -217,6 +239,8 @@ mod tests {
             trailing_arm_r: 1.5,
             exit_threshold: 0.6,
             breakeven_at_r: 1.0,
+            stale_exit_hours: 0.0,
+            stale_min_r: 1.0,
             qty_step: 0.001,
             min_qty: 0.001,
         }
@@ -320,6 +344,35 @@ mod tests {
 
         pos.score = 0.9; // 开仓时的分数一直是正的，不会触发反转
         assert_eq!(manage(&pos, &cfg()), ManageAction::Hold);
+    }
+
+    #[test]
+    fn stale_position_moves_to_breakeven_only_when_slightly_profitable() {
+        let mut pos = long_pos();
+        pos.age_sec = 8 * 3600;
+        pos.mark_price = 101.0; // 0.5R：超过 8h 但未到 1R
+        let mut config = cfg();
+        config.stale_exit_hours = 8.0;
+        match manage(&pos, &config) {
+            ManageAction::MoveToBreakeven { new_sl } => {
+                assert!(new_sl > pos.entry_price, "应收到成本价上方")
+            }
+            other => panic!("应触发时间止损收紧，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_underwater_position_is_not_force_closed() {
+        let mut pos = long_pos();
+        pos.age_sec = 8 * 3600;
+        pos.mark_price = 99.0; // -0.5R：水下时不把止损放到市价上方
+        let mut config = cfg();
+        config.stale_exit_hours = 8.0;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Hold,
+            "水下仓位收紧到保本会变成立即市价平仓，与不直接全平的建议冲突"
+        );
     }
 
     #[test]
