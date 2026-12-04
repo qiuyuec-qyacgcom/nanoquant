@@ -492,34 +492,36 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
         }
     }
-    let migrated = conn
+    // 条件市价全量回退：把默认值与历史迁移留下的 stop_market / structure_stop
+    // 恢复为普通市价入场；limit_post_only 等用户显式选择保持不变。
+    let restored = conn
         .query_row(
-            "SELECT 1 FROM engine_state WHERE key='migration.condition_entry_defaults_v1'",
+            "SELECT 1 FROM engine_state WHERE key='migration.market_entry_restore_v1'",
             [],
             |_| Ok(()),
         )
         .ok()
         .is_some();
-    if !migrated {
+    if !restored {
         let now = crate::now();
         conn.execute(
-            "UPDATE app_settings SET value=json_set(value,'$.order_type','stop_market'), updated_at=?1 \
-             WHERE key='engine' AND json_extract(value,'$.order_type')='market'",
+            "UPDATE app_settings SET value=json_set(value,'$.order_type','market'), updated_at=?1 \
+             WHERE key='engine' AND json_extract(value,'$.order_type')='stop_market'",
             [now],
         )
-        .map_err(|error| format!("迁移条件市价下单类型失败: {error}"))?;
+        .map_err(|error| format!("回退普通市价下单类型失败: {error}"))?;
         conn.execute(
-            "UPDATE app_settings SET value=json_set(value,'$.entry_trigger_mode','structure_stop'), updated_at=?1 \
-             WHERE key='strategy' AND (json_extract(value,'$.entry_trigger_mode') IS NULL OR json_extract(value,'$.entry_trigger_mode')='market')",
+            "UPDATE app_settings SET value=json_set(value,'$.entry_trigger_mode','market'), updated_at=?1 \
+             WHERE key='strategy' AND json_extract(value,'$.entry_trigger_mode')='structure_stop'",
             [now],
         )
-        .map_err(|error| format!("迁移条件市价入场模式失败: {error}"))?;
+        .map_err(|error| format!("回退普通市价入场模式失败: {error}"))?;
         conn.execute(
             "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
-             VALUES('migration.condition_entry_defaults_v1','done',?1)",
+             VALUES('migration.market_entry_restore_v1','done',?1)",
             [now],
         )
-        .map_err(|error| format!("写入条件市价迁移标记失败: {error}"))?;
+        .map_err(|error| format!("写入普通市价回退标记失败: {error}"))?;
     }
     Ok(())
 }
@@ -936,6 +938,56 @@ mod tests {
         assert_eq!(engine["reverse_entry"], json!(true), "活的运行开关必须保留");
         assert!(engine.get("legacy_dead").is_none());
         assert_eq!(engine["mode"], json!("live"));
+    }
+
+    #[test]
+    fn restore_migration_switches_conditional_entries_back_to_market() {
+        let conn = test_conn();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
+             VALUES('engine','{\"order_type\":\"stop_market\"}',0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
+             VALUES('strategy','{\"entry_trigger_mode\":\"structure_stop\"}',0)",
+            [],
+        )
+        .unwrap();
+        // test_conn 里的 schema::migrate 已经跑过一次回退并写入标记；
+        // 删掉标记，模拟「升级前仍是条件市价」的旧库。
+        conn.execute(
+            "DELETE FROM engine_state WHERE key='migration.market_entry_restore_v1'",
+            [],
+        )
+        .unwrap();
+        cleanup_legacy_keys(&conn).unwrap();
+        let read = |key: &str| -> Value {
+            serde_json::from_str(
+                &conn
+                    .query_row(
+                        "SELECT value FROM app_settings WHERE key=?1",
+                        [key],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(read("engine")["order_type"], json!("market"));
+        assert_eq!(read("strategy")["entry_trigger_mode"], json!("market"));
+
+        // 标记写入后幂等：再次启动不能因为默认值 market 而反复改写。
+        cleanup_legacy_keys(&conn).unwrap();
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='migration.market_entry_restore_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, "done");
     }
 
     #[test]
