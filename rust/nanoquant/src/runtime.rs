@@ -2969,6 +2969,23 @@ let locals: Vec<(String, String, f64, i64)> = {
             let tx = conn.transaction().map_err(|error| error.to_string())?;
             let mut adopted = Vec::new();
             for (index, position) in adoptable.iter().enumerate() {
+                // 刚由信号翻转/止盈止损平掉的仓位，交易所回报可能还会短暂显示；
+                // 这种情况下再次接管会生成第二笔 venue_sync 平仓，必须跳过。
+                let recently_closed: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM trades WHERE mode='live' AND symbol=?1 \
+                         AND side=?2 AND closed_at>=?3)",
+                        rusqlite::params![
+                            position.symbol,
+                            position.side,
+                            now.saturating_sub(600)
+                        ],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                if recently_closed {
+                    continue;
+                }
                 let leverage = tx
                     .query_row(
                         "SELECT leverage FROM positions WHERE mode='live' AND symbol=?1 \
