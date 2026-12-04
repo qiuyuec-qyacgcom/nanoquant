@@ -98,8 +98,8 @@
     "entry_position_guard_enabled": true,
     "entry_position_guard_pct": 0.75,
     "entry_position_guard_max_leverage": 10,
-    "stock_short_filter_enabled": true,
-    "stock_long_high_block_enabled": true,
+    "entry_high_reverse_enabled": false,
+    "entry_high_reverse_shadow": true,
 
     "loss_signature": {
       "enabled": true

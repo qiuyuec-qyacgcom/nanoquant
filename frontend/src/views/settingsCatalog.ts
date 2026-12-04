@@ -39,7 +39,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '入场过滤',
       hint: '任一项不达标都不开仓',
-      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'stock_short_filter_enabled', 'stock_long_high_block_enabled'],
+      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
     },
     {
       title: '败率特征门禁',

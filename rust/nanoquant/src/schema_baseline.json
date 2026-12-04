@@ -2447,7 +2447,7 @@
     },
     {
       "name": "trading_symbols",
-      "sql": "CREATE TABLE trading_symbols (\n\tsymbol VARCHAR(32) NOT NULL, \n\tname VARCHAR(32) NOT NULL, \n\ttier VARCHAR(24) NOT NULL, \n\tsl_atr_mult FLOAT NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tmax_leverage INTEGER NOT NULL, \n\tprecision INTEGER NOT NULL, \n\ttick_sz VARCHAR(32) NOT NULL, \n\tmin_sz VARCHAR(32) NOT NULL, \n\tmin_notional FLOAT NOT NULL, \n\tct_val FLOAT NOT NULL, \n\tmin_score FLOAT NOT NULL, \n\tnote VARCHAR(255) NOT NULL, \n\tsort_order INTEGER NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tasset_class VARCHAR(16), \n\tPRIMARY KEY (symbol)\n)",
+      "sql": "CREATE TABLE trading_symbols (\n\tsymbol VARCHAR(32) NOT NULL, \n\tname VARCHAR(32) NOT NULL, \n\ttier VARCHAR(24) NOT NULL, \n\tsl_atr_mult FLOAT NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tmax_leverage INTEGER NOT NULL, \n\tprecision INTEGER NOT NULL, \n\ttick_sz VARCHAR(32) NOT NULL, \n\tmin_sz VARCHAR(32) NOT NULL, \n\tmin_notional FLOAT NOT NULL, \n\tct_val FLOAT NOT NULL, \n\tmin_score FLOAT NOT NULL, \n\tnote VARCHAR(255) NOT NULL, \n\tsort_order INTEGER NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (symbol)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -2575,14 +2575,6 @@
           "name": "updated_at",
           "type": "INTEGER",
           "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 16,
-          "name": "asset_class",
-          "type": "VARCHAR(16)",
-          "notnull": false,
           "default": null,
           "pk": false
         }

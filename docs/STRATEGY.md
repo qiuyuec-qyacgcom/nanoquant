@@ -286,3 +286,21 @@ Breakout / Carry / Flow 专家 + regime 门 + 元组合器）。模型只输出�
 - 激活与回滚走 `model_versions/model_active`，连续 3 次运行失败自动回滚上一版本；
 - 回放与线上共用 `evaluate_frame`，同一 `FeatureFrame` 输出一致；
 - 旧 NQ-Fusion / MR 信号在模型激活后不再产生新方向，后续版本删除旧分支。
+
+## 十二·五、高位 100% 反手（v1.1，默认 shadow）
+
+依据 `docs/SOLUTION_SIGNAL_ENTRY_FILTER.md`：信号价位于前 24h 区间上沿时，样本内原方向
+胜率仅 30–35%，反向处理显著改善期望。
+
+- 计算 `range_pos_24h = (price - low) / (high - low)`，范围 0–1；
+- `range_pos_24h >= entry_position_guard_pct`（默认 0.75）时，原方向 100% 反转：
+  `long → short`、`short → long`，止损/止盈围绕标记价镜像，评分符号同步翻转；
+- 低位（`<= 0.25`）不反手；反手只影响新开仓，不改杠杆、TP/SL 公式和已有持仓；
+- 反手后的信号不再叠加旧的「高位多头降杠杆」，未触发反手的信号保持原 guard 行为；
+- `entry_high_reverse_enabled=false` 时完全回到旧行为；`entry_high_reverse_shadow=true`
+  时只写审计不实际反手；
+- 审计字段 `entry_reverse` 写入信号 features 与持仓 regime_metrics：
+  `enabled / triggered / shadow / range_pos_24h / original_side / final_side`。
+
+上线顺序：先 `enabled=true + shadow=true` 观察 1–2 周，确认反事实表现达标后再关闭 shadow；
+出现异常直接把 `enabled` 置为 `false` 热回滚。

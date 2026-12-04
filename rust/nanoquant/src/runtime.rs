@@ -74,36 +74,59 @@ fn reverse_entry_terms(
     (reverse.to_string(), mirror(stop_price), mirror(take_profit))
 }
 
-/// 股票代币开仓过滤：返回拒绝原因表示直接拒单。
+/// 位置反转：高位信号按相反方向处理时，把评分符号翻转，保持多头正分、空头负分。
+fn reverse_entry_scores(signal: &mut crate::quant::EntrySignal) {
+    signal.score = -signal.score;
+    if let Some(score) = signal.quant_score.as_mut() {
+        *score = -*score;
+    }
+    if let Some(score) = signal.preview_score.as_mut() {
+        *score = -*score;
+    }
+}
+
+/// 高位 100% 反手：命中阈值时把信号方向反转为相反方向，并镜像止损/止盈。
 ///
-/// 依据 `docs/SIGNAL_AUDIT_WINRATE_REPORT.md`：样本内股票空单胜率 25%、
-/// 平均 -19.09%；股票高位追多胜率 35%、平均 -7.49%。两个开关都可在设置里关闭。
-pub(crate) fn stock_entry_block_reason(
+/// 返回 (审计对象, 是否实际反手)。`shadow=true` 时只记录审计，不修改信号；
+/// 反手只影响新开仓，不改变杠杆、出场参数与已有持仓。
+fn apply_high_position_reverse(
+    signal: &mut crate::quant::EntrySignal,
     strategy: &Value,
-    asset_class: &str,
-    side: &str,
     range_pos: f64,
     guard_pct: f64,
-) -> Option<&'static str> {
-    if asset_class != "stock" {
-        return None;
+    price: f64,
+) -> (Value, bool) {
+    let enabled = strategy["entry_high_reverse_enabled"]
+        .as_bool()
+        .unwrap_or(false);
+    let shadow = strategy["entry_high_reverse_shadow"]
+        .as_bool()
+        .unwrap_or(true);
+    let original_side = signal.side.clone();
+    let triggered = enabled && range_pos >= guard_pct && signal.quant_side.is_some();
+    let mut reversed = false;
+    let mut final_side = original_side.clone();
+    if triggered && !shadow {
+        let (side, stop, take_profit) =
+            reverse_entry_terms(&signal.side, price, signal.stop_price, signal.take_profit);
+        signal.side = side;
+        signal.stop_price = stop;
+        signal.take_profit = take_profit;
+        reverse_entry_scores(signal);
+        reversed = true;
+        final_side = signal.side.clone();
     }
-    if side == "short"
-        && strategy["stock_short_filter_enabled"]
-            .as_bool()
-            .unwrap_or(true)
-    {
-        return Some("股票代币空单过滤：样本胜率 25%、平均 -19.09%");
-    }
-    if side == "long"
-        && range_pos >= guard_pct
-        && strategy["stock_long_high_block_enabled"]
-            .as_bool()
-            .unwrap_or(true)
-    {
-        return Some("股票代币高位追多过滤：前 24h 区间位置 ≥75%");
-    }
-    None
+    (
+        json!({
+            "enabled": enabled,
+            "triggered": triggered,
+            "shadow": shadow,
+            "range_pos_24h": range_pos,
+            "original_side": original_side,
+            "final_side": final_side,
+        }),
+        reversed,
+    )
 }
 
 fn reverse_entry_enabled(tx: &rusqlite::Transaction<'_>) -> Result<bool, String> {
@@ -3644,16 +3667,11 @@ let locals: Vec<(String, String, f64, i64)> = {
 
             // 量化内核只接收已加载好的行情与参数，输出候选信号；
             // 取数（配置/交易所上限/注入 ID）与落库仍留在 runtime。
-            let Some((exchange_max, asset_class, symbol_note)): Option<(
-                Option<i64>,
-                String,
-                String,
-            )> = tx
+            let Some(exchange_max): Option<Option<i64>> = tx
                 .query_row(
-                    "SELECT max_leverage, COALESCE(asset_class,''), COALESCE(note,'') \
-                     FROM trading_symbols WHERE symbol=?1 AND enabled!=0",
+                    "SELECT max_leverage FROM trading_symbols WHERE symbol=?1 AND enabled!=0",
                     [symbol],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| row.get(0),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?
@@ -3763,7 +3781,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     continue;
                 }
             };
-            // 高位追多保护：多头在 24h 区间上沿附近时只降杠杆，不直接禁单。
+            // 高位阈值复用 entry_position_guard_pct：反手与降杠杆共用同一条线。
             let guard_enabled = strategy["entry_position_guard_enabled"]
                 .as_bool()
                 .unwrap_or(true);
@@ -3775,8 +3793,18 @@ let locals: Vec<(String, String, f64, i64)> = {
                 .as_f64()
                 .unwrap_or(10.0)
                 .clamp(1.0, 100.0);
+            // 高位 100% 反手（v1.1）：区间上沿附近把方向反转为相反方向，
+            // 止损/止盈围绕标记价镜像，评分符号翻转；shadow 只记录不改单。
+            let (entry_reverse, reversed) = apply_high_position_reverse(
+                &mut signal,
+                &strategy,
+                range_pos,
+                guard_pct,
+                price,
+            );
+            // 旧 guard 只对未反手信号生效，避免反手后再叠加一次风险调整。
             let guard_capped =
-                guard_enabled && signal.side == "long" && range_pos >= guard_pct;
+                !reversed && guard_enabled && signal.side == "long" && range_pos >= guard_pct;
             if guard_capped {
                 signal.leverage = signal.leverage.min(guard_max_leverage);
             }
@@ -3808,41 +3836,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                     );
                 if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
                     tracing::warn!(%error, "无方向信号审计写入失败，不影响本轮周期");
-                }
-                continue;
-            }
-            // P2：股票代币过滤。样本内股票空单胜率 25%、股票高位追多胜率 35%，
-            // 两项都显著差于基线；用显式开关控制，默认开启，关闭后行为回到纯杠杆保护。
-            // asset_class 为空时用备注兜底，下一轮换池会从合约表回填精确类别。
-            let effective_class = if !asset_class.is_empty() {
-                asset_class.as_str()
-            } else if symbol_note.contains("股票") {
-                "stock"
-            } else {
-                ""
-            };
-            if let Some(reason) = stock_entry_block_reason(
-                &strategy,
-                effective_class,
-                &signal.side,
-                range_pos,
-                guard_pct,
-            ) {
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(signal.score)
-                    .with_stage("evaluate")
-                    .with_features(serde_json::json!({
-                        "atr_pct": metric.atr_pct,
-                        "range_pos_24h": range_pos,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "asset_class": effective_class,
-                        "stock_filter": reason,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "股票代币过滤审计写入失败，不影响本轮周期");
                 }
                 continue;
             }
@@ -3881,6 +3874,13 @@ let locals: Vec<(String, String, f64, i64)> = {
                     }
                 }
             }
+            // 高位反手审计：signal 审计与持仓 features 都能看到原始/最终方向。
+            if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("entry_reverse".into(), entry_reverse.clone());
+                }
+                features_text = value.to_string();
+            }
             drafts.push(EntryDraft {
                 symbol: symbol.clone(),
                 side: signal.side,
@@ -3901,7 +3901,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     "range_high_24h": range_high,
                     "range_pos_24h": range_pos,
                     "prior_24h_trend_pct": prior_trend_pct,
-                    "asset_class": effective_class,
+                    "entry_reverse": entry_reverse,
                     "entry_guard": {
                         "enabled": guard_enabled,
                         "capped": guard_capped,
@@ -11151,8 +11151,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES('strategy','{"loss_signature":{"enabled":false}}',0);
             UPDATE app_settings SET value=json_set(value,'$.loss_signature.enabled',false) WHERE key='strategy';
             INSERT INTO app_settings VALUES('risk','{"min_leverage":10,"max_leverage":20,"margin_pct":10,"rsi_long_max":100.1}',0);
-            CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL,note TEXT,asset_class TEXT);
-            INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5,'','crypto');
+            CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL);
+            INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5);
             CREATE TABLE IF NOT EXISTS cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT);"#,
         ).unwrap();
 
@@ -12729,24 +12729,107 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert_eq!(metrics["last_latency_ms"], 30);
     }
 
-    #[test]
-    fn stock_entry_filter_blocks_stock_shorts_and_high_longs() {
-        let strategy = serde_json::json!({});
-        assert!(stock_entry_block_reason(&strategy, "stock", "short", 0.1, 0.75).is_some());
-        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.8, 0.75).is_some());
-        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.5, 0.75).is_none());
-        assert!(stock_entry_block_reason(&strategy, "crypto", "short", 0.1, 0.75).is_none());
-        assert!(stock_entry_block_reason(&strategy, "commodity", "long", 0.9, 0.75).is_none());
+    fn entry_signal(side: &str) -> crate::quant::EntrySignal {
+        let score = if side == "long" { 0.63 } else { -0.63 };
+        crate::quant::EntrySignal {
+            side: side.to_string(),
+            score,
+            quant_side: Some(side.to_string()),
+            quant_score: Some(score),
+            preview_side: Some(side.to_string()),
+            preview_score: Some(score),
+            quant_passed: true,
+            reason: None,
+            leverage: 10.0,
+            margin_pct: 20.0,
+            stop_price: if side == "long" { 97.0 } else { 103.0 },
+            take_profit: if side == "long" { 104.0 } else { 96.0 },
+            scale: 1.0,
+            journal_snapshot: serde_json::json!({}),
+        }
+    }
+
+    fn reverse_strategy(enabled: bool, shadow: bool) -> Value {
+        serde_json::json!({
+            "entry_high_reverse_enabled": enabled,
+            "entry_high_reverse_shadow": shadow,
+        })
     }
 
     #[test]
-    fn stock_entry_filter_can_be_switched_off() {
-        let strategy = serde_json::json!({
-            "stock_short_filter_enabled": false,
-            "stock_long_high_block_enabled": false,
-        });
-        assert!(stock_entry_block_reason(&strategy, "stock", "short", 0.1, 0.75).is_none());
-        assert!(stock_entry_block_reason(&strategy, "stock", "long", 0.9, 0.75).is_none());
+    fn high_position_long_is_reversed_to_short_with_mirrored_terms() {
+        let mut signal = entry_signal("long");
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.83, 0.75, 100.0);
+        assert!(reversed);
+        assert_eq!(signal.side, "short");
+        assert!((signal.stop_price - 103.0).abs() < 1e-9, "多头止损镜像为空头止损");
+        assert!((signal.take_profit - 96.0).abs() < 1e-9, "多头止盈镜像为空头止盈");
+        assert!((signal.score + 0.63).abs() < 1e-9, "方向分符号必须翻转");
+        assert!((signal.quant_score.unwrap() + 0.63).abs() < 1e-9);
+        assert!((signal.preview_score.unwrap() + 0.63).abs() < 1e-9);
+        assert_eq!(audit["triggered"], true);
+        assert_eq!(audit["shadow"], false);
+        assert_eq!(audit["original_side"], "long");
+        assert_eq!(audit["final_side"], "short");
+    }
+
+    #[test]
+    fn high_position_short_is_reversed_to_long_with_mirrored_terms() {
+        let mut signal = entry_signal("short");
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.9, 0.75, 100.0);
+        assert!(reversed);
+        assert_eq!(signal.side, "long");
+        assert!((signal.stop_price - 97.0).abs() < 1e-9);
+        assert!((signal.take_profit - 104.0).abs() < 1e-9);
+        assert!((signal.score - 0.63).abs() < 1e-9);
+        assert_eq!(audit["original_side"], "short");
+        assert_eq!(audit["final_side"], "long");
+    }
+
+    #[test]
+    fn below_threshold_or_disabled_keeps_the_original_direction() {
+        let mut low = entry_signal("long");
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut low, &reverse_strategy(true, false), 0.70, 0.75, 100.0);
+        assert!(!reversed);
+        assert_eq!(low.side, "long");
+        assert_eq!(audit["triggered"], false);
+
+        let mut disabled = entry_signal("long");
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut disabled, &reverse_strategy(false, false), 0.90, 0.75, 100.0);
+        assert!(!reversed);
+        assert_eq!(disabled.side, "long");
+        assert_eq!(audit["enabled"], false);
+        assert_eq!(audit["triggered"], false);
+    }
+
+    #[test]
+    fn shadow_mode_records_trigger_without_changing_the_signal() {
+        let mut signal = entry_signal("long");
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut signal, &reverse_strategy(true, true), 0.90, 0.75, 100.0);
+        assert!(!reversed);
+        assert_eq!(signal.side, "long");
+        assert!((signal.score - 0.63).abs() < 1e-9, "影子模式不能改评分");
+        assert_eq!(audit["triggered"], true);
+        assert_eq!(audit["shadow"], true);
+        assert_eq!(audit["original_side"], "long");
+        assert_eq!(audit["final_side"], "long");
+    }
+
+    #[test]
+    fn flat_signal_is_never_reversed() {
+        let mut signal = entry_signal("long");
+        signal.quant_side = None;
+        signal.quant_score = None;
+        let (audit, reversed) =
+            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.90, 0.75, 100.0);
+        assert!(!reversed);
+        assert_eq!(signal.side, "long");
+        assert_eq!(audit["triggered"], false);
     }
 
     fn test_db() -> Db {

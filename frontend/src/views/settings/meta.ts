@@ -173,13 +173,13 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: '触发高位追多保护后允许的最大杠杆；建议 8–10',
   },
-  stock_short_filter_enabled: {
-    label: '股票代币空单过滤',
-    hint: '信号审计样本内股票代币空单胜率仅 25%；开启后直接拒单，可随时关闭',
+  entry_high_reverse_enabled: {
+    label: '高位 100% 反手',
+    hint: '价格位于前 24h 区间高位（≥高位阈值）时把信号方向反转为相反方向；默认关闭',
   },
-  stock_long_high_block_enabled: {
-    label: '股票代币追多过滤',
-    hint: '股票代币多头位于前 24h 区间高位（≥高位阈值）时直接拒单；样本胜率 35%',
+  entry_high_reverse_shadow: {
+    label: '反手影子模式',
+    hint: '开启时只记录反手命中与审计，不修改实际开仓方向；观察达标后关闭即可正式反手',
   },
   stale_exit_hours: {
     label: '时间止损小时',
