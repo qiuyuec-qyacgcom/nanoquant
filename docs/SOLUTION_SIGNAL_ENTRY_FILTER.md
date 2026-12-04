@@ -116,6 +116,8 @@
             signal.score = -signal.score;
             if let Some(score) = signal.quant_score.as_mut() { *score = -*score; }
             if let Some(score) = signal.preview_score.as_mut() { *score = -*score; }
+            signal.quant_side = Some(signal.side.clone());
+            signal.preview_side = Some(signal.side.clone());
             reversed = true;
         }
         // shadow=true 时只记录，不修改 signal
@@ -153,7 +155,7 @@
 - `signal.stop_price` / `take_profit`：用 `reverse_entry_terms` 镜像，保证多头止损变空头止损、多头止盈变空头止盈。
 - `signal.score`：翻转符号，保持“多头正分、空头负分”的既定语义。
 - `signal.quant_score` / `preview_score`：同步翻转符号；原始方向保留在 `entry_reverse.original_side` 中。
-- `signal.quant_side` / `preview_side`：保留原始值作为审计字段；最终 side 由 `signal.side` 决定。
+- `signal.quant_side` / `preview_side`：跟随最终方向（反手后为相反方向）；原始方向保留在 `entry_reverse.original_side` 中。
 - `signal.leverage`：不因反手改变。杠杆由 ATR 和评分绝对值决定，反手不改变波动属性。
 
 ---

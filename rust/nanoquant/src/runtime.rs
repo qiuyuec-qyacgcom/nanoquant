@@ -113,6 +113,10 @@ fn apply_high_position_reverse(
         signal.stop_price = stop;
         signal.take_profit = take_profit;
         reverse_entry_scores(signal);
+        // 反手后 quant/preview 方向也必须指向最终方向，否则新闻否决、败率门禁、
+        // 复核缓存与审计行仍会按原方向处理，形成隐性错配。
+        signal.quant_side = Some(signal.side.clone());
+        signal.preview_side = Some(signal.side.clone());
         reversed = true;
         final_side = signal.side.clone();
     }
@@ -12768,6 +12772,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert!((signal.score + 0.63).abs() < 1e-9, "方向分符号必须翻转");
         assert!((signal.quant_score.unwrap() + 0.63).abs() < 1e-9);
         assert!((signal.preview_score.unwrap() + 0.63).abs() < 1e-9);
+        assert_eq!(signal.quant_side.as_deref(), Some("short"), "量化方向必须跟随最终方向");
+        assert_eq!(signal.preview_side.as_deref(), Some("short"), "预览方向必须跟随最终方向");
         assert_eq!(audit["triggered"], true);
         assert_eq!(audit["shadow"], false);
         assert_eq!(audit["original_side"], "long");
@@ -12786,6 +12792,8 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert!((signal.score - 0.63).abs() < 1e-9);
         assert_eq!(audit["original_side"], "short");
         assert_eq!(audit["final_side"], "long");
+        assert_eq!(signal.quant_side.as_deref(), Some("long"), "量化方向必须跟随最终方向");
+        assert_eq!(signal.preview_side.as_deref(), Some("long"), "预览方向必须跟随最终方向");
     }
 
     #[test]
