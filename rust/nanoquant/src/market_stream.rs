@@ -243,7 +243,19 @@ pub fn all_ticker_rows() -> Vec<Value> {
         .collect()
 }
 
-/// 已收盘 K 线缓存；数量不足 `limit` 时返回 None，让调用方走 REST 补齐。
+/// 缓存是否覆盖最近一根已收盘 K 线。
+///
+/// WS 断线重连会漏掉某根 bar 的收盘事件；只按 `updated_ms` 判断新鲜度，
+/// 会把缺少最新 bar 的旧序列当成可用数据，换池扫描与信号审计因此看到不同的量比。
+fn cache_covers_latest_closed(last_close_time: i64, now_ms: i64, interval_ms: i64) -> bool {
+    let interval_ms = interval_ms.max(1);
+    let latest_closed = (now_ms / interval_ms) * interval_ms - 1;
+    // 收盘事件允许 60 秒延迟；短周期按 1/4 周期收敛。
+    let slack_ms = 60_000.min(interval_ms / 4);
+    last_close_time >= latest_closed - slack_ms
+}
+
+/// 已收盘 K 线缓存；数量不足、过期或缺最新已收盘 bar 时返回 None，让调用方走 REST 补齐。
 pub fn cached_candles(symbol: &str, interval: &str, limit: usize) -> Option<Vec<CandleSnapshot>> {
     let map = kline_map().read().ok()?;
     let series = map.get(&(symbol.to_uppercase(), interval.to_string()))?;
@@ -251,7 +263,11 @@ pub fn cached_candles(symbol: &str, interval: &str, limit: usize) -> Option<Vec<
         return None;
     }
     let interval_ms = crate::history::interval_ms(interval)?;
-    if crate::now_millis().saturating_sub(series.updated_ms) > interval_ms * 3 {
+    let now = crate::now_millis();
+    if now.saturating_sub(series.updated_ms) > interval_ms * 3 {
+        return None;
+    }
+    if !cache_covers_latest_closed(series.bars.last()?.close_time, now, interval_ms) {
         return None;
     }
     let start = series.bars.len() - limit;
@@ -583,23 +599,48 @@ mod tests {
 
     #[test]
     fn kline_cache_keeps_only_closed_bars() {
+        let interval_ms = 4 * 3600 * 1_000_i64;
+        let close_time = (crate::now_millis() / interval_ms) * interval_ms - 1;
         let bar = crate::kline_stream::KlineBar {
-            symbol: "BTCUSDT".into(),
+            symbol: "CACHETESTUSDT".into(),
             interval: "4h".into(),
-            t: 0,
+            t: close_time - interval_ms + 1,
             o: 100.0,
             h: 110.0,
             l: 90.0,
             c: 105.0,
             v: 1.0,
             closed: true,
-            next_close_at: 14_400_000,
+            next_close_at: close_time + 1,
             event_time: 0,
         };
         store_kline(&bar);
-        let cached = cached_candles("BTCUSDT", "4h", 1).unwrap();
+        let cached = cached_candles("CACHETESTUSDT", "4h", 1).unwrap();
         assert_eq!(cached[0].close, 105.0);
-        assert_eq!(cached[0].close_time, 14_399_999);
+        assert_eq!(cached[0].close_time, close_time);
+    }
+
+    #[test]
+    fn kline_cache_requires_the_latest_closed_bar() {
+        let interval_ms = 3_600_000_i64;
+        let now = 1_800_000_000_000_i64;
+        let latest_closed = (now / interval_ms) * interval_ms - 1;
+        assert!(cache_covers_latest_closed(latest_closed, now, interval_ms));
+        assert!(
+            !cache_covers_latest_closed(latest_closed - interval_ms, now, interval_ms),
+            "缺少最新已收盘 bar 的旧序列不能当新鲜缓存"
+        );
+        // 收盘事件允许 60 秒延迟。
+        assert!(cache_covers_latest_closed(
+            latest_closed,
+            now + 30_000,
+            interval_ms
+        ));
+        assert!(!cache_covers_latest_closed(
+            latest_closed - interval_ms,
+            now + 30_000,
+            interval_ms
+        ));
     }
 
     #[test]
