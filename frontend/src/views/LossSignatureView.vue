@@ -63,6 +63,7 @@ const STATUS_LABEL: Record<string, string> = {
   active: '生效',
   candidate: '候选',
   stale: '失效提示',
+  paused: '已停用',
   retired: '退役',
 }
 
@@ -98,7 +99,8 @@ async function load() {
 async function toggle(signature: Signature) {
   const nextEnabled = !signature.enabled
   await http.post(`/loss-signatures/${signature.id}/status`, {
-    status: nextEnabled ? 'active' : signature.status,
+    // 关闭开关必须同时退出 active，不能保留“生效”状态；paused 不参与硬门禁。
+    status: nextEnabled ? 'active' : 'paused',
     enabled: nextEnabled,
     reason: '库页面启停开关',
   })
@@ -222,7 +224,7 @@ onMounted(load)
           <span class="panel-title">败率特征库 · 硬门禁判据</span>
           <span class="hint">
             开仓前引擎读取 status=active 且 enabled=1 的条目，命中任一即拒绝且不调用 AI。
-            新增条目必须走候选审核并人工批准；删除后该特征立即退出硬门禁，历史命中记录保留。阈值修改必须填写理由。
+            新增条目必须走候选审核并人工批准；关闭开关会进入“已停用”，不再参与硬门禁；删除后该特征退出硬门禁，历史命中记录保留。阈值修改必须填写理由。
           </span>
         </div>
         <div class="right">

@@ -331,17 +331,26 @@ async fn update_status(
     Path(id): Path<i64>,
     Json(body): Json<StatusIn>,
 ) -> Result<Json<Value>, ApiError> {
-    if !matches!(body.status.as_str(), "active" | "candidate" | "stale" | "retired") {
-        return Err(bad("status 只能是 active/candidate/stale/retired"));
+    if !matches!(
+        body.status.as_str(),
+        "active" | "candidate" | "stale" | "paused" | "retired"
+    ) {
+        return Err(bad("status 只能是 active/candidate/stale/paused/retired"));
     }
     let conn = db.lock();
     let signature = load_by_id(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
     let enabled = body.enabled.unwrap_or(signature.enabled);
+    // 关闭开关不能保留 active 状态，否则页面仍显示“生效”且状态语义与门禁不一致。
+    let next_status = if !enabled && body.status == "active" {
+        "paused"
+    } else {
+        body.status.as_str()
+    };
     conn.execute(
         "UPDATE loss_signatures SET status=?1, enabled=?2, version=version+1, updated_at=?3 WHERE id=?4",
-        rusqlite::params![body.status, i64::from(enabled), crate::now(), id],
+        rusqlite::params![next_status, i64::from(enabled), crate::now(), id],
     )
     .map_err(|error| internal(error.to_string()))?;
     let _ = conn.execute(
@@ -352,7 +361,7 @@ async fn update_status(
             json!({
                 "id": id,
                 "code": signature.code,
-                "status": body.status,
+                "status": next_status,
                 "enabled": enabled,
                 "reason": body.reason,
             })
