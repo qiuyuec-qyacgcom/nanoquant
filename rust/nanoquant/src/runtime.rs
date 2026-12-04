@@ -4456,8 +4456,22 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }
             }
             let target_margin = snapshot.account.equity * margin_pct / 100.0;
+            // 先走持仓/冷却/敞口门禁：同标的已有仓位时，直接给出「已有持仓」，
+            // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
                 Some("可用余额或风险预算不足，下单量为 0".to_string())
+            } else if let Some(reason) = Self::entry_allowed(
+                tx,
+                mode,
+                engine,
+                &cfg,
+                snapshot,
+                &draft.symbol,
+                &final_side,
+                qty * draft.mark_price,
+                now,
+            )? {
+                Some(reason)
             } else if position_margin_too_small(
                 qty,
                 draft.mark_price,
@@ -4471,28 +4485,32 @@ let locals: Vec<(String, String, f64, i64)> = {
                     target_margin
                 ))
             } else {
-                Self::entry_allowed(
-                    tx,
-                    mode,
-                    engine,
-                    &cfg,
-                    snapshot,
-                    &draft.symbol,
-                    &final_side,
-                    qty * draft.mark_price,
-                    now,
-                )?
+                None
             };
             if let Some(reason) = blocked {
-                audit.push(draft.audit_row(
-                    "rejected",
-                    draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
-                    &reason,
-                    &reviewed.action,
+                let row = draft
+                    .audit_row(
+                        "rejected",
+                        draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
+                        &reason,
+                        &reviewed.action,
 
-                    &reviewed.reason,
-                    Some(&crate::review::AiMeta::from(&reviewed)),
-                ));
+                        &reviewed.reason,
+                        Some(&crate::review::AiMeta::from(&reviewed)),
+                    )
+                    .with_feature(
+                        "sizing",
+                        serde_json::json!({
+                            "available": available,
+                            "base_qty": base_qty,
+                            "qty": qty,
+                            "scale": scale,
+                            "margin_pct": margin_pct,
+                            "leverage": leverage,
+                            "target_margin": target_margin,
+                        }),
+                    );
+                audit.push(row);
                 continue;
             }
             let side = if final_side == "long" { "BUY" } else { "SELL" };
