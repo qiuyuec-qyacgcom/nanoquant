@@ -46,7 +46,7 @@ pub fn routes() -> Router<Db> {
         )
         .route("/loss-signatures/hits", get(hits))
         .route("/loss-signatures/observations", get(observations))
-        .route("/loss-signatures/{id}", get(detail))
+        .route("/loss-signatures/{id}", get(detail).delete(delete_signature))
         .route("/loss-signatures/{id}/threshold", post(update_threshold))
         .route("/loss-signatures/{id}/status", post(update_status))
 }
@@ -115,6 +115,9 @@ async fn list(
     let mut items = load_all(&conn).map_err(internal)?;
     if let Some(status) = query.status.as_deref().filter(|value| !value.is_empty()) {
         items.retain(|item| item.status == status);
+    } else {
+        // 默认不展示已删除（retired）条目；需要审计时显式传 status=retired。
+        items.retain(|item| item.status != "retired");
     }
     if let Some(enabled) = query
         .enabled
@@ -360,6 +363,33 @@ async fn update_status(
         .map_err(internal)?
         .ok_or_else(|| not_found("败率特征不存在"))?;
     Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
+}
+
+/// 删除（退役）一条败率特征：保留审计历史，但立即从门禁查询中移除。
+async fn delete_signature(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let signature = load_by_id(&conn, id)
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("败率特征 {id} 不存在")))?;
+    conn.execute(
+        "UPDATE loss_signatures SET status='retired', enabled=0, version=version+1, updated_at=?1 \
+         WHERE id=?2",
+        rusqlite::params![crate::now(), id],
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let _ = conn.execute(
+        "INSERT INTO engine_events(ts,level,category,message,payload) \
+         VALUES(?1,'info','risk','败率特征已删除并退出硬门禁',?2)",
+        rusqlite::params![
+            crate::now(),
+            json!({"id": id, "code": signature.code, "action": "delete"})
+                .to_string()
+        ],
+    );
+    Ok(Json(json!({"ok": true, "id": id, "code": signature.code, "deleted": true})))
 }
 
 fn candidate_control_stats(

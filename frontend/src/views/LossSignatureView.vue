@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
 import { timeStr } from '../utils/format'
@@ -102,6 +102,12 @@ async function toggle(signature: Signature) {
     enabled: nextEnabled,
     reason: '库页面启停开关',
   })
+  await load()
+}
+
+async function removeSignature(signature: Signature) {
+  if (!window.confirm(`确定删除 ${signature.code}？删除后该特征不再参与门禁，历史命中记录保留。`)) return
+  await http.del(`/loss-signatures/${signature.id}`)
   await load()
 }
 
@@ -216,7 +222,7 @@ onMounted(load)
           <span class="panel-title">败率特征库 · 硬门禁判据</span>
           <span class="hint">
             开仓前引擎读取 status=active 且 enabled=1 的条目，命中任一即拒绝且不调用 AI。
-            新增条目必须走候选审核并人工批准；阈值修改必须填写理由。
+            新增条目必须走候选审核并人工批准；删除后该特征立即退出硬门禁，历史命中记录保留。阈值修改必须填写理由。
           </span>
         </div>
         <div class="right">
@@ -258,7 +264,10 @@ onMounted(load)
               <td>
                 <div class="switch" :class="{ on: row.enabled }" @click="toggle(row)" />
               </td>
-              <td><button class="btn btn-xs" @click="editThreshold(row)">改阈值</button></td>
+              <td>
+                <button class="btn btn-xs" @click="editThreshold(row)">改阈值</button>
+                <button class="btn btn-xs" style="margin-left: 4px" @click="removeSignature(row)">删除</button>
+              </td>
             </tr>
             <tr v-if="!signatures.length"><td colspan="11" class="empty">库为空；检查 schema 种子是否写入</td></tr>
           </tbody>
