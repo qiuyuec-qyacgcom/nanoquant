@@ -510,7 +510,7 @@ async fn orders(State(db): State<Db>, Query(q): Query<OrdersQuery>) -> Json<Valu
         .prepare(
             "SELECT id, ts, symbol, side, order_type, qty, price, status, purpose, client_order_id, \
              exchange_order_id, reduce_only, mode FROM orders \
-             WHERE mode = ?1 AND purpose IN ('entry','entry_stop') ORDER BY ts DESC LIMIT ?2",
+             WHERE mode = ?1 AND purpose = 'entry' ORDER BY ts DESC LIMIT ?2",
         )
         .expect("prepare orders");
     let items: Vec<Value> = stmt
@@ -2650,12 +2650,6 @@ mod tests {
             [],
         )
         .unwrap();
-        // 条件市价入场单属于开仓流水，必须在总览里可见。
-        conn.execute(
-            "INSERT INTO orders VALUES(5,250,'SOLUSDT','BUY','STOP_MARKET',1,95,'NEW','entry_stop','c5','a5',0,'demo')",
-            [],
-        )
-        .unwrap();
         drop(conn);
         let app = Router::new().nest("/api/v1", routes()).with_state(db);
         let response = app
@@ -2672,16 +2666,9 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let items = body["items"].as_array().unwrap();
-        assert_eq!(
-            items.len(),
-            3,
-            "实盘订单与保护单不应出现在开仓流水，条件市价入场单必须保留"
-        );
+        assert_eq!(items.len(), 2, "实盘订单与保护单不应出现在开仓流水");
         assert_eq!(items[0]["ts"], 300, "应按时间倒序");
         assert_eq!(items[0]["reduce_only"], true);
-        assert_eq!(items[1]["ts"], 250);
-        assert_eq!(items[1]["purpose"], "entry_stop");
-        assert_eq!(items[1]["order_type"], "STOP_MARKET");
         assert_eq!(body["source"], "local");
         let _ = std::fs::remove_file(&path);
     }

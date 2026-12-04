@@ -492,8 +492,8 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
         }
     }
-    // 条件市价全量回退：把默认值与历史迁移留下的 stop_market / structure_stop
-    // 恢复为普通市价入场；limit_post_only 等用户显式选择保持不变。
+    // 条件市价全量回退：把历史迁移留下的 stop_market 恢复为普通市价；
+    // entry_trigger_* 已从默认配置移除，cleanup 会顺带清掉旧库残留键。
     let restored = conn
         .query_row(
             "SELECT 1 FROM engine_state WHERE key='migration.market_entry_restore_v1'",
@@ -510,12 +510,6 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             [now],
         )
         .map_err(|error| format!("回退普通市价下单类型失败: {error}"))?;
-        conn.execute(
-            "UPDATE app_settings SET value=json_set(value,'$.entry_trigger_mode','market'), updated_at=?1 \
-             WHERE key='strategy' AND json_extract(value,'$.entry_trigger_mode')='structure_stop'",
-            [now],
-        )
-        .map_err(|error| format!("回退普通市价入场模式失败: {error}"))?;
         conn.execute(
             "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
              VALUES('migration.market_entry_restore_v1','done',?1)",
@@ -976,7 +970,10 @@ mod tests {
             .unwrap()
         };
         assert_eq!(read("engine")["order_type"], json!("market"));
-        assert_eq!(read("strategy")["entry_trigger_mode"], json!("market"));
+        assert!(
+            read("strategy").get("entry_trigger_mode").is_none(),
+            "条件市价入场残留键必须被清理"
+        );
 
         // 标记写入后幂等：再次启动不能因为默认值 market 而反复改写。
         cleanup_legacy_keys(&conn).unwrap();

@@ -184,45 +184,6 @@ impl OrderSpec {
         params.push(("recvWindow".into(), recv_window_ms.to_string()));
         params
     }
-
-    /// STOP_MARKET 单走 Algo 接口的参数。普通下单接口对条件单返回 -4120，
-    /// 明确要求改用 Algo Order API；返回 None 表示该单不需要走 Algo。
-    pub(crate) fn algo_params(
-        &self,
-        filter: &SymbolFilter,
-        recv_window_ms: i64,
-    ) -> Option<Vec<(String, String)>> {
-        if !self.order_type.eq_ignore_ascii_case("STOP_MARKET") {
-            return None;
-        }
-        let trigger = self.price.map(|price| filter.format_price(price))?;
-        let mut params = vec![
-            ("algoType".to_string(), "CONDITIONAL".to_string()),
-            ("symbol".to_string(), self.symbol.clone()),
-            ("side".to_string(), self.side.clone()),
-            ("type".to_string(), "STOP_MARKET".to_string()),
-            ("triggerPrice".to_string(), trigger),
-            ("quantity".to_string(), filter.format_qty(self.qty)),
-            ("workingType".to_string(), "MARK_PRICE".to_string()),
-            ("priceProtect".to_string(), "FALSE".to_string()),
-            ("clientAlgoId".to_string(), self.client_order_id.clone()),
-        ];
-        if self.dual_side {
-            params.push((
-                "positionSide".to_string(),
-                if self.position_side == "long" {
-                    "LONG"
-                } else {
-                    "SHORT"
-                }
-                .to_string(),
-            ));
-        } else if self.reduce_only {
-            params.push(("reduceOnly".to_string(), "true".to_string()));
-        }
-        params.push(("recvWindow".to_string(), recv_window_ms.to_string()));
-        Some(params)
-    }
 }
 
 /// 开仓前的准入。只有通过这里的数量才允许真正发到交易所。
@@ -1187,62 +1148,6 @@ mod tests {
                 code: -1111,
                 message: "Precision is over the maximum.".into()
             }
-        );
-    }
-
-    #[test]
-    fn stop_market_orders_use_the_algo_endpoint_parameters() {
-        let filter = SymbolFilter::default();
-        let mut entry = spec();
-        entry.order_type = "STOP_MARKET".into();
-        entry.price = Some(49_000.0);
-        entry.reduce_only = false;
-        entry.client_order_id = "nq-stop".into();
-        let params = entry
-            .algo_params(&filter, 5_000)
-            .expect("条件单必须走 Algo");
-        let keys: Vec<&str> = params.iter().map(|(key, _)| key.as_str()).collect();
-        assert_eq!(
-            keys,
-            [
-                "algoType",
-                "symbol",
-                "side",
-                "type",
-                "triggerPrice",
-                "quantity",
-                "workingType",
-                "priceProtect",
-                "clientAlgoId",
-                "recvWindow"
-            ]
-        );
-        let value = |name: &str| {
-            params
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.as_str())
-        };
-        assert_eq!(value("algoType"), Some("CONDITIONAL"));
-        assert_eq!(value("type"), Some("STOP_MARKET"));
-        assert_eq!(value("triggerPrice"), Some("49000"));
-        assert_eq!(value("quantity"), Some("0.25"));
-        assert_eq!(value("clientAlgoId"), Some("nq-stop"));
-        assert!(
-            !params.iter().any(|(key, _)| key == "reduceOnly"),
-            "开仓不能带 reduceOnly"
-        );
-
-        entry.dual_side = true;
-        let params = entry.algo_params(&filter, 5_000).unwrap();
-        assert!(params
-            .iter()
-            .any(|(key, value)| key == "positionSide" && value == "LONG"));
-        assert!(!params.iter().any(|(key, _)| key == "reduceOnly"));
-
-        assert!(
-            spec().algo_params(&filter, 5_000).is_none(),
-            "普通市价单不需要 Algo 参数"
         );
     }
 

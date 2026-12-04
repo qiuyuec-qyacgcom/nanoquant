@@ -1,6 +1,5 @@
 const ORDER_PURPOSE_LABELS: Record<string, string> = {
   entry: '开仓',
-  entry_stop: '结构突破入场',
   stop_loss: '止损',
   take_profit: '止盈',
   close: '平仓',

@@ -223,25 +223,7 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                 Ok(candles) => candles,
                 Err(_) => continue,
             };
-        let structure_mode =
-            strategy["entry_trigger_mode"].as_str() == Some("structure_stop");
-        let entry_price = if structure_mode {
-            let pre: Vec<_> = candles
-                .iter()
-                .filter(|bar| bar.close_time <= candidate.ts * 1000)
-                .cloned()
-                .collect();
-            crate::runtime::structure_trigger(
-                &pre,
-                &candidate.direction,
-                candidate.entry,
-                &strategy,
-            )
-            .map(|(_, _, trigger)| trigger)
-            .unwrap_or(candidate.entry)
-        } else {
-            candidate.entry
-        };
+        let entry_price = candidate.entry;
         for stop_mult in STOP_TIERS {
             let stop_pct = (stop_mult * candidate.atr_pct).clamp(0.5, 8.0);
             for leverage in LEVERAGES {

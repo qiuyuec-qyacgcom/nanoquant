@@ -78,12 +78,6 @@
     "atr_pct_max": 4.0,
     "min_24h_quote_volume": 3000000,
 
-    "entry_trigger_mode": "market",
-    "entry_trigger_buffer_bps": 5.0,
-    "entry_trigger_ttl_min": 240,
-    "entry_trigger_min_cross_pct": 0.0,
-    "entry_trigger_structure_bars": 20,
-
     "take_profit_atr_mult": 2.0,
     "trailing_pct": 0.8,
     "trailing_arm_r": 1.0,
