@@ -4163,7 +4163,8 @@ let locals: Vec<(String, String, f64, i64)> = {
         let cfg = Self::risk_settings(tx)?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(tx);
         let entry_order_type = LiveOrderType::from_setting(engine["order_type"].as_str());
-        let strategy_cfg = tx
+        let mut strategy_cfg = crate::settings_api::defaults_of("strategy");
+        if let Some(stored) = tx
             .query_row(
                 "SELECT value FROM app_settings WHERE key='strategy'",
                 [],
@@ -4173,9 +4174,18 @@ let locals: Vec<(String, String, f64, i64)> = {
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
-        let structure_mode =
-            strategy_cfg["entry_trigger_mode"].as_str() == Some("structure_stop");
+        {
+            if let (Some(base), Some(overrides)) =
+                (strategy_cfg.as_object_mut(), stored.as_object())
+            {
+                for (key, value) in overrides {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let structure_mode = strategy_cfg["entry_trigger_mode"].as_str()
+            == Some("structure_stop")
+            || entry_order_type == LiveOrderType::Stop;
         // RL 只决定怎么下单；关闭时不读 Q 表，完全走原逻辑。
         let rl_cfg = crate::rl_exec::config_from_conn(tx);
         let rl_table = if rl_cfg.enabled {
@@ -4706,6 +4716,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     draft.regime_metrics["entry_trigger"]
                         .as_f64()
                         .filter(|value| value.is_finite() && *value > 0.0)
+                        .or_else(|| (draft.mark_price > 0.0).then_some(draft.mark_price))
                 } else {
                     None
                 };
@@ -11082,6 +11093,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             ALTER TABLE positions ADD COLUMN entry_slippage_bps REAL NOT NULL DEFAULT 0;
             INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES('strategy','{"loss_signature":{"enabled":false}}',0);
             UPDATE app_settings SET value=json_set(value,'$.loss_signature.enabled',false) WHERE key='strategy';
+            UPDATE app_settings SET value=json_set(value,'$.entry_trigger_mode','market') WHERE key='strategy';
             INSERT INTO app_settings VALUES('risk','{"min_leverage":10,"max_leverage":20,"margin_pct":10,"rsi_long_max":100.1}',0);
             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY,enabled INTEGER,max_leverage INTEGER,tick_sz TEXT,min_sz TEXT,min_notional REAL);
             INSERT INTO trading_symbols VALUES('BTCUSDT',1,5,'0.01','0.001',5);

@@ -492,6 +492,35 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
         }
     }
+    let migrated = conn
+        .query_row(
+            "SELECT 1 FROM engine_state WHERE key='migration.condition_entry_defaults_v1'",
+            [],
+            |_| Ok(()),
+        )
+        .ok()
+        .is_some();
+    if !migrated {
+        let now = crate::now();
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.order_type','stop_market'), updated_at=?1 \
+             WHERE key='engine' AND json_extract(value,'$.order_type')='market'",
+            [now],
+        )
+        .map_err(|error| format!("迁移条件市价下单类型失败: {error}"))?;
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.entry_trigger_mode','structure_stop'), updated_at=?1 \
+             WHERE key='strategy' AND (json_extract(value,'$.entry_trigger_mode') IS NULL OR json_extract(value,'$.entry_trigger_mode')='market')",
+            [now],
+        )
+        .map_err(|error| format!("迁移条件市价入场模式失败: {error}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+             VALUES('migration.condition_entry_defaults_v1','done',?1)",
+            [now],
+        )
+        .map_err(|error| format!("写入条件市价迁移标记失败: {error}"))?;
+    }
     Ok(())
 }
 
