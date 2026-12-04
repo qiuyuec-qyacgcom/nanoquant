@@ -150,6 +150,8 @@ pub fn order_params_typed(
 ) -> Vec<(String, String)> {
     let kind = if order_type.trim().eq_ignore_ascii_case("LIMIT") {
         "LIMIT"
+    } else if order_type.trim().eq_ignore_ascii_case("STOP_MARKET") {
+        "STOP_MARKET"
     } else {
         "MARKET"
     };
@@ -166,6 +168,12 @@ pub fn order_params_typed(
         if post_only {
             params.push(("timeInForce".to_string(), "GTX".to_string()));
         }
+    } else if kind == "STOP_MARKET" {
+        if let Some(price) = price.filter(|value| !value.is_empty()) {
+            params.push(("stopPrice".to_string(), price.to_string()));
+        }
+        params.push(("workingType".to_string(), "MARK_PRICE".to_string()));
+        params.push(("priceProtect".to_string(), "FALSE".to_string()));
     }
     params.push(("newClientOrderId".to_string(), client_id.to_string()));
     if dual {

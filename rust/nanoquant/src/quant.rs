@@ -95,6 +95,14 @@ pub(crate) struct ModelEntryInput<'a> {
 /// 把模型信号转成入场内核的统一结构：杠杆/保证金/波动缩放全部本地计算，
 /// 止损价按模型建议距离换算后再由风控层裁剪。
 pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
+    evaluate_model_entry_at(input, input.mark_price)
+}
+
+/// 结构突破入场：SL/TP 以结构触发价为基准，而不是当前市价。
+pub(crate) fn evaluate_model_entry_at(
+    input: &ModelEntryInput<'_>,
+    base_price: f64,
+) -> EntrySignal {
     let action = input.signal.action;
     let side = action.as_str().to_string();
     let strength = input.signal.score.clamp(0.0, 1.0);
@@ -135,10 +143,15 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0);
     let tp_move_pct = (take_profit_mult * input.atr_pct).clamp(0.1, 50.0);
+    let base_price = if base_price.is_finite() && base_price > 0.0 {
+        base_price
+    } else {
+        input.mark_price
+    };
     let take_profit = if take_profit_mult > 0.0 && input.atr_pct > 0.0 {
         match action {
-            Action::Long => input.mark_price * (1.0 + tp_move_pct / 100.0),
-            Action::Short => input.mark_price * (1.0 - tp_move_pct / 100.0),
+            Action::Long => base_price * (1.0 + tp_move_pct / 100.0),
+            Action::Short => base_price * (1.0 - tp_move_pct / 100.0),
             Action::Flat => 0.0,
         }
     } else {
@@ -151,8 +164,8 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         .unwrap_or(1.8);
     let stop_pct = (stop_mult * input.atr_pct).clamp(0.5, 8.0);
     let stop_price = match action {
-        Action::Long => input.mark_price * (1.0 - stop_pct / 100.0),
-        Action::Short => input.mark_price * (1.0 + stop_pct / 100.0),
+        Action::Long => base_price * (1.0 - stop_pct / 100.0),
+        Action::Short => base_price * (1.0 + stop_pct / 100.0),
         Action::Flat => 0.0,
     };
     let scale = 1.0;

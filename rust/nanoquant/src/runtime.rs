@@ -128,12 +128,14 @@ pub(crate) struct RuntimeConfig {
 pub(crate) enum LiveOrderType {
     Market,
     LimitPostOnly,
+    Stop,
 }
 
 impl LiveOrderType {
     fn from_setting(raw: Option<&str>) -> Self {
         match raw.map(str::trim) {
             Some(value) if value.eq_ignore_ascii_case("limit_post_only") => Self::LimitPostOnly,
+            Some(value) if value.eq_ignore_ascii_case("stop_market") => Self::Stop,
             _ => Self::Market,
         }
     }
@@ -142,6 +144,7 @@ impl LiveOrderType {
         match self {
             Self::Market => "MARKET",
             Self::LimitPostOnly => "LIMIT",
+            Self::Stop => "STOP_MARKET",
         }
     }
 
@@ -372,6 +375,58 @@ struct ReviewedDraft {
 }
 
 /// 计算败率共同点所需的 K 线特征：近 12 根同向占比、量能冲击、追价距离。
+/// 结构突破触发价：取最近 N 根 K 线的区间边界，多单在 range_high 上方、
+/// 空单在 range_low 下方；buffer 与最小穿越幅度都按百分比换成价格。
+pub(crate) fn structure_trigger(
+    candles: &[crate::providers::CandleSnapshot],
+    side: &str,
+    price: f64,
+    strategy: &Value,
+) -> Option<(f64, f64, f64)> {
+    let bars = strategy["entry_trigger_structure_bars"]
+        .as_u64()
+        .unwrap_or(20)
+        .clamp(2, 200) as usize;
+    if candles.len() < bars || !matches!(side, "long" | "short") {
+        return None;
+    }
+    let recent = &candles[candles.len() - bars..];
+    let high = recent
+        .iter()
+        .map(|candle| candle.high)
+        .filter(|value| value.is_finite())
+        .fold(f64::MIN, f64::max);
+    let low = recent
+        .iter()
+        .map(|candle| candle.low)
+        .filter(|value| value.is_finite())
+        .fold(f64::MAX, f64::min);
+    if !(high.is_finite() && low.is_finite() && high > 0.0 && low > 0.0 && high > low) {
+        return None;
+    }
+    let buffer = price
+        .max(0.0)
+        * strategy["entry_trigger_buffer_bps"]
+            .as_f64()
+            .unwrap_or(5.0)
+            .max(0.0)
+        / 10_000.0;
+    let min_cross = price
+        .max(0.0)
+        * strategy["entry_trigger_min_cross_pct"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .max(0.0)
+        / 100.0;
+    let extra = buffer.max(min_cross);
+    let trigger = if side == "long" {
+        high + extra
+    } else {
+        low - extra
+    };
+    (trigger.is_finite() && trigger > 0.0).then_some((low, high, trigger))
+}
+
 fn loss_signature_candle_metrics(
     candles: &[crate::providers::CandleSnapshot],
     side: &str,
@@ -2136,7 +2191,7 @@ impl EngineRuntime {
                         // 只拦市价/限价管仓单：条件单是保护腿，不该阻止平仓。
                         "SELECT DISTINCT symbol FROM orders WHERE mode='live' \
                          AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED') \
-                         AND order_type IN ('MARKET','LIMIT')",
+                         AND (order_type IN ('MARKET','LIMIT') OR purpose='entry_stop')",
                     )
                     .map_err(|error| error.to_string())?;
                 let rows = stmt
@@ -2410,7 +2465,7 @@ impl EngineRuntime {
     /// 开仓成交费率：只做 Maker 的限价开仓用 maker 费率，其余（市价开仓、
     /// 平仓、保护单）一律 taker，保证 positions/trades 的手续费口径一致。
     fn plan_fee_rate(plan: &LivePlan, taker_rate: f64, maker_rate: f64) -> f64 {
-        if plan.purpose == "entry" && plan.order_type.is_post_only() {
+        if matches!(plan.purpose.as_str(), "entry" | "entry_stop") && plan.order_type.is_post_only() {
             maker_rate
         } else {
             taker_rate
@@ -2421,7 +2476,7 @@ impl EngineRuntime {
     /// 只看仓位会重复挂单，所以必须回查订单表。
     fn live_entry_inflight(tx: &rusqlite::Transaction<'_>, symbol: &str) -> Result<bool, String> {
         tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND purpose='entry' AND symbol=?1 \
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND purpose IN ('entry','entry_stop') AND symbol=?1 \
          AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED'))",
         [symbol],
         |row| row.get(0),
@@ -3360,10 +3415,14 @@ let locals: Vec<(String, String, f64, i64)> = {
                 // 从未结订单里找该标的的保护腿：STOP 记止损，TAKE_PROFIT 记止盈。
                 // 都没找到说明交易所没返回保护信息，此时不能判裸仓。
                 let stop = snapshot.open_orders.iter().find(|order| {
-                    order.symbol == position.symbol && order.order_type.contains("STOP")
+                    order.symbol == position.symbol
+                        && order.client_order_id.starts_with("np")
+                        && order.order_type.contains("STOP")
                 });
                 let take_profit = snapshot.open_orders.iter().find(|order| {
-                    order.symbol == position.symbol && order.order_type.contains("TAKE_PROFIT")
+                    order.symbol == position.symbol
+                        && order.client_order_id.starts_with("np")
+                        && order.order_type.contains("TAKE_PROFIT")
                 });
                 let protection_known = stop.is_some() || take_profit.is_some();
                 crate::reconcile::VenuePosition {
@@ -3493,7 +3552,7 @@ let locals: Vec<(String, String, f64, i64)> = {
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND purpose='entry' AND status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED'))",
+                "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND purpose IN ('entry','entry_stop') AND status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED'))",
                 [], |row| row.get(0),
             ).map_err(|e| e.to_string())?;
             if pending
@@ -3587,9 +3646,23 @@ let locals: Vec<(String, String, f64, i64)> = {
                         .iter()
                         .find(|signal| signal.symbol == *symbol)
                 });
+            let structure = model_signal.and_then(|signal| {
+                if strategy["entry_trigger_mode"].as_str() == Some("structure_stop")
+                    && !matches!(signal.action, nanoquant_model_sdk::Action::Flat)
+                {
+                    structure_trigger(
+                        &market.candles,
+                        signal.action.as_str(),
+                        price,
+                        &strategy,
+                    )
+                } else {
+                    None
+                }
+            });
             let signal = match model_signal {
-                Some(model_signal) => crate::quant::evaluate_model_entry(
-                    &crate::quant::ModelEntryInput {
+                Some(model_signal) => {
+                    let input = crate::quant::ModelEntryInput {
                         signal: model_signal,
                         mark_price: price,
                         atr_pct: metric.atr_pct,
@@ -3600,8 +3673,13 @@ let locals: Vec<(String, String, f64, i64)> = {
                             .as_ref()
                             .map(|state| state.model_version.as_str())
                             .unwrap_or(""),
-                    },
-                ),
+                    };
+                    if let Some((_, _, trigger)) = structure {
+                        crate::quant::evaluate_model_entry_at(&input, trigger)
+                    } else {
+                        crate::quant::evaluate_model_entry(&input)
+                    }
+                }
                 None if model_state.is_some() => {
                     let state = model_state.as_ref().expect("model state checked");
                     let available = state.available;
@@ -3732,7 +3810,15 @@ let locals: Vec<(String, String, f64, i64)> = {
                 regime: regime.clone().unwrap_or_else(|| "unknown".to_string()),
                 sub_regime: "unknown".to_string(),
                 strategy_type: "nq_qxqy".to_string(),
-                regime_metrics: Value::Null,
+                regime_metrics: structure
+                    .map(|(low, high, trigger)| {
+                        json!({
+                            "range_low": low,
+                            "range_high": high,
+                            "entry_trigger": trigger,
+                        })
+                    })
+                    .unwrap_or(Value::Null),
                 score: signal.score,
                 mark_price: price,
                 filter: *filter,
@@ -4077,6 +4163,19 @@ let locals: Vec<(String, String, f64, i64)> = {
         let cfg = Self::risk_settings(tx)?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(tx);
         let entry_order_type = LiveOrderType::from_setting(engine["order_type"].as_str());
+        let strategy_cfg = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='strategy'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
+        let structure_mode =
+            strategy_cfg["entry_trigger_mode"].as_str() == Some("structure_stop");
         // RL 只决定怎么下单；关闭时不读 Q 表，完全走原逻辑。
         let rl_cfg = crate::rl_exec::config_from_conn(tx);
         let rl_table = if rl_cfg.enabled {
@@ -4412,7 +4511,9 @@ let locals: Vec<(String, String, f64, i64)> = {
                     crate::rl_exec::RlAction::Market
                 };
                 let default_kind = match entry_order_type {
-                    LiveOrderType::Market => crate::rl_exec::OrderKind::Market,
+                    LiveOrderType::Market | LiveOrderType::Stop => {
+                        crate::rl_exec::OrderKind::Market
+                    }
                     LiveOrderType::LimitPostOnly => crate::rl_exec::OrderKind::Limit,
                 };
                 let resolved = if let Some(gate) = execution_gate {
@@ -4439,7 +4540,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                         atr_pct,
                         equity: snapshot.account.equity,
                         default_kind: match entry_order_type {
-                            LiveOrderType::Market => "market",
+                            LiveOrderType::Market | LiveOrderType::Stop => "market",
                             LiveOrderType::LimitPostOnly => "limit",
                         }
                         .into(),
@@ -4601,8 +4702,22 @@ let locals: Vec<(String, String, f64, i64)> = {
                     crate::rl_exec::OrderKind::Market => resolved.price,
                     crate::rl_exec::OrderKind::Wait => None,
                 };
+                let structure_trigger = if structure_mode {
+                    draft.regime_metrics["entry_trigger"]
+                        .as_f64()
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                } else {
+                    None
+                };
+                let (order_type, price, purpose) = if let Some(trigger) = structure_trigger {
+                    (LiveOrderType::Stop, Some(trigger), "entry_stop")
+                } else {
+                    (order_type, price, "entry")
+                };
                 // Split：每笔真实下单，单笔按 filter.floor_qty 归整，余量并入最后一笔。
-                let qtys = if resolved.parts >= 2 {
+                let qtys = if structure_trigger.is_some() {
+                    vec![qty]
+                } else if resolved.parts >= 2 {
                     crate::rl_exec::split_qtys(qty, resolved.parts, |value| {
                         draft.filter.floor_qty(value)
                     })
@@ -4621,7 +4736,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                         position_side: final_side.clone(),
                         side: side.into(),
                         qty: part_qty,
-                        purpose: "entry".into(),
+                        purpose: purpose.into(),
                         mark_price: draft.mark_price,
                         order_type,
                         price,
@@ -5280,7 +5395,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             .map_err(|_| "数据库锁不可用".to_string())?;
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let mut review_ids: Vec<i64> = Vec::new();
-        if plan.purpose == "entry" {
+        if matches!(plan.purpose.as_str(), "entry" | "entry_stop") {
             if let Reply::Filled {
                 order_id,
                 executed_qty,
@@ -5808,7 +5923,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let t_total = Instant::now();
             let t_plan = Instant::now();
             // 限频或 RTT 超阈值只暂停开仓，平仓照常走完。
-            if plan.purpose == "entry" && self.entry_pause_active() {
+            if matches!(plan.purpose.as_str(), "entry" | "entry_stop") && self.entry_pause_active() {
                 failures.push(format!("{} 开仓暂停中（限频或 RTT 超阈值）", plan.symbol));
                 continue;
             }
@@ -5821,7 +5936,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     continue;
                 }
             };
-            if plan.purpose == "entry" && self.isolated_only() {
+            if matches!(plan.purpose.as_str(), "entry" | "entry_stop") && self.isolated_only() {
                 if let Err(error) = self
                     .ensure_isolated(&mut gate, creds, gateway, &plan.symbol)
                     .await
@@ -5975,7 +6090,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let t_settle = Instant::now();
             let fee_rate = Self::plan_fee_rate(&plan, taker_rate, maker_rate);
             let latency_ms = (http_ms + wait_ms).round().max(0.0) as i64;
-            if plan.purpose == "entry" && max_order_rtt > 0 && latency_ms > max_order_rtt {
+            if matches!(plan.purpose.as_str(), "entry" | "entry_stop") && max_order_rtt > 0 && latency_ms > max_order_rtt {
                 self.pause_entries("下单 RTT 超阈值", 60);
             }
             match self.settle_live(&plan, &client_order_id, qty, fee_rate, &reply, latency_ms) {
@@ -6034,20 +6149,33 @@ let locals: Vec<(String, String, f64, i64)> = {
         taker_rate: f64,
         maker_rate: f64,
     ) -> Result<Vec<String>, String> {
-        let (pending, timeout_sec) = {
+        let (pending, timeout_sec, stop_ttl_sec) = {
             let conn = self
                 .db
                 .conn
                 .lock()
                 .map_err(|_| "数据库锁不可用".to_string())?;
             let timeout_sec = limit_order_timeout_sec(&conn);
+            let stop_ttl_sec = conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='strategy'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|strategy| strategy["entry_trigger_ttl_min"].as_f64())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(240.0) as i64
+                * 60;
             let mut stmt = conn
                 .prepare(
-                    // 只查市价/限价单：条件单是保护腿，按 clientAlgoId 挂在 Algo 接口上，
-                    // 用订单接口查只会拿到 -2013。
+                    // 市价/限价管仓单和入场 STOP_MARKET 都要补查；保护腿走 Algo 接口，不在此列。
                     "SELECT client_order_id,symbol,side,purpose,order_type,ts FROM orders \
                      WHERE mode='live' AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED') \
-                     AND order_type IN ('MARKET','LIMIT') ORDER BY id LIMIT 20",
+                     AND (order_type IN ('MARKET','LIMIT') OR purpose='entry_stop') ORDER BY id LIMIT 20",
                 )
                 .map_err(|error| error.to_string())?;
             let rows = stmt
@@ -6065,7 +6193,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let rows = rows
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| error.to_string())?;
-            (rows, timeout_sec)
+            (rows, timeout_sec, stop_ttl_sec)
         };
         let now = crate::now();
         let mut failures = Vec::new();
@@ -6074,10 +6202,14 @@ let locals: Vec<(String, String, f64, i64)> = {
                 .resolve_live(creds, gateway, &symbol, &client_order_id)
                 .await;
             let limit_entry = order_type == "LIMIT" && purpose == "entry";
-            let timed_out = limit_entry && now.saturating_sub(ts) >= timeout_sec;
+            let stop_entry = order_type == "STOP_MARKET" && purpose == "entry_stop";
+            let timed_out = (limit_entry && now.saturating_sub(ts) >= timeout_sec)
+                || (stop_entry && now.saturating_sub(ts) >= stop_ttl_sec);
             let plan = LivePlan {
                 symbol: symbol.clone(),
-                position_side: if (side == "BUY") == (purpose == "entry") {
+                position_side: if (side == "BUY")
+                    == (purpose == "entry" || purpose == "entry_stop")
+                {
                     "long"
                 } else {
                     "short"

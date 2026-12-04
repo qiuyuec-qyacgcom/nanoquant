@@ -38,7 +38,11 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
 ///
 /// 注册表里的整数策略参数都必须在「生效证据」里出现；软参数在此显式登记豁免，
 /// 避免「注册了却不被计算」的装饰参数被静默放过。
-pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[("strategy", "valid_bars")];
+pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[
+    ("strategy", "valid_bars"),
+    ("strategy", "entry_trigger_ttl_min"),
+    ("strategy", "entry_trigger_structure_bars"),
+];
 
 pub(crate) fn is_soft(group: &str, key: &str) -> bool {
     SOFT_PARAMS.contains(&(group, key))
@@ -101,6 +105,13 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
     ("strategy", "atr_pct_max", 0.1, 20.0, 0.1),
     ("strategy", "min_24h_quote_volume", 0.0, 1.0e12, 100000.0),
+
+    // 结构突破停损单（entry_trigger_mode=structure_stop 时使用；默认 market 不改变行为）。
+    ("strategy", "entry_trigger_buffer_bps", 0.0, 1000.0, 0.5),
+    ("strategy", "entry_trigger_ttl_min", 1.0, 1440.0, 1.0),
+    ("strategy", "entry_trigger_min_cross_pct", 0.0, 10.0, 0.01),
+    ("strategy", "entry_trigger_structure_bars", 2.0, 200.0, 1.0),
+
     // 止盈价差 = 该倍数 × ATR%，与杠杆无关。
     ("strategy", "take_profit_atr_mult", 0.5, 10.0, 0.1),
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),

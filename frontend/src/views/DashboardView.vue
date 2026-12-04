@@ -126,7 +126,21 @@ const positionProtectionRows = computed(() =>
   }),
 )
 
-const activeOrderRows = computed(() => activeOrders(orders.value).filter(isMakerOrder))
+const activeOrderRows = computed(() =>
+  activeOrders(orders.value).filter(
+    (order: any) =>
+      isMakerOrder(order) ||
+      order.purpose === 'entry_stop' ||
+      order.order_type === 'STOP_MARKET',
+  ),
+)
+
+function orderTtl(order: any): string {
+  if (order.purpose !== 'entry_stop') return '--'
+  const ttl = Number(app.settings.strategy?.entry_trigger_ttl_min || 240) * 60
+  const left = Number(order.ts || 0) + ttl - Date.now() / 1000
+  return left > 0 ? duration(left) : '已过期'
+}
 
 const cooldowns = computed(() => Object.entries(stats.value?.cooldowns || {}))
 const dlq = computed(() => stats.value?.dead_letters || { pending: 0, stuck: 0, last_ts: 0 })
@@ -819,16 +833,16 @@ useSilentRefresh(load, 3000)
 
     <div class="panel studio-card span2" data-card="maker">
       <div class="panel-hd">
-        <span class="panel-title">当前 Maker 挂单</span>
+        <span class="panel-title">当前挂单（Maker / 入场 STOP）</span>
         <div class="right">
           <span class="tag tag-dim">{{ activeOrderRows.length }} 条</span>
-          <span class="muted" style="font-size: 10.5px">只显示 LIMIT/post-only 未完成委托；市价与保护单不在此列</span>
+          <span class="muted" style="font-size: 10.5px">含 LIMIT/post-only 与结构突破入场 STOP_MARKET；市价和保护单不在此列</span>
         </div>
       </div>
       <div class="panel-body flush table-scroll" style="max-height: 260px">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>标的</th><th>方向</th><th>用途</th><th>类型</th><th>数量</th><th>价格</th><th>状态</th></tr>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>用途</th><th>类型</th><th>数量</th><th>触发/委托价</th><th>剩余</th><th>状态</th></tr>
           </thead>
           <tbody>
             <tr v-for="o in activeOrderRows" :key="o.id">
@@ -839,10 +853,11 @@ useSilentRefresh(load, 3000)
               <td class="muted">{{ o.order_type }}</td>
               <td class="mono">{{ o.qty || '--' }}</td>
               <td class="mono">{{ o.price ? px(o.price) : '--' }}</td>
+              <td class="mono">{{ orderTtl(o) }}</td>
               <td><span class="tag tag-dim">{{ o.status || '--' }}</span></td>
             </tr>
             <tr v-if="!activeOrderRows.length">
-              <td colspan="8" class="empty">当前没有只做 Maker 的未完成挂单 · 市价单和保护单不在此列</td>
+              <td colspan="9" class="empty">当前没有未完成挂单 · 市价单和保护单不在此列</td>
             </tr>
           </tbody>
         </table>

@@ -42,6 +42,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps'],
     },
     {
+      title: '入场触发',
+      hint: 'market=按市价追进；structure_stop=在结构突破位挂 STOP_MARKET 单。默认 market，行为不变。',
+      fields: ['entry_trigger_mode', 'entry_trigger_buffer_bps', 'entry_trigger_ttl_min', 'entry_trigger_min_cross_pct', 'entry_trigger_structure_bars'],
+    },
+    {
       title: '败率特征门禁',
       hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
       fields: ['loss_signature'],

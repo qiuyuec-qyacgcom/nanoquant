@@ -125,12 +125,13 @@ fn replay(
     leverage: f64,
     take_profit_mult: f64,
     stop_pct: f64,
+    entry_price: f64,
     horizon_bars: usize,
 ) -> Option<(String, f64, f64, f64)> {
     let dir = if candidate.direction == "long" { 1.0 } else { -1.0 };
     let tp_pct = (take_profit_mult.max(0.1) * candidate.atr_pct).clamp(0.1, 50.0);
-    let tp = candidate.entry * (1.0 + dir * tp_pct / 100.0);
-    let sl = candidate.entry * (1.0 - dir * stop_pct / 100.0);
+    let tp = entry_price * (1.0 + dir * tp_pct / 100.0);
+    let sl = entry_price * (1.0 - dir * stop_pct / 100.0);
     let window: Vec<_> = candles
         .iter()
         .filter(|bar| bar.close_time > candidate.ts)
@@ -143,14 +144,14 @@ fn replay(
     let mut mfe = 0.0_f64;
     for bar in &window {
         let favorable = if dir > 0.0 {
-            (bar.high - candidate.entry) / candidate.entry * 100.0
+            (bar.high - entry_price) / entry_price * 100.0
         } else {
-            (candidate.entry - bar.low) / candidate.entry * 100.0
+            (entry_price - bar.low) / entry_price * 100.0
         };
         let adverse = if dir > 0.0 {
-            (candidate.entry - bar.low) / candidate.entry * 100.0
+            (entry_price - bar.low) / entry_price * 100.0
         } else {
-            (bar.high - candidate.entry) / candidate.entry * 100.0
+            (bar.high - entry_price) / entry_price * 100.0
         };
         mfe = mfe.max(favorable);
         mae = mae.max(adverse);
@@ -173,7 +174,7 @@ fn replay(
         }
     }
     let last = window.last()?;
-    let price_pct = (last.close - candidate.entry) / candidate.entry * 100.0 * dir;
+    let price_pct = (last.close - entry_price) / entry_price * 100.0 * dir;
     Some((
         "timeout".to_string(),
         price_pct * leverage,
@@ -222,6 +223,25 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                 Ok(candles) => candles,
                 Err(_) => continue,
             };
+        let structure_mode =
+            strategy["entry_trigger_mode"].as_str() == Some("structure_stop");
+        let entry_price = if structure_mode {
+            let pre: Vec<_> = candles
+                .iter()
+                .filter(|bar| bar.close_time <= candidate.ts * 1000)
+                .cloned()
+                .collect();
+            crate::runtime::structure_trigger(
+                &pre,
+                &candidate.direction,
+                candidate.entry,
+                &strategy,
+            )
+            .map(|(_, _, trigger)| trigger)
+            .unwrap_or(candidate.entry)
+        } else {
+            candidate.entry
+        };
         for stop_mult in STOP_TIERS {
             let stop_pct = (stop_mult * candidate.atr_pct).clamp(0.5, 8.0);
             for leverage in LEVERAGES {
@@ -231,6 +251,7 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
                     leverage,
                     take_profit_mult,
                     stop_pct,
+                    entry_price,
                     horizon_bars,
                 ) else {
                     continue;

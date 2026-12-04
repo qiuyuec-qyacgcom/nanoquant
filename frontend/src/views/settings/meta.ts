@@ -199,6 +199,11 @@ export const BASE_META: Record<string, FieldMeta> = {
   volume_ratio_min: { label: '最小量比', hint: '低于该值的信号被过滤' },
   atr_pct_min: { label: 'ATR 下限', unit: '%', hint: '波动太小不足以覆盖手续费' },
   atr_pct_max: { label: 'ATR 上限', unit: '%', hint: '波动过大不参与' },
+  entry_trigger_mode: { label: '入场触发方式', hint: 'market=市价追进；structure_stop=结构突破位挂 STOP_MARKET 单' },
+  entry_trigger_buffer_bps: { label: '触发缓冲', unit: 'bps', hint: '触发价在结构边界外再让出的缓冲' },
+  entry_trigger_ttl_min: { label: '挂单有效期', unit: '分钟', hint: '超时未触发自动撤单' },
+  entry_trigger_min_cross_pct: { label: '最小穿越幅度', unit: '%', hint: '防止插针触发；0=不要求' },
+  entry_trigger_structure_bars: { label: '结构回看根数', unit: '根', hint: '结构高低点取最近多少根已收 K 线' },
   min_24h_quote_volume: { label: '24H 最小成交额', unit: 'USDT', hint: '24 小时成交额低于该值的标的不参与本轮扫描' },
 
   trailing_pct: { label: '移动止损回撤', unit: '%', hint: '保证金收益率回撤；价格回撤 = 该值 ÷ 杠杆，0 表示关闭' },
