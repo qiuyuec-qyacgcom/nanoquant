@@ -2007,7 +2007,6 @@ impl EngineRuntime {
             &format!("open_orders.{mode}"),
             &serde_json::to_string(&snapshot.open_orders).map_err(|error| error.to_string())?,
         )?;
-        let order_differences = Self::record_order_differences(&tx, mode, snapshot)?;
         Self::record_position_differences(&tx, mode, snapshot)?;
         // 交易所侧的止损/止盈被触发后，本地不能继续把这笔仓当成还在。
         let venue_closed = Self::close_missing_positions(&tx, mode, snapshot)?;
@@ -2032,7 +2031,6 @@ impl EngineRuntime {
                 &strategy,
                 snapshot,
                 &metrics,
-                &order_differences,
                 engine_is_enabled,
             )?;
         // 行情闸门就把标的挡掉的，本轮已经有结论了，先落审计：
@@ -2178,7 +2176,6 @@ impl EngineRuntime {
                 snapshot,
                 &metrics,
                 &report.ai_symbols,
-                &order_differences,
             )?
         } else {
             Vec::new()
@@ -2281,7 +2278,7 @@ impl EngineRuntime {
             tracing::debug!(%error, "影子回测每日任务失败");
         }
         self.record_phase("apply", elapsed_ms(t_apply));
-        self.publish_cycle_events(mode, snapshot, &executed, &order_differences);
+        self.publish_cycle_events(mode, snapshot, &executed);
         if halt_flatten {
             self.events.record(
                 "warn",
@@ -2304,7 +2301,6 @@ impl EngineRuntime {
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
         executed: &[Value],
-        order_differences: &Value,
     ) {
         for item in executed {
             let symbol = item.get("symbol").and_then(Value::as_str).unwrap_or("");
@@ -2318,24 +2314,6 @@ impl EngineRuntime {
                 "trade",
                 &format!("{symbol} {reason} {side}"),
                 serde_json::json!({"mode": mode, "symbol": symbol, "side": side, "detail": item}),
-            );
-        }
-        let local_only = order_differences
-            .get("local_only")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let venue_only = order_differences
-            .get("venue_only")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        if local_only > 0 || venue_only > 0 {
-            self.events.record(
-                "warn",
-                "engine",
-                &format!("订单对账不一致：本地 {local_only} 条，交易所 {venue_only} 条"),
-                order_differences.clone(),
             );
         }
         self.events.publish(
@@ -2613,7 +2591,6 @@ fn managed_positions(
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
 
-        blocked: &std::collections::BTreeSet<&str>,
         now_ms: i64,
         max_age_ms: f64,
     ) -> Result<(Vec<String>, Vec<crate::manage::ManagedPosition>), String> {
@@ -2678,9 +2655,6 @@ fn managed_positions(
 
         ) in rows
         {
-            if blocked.contains(symbol.as_str()) {
-                continue;
-            }
             // 交易所已无该仓位、正在等归因窗口：不要按本地行情再生成管仓单，
             // 否则会对一个不存在的仓位反复发平仓请求。
             if mode == "live" {
@@ -3296,7 +3270,6 @@ let locals: Vec<(String, String, f64, i64)> = {
         strategy: &Value,
         snapshot: &crate::providers::TradingSnapshot,
         metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
-        order_differences: &Value,
         engine_enabled: bool,
     ) -> Result<
         (
@@ -3422,13 +3395,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                 serde_json::from_value(value.clone()).map_err(|_| "交易时段配置无效".to_string())?
             }
         };
-        let blocked: std::collections::BTreeSet<&str> = ["local_only", "venue_only"]
-            .iter()
-            .flat_map(|key| order_differences[*key].as_array().into_iter().flatten())
-            .filter_map(|order| order["symbol"].as_str())
-            .collect();
         let (symbols, positions) = Self::managed_positions(
-            tx, mode, snapshot, &blocked, now_ms, max_age_ms,
+            tx, mode, snapshot, now_ms, max_age_ms,
         )?;
         let local: Vec<crate::reconcile::LocalPosition> = {
             let mut stmt = tx
@@ -3593,22 +3561,13 @@ let locals: Vec<(String, String, f64, i64)> = {
         snapshot: &crate::providers::TradingSnapshot,
         metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
         scanned: &[String],
-        differences: &Value,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND purpose='entry' AND status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED'))",
                 [], |row| row.get(0),
             ).map_err(|e| e.to_string())?;
-            if pending
-                || ["local_only", "venue_only", "quantity_mismatches"]
-                    .iter()
-                    .any(|key| {
-                        differences[*key]
-                            .as_array()
-                            .is_some_and(|rows| !rows.is_empty())
-                    })
-            {
+            if pending {
                 return Ok(Vec::new());
             }
             for position in &snapshot.positions {
@@ -3648,15 +3607,6 @@ let locals: Vec<(String, String, f64, i64)> = {
             let Some(filter) = filters.get(symbol) else {
                 continue;
             };
-            if ["local_only", "venue_only"].iter().any(|key| {
-                differences[*key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|order| order["symbol"].as_str() == Some(symbol))
-            }) {
-                continue;
-            }
             let Some(market) = snapshot
                 .markets
                 .iter()
@@ -7517,63 +7467,6 @@ let locals: Vec<(String, String, f64, i64)> = {
         )
     }
 
-    fn record_order_differences(
-        conn: &rusqlite::Connection,
-        mode: &str,
-        snapshot: &crate::providers::TradingSnapshot,
-    ) -> Result<Value, String> {
-        type OrderIdentity = (String, String, String);
-        // 只对账开仓单：保护单走 Algo 接口，不在 /fapi/v1/openOrders 里；
-        // 把保护单算进来会永久制造 local_only，进而阻断所有新开仓与审计。
-        let mut stmt = conn.prepare("SELECT symbol, client_order_id, exchange_order_id FROM orders WHERE mode=?1 AND purpose='entry' AND lower(status) IN ('new','pending','partially_filled') ORDER BY id")
-            .map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map([mode], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(|error| error.to_string())?;
-        let local = rows
-            .collect::<Result<Vec<OrderIdentity>, _>>()
-            .map_err(|error| error.to_string())?;
-        // 交易所侧同样排除 reduce-only（保护腿），只保留可能重复开仓的普通单。
-        let venue: Vec<OrderIdentity> = snapshot
-            .open_orders
-            .iter()
-            .filter(|order| !order.reduce_only)
-            .map(|order| {
-                (
-                    order.symbol.clone(),
-                    order.client_order_id.clone(),
-                    order.order_id.to_string(),
-                )
-            })
-            .collect();
-        let matches = |local: &OrderIdentity, venue: &OrderIdentity| {
-            local.0 == venue.0
-                && if local.2.is_empty() {
-                    !local.1.is_empty() && local.1 == venue.1
-                } else {
-                    local.2 == venue.2 && (local.1.is_empty() || local.1 == venue.1)
-                }
-        };
-        let as_json = |(symbol, client_order_id, exchange_order_id): &OrderIdentity| serde_json::json!({"symbol":symbol,"client_order_id":client_order_id,"exchange_order_id":exchange_order_id});
-        let local_only: Vec<_> = local
-            .iter()
-            .filter(|row| !venue.iter().any(|other| matches(row, other)))
-            .map(as_json)
-            .collect();
-        let venue_only: Vec<_> = venue
-            .iter()
-            .filter(|row| !local.iter().any(|other| matches(other, row)))
-            .map(as_json)
-            .collect();
-        let report = serde_json::json!({"local_only":local_only,"venue_only":venue_only});
-        upsert_state(
-            conn,
-            &format!("order_differences.{mode}"),
-            &report.to_string(),
-        )?;
-        Ok(report)
-    }
-
     async fn tick(&self, config: &RuntimeConfig) -> Result<(), String> {
         let started = Instant::now();
         let mut failures: Vec<String> = Vec::new();
@@ -8304,7 +8197,6 @@ mod tests {
             .await
             .unwrap();
 
-        let blocked = std::collections::BTreeSet::new();
         let now_ms = snapshot.markets[0]
             .candles
             .last()
@@ -8316,7 +8208,6 @@ mod tests {
             &tx,
             "demo",
             &snapshot,
-            &blocked,
             now_ms,
             1.0,
         )
@@ -11354,7 +11245,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
-    async fn demo_cycle_skips_stale_quotes_and_symbols_with_unmatched_orders() {
+    async fn demo_cycle_skips_stale_quotes() {
         use crate::providers::{DemoProvider, SnapshotProvider};
         let db = test_db();
         {
@@ -11386,40 +11277,6 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .query_row("SELECT status FROM positions", [], |row| row.get(0))
             .unwrap();
         assert_eq!(status, "open", "停更行情上不能撮合");
-
-        let mut fresh = DemoProvider::with_mark_price(50_000.0)
-            .snapshot()
-            .await
-            .unwrap();
-        fresh.markets[0].candles = snapshot.markets[0]
-            .candles
-            .iter()
-            .cloned()
-            .map(|mut candle| {
-                candle.close_time += 48 * 60 * 60 * 1_000;
-                candle
-            })
-            .collect();
-        db.lock()
-            .execute_batch(
-                "INSERT INTO orders(symbol,client_order_id,exchange_order_id,mode,status,purpose) \
-                 VALUES('BTCUSDT','entry-1','','demo','pending','entry');",
-            )
-            .unwrap();
-        runtime.persist_snapshot("demo", &fresh).unwrap();
-        let conn = db.lock();
-        let status: String = conn
-            .query_row("SELECT status FROM positions", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(status, "open", "订单状态对不上时不能继续对该标的发单");
-        let closings: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM orders WHERE purpose='stop_loss'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(closings, 0);
     }
 
     struct FakeLiveGateway {
@@ -12326,76 +12183,6 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             )
             .unwrap();
         assert_eq!(rows, 3);
-    }
-
-    #[tokio::test]
-    async fn protection_orders_do_not_create_phantom_local_only_differences() {
-        use crate::providers::{DemoProvider, SnapshotProvider};
-        let db = test_db();
-        // 保护单是 Algo 单，不在 /fapi/v1/openOrders 里；不能因此阻断新开仓。
-        db.lock()
-            .execute_batch(
-                "INSERT INTO orders(symbol, client_order_id, exchange_order_id, mode, status, purpose, reduce_only) VALUES
-                 ('BTCUSDT','aos_stop','4000001','live','NEW','stop_loss',1),
-                 ('BTCUSDT','aos_tp','4000002','live','NEW','take_profit',1);",
-            )
-            .unwrap();
-        let snapshot = DemoProvider::new().snapshot().await.unwrap();
-        test_runtime(&db)
-            .persist_snapshot("live", &snapshot)
-            .unwrap();
-        let conn = db.lock();
-        let report: String = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='order_differences.live'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&report).unwrap(),
-            serde_json::json!({"local_only": [], "venue_only": []}),
-            "保护单不是开仓单，不能计入本地幽灵单"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_open_order_remains_pending_and_is_reported() {
-        use crate::providers::{DemoProvider, SnapshotProvider};
-        let db = test_db();
-        db.lock().execute_batch(
-            "INSERT INTO orders(symbol, client_order_id, exchange_order_id, mode, status, purpose) VALUES
-             ('BTCUSDT','entry-1','','demo','pending','entry'),
-             ('BTCUSDT','live-1','','live','NEW','entry'),
-             ('BTCUSDT','done-1','15','demo','FILLED','entry');",
-        ).unwrap();
-        let snapshot = DemoProvider::new().snapshot().await.unwrap();
-        test_runtime(&db)
-            .persist_snapshot("demo", &snapshot)
-            .unwrap();
-        let conn = db.lock();
-        let report: String = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='order_differences.demo'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&report).unwrap(),
-            serde_json::json!({
-                "local_only": [{"symbol":"BTCUSDT","client_order_id":"entry-1","exchange_order_id":""}],
-                "venue_only": []
-            })
-        );
-        let status: String = conn
-            .query_row(
-                "SELECT status FROM orders WHERE client_order_id='entry-1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(status, "pending");
     }
 
     #[tokio::test]
