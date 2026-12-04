@@ -979,9 +979,6 @@ pub const CONFIG_AUDIT_ALLOWLIST: &[&str] = &[
     "alert_digest_minutes",
     "backup_base_urls",
     "demo_backup_urls",
-    "archive_health_threshold",
-    "auto_disable_negative",
-    "global_review_every_trades",
 ];
 
 /// 递归收集 JSON 对象键名；数组展开，键名去重。

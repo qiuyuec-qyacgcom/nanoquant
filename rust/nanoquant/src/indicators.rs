@@ -97,9 +97,6 @@ pub(crate) fn vwap(candles: &[CandleSnapshot]) -> Option<f64> {
 }
 
 pub(crate) struct AtrChannel {
-    /// 通道中轴使用的 ATR 原值，调用方按需取用。
-    #[allow(dead_code)]
-    pub atr: f64,
     pub upper: f64,
     pub lower: f64,
 }
@@ -113,7 +110,6 @@ pub(crate) fn atr_channel(
     let metrics = crate::providers::candle_metrics(candles, atr_period)?;
     let last = candles.last()?.close;
     Some(AtrChannel {
-        atr: metrics.atr,
         upper: last + k * metrics.atr,
         lower: last - k * metrics.atr,
     })

@@ -112,29 +112,6 @@ export function isOvernightRange(range: EditableTimeRange | null): boolean {
   return Boolean(range && clockMinutes(range.start)! > clockMinutes(range.end)!)
 }
 
-/**
- * "YYYY-MM-DD HH:MM:SS" -> datetime-local 的 "YYYY-MM-DDTHH:MM:SS"。
- * 空值返回空串，交给浏览器显示占位。
- */
-export function toDateTimeLocal(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const text = value.trim()
-  if (!text) return ''
-  let normalized = text.replace(' ', 'T')
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)) normalized += ':00'
-  return normalized.slice(0, 19)
-}
-
-/** datetime-local -> 后端要求的 "YYYY-MM-DD HH:MM:SS" */
-export function fromDateTimeLocal(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const text = value.trim()
-  if (!text) return ''
-  let normalized = text.replace('T', ' ')
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(normalized)) normalized += ':00'
-  return normalized.slice(0, 19)
-}
-
 /** 判断静默时段是否已配置且有效 */
 export function quietHoursConfigured(value: unknown): boolean {
   const range = parseQuietHours(value)

@@ -2,14 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import type { FieldRow, ModelOption } from './types'
 import {
-  fromDateTimeLocal,
   isOvernightRange,
   parseQuietHours,
   parseTradingWindows,
   serializeQuietHours,
   serializeTradingWindows,
   shortFieldValue,
-  toDateTimeLocal,
   type EditableTimeRange,
   type EditableTimeWindow,
 } from '../../utils/timeFields'
@@ -42,13 +40,13 @@ const selectedModel = computed(
   () => (props.models || []).find((model) => model.id === Number(props.selectedModelId || 0)) || null,
 )
 const isWide = computed(() =>
-  ['json', 'roi', 'tags', 'time-windows', 'time-range'].includes(props.field.widget),
+  ['json', 'tags', 'time-windows', 'time-range'].includes(props.field.widget),
 )
 const defaultText = computed(() => shortFieldValue(props.defaultValue))
 const showDefault = computed(
   () =>
     props.defaultValue !== undefined &&
-    !['json', 'roi', 'tags', 'time-windows', 'time-range', 'model', 'datetime'].includes(
+    !['json', 'tags', 'time-windows', 'time-range', 'model'].includes(
       props.field.widget,
     ),
 )
@@ -223,15 +221,6 @@ function clearQuiet() {
   emit('update:modelValue', '')
 }
 
-/* ------------------------------------------------------- 日期时间 */
-function onDateTimeInput(event: Event) {
-  emit('update:modelValue', fromDateTimeLocal((event.target as HTMLInputElement).value))
-}
-
-function clearDateTime() {
-  emit('update:modelValue', '')
-}
-
 /* ---------------------------------------------------------- 主模型 */
 function onModelChange(event: Event) {
   const id = Number((event.target as HTMLSelectElement).value)
@@ -248,41 +237,6 @@ const emptyModel: ModelOption = {
   protocol: '',
   baseUrl: '',
   enabled: false,
-}
-
-/** 阶梯止盈：两列档位编辑器，保存时仍是 [[分钟, 保证金收益率%], ...] */
-function roiRows(): number[][] {
-  const raw = props.modelValue
-  return Array.isArray(raw) ? raw.map((r: any) => [Number(r?.[0] ?? 0), Number(r?.[1] ?? 0)]) : []
-}
-
-function setRoiCell(idx: number, col: 0 | 1, event: Event) {
-  const rows = roiRows()
-  if (!rows[idx]) return
-  const num = Number((event.target as HTMLInputElement).value)
-  rows[idx][col] = Number.isFinite(num) ? num : 0
-  emit('update:modelValue', rows)
-}
-
-function addRoiTier() {
-  const rows = roiRows()
-  if (rows.length >= 12) return
-  const last = rows[rows.length - 1]
-  rows.push([
-    last ? Math.min(2880, Number(last[0]) + 15) : 0,
-    last ? Number(Math.max(0.05, Number(last[1]) * 0.75).toFixed(2)) : 0.8,
-  ])
-  emit('update:modelValue', rows)
-}
-
-function removeRoiTier(idx: number) {
-  const rows = roiRows()
-  rows.splice(idx, 1)
-  emit('update:modelValue', rows)
-}
-
-function clearRoiTiers() {
-  emit('update:modelValue', [])
 }
 
 const MONO_KEYS = new Set(['base_url', 'proxy'])
@@ -365,37 +319,6 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
         <span v-if="jsonError" class="down" style="font-size: 11px">{{ jsonError }}</span>
       </div>
 
-      <div v-else-if="field.widget === 'roi'" class="roi-editor">
-        <div class="roi-head">
-          <span>持仓分钟</span>
-          <span>盈利达 % 自动平仓</span>
-          <span></span>
-        </div>
-        <div v-for="(tier, idx) in modelValue || []" :key="idx" class="roi-row">
-          <input
-            type="number" min="0" max="2880" step="1" class="input mono"
-            :value="tier[0]"
-            @input="setRoiCell(idx, 0, $event)"
-          />
-          <input
-            type="number" min="0" max="50" step="0.05" class="input mono"
-            :value="tier[1]"
-            @input="setRoiCell(idx, 1, $event)"
-          />
-          <button class="btn btn-xs btn-danger" title="删除该档" @click="removeRoiTier(idx)">✕</button>
-        </div>
-        <div v-if="!(modelValue || []).length" class="hint">没有档位 = 关闭按盈利百分比自动平仓</div>
-        <div class="row" style="gap: 8px; margin-top: 6px; flex-wrap: wrap">
-          <button class="btn btn-xs" :disabled="(modelValue || []).length >= 12" @click="addRoiTier">
-            + 添加一档
-          </button>
-          <button class="btn btn-xs btn-ghost" :disabled="!(modelValue || []).length" @click="clearRoiTiers">
-            清空（关闭）
-          </button>
-          <span class="hint">最多 12 档；保存后自动按分钟升序生效</span>
-        </div>
-      </div>
-
       <!-- 交易时段：可视化起止时间，避免手输 HH:MM-HH:MM -->
       <div v-else-if="field.widget === 'time-windows'" class="time-windows">
         <div v-for="(window, index) in timeWindows" :key="index" class="time-window-row">
@@ -464,19 +387,6 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
           <button class="btn btn-xs" @click="enableQuiet">设置静默时段</button>
         </div>
 
-      </div>
-
-      <!-- 日期时间：原生 datetime-local，避免手输格式 -->
-      <div v-else-if="field.widget === 'datetime'" class="datetime-row">
-        <input
-          type="datetime-local"
-          step="1"
-          class="input mono"
-          :value="toDateTimeLocal(modelValue)"
-          @input="onDateTimeInput"
-        />
-        <button v-if="modelValue" class="btn btn-xs btn-ghost" @click="clearDateTime">清除</button>
-        <span v-if="!modelValue" class="hint">留空 = 不限制，复盘全部历史量化单</span>
       </div>
 
       <!-- 主模型：只显示已添加模型，选择后同时同步供应商与模型 ID -->
@@ -676,35 +586,6 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
   }
 }
 
-/* ------------------------------------------------ 阶梯止盈档位编辑器 */
-.roi-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-}
-.roi-head,
-.roi-row {
-  display: grid;
-  grid-template-columns: minmax(88px, 1fr) minmax(110px, 1fr) 28px;
-  gap: 8px;
-  align-items: center;
-}
-.roi-head {
-  font-size: 10.5px;
-  color: var(--muted);
-}
-.roi-row .input {
-  padding: 5px 8px;
-}
-@media (max-width: 560px) {
-  .roi-head,
-  .roi-row {
-    grid-template-columns: minmax(70px, 1fr) minmax(88px, 1fr) 26px;
-    gap: 5px;
-  }
-}
-
 /* ------------------------------------------------ 时间类字段 */
 .time-windows,
 .time-range {
@@ -736,16 +617,6 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
 }
 .tw-all input {
   accent-color: var(--accent);
-}
-.datetime-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.datetime-row .input {
-  width: auto;
-  min-width: 220px;
 }
 
 /* 搜索跳转后闪一下，解决"点完不知道跳到哪了" */

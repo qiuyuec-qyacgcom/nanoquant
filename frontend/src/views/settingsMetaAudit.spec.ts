@@ -26,7 +26,6 @@ describe('参数配置字段说明', () => {
   it('时间字段使用专用选择控件而不是文本输入', () => {
     expect(BASE_META.trading_windows?.widget).toBe('time-windows')
     expect(BASE_META.alert_quiet_hours?.widget).toBe('time-range')
-    expect(GROUP_META.evolution.start_time?.widget).toBe('datetime')
   })
 
   it('主模型字段保留在参数配置并改为模型下拉', () => {

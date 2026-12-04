@@ -113,29 +113,6 @@ pub fn reconcile(
     actions
 }
 
-/// 订单状态报告：交易所侧看到的订单状态。
-#[allow(dead_code)] // 报告模型先落形状，执行侧后续填充
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct OrderStatusReport {
-    pub client_order_id: String,
-    pub venue_order_id: String,
-    pub status: String,
-    pub executed_qty: f64,
-    pub avg_price: f64,
-    pub updated_at: i64,
-}
-
-/// 成交报告：一次成交的事实。
-#[allow(dead_code)] // 报告模型先落形状，执行侧后续填充
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct FillReport {
-    pub client_order_id: String,
-    pub qty: f64,
-    pub price: f64,
-    pub fee: f64,
-    pub filled_at: i64,
-}
-
 /// 持仓状态报告：本地与交易所的差异。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PositionStatusReport {

@@ -6,10 +6,8 @@ export type Widget =
   | 'select'
   | 'tags'
   | 'json'
-  | 'roi'
   | 'time-windows'
   | 'time-range'
-  | 'datetime'
   | 'model'
 
 export interface FieldMeta {

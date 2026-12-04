@@ -288,8 +288,6 @@ useSilentRefresh(load, 30_000)
           </div>
           <div class="runtime-kv">
 
-            <div class="metric"><span>高分免复核</span><span class="mono">{{ app.settings.ai?.high_score_threshold ?? '—' }}</span></div>
-            <div class="metric"><span>低分直接拒绝</span><span class="mono">{{ app.settings.ai?.low_score_threshold ?? '—' }}</span></div>
             <div class="metric"><span>提示词档位</span><span class="mono">{{ app.settings.ai?.prompt_profile || '—' }}</span></div>
           </div>
           <div class="note" style="margin: 0">

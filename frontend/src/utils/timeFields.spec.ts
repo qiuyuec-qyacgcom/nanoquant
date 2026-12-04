@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   clockMinutes,
-  fromDateTimeLocal,
   isAllDayWindow,
   isOvernightRange,
   minutesClock,
@@ -10,7 +9,6 @@ import {
   serializeQuietHours,
   serializeTradingWindows,
   shortFieldValue,
-  toDateTimeLocal,
 } from './timeFields'
 
 describe('timeFields', () => {
@@ -54,15 +52,6 @@ describe('timeFields', () => {
     expect(serializeQuietHours({ start: '23:00', end: '07:00' })).toBe('23:00-07:00')
     expect(serializeQuietHours({ start: '23:00', end: '23:00' })).toBe('')
     expect(serializeQuietHours(null)).toBe('')
-  })
-
-  it('复盘开始时间在本地输入格式与后端格式间转换', () => {
-    expect(toDateTimeLocal('2026-09-01 00:00:00')).toBe('2026-09-01T00:00:00')
-    expect(toDateTimeLocal('2026-09-01T08:30')).toBe('2026-09-01T08:30:00')
-    expect(toDateTimeLocal('')).toBe('')
-    expect(fromDateTimeLocal('2026-09-01T08:30')).toBe('2026-09-01 08:30:00')
-    expect(fromDateTimeLocal('2026-09-01T08:30:45')).toBe('2026-09-01 08:30:45')
-    expect(fromDateTimeLocal('')).toBe('')
   })
 
   it('字段值预览不会把长数组整个铺开', () => {

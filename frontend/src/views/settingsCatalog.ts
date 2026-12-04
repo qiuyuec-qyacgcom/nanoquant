@@ -129,14 +129,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: [
         'min_equity_usdt',
         'category_exposure_limit_pct',
-
         'auto_protect_external',
-        'liquidation_warn_pct',
-        'drawdown_peak_window_days',
-        'stoploss_guard_count',
-        'stoploss_guard_window_min',
-        'stoploss_guard_pause_min',
-        'max_slippage_pct',
       ],
     },
     {
@@ -169,7 +162,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note；心法/经验库已整链删除', fields: ['enabled', 'review_on_close'] },
   ],
   system: [
-    { title: '运行与日志', fields: ['log_level', 'ui_refresh_sec'] },
+    { title: '运行与日志', fields: ['log_level'] },
     { title: '数据保留', fields: ['event_retention_days', 'signal_retention_days', 'equity_retention_days'] },
     {
       title: '告警',
