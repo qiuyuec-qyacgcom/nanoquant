@@ -169,10 +169,10 @@ fn row_to_signature(row: &rusqlite::Row<'_>) -> rusqlite::Result<LossSignature> 
         enabled: row.get::<_, i64>(11)? != 0,
         version: row.get(12)?,
         source: row.get(13)?,
-        scope_side: row.get(14)?,
-        scope_regime: row.get(15)?,
-        scope_symbol: row.get(16)?,
-        scope_timeframe: row.get(17)?,
+        scope_side: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+        scope_regime: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        scope_symbol: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+        scope_timeframe: row.get::<_, Option<String>>(17)?.unwrap_or_default(),
     })
 }
 
@@ -305,6 +305,16 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
         "decision_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    // 历史库里这些新列可能是可空列（早期部署或手工加列），统一回填空串，
+    // 避免读取时把 NULL 当 String 触发 Invalid column type Null。
+    conn.execute_batch(
+        "UPDATE loss_signatures SET scope_side='' WHERE scope_side IS NULL; \
+         UPDATE loss_signatures SET scope_regime='' WHERE scope_regime IS NULL; \
+         UPDATE loss_signatures SET scope_symbol='' WHERE scope_symbol IS NULL; \
+         UPDATE loss_signatures SET scope_timeframe='' WHERE scope_timeframe IS NULL; \
+         UPDATE loss_signature_hits SET decision_id='' WHERE decision_id IS NULL;",
+    )
+    .map_err(|error| format!("回填败率特征库空值失败: {error}"))?;
     // 同一决策/阶段/条目只记一次命中，避免同一根 K 线被多轮扫描重复计数。
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_loss_signature_hits_decision \
@@ -1356,6 +1366,56 @@ mod tests {
             scope_symbol: String::new(),
             scope_timeframe: String::new(),
         }
+    }
+
+    #[test]
+    fn null_scope_columns_read_as_empty() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT 1,'S1','n','c','atr_pct','gt',1.0,'','','{}','active',1,1,'',\
+                 NULL,NULL,NULL,NULL",
+            )
+            .unwrap();
+        let rule = stmt.query_row([], row_to_signature).unwrap();
+        assert_eq!(rule.scope_side, "");
+        assert_eq!(rule.scope_regime, "");
+        assert_eq!(rule.scope_symbol, "");
+        assert_eq!(rule.scope_timeframe, "");
+    }
+
+    #[test]
+    fn ensure_tables_backfills_null_scope_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE loss_signatures(\
+             id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, \
+             category TEXT NOT NULL, rule_kind TEXT NOT NULL, operator TEXT NOT NULL DEFAULT 'gt', \
+             threshold REAL NOT NULL, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', \
+             evidence_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', \
+             enabled INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1, \
+             source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+             scope_side TEXT, scope_regime TEXT, scope_symbol TEXT, scope_timeframe TEXT); \
+             INSERT INTO loss_signatures(id,code,name,category,rule_kind,threshold,created_at,updated_at,\
+             scope_side,scope_regime,scope_symbol,scope_timeframe) \
+             VALUES(999,'SX','x','c','atr_pct',1.0,0,0,NULL,NULL,NULL,NULL);",
+        )
+        .unwrap();
+        ensure_tables(&conn).unwrap();
+        let scopes: (String, String, String, String) = conn
+            .query_row(
+                "SELECT scope_side,scope_regime,scope_symbol,scope_timeframe \
+                 FROM loss_signatures WHERE id=999",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(scopes, (String::new(), String::new(), String::new(), String::new()));
+        let loaded = load_all(&conn).unwrap();
+        assert_eq!(
+            loaded.iter().find(|rule| rule.code == "SX").unwrap().scope_side,
+            ""
+        );
     }
 
     #[test]

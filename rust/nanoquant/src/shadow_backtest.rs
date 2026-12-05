@@ -57,6 +57,12 @@ pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|error| format!("给 shadow_records 补 method_version 失败: {error}"))?;
     }
+    // 早期部署可能把列加成可空列；NULL 视为旧方法记录，避免读取时类型错误。
+    conn.execute(
+        "UPDATE shadow_records SET method_version=1 WHERE method_version IS NULL",
+        [],
+    )
+    .map_err(|error| format!("回填 shadow_records.method_version 失败: {error}"))?;
     Ok(())
 }
 
