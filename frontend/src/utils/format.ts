@@ -61,11 +61,19 @@ export const EXIT_LABELS: Record<string, string> = {
   take_profit: '止盈',
   roi: '阶梯止盈',
   partial_tp: '部分止盈',
-  trailing_stop: '移动止损(锁盈)',
+  trailing_stop: '移动止损',
   timeout: '超时',
   signal_flip: '信号反转',
   manual: '手动',
   venue_sync: '交易所同步',
+}
+
+// 移动止损按实际盈亏区分：盈利时是锁盈，非盈利时仍是普通移动止损。
+export function exitLabel(reason: string, pnl: number): string {
+  if (reason === 'trailing_stop') {
+    return pnl > 0 ? '移动止损(锁盈)' : '移动止损'
+  }
+  return EXIT_LABELS[reason] || reason
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {

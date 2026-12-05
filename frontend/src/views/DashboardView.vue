@@ -9,7 +9,7 @@ import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
 import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
 
-import { duration, EXIT_LABELS, fmt, numClass, px, timeStr, usdt } from '../utils/format'
+import { duration, exitLabel, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { displayDirection, displayScore } from '../utils/signalAudit'
 
 interface EquityPoint { ts: number; wallet: number; unrealized: number; available: number; margin_used: number; positions: number }
@@ -884,7 +884,7 @@ useSilentRefresh(load, 3000)
                   <span class="tag" :class="t.side === 'long' ? 'tag-long' : 'tag-short'">{{ t.side === 'long' ? '多' : '空' }}</span>
 
                 </td>
-                <td class="muted">{{ EXIT_LABELS[t.exit_reason] || t.exit_reason }}</td>
+                <td class="muted">{{ exitLabel(t.exit_reason, t.pnl) }}</td>
                 <td class="mono" :class="numClass(t.pnl)">{{ usdt(t.pnl, 5) }}</td>
                 <td><span class="tag" :class="t.ai_reviewed ? 'tag-ai' : 'tag-dim'" :title="aiTradeTitle(t)">{{ aiTradeLabel(t) }}</span></td>
                 <td>

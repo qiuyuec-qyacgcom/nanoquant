@@ -10,6 +10,7 @@ import {
   usdt,
   EXIT_LABELS,
   CATEGORY_LABELS,
+  exitLabel,
 } from './format'
 
 /**
@@ -141,5 +142,13 @@ describe('标签映射', () => {
     for (const key of ['entry', 'exit', 'risk', 'timing', 'position', 'market']) {
       expect(CATEGORY_LABELS[key], `缺少 ${key} 的中文标签`).toBeTruthy()
     }
+  })
+
+  it('移动止损按实际盈亏区分锁盈', () => {
+    expect(exitLabel('trailing_stop', 1.2)).toBe('移动止损(锁盈)')
+    expect(exitLabel('trailing_stop', -0.3)).toBe('移动止损')
+    expect(exitLabel('trailing_stop', 0)).toBe('移动止损')
+    expect(exitLabel('take_profit', 5)).toBe('止盈')
+    expect(exitLabel('unknown_reason', 0)).toBe('unknown_reason')
   })
 })
