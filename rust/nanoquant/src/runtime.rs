@@ -3120,6 +3120,9 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }));
             }
             tx.commit().map_err(|error| error.to_string())?;
+            // EventBus::record 会再次获取主连接锁；必须先释放 conn，
+            // 否则同一线程重复加锁会把整个进程锁死（交易所持仓接管触发过）。
+            drop(conn);
             self.events.record(
                 "warn",
                 "reconcile",
