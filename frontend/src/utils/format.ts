@@ -61,7 +61,7 @@ export const EXIT_LABELS: Record<string, string> = {
   take_profit: '止盈',
   roi: '阶梯止盈',
   partial_tp: '部分止盈',
-  trailing_stop: '移动止损',
+  trailing_stop: '移动止损(锁盈)',
   timeout: '超时',
   signal_flip: '信号反转',
   manual: '手动',
