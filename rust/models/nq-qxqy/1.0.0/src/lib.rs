@@ -3,10 +3,15 @@
 //! 输入 `FeatureFrame`（全市场点时特征），输出 `SignalBatch`。
 //! 六个因子（趋势/均值回归/突破/资金费/截面/订单流）与 regime 闸门全部内聚在本模型内，
 //! 不再存在独立factor模块或factor对象。
+//!
+//! 主周期不写死 1h：按输入 K 线时间戳自动识别 15m/30m/1h/4h 等周期，
+//! 24h 窗口、regime 波动阈值与 horizon 随时间周期换算；1h 下行为与历史版本一致，版本号不变。
+//! 指标周期本身仍按 bar 数计算（EMA12/48、ATR14 等为技术指标标准窗口）。
 
 pub mod indicators;
 pub mod meta;
 pub mod model;
+pub mod timeframe;
 
 use nanoquant_model_sdk::{FeatureFrame, ModelError, Signal, SignalBatch, SignalModel};
 
@@ -35,6 +40,12 @@ pub fn evaluate_frame_with_params(
     let mut signals = Vec::new();
     for symbol in &frame.symbols {
         let regime = model::classify_regime(symbol, &frame.market.regime);
+        let interval = timeframe::infer_interval_ms(&symbol.candles_1h);
+        // horizon_bars 以 1h 为基准配置；换到 15m/4h 等周期时按时间等价换算，
+        // 保证 max_hold_minutes 对应的持仓时长不变。
+        let mut symbol_params = params.clone();
+        symbol_params.horizon_bars =
+            timeframe::scale_horizon_bars(params.horizon_bars, interval);
         let atr = indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
         let close = symbol
             .candles_1h
@@ -45,8 +56,10 @@ pub fn evaluate_frame_with_params(
             continue;
         }
         let factors = model::evaluate_factors(symbol, &context);
-        if let Some(decision) = meta::combine_with(params, &regime, &factors, atr, close) {
-            signals.push(meta::signal_with(params, &symbol.symbol, &decision));
+        if let Some(decision) =
+            meta::combine_with(&symbol_params, &regime, &factors, atr, close)
+        {
+            signals.push(meta::signal_with(&symbol_params, &symbol.symbol, &decision));
         }
     }
     Ok(SignalBatch {
@@ -64,13 +77,13 @@ mod tests {
 
     const HOUR_MS: i64 = 3_600_000;
 
-    fn symbol(name: &str, prices: &[f64]) -> SymbolFeatures {
+    fn symbol_with_interval(name: &str, prices: &[f64], interval_ms: i64) -> SymbolFeatures {
         let bars = prices
             .iter()
             .enumerate()
             .map(|(index, price)| Bar {
-                open_time: index as i64 * HOUR_MS,
-                close_time: (index as i64 + 1) * HOUR_MS,
+                open_time: index as i64 * interval_ms,
+                close_time: (index as i64 + 1) * interval_ms,
                 open: *price,
                 high: price * 1.002,
                 low: price * 0.998,
@@ -99,8 +112,15 @@ mod tests {
         }
     }
 
-    fn frame(symbols: Vec<SymbolFeatures>) -> FeatureFrame {
-        let as_of = 200 * HOUR_MS;
+    fn symbol(name: &str, prices: &[f64]) -> SymbolFeatures {
+        symbol_with_interval(name, prices, HOUR_MS)
+    }
+
+    fn frame_with_interval(symbols: Vec<SymbolFeatures>, interval_ms: i64) -> FeatureFrame {
+        let as_of = symbols
+            .first()
+            .and_then(|symbol| symbol.candles_1h.last().map(|bar| bar.close_time))
+            .unwrap_or(200 * interval_ms);
         FeatureFrame {
             as_of,
             mode: "replay".into(),
@@ -114,6 +134,10 @@ mod tests {
         }
     }
 
+    fn frame(symbols: Vec<SymbolFeatures>) -> FeatureFrame {
+        frame_with_interval(symbols, HOUR_MS)
+    }
+
     #[test]
     fn uptrend_series_produces_long_signal() {
         let prices: Vec<f64> = (0..120).map(|index| 100.0 * 1.003f64.powi(index)).collect();
@@ -122,6 +146,7 @@ mod tests {
         assert!(!batch.signals.is_empty(), "趋势序列必须由内聚模型产出信号");
         let signal = &batch.signals[0];
         assert_eq!(signal.action, nanoquant_model_sdk::Action::Long);
+        assert_eq!(signal.horizon_bars, 8);
         assert!(signal.score > 0.0);
         assert!(signal.stop_distance_pct > 0.0);
         assert!(signal.invalidation_price < prices.last().copied().unwrap());
@@ -157,5 +182,32 @@ mod tests {
         for signal in &batch.signals {
             assert!(signal.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn horizon_adapts_to_non_hourly_timeframes() {
+        let prices: Vec<f64> = (0..120).map(|index| 100.0 * 1.003f64.powi(index)).collect();
+
+        let fifteen = evaluate_frame(&frame_with_interval(
+            vec![symbol_with_interval("BTCUSDT", &prices, 900_000)],
+            900_000,
+        ))
+        .unwrap();
+        assert!(!fifteen.signals.is_empty(), "15m 上升趋势应产出信号");
+        assert!(fifteen
+            .signals
+            .iter()
+            .all(|signal| signal.horizon_bars == 32));
+
+        let four_hour = evaluate_frame(&frame_with_interval(
+            vec![symbol_with_interval("BTCUSDT", &prices, 14_400_000)],
+            14_400_000,
+        ))
+        .unwrap();
+        assert!(!four_hour.signals.is_empty(), "4h 上升趋势应产出信号");
+        assert!(four_hour
+            .signals
+            .iter()
+            .all(|signal| signal.horizon_bars == 2));
     }
 }

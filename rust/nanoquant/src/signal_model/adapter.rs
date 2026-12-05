@@ -52,12 +52,13 @@ fn primary_candles<'a>(
     &[]
 }
 
-fn return_24h(bars: &[CandleSnapshot]) -> Option<f64> {
-    if bars.len() < 25 {
+fn return_24h(bars: &[CandleSnapshot], interval_ms: i64) -> Option<f64> {
+    let lookback = ((24 * 3_600_000) / interval_ms.max(1)).max(1) as usize;
+    if bars.len() <= lookback {
         return None;
     }
     let current = bars.last()?.close;
-    let base = bars[bars.len() - 25].close;
+    let base = bars[bars.len() - 1 - lookback].close;
     if !current.is_finite() || !base.is_finite() || base <= 0.0 {
         return None;
     }
@@ -92,8 +93,12 @@ pub fn build_frame(
     extras: &SymbolExtras,
 ) -> Result<FrameBuild, String> {
     let mut returns: BTreeMap<String, f64> = BTreeMap::new();
+    // 24h 收益按主周期 bar 数换算；1h 周期等价于原来的 24 根窗口。
+    let interval_ms = crate::history::interval_ms(timeframe).unwrap_or(3_600_000);
     for market in markets {
-        if let Some(value) = return_24h(primary_candles(market, timeframe, candles_1h)) {
+        if let Some(value) =
+            return_24h(primary_candles(market, timeframe, candles_1h), interval_ms)
+        {
             returns.insert(market.symbol.clone(), value);
         }
     }
@@ -232,6 +237,19 @@ mod tests {
                 "{timeframe} 不再额外拉固定 4h"
             );
         }
+    }
+
+    #[test]
+    fn return_24h_uses_interval_aware_lookback() {
+        let bars = candles(97, 100.0);
+        let expected_15m = (bars.last().unwrap().close / bars[0].close - 1.0) * 100.0;
+        let value_15m = return_24h(&bars, 15 * 60_000).unwrap();
+        assert!((value_15m - expected_15m).abs() < 1e-9);
+
+        let base = bars.len() - 1 - 24;
+        let expected_1h = (bars.last().unwrap().close / bars[base].close - 1.0) * 100.0;
+        let value_1h = return_24h(&bars, HOUR_MS).unwrap();
+        assert!((value_1h - expected_1h).abs() < 1e-9);
     }
 
     #[test]

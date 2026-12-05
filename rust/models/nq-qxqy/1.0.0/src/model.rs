@@ -11,6 +11,9 @@ use crate::indicators::{
     adx, atr_pct, bollinger, closes, donchian_position, ema_last, hurst, returns, rsi_last,
     volume_ratio, vwap, zscore,
 };
+use crate::timeframe::{
+    atr_to_1h_scale, atr_to_24h_scale, bars_for_24h, infer_interval_ms,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FactorScore {
@@ -35,6 +38,8 @@ pub struct Context {
     pub btc_return_24h: Option<f64>,
     pub returns_24h: BTreeMap<String, f64>,
     pub atr_pct: BTreeMap<String, f64>,
+    /// 折算到 24h 窗口的 ATR%，用于跨周期可比的动量/残差评分。
+    pub atr_24h: BTreeMap<String, f64>,
     pub vol_rank: BTreeMap<String, f64>,
 }
 
@@ -42,13 +47,16 @@ impl Context {
     pub fn build(symbols: &[SymbolFeatures], btc_return_24h: Option<f64>) -> Self {
         let mut returns_24h = BTreeMap::new();
         let mut atr = BTreeMap::new();
+        let mut atr_24h = BTreeMap::new();
         for symbol in symbols {
             let closing = closes(&symbol.candles_1h);
-            if let Some(value) = returns(&closing, 24) {
+            let interval = infer_interval_ms(&symbol.candles_1h);
+            if let Some(value) = returns(&closing, bars_for_24h(interval)) {
                 returns_24h.insert(symbol.symbol.clone(), value);
             }
             if let Some(value) = atr_pct(&symbol.candles_1h, 14) {
                 atr.insert(symbol.symbol.clone(), value);
+                atr_24h.insert(symbol.symbol.clone(), value * atr_to_24h_scale(interval));
             }
         }
         let mut sorted: Vec<(String, f64)> =
@@ -71,6 +79,7 @@ impl Context {
             btc_return_24h,
             returns_24h,
             atr_pct: atr,
+            atr_24h,
             vol_rank,
         }
     }
@@ -86,6 +95,7 @@ pub fn classify_regime(symbol: &SymbolFeatures, fallback: &str) -> String {
     let Some(atr) = atr_pct(bars, 14) else {
         return fallback.to_string();
     };
+    let atr_1h = atr * atr_to_1h_scale(infer_interval_ms(bars));
     let adx = adx(bars, 14).unwrap_or(0.0);
     let Some(fast) = ema_last(&closing, 20) else {
         return fallback.to_string();
@@ -98,7 +108,7 @@ pub fn classify_regime(symbol: &SymbolFeatures, fallback: &str) -> String {
     }
     let slope = (fast / slow - 1.0) * 100.0;
     let hurst = hurst(&closing).unwrap_or(0.5);
-    if atr > 5.0 || (hurst < 0.35 && adx < 15.0) {
+    if atr_1h > 5.0 || (hurst < 0.35 && adx < 15.0) {
         "chaos".to_string()
     } else if adx >= 20.0 && slope.abs() > 0.15 {
         if slope > 0.0 {
@@ -144,17 +154,19 @@ fn trend(symbol: &SymbolFeatures, btc_return_24h: Option<f64>) -> Option<FactorS
     let fast = ema_last(&closing, 12)?;
     let slow = ema_last(&closing, 48)?;
     let atr = atr_pct(bars, 14)?;
+    let interval = infer_interval_ms(bars);
+    let atr_24h = atr * atr_to_24h_scale(interval);
     let adx = adx(bars, 14).unwrap_or(15.0);
     let donchian = donchian_position(bars, 20)?;
-    let momentum = returns(&closing, 24)?;
+    let momentum = returns(&closing, bars_for_24h(interval))?;
     if slow <= 0.0 || !atr.is_finite() || atr <= 0.0 {
         return None;
     }
     let ema_score = (((fast / slow - 1.0) * 100.0) / 1.5).clamp(-1.0, 1.0);
-    let momentum_score = (momentum / atr.max(0.2) * 0.5).clamp(-1.0, 1.0);
+    let momentum_score = (momentum / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0);
     let residual_score = match btc_return_24h {
         Some(btc) if btc.is_finite() => {
-            ((momentum - btc) / atr.max(0.2) * 0.5).clamp(-1.0, 1.0)
+            ((momentum - btc) / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0)
         }
         _ => momentum_score,
     };
@@ -239,7 +251,8 @@ fn carry(symbol: &SymbolFeatures) -> Option<FactorScore> {
         return None;
     }
     let closing = closes(&symbol.candles_1h);
-    let result_24h = returns(&closing, 24)?;
+    let interval = infer_interval_ms(&symbol.candles_1h);
+    let result_24h = returns(&closing, bars_for_24h(interval))?;
     let crowd = (-(percentile - 0.5) * 1.4).clamp(-1.0, 1.0);
     let heat = (rate.abs() * 10_000.0 / 5.0).min(1.0);
     let mut score = crowd * (0.6 + 0.2 * heat);
@@ -266,7 +279,7 @@ fn cross_section(symbol: &SymbolFeatures, context: &Context) -> Option<FactorSco
         return None;
     }
     let result_24h = context.returns_24h.get(&symbol.symbol).copied()?;
-    let atr = context.atr_pct.get(&symbol.symbol).copied()?;
+    let atr = context.atr_24h.get(&symbol.symbol).copied()?;
     let rank_score = (rank - 0.5) * 2.0;
     let low_vol = 0.5 - context.vol_rank.get(&symbol.symbol).copied().unwrap_or(0.5);
     let residual_score = match context.btc_return_24h {

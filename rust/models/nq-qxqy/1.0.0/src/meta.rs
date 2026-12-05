@@ -23,6 +23,7 @@ pub const REGIME_ROWS: [&str; 3] = ["trend", "range", "default"];
 pub const ENTRY_THRESHOLD: f64 = 0.45;
 
 pub const MIN_COVERAGE: f64 = 0.25;
+/// 以 1h 为基准的默认持有周期数；其他周期由 `timeframe` 模块按时间等价换算。
 pub const HORIZON_BARS: i64 = 8;
 pub const MAX_HOLD_MINUTES: i64 = 480;
 

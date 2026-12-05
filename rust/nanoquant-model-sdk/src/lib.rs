@@ -330,7 +330,7 @@ pub struct Signal {
     pub score: f64,
     /// 预期边际（未扣实际成交成本），bp。
     pub expected_edge_bps: f64,
-    /// 预期持有周期数，以 1h bar 计。
+    /// 预期持有周期数，以输入主周期 bar 计；1h 周期下即 1h bar。
     pub horizon_bars: i64,
     /// 建议止损距离，百分比；`1.8` = 1.8%。Flat 时为 0。
     pub stop_distance_pct: f64,
