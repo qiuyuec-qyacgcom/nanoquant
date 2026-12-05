@@ -307,12 +307,13 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     )?;
     // 历史库里这些新列可能是可空列（早期部署或手工加列），统一回填空串，
     // 避免读取时把 NULL 当 String 触发 Invalid column type Null。
+    // 注意：decision_id 不回填。旧库的去重索引可能是不带 WHERE 的唯一索引，
+    // 把多行 NULL 改成空串会触发唯一约束；读取侧用 COALESCE 兼容即可。
     conn.execute_batch(
         "UPDATE loss_signatures SET scope_side='' WHERE scope_side IS NULL; \
          UPDATE loss_signatures SET scope_regime='' WHERE scope_regime IS NULL; \
          UPDATE loss_signatures SET scope_symbol='' WHERE scope_symbol IS NULL; \
-         UPDATE loss_signatures SET scope_timeframe='' WHERE scope_timeframe IS NULL; \
-         UPDATE loss_signature_hits SET decision_id='' WHERE decision_id IS NULL;",
+         UPDATE loss_signatures SET scope_timeframe='' WHERE scope_timeframe IS NULL;",
     )
     .map_err(|error| format!("回填败率特征库空值失败: {error}"))?;
     // 同一决策/阶段/条目只记一次命中，避免同一根 K 线被多轮扫描重复计数。
@@ -1416,6 +1417,35 @@ mod tests {
             loaded.iter().find(|rule| rule.code == "SX").unwrap().scope_side,
             ""
         );
+    }
+
+    #[test]
+    fn ensure_tables_tolerates_legacy_decision_index_with_null_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE loss_signature_hits(\
+             id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, trade_id INTEGER, symbol TEXT NOT NULL, \
+             direction TEXT NOT NULL, phase TEXT NOT NULL, code TEXT NOT NULL, \
+             actual_value REAL NOT NULL, threshold REAL NOT NULL, created_at INTEGER NOT NULL, \
+             decision_id TEXT); \
+             CREATE UNIQUE INDEX ux_loss_signature_hits_decision \
+             ON loss_signature_hits(decision_id, code, phase); \
+             INSERT INTO loss_signature_hits(ts,symbol,direction,phase,code,actual_value,threshold,created_at,decision_id) \
+             VALUES(1,'BTCUSDT','long','gate','S1',1.0,0.0,1,NULL), \
+                   (2,'BTCUSDT','long','gate','S1',1.0,0.0,2,NULL);",
+        )
+        .unwrap();
+        // 旧库的去重索引不带 WHERE，多行 decision_id=NULL 不能回填成空串。
+        ensure_tables(&conn).unwrap();
+        let (null_count, empty_id): (i64, String) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MIN(decision_id),'') FROM loss_signature_hits",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(null_count, 2, "历史命中记录不能被回填丢弃");
+        assert_eq!(empty_id, "", "读取侧应把 NULL 当空串");
     }
 
     #[test]

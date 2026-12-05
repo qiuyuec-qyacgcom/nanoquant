@@ -850,7 +850,8 @@ async fn hits(
     let conn = db.lock();
     let mut stmt = conn
         .prepare(
-            "SELECT ts,trade_id,symbol,direction,phase,code,actual_value,threshold,decision_id \
+            "SELECT ts,trade_id,symbol,direction,phase,code,actual_value,threshold,\
+             COALESCE(decision_id,'') AS decision_id \
              FROM loss_signature_hits WHERE ts>=?2 AND (?1 IS NULL OR symbol=?1) \
              ORDER BY ts DESC LIMIT 500",
         )
