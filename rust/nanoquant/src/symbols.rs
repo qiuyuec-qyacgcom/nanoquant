@@ -389,11 +389,11 @@ fn custom_pool_row(symbol: &str, leverage_cap: i64) -> Value {
 fn plausible_symbol(symbol: &str) -> bool {
     let length = symbol.chars().count();
     // 币安存在单字母基础资产的 5 字符合约（如 SUSDT/TUSDT/GUSDT），不能要求至少 6 字符。
+    // 标的名称不再限制只能字母数字；只要以 USDT 结尾且基础部分含字母即可。
     (5..=32).contains(&length)
         && symbol
             .strip_suffix("USDT")
             .is_some_and(|body| !body.is_empty() && body.chars().any(|c| c.is_alphabetic()))
-        && symbol.chars().all(|c| c.is_alphanumeric())
 }
 
 pub(crate) fn valid_contract(row: &Value, symbol: &str) -> bool {
@@ -1275,6 +1275,7 @@ mod tests {
     fn one_letter_base_symbol_is_plausible() {
         assert!(plausible_symbol("SUSDT"));
         assert!(plausible_symbol("TUSDT"));
+        assert!(plausible_symbol("AB-CDUSDT"), "不再限制只能字母数字");
         assert!(!plausible_symbol("USDT"), "不能只有报价资产");
         assert!(!plausible_symbol("SUSD"), "必须以 USDT 结尾");
     }
