@@ -3389,7 +3389,7 @@
     },
     {
       "name": "shadow_records",
-      "sql": "CREATE TABLE shadow_records (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_date TEXT NOT NULL, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tsource TEXT NOT NULL, \n\tgate_hits TEXT NOT NULL DEFAULT '[]', \n\tleverage REAL NOT NULL, \n\thorizon_bars INTEGER NOT NULL, \n\toutcome TEXT NOT NULL, \n\troi REAL NOT NULL, \n\tatr_pct REAL NOT NULL, \n\ttp_pct REAL NOT NULL, \n\tsl_pct REAL NOT NULL, \n\tparams_hash TEXT NOT NULL DEFAULT '', \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE shadow_records (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_date TEXT NOT NULL, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tsource TEXT NOT NULL, \n\tgate_hits TEXT NOT NULL DEFAULT '[]', \n\tleverage REAL NOT NULL, \n\thorizon_bars INTEGER NOT NULL, \n\toutcome TEXT NOT NULL, \n\troi REAL NOT NULL, \n\tatr_pct REAL NOT NULL, \n\ttp_pct REAL NOT NULL, \n\tsl_pct REAL NOT NULL, \n\tparams_hash TEXT NOT NULL DEFAULT '', \n\tmethod_version INTEGER NOT NULL DEFAULT 2, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -3511,6 +3511,14 @@
           "notnull": true,
           "default": "''",
           "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "method_version",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": "2",
+          "pk": false
         }
       ],
       "indexes": [
@@ -3538,7 +3546,7 @@
     },
     {
       "name": "loss_signatures",
-      "sql": "CREATE TABLE loss_signatures (\n\tid INTEGER NOT NULL, \n\tcode TEXT NOT NULL UNIQUE, \n\tname TEXT NOT NULL, \n\tcategory TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\toperator TEXT NOT NULL DEFAULT 'gt', \n\tthreshold REAL NOT NULL, \n\tunit TEXT NOT NULL DEFAULT '', \n\tdescription TEXT NOT NULL DEFAULT '', \n\tevidence_json TEXT NOT NULL DEFAULT '{}', \n\tstatus TEXT NOT NULL DEFAULT 'active', \n\tenabled INTEGER NOT NULL DEFAULT 1, \n\tversion INTEGER NOT NULL DEFAULT 1, \n\tsource TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE loss_signatures (\n\tid INTEGER NOT NULL, \n\tcode TEXT NOT NULL UNIQUE, \n\tname TEXT NOT NULL, \n\tcategory TEXT NOT NULL, \n\trule_kind TEXT NOT NULL, \n\toperator TEXT NOT NULL DEFAULT 'gt', \n\tthreshold REAL NOT NULL, \n\tunit TEXT NOT NULL DEFAULT '', \n\tdescription TEXT NOT NULL DEFAULT '', \n\tevidence_json TEXT NOT NULL DEFAULT '{}', \n\tstatus TEXT NOT NULL DEFAULT 'active', \n\tenabled INTEGER NOT NULL DEFAULT 1, \n\tversion INTEGER NOT NULL DEFAULT 1, \n\tsource TEXT NOT NULL DEFAULT '', \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tscope_side TEXT NOT NULL DEFAULT '', \n\tscope_regime TEXT NOT NULL DEFAULT '', \n\tscope_symbol TEXT NOT NULL DEFAULT '', \n\tscope_timeframe TEXT NOT NULL DEFAULT '', \n\tPRIMARY KEY (id)\n)",
       "columns": [
         {
           "cid": 0,
@@ -3667,6 +3675,38 @@
           "notnull": true,
           "default": null,
           "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "scope_side",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 16,
+          "name": "scope_regime",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 17,
+          "name": "scope_symbol",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 18,
+          "name": "scope_timeframe",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
         }
       ],
       "indexes": [
@@ -3687,7 +3727,7 @@
     },
     {
       "name": "loss_signature_hits",
-      "sql": "CREATE TABLE loss_signature_hits (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_id INTEGER, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tphase TEXT NOT NULL, \n\tcode TEXT NOT NULL, \n\tactual_value REAL NOT NULL, \n\tthreshold REAL NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE loss_signature_hits (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\ttrade_id INTEGER, \n\tsymbol TEXT NOT NULL, \n\tdirection TEXT NOT NULL, \n\tphase TEXT NOT NULL, \n\tcode TEXT NOT NULL, \n\tactual_value REAL NOT NULL, \n\tthreshold REAL NOT NULL, \n\tcreated_at INTEGER NOT NULL, \n\tdecision_id TEXT NOT NULL DEFAULT '', \n\tPRIMARY KEY (id)\n)",
       "columns": [
         {
           "cid": 0,
@@ -3768,6 +3808,14 @@
           "notnull": true,
           "default": null,
           "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "decision_id",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
         }
       ],
       "indexes": [
@@ -3804,6 +3852,22 @@
             },
             {
               "name": "ts"
+            }
+          ]
+        },
+        {
+          "name": "ux_loss_signature_hits_decision",
+          "unique": true,
+          "origin": "c",
+          "columns": [
+            {
+              "name": "decision_id"
+            },
+            {
+              "name": "code"
+            },
+            {
+              "name": "phase"
             }
           ]
         }

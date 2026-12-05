@@ -3926,23 +3926,29 @@ let locals: Vec<(String, String, f64, i64)> = {
         }
         let mut kept = Vec::with_capacity(drafts.len());
         let mut rejected = Vec::new();
+        let timeframe = strategy["timeframe"].as_str().unwrap_or("").to_string();
         for mut draft in drafts {
-            let hits = crate::loss_signature::evaluate_library_values(
+            let side = draft.signal_side().unwrap_or("flat").to_string();
+            let hits = crate::loss_signature::evaluate_library_values_scoped(
                 &signatures,
                 &overrides,
                 &draft.loss_values(),
+                &side,
+                &draft.regime,
+                &draft.symbol,
+                &timeframe,
             );
             if hits.is_empty() {
                 kept.push(draft);
                 continue;
             }
-            let side = draft.signal_side().unwrap_or("flat").to_string();
             if let Err(error) = crate::loss_signature::record_hits(
                 tx,
                 None,
                 &draft.symbol,
                 &side,
                 "gate",
+                &draft.decision_id,
                 &hits,
             ) {
                 tracing::warn!(%error, %side, symbol = %draft.symbol, "败率命中流水写入失败");

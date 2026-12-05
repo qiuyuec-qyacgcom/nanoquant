@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use crate::db::Db;
 use crate::loss_signature::{
-    load_all, load_by_id, normalize_operator, observation_config, operator_hits,
-    parse_entry_features, LossSignature,
+    entry_feature_allowed, load_all, load_by_id, normalize_operator, observation_config,
+    operator_hits, parse_entry_features, LossSignature, MIN_CANDIDATE_SAMPLES,
 };
 
 type ApiError = (StatusCode, Json<Value>);
@@ -75,14 +75,8 @@ fn signature_json(conn: &rusqlite::Connection, signature: &LossSignature) -> Val
             |row| row.get(0),
         )
         .unwrap_or(0);
-    let (shadow_n, shadow_losses): (i64, i64) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(outcome='loss'),0) FROM shadow_records \
-             WHERE gate_hits LIKE ?1",
-            [format!("%\"code\":\"{}\"%", signature.code)],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap_or((0, 0));
+    let (shadow_n, shadow_losses) =
+        crate::loss_signature::shadow_signature_stats(conn, &signature.code);
     json!({
         "id": signature.id,
         "code": signature.code,
@@ -98,6 +92,10 @@ fn signature_json(conn: &rusqlite::Connection, signature: &LossSignature) -> Val
         "enabled": signature.enabled,
         "version": signature.version,
         "source": signature.source,
+        "scope_side": signature.scope_side,
+        "scope_regime": signature.scope_regime,
+        "scope_symbol": signature.scope_symbol,
+        "scope_timeframe": signature.scope_timeframe,
         "hits_7d": hits_7d,
         "shadow": {
             "samples": shadow_n,
@@ -147,6 +145,14 @@ struct CreateIn {
     unit: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    scope_side: Option<String>,
+    #[serde(default)]
+    scope_regime: Option<String>,
+    #[serde(default)]
+    scope_symbol: Option<String>,
+    #[serde(default)]
+    scope_timeframe: Option<String>,
     reason: String,
 }
 
@@ -163,6 +169,9 @@ async fn create(
     if feature_key.is_empty() {
         return Err(bad("必须填写 feature_key"));
     }
+    if !entry_feature_allowed(feature_key) {
+        return Err(bad("该特征不适合作为入场判据（结果泄漏或未归一化）"));
+    }
     let operator = normalize_operator(&body.operator)
         .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
     if !body.threshold.is_finite() {
@@ -176,6 +185,47 @@ async fn create(
     } else {
         body.name.trim().to_string()
     };
+    let scope_side = body
+        .scope_side
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_side.is_empty() && scope_side != "long" && scope_side != "short" {
+        return Err(bad("scope_side 只能是 long / short / 空"));
+    }
+    let scope_regime = body
+        .scope_regime
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_regime.is_empty()
+        && !["trend", "range", "chaos", "unknown"].contains(&scope_regime.as_str())
+    {
+        return Err(bad(
+            "scope_regime 只能是 trend / range / chaos / unknown / 空",
+        ));
+    }
+    let scope_symbol = body
+        .scope_symbol
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let scope_timeframe = body
+        .scope_timeframe
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_timeframe.is_empty()
+        && !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].contains(&scope_timeframe.as_str())
+    {
+        return Err(bad(
+            "scope_timeframe 只能是 1m / 5m / 15m / 30m / 1h / 4h / 1d / 空",
+        ));
+    }
     let conn = db.lock();
     let exists: bool = conn
         .query_row(
@@ -190,8 +240,8 @@ async fn create(
     let now = crate::now();
     conn.execute(
         "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
-         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'{}','active',1,1,'manual',?9,?9)",
+         description,evidence_json,status,enabled,version,source,created_at,updated_at,scope_side,scope_regime,scope_symbol,scope_timeframe) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'{}','active',1,1,'manual',?9,?9,?10,?11,?12,?13)",
         rusqlite::params![
             code,
             name,
@@ -202,6 +252,10 @@ async fn create(
             body.unit.as_deref().unwrap_or(""),
             body.description.as_deref().unwrap_or(""),
             now,
+            scope_side,
+            scope_regime,
+            scope_symbol,
+            scope_timeframe,
         ],
     )
     .map_err(|error| internal(error.to_string()))?;
@@ -486,6 +540,7 @@ async fn candidates(
     let status = query.status.unwrap_or_else(|| "pending".to_string());
     let conn = db.lock();
     let config = observation_config(&conn);
+    let min_evidence = config.min_evidence_n.max(MIN_CANDIDATE_SAMPLES);
     let mut stmt = conn
         .prepare(
             "SELECT id,ts,code,name,rule_kind,operator,threshold,source_observation_ids,sample_n,\
@@ -498,7 +553,7 @@ async fn candidates(
         )
         .map_err(|error| internal(error.to_string()))?;
     let mut items: Vec<Value> = stmt
-        .query_map(rusqlite::params![&status, config.min_evidence_n], |row| {
+        .query_map(rusqlite::params![&status, min_evidence], |row| {
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
                 "ts": row.get::<_, i64>(1)?,
@@ -549,7 +604,7 @@ async fn candidates(
         .query_row(
             "SELECT COUNT(*) FROM loss_signature_candidates \
              WHERE status='pending' AND sample_n>=?1",
-            [config.min_evidence_n],
+            [min_evidence],
             |row| row.get(0),
         )
         .unwrap_or(0);
@@ -557,7 +612,7 @@ async fn candidates(
         .query_row(
             "SELECT COUNT(*) FROM loss_signature_candidates \
              WHERE status='watching' OR (status='pending' AND sample_n<?1)",
-            [config.min_evidence_n],
+            [min_evidence],
             |row| row.get(0),
         )
         .unwrap_or(0);
@@ -565,7 +620,7 @@ async fn candidates(
         "items": items,
         "pending": pending,
         "watching": watching,
-        "min_evidence_n": config.min_evidence_n,
+        "min_evidence_n": min_evidence,
     })))
 }
 
@@ -583,6 +638,14 @@ struct ApproveIn {
     reviewer: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    scope_side: Option<String>,
+    #[serde(default)]
+    scope_regime: Option<String>,
+    #[serde(default)]
+    scope_symbol: Option<String>,
+    #[serde(default)]
+    scope_timeframe: Option<String>,
 }
 
 async fn approve_candidate(
@@ -597,6 +660,9 @@ async fn approve_candidate(
     let feature_key = body.feature_key.trim();
     if feature_key.is_empty() {
         return Err(bad("批准时必须填写 feature_key"));
+    }
+    if !entry_feature_allowed(feature_key) {
+        return Err(bad("该特征不适合作为入场判据（结果泄漏或未归一化）"));
     }
     let operator = normalize_operator(&body.operator)
         .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
@@ -648,10 +714,51 @@ async fn approve_candidate(
     } else {
         candidate_name.trim()
     };
+    let scope_side = body
+        .scope_side
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_side.is_empty() && scope_side != "long" && scope_side != "short" {
+        return Err(bad("scope_side 只能是 long / short / 空"));
+    }
+    let scope_regime = body
+        .scope_regime
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_regime.is_empty()
+        && !["trend", "range", "chaos", "unknown"].contains(&scope_regime.as_str())
+    {
+        return Err(bad(
+            "scope_regime 只能是 trend / range / chaos / unknown / 空",
+        ));
+    }
+    let scope_symbol = body
+        .scope_symbol
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let scope_timeframe = body
+        .scope_timeframe
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !scope_timeframe.is_empty()
+        && !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].contains(&scope_timeframe.as_str())
+    {
+        return Err(bad(
+            "scope_timeframe 只能是 1m / 5m / 15m / 30m / 1h / 4h / 1d / 空",
+        ));
+    }
     conn.execute(
         "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
-         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',1,1,'candidate',?10,?10)",
+         description,evidence_json,status,enabled,version,source,created_at,updated_at,scope_side,scope_regime,scope_symbol,scope_timeframe) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',1,1,'candidate',?10,?10,?11,?12,?13,?14)",
         rusqlite::params![
             code,
             name,
@@ -663,6 +770,10 @@ async fn approve_candidate(
             body.note.clone().unwrap_or_default(),
             evidence.to_string(),
             crate::now(),
+            scope_side,
+            scope_regime,
+            scope_symbol,
+            scope_timeframe,
         ],
     )
     .map_err(|error| internal(error.to_string()))?;
@@ -739,7 +850,7 @@ async fn hits(
     let conn = db.lock();
     let mut stmt = conn
         .prepare(
-            "SELECT ts,trade_id,symbol,direction,phase,code,actual_value,threshold \
+            "SELECT ts,trade_id,symbol,direction,phase,code,actual_value,threshold,decision_id \
              FROM loss_signature_hits WHERE ts>=?2 AND (?1 IS NULL OR symbol=?1) \
              ORDER BY ts DESC LIMIT 500",
         )
@@ -755,6 +866,7 @@ async fn hits(
                 "code": row.get::<_, String>(5)?,
                 "actual_value": row.get::<_, f64>(6)?,
                 "threshold": row.get::<_, f64>(7)?,
+                "decision_id": row.get::<_, String>(8)?,
             }))
         })
         .map_err(|error| internal(error.to_string()))?

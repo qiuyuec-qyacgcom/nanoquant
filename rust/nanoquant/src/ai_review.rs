@@ -200,8 +200,20 @@ async fn review_entry(
             .map_err(|error| format!("败率特征库不可用: {error}"))?
     };
     let loss_items: Vec<Value> = if overrides.enabled {
+        let timeframe = strategy_cfg
+            .get("timeframe")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         signatures
             .iter()
+            .filter(|signature| {
+                signature.applies_to(
+                    &proposal.side,
+                    &proposal.regime,
+                    &proposal.symbol,
+                    timeframe,
+                )
+            })
             .filter_map(|signature| {
                 overrides.effective_threshold(signature).map(|threshold| {
                     json!({

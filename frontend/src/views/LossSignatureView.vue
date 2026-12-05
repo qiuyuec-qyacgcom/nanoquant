@@ -18,6 +18,10 @@ interface Signature {
   enabled: boolean
   version: number
   source: string
+  scope_side?: string
+  scope_regime?: string
+  scope_symbol?: string
+  scope_timeframe?: string
   hits_7d: number
   shadow: { samples: number; losses: number; loss_rate_pct: number }
 }
@@ -130,6 +134,16 @@ async function editThreshold(signature: Signature) {
   await load()
 }
 
+function promptScope() {
+  const scope_side = (window.prompt('方向范围 scope_side：留空=多空都适用；long / short', '') || '').trim()
+  const scope_regime = (
+    window.prompt('regime 范围：留空=全部；trend / range / chaos / unknown', '') || ''
+  ).trim()
+  const scope_symbol = (window.prompt('标的范围：留空=全部；例如 BTCUSDT', '') || '').trim().toUpperCase()
+  const scope_timeframe = (window.prompt('周期范围：留空=全部；例如 1h / 4h / 15m', '') || '').trim()
+  return { scope_side, scope_regime, scope_symbol, scope_timeframe }
+}
+
 async function approve(candidate: Candidate) {
   if (candidate.sample_n < minEvidence.value) {
     window.alert(`证据不足：当前 ${candidate.sample_n} 条，至少需要 ${minEvidence.value} 条独立亏损样本`)
@@ -153,6 +167,7 @@ async function approve(candidate: Candidate) {
     threshold: Number(raw),
     reviewer: 'manual',
     note: candidate.note,
+    ...promptScope(),
   })
   await load()
 }
@@ -182,12 +197,22 @@ async function createSignature() {
     operator,
     threshold: Number(raw),
     reason,
+    ...promptScope(),
   })
   await load()
 }
 
 function opText(operator: string) {
   return operator === 'lt' ? '<' : '>'
+}
+
+function scopeText(row: Signature) {
+  const parts: string[] = []
+  if (row.scope_side) parts.push(row.scope_side === 'long' ? '仅多' : '仅空')
+  if (row.scope_regime) parts.push(row.scope_regime)
+  if (row.scope_symbol) parts.push(row.scope_symbol)
+  if (row.scope_timeframe) parts.push(row.scope_timeframe)
+  return parts.length ? parts.join(' · ') : '全部'
 }
 
 function fmtPct(value: number | null | undefined) {
@@ -241,7 +266,7 @@ onMounted(load)
         <table class="table">
           <thead>
             <tr>
-              <th>code</th><th>名称</th><th>特征键</th><th>方向</th><th>阈值</th><th>证据</th><th>7 天命中</th>
+              <th>code</th><th>名称</th><th>特征键</th><th>方向</th><th>阈值</th><th>范围</th><th>证据</th><th>7 天命中</th>
               <th>影子回测</th><th>状态</th><th>开关</th><th>操作</th>
             </tr>
           </thead>
@@ -252,6 +277,7 @@ onMounted(load)
               <td class="mono">{{ row.feature_key }}</td>
               <td class="mono">{{ opText(row.operator) }}</td>
               <td class="mono">{{ row.threshold }} {{ row.unit }}</td>
+              <td class="mono">{{ scopeText(row) }}</td>
               <td class="mono">
                 n={{ row.evidence?.n ?? '--' }} · 亏损 {{ row.evidence?.loss_rate ?? '--' }}%
                 · 提升 {{ row.evidence?.lift_pp ?? '--' }}pp
@@ -271,7 +297,7 @@ onMounted(load)
                 <button class="btn btn-xs" style="margin-left: 4px" @click="removeSignature(row)">删除</button>
               </td>
             </tr>
-            <tr v-if="!signatures.length"><td colspan="11" class="empty">库为空；检查 schema 种子是否写入</td></tr>
+            <tr v-if="!signatures.length"><td colspan="12" class="empty">库为空；检查 schema 种子是否写入</td></tr>
           </tbody>
         </table>
       </div>
