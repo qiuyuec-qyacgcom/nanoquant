@@ -149,7 +149,7 @@ pub(crate) fn upsert_contract_row_conn(
     symbol: &str,
 ) -> Result<Value, String> {
     if !plausible_symbol(symbol) {
-        return Err("标的名称无效".into());
+        return Err(format!("标的名称无效: {symbol}"));
     }
     let raw = contracts
         .iter()
@@ -388,7 +388,8 @@ fn custom_pool_row(symbol: &str, leverage_cap: i64) -> Value {
 
 fn plausible_symbol(symbol: &str) -> bool {
     let length = symbol.chars().count();
-    (6..=32).contains(&length)
+    // 币安存在单字母基础资产的 5 字符合约（如 SUSDT/TUSDT/GUSDT），不能要求至少 6 字符。
+    (5..=32).contains(&length)
         && symbol
             .strip_suffix("USDT")
             .is_some_and(|body| !body.is_empty() && body.chars().any(|c| c.is_alphabetic()))
@@ -1267,6 +1268,25 @@ mod tests {
         assert_eq!(added["added"]["custom"], false);
         assert_eq!(added["added"]["enabled"], true);
         assert_eq!(added["added"]["tier"], "tier_2_momentum");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn one_letter_base_symbol_is_plausible() {
+        assert!(plausible_symbol("SUSDT"));
+        assert!(plausible_symbol("TUSDT"));
+        assert!(!plausible_symbol("USDT"), "不能只有报价资产");
+        assert!(!plausible_symbol("SUSD"), "必须以 USDT 结尾");
+    }
+
+    #[test]
+    fn upsert_contract_row_accepts_five_char_symbol() {
+        let path = std::env::temp_dir().join("nq-symbol-scan-five-char.db");
+        let db = seed(&path);
+        let contracts = vec![contract("SUSDT", "PERPETUAL", "TRADING", "USDT")];
+        let row = upsert_contract_row(&db, &contracts, "SUSDT").unwrap();
+        assert_eq!(row["symbol"], "SUSDT");
+        assert_eq!(row["enabled"], true);
         let _ = std::fs::remove_file(&path);
     }
 
