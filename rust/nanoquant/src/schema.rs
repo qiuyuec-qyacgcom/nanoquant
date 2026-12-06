@@ -455,11 +455,33 @@ fn backfill_sort_order(conn: &Connection) -> Result<(), String> {
 fn drop_legacy_removed_params(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "UPDATE app_settings SET value = json_remove(value, '$.sl_atr_mult', '$.tp_atr_mult', \
-         '$.min_risk_reward', '$.atr_stop_mult') \
+         '$.min_risk_reward', '$.atr_stop_mult', '$.breakeven_at_r', '$.stale_min_r') \
          WHERE key='strategy' AND json_valid(value)",
         [],
     )
     .map_err(|e| format!("清理已退役 strategy 参数失败: {e}"))?;
+    conn.execute(
+        "UPDATE app_settings SET value = json_remove(value, '$.review_timeout_sec', \
+         '$.decision_schema_version') WHERE key='ai' AND json_valid(value)",
+        [],
+    )
+    .map_err(|e| format!("清理已退役 ai 参数失败: {e}"))?;
+    // 旧点差键迁移到新键：只在没有 max_spread_bps 时复制，避免覆盖用户新配置。
+    conn.execute(
+        "UPDATE app_settings SET value = json_set(value, '$.max_spread_bps', \
+         json_extract(value, '$.spread_bps_max')) \
+         WHERE key='strategy' AND json_valid(value) \
+           AND json_extract(value, '$.max_spread_bps') IS NULL \
+           AND json_extract(value, '$.spread_bps_max') IS NOT NULL",
+        [],
+    )
+    .map_err(|e| format!("迁移旧点差参数失败: {e}"))?;
+    conn.execute(
+        "UPDATE app_settings SET value = json_remove(value, '$.spread_bps_max') \
+         WHERE key='strategy' AND json_valid(value)",
+        [],
+    )
+    .map_err(|e| format!("清理旧点差参数失败: {e}"))?;
     conn.execute(
         "UPDATE app_settings SET value = json_remove(value, '$.risk_per_trade_pct') \
          WHERE key='risk' AND json_valid(value)",
@@ -521,6 +543,29 @@ mod tests {
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
         assert_eq!(table_count(&conn), 35);
+    }
+
+    #[test]
+    fn migrate_moves_legacy_spread_key_to_new_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
+             VALUES('strategy','{\"spread_bps_max\":6.0}',0)",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='strategy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["max_spread_bps"], 6.0, "旧键必须迁移到新键");
+        assert!(value.get("spread_bps_max").is_none(), "旧键必须被删除");
     }
 
     #[test]

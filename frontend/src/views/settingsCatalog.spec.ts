@@ -195,7 +195,6 @@ describe('参数配置目录', () => {
       'enabled',
       'provider_id',
 
-      'review_timeout_sec',
       'review_budget_sec',
       'review_cache_ttl_sec',
       'review_concurrency',

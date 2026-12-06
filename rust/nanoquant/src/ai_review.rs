@@ -58,8 +58,8 @@ impl AiReviewer for EngineAiReviewer {
     }
 }
 
-/// 复核超时独立于 HTTP 请求超时（`ai.timeout_sec`）：`ai.review_timeout_sec`
-/// 控制整段复核（取行情 + 模型调用）的截止时间，缺省 30 秒。
+/// 复核超时复用 `ai.timeout_sec`：它既是供应商 HTTP 硬上限，也是单次复核截止时间。
+/// 整轮复核总预算仍由 `review_budget_sec` 控制。
 fn review_timeout(state: &AiState) -> std::time::Duration {
     let value = match state.db.setting("ai") {
         Ok(value) => value.unwrap_or(Value::Null),
@@ -70,9 +70,9 @@ fn review_timeout(state: &AiState) -> std::time::Duration {
     };
     // UI 建议范围是 5–120 秒；读取侧放宽到 1 秒下限，便于老配置与测试快速收敛。
     let secs = value
-        .get("review_timeout_sec")
+        .get("timeout_sec")
         .and_then(Value::as_u64)
-        .unwrap_or(30)
+        .unwrap_or(45)
         .clamp(1, 120);
     std::time::Duration::from_secs(secs)
 }
@@ -1028,7 +1028,7 @@ mod tests {
     async fn review_timeout_uses_config() {
         let path = std::env::temp_dir().join("nq-ai-reviewer-timeout-config.db");
         let db = fixture(&path);
-        set_ai_setting(&db, "review_timeout_sec", json!(1));
+        set_ai_setting(&db, "timeout_sec", json!(1));
         let state = AiState::with_transport(
             db.clone(),
             MASTER_KEY.as_bytes().to_vec(),
@@ -1044,7 +1044,7 @@ mod tests {
         assert!(error.contains("超时"), "错误要说明超时: {error}");
         assert!(
             started.elapsed() < std::time::Duration::from_millis(1400),
-            "必须按 ai.review_timeout_sec=1 返回，而不是等模型回复，实际 {:?}",
+            "必须按 ai.timeout_sec=1 返回，而不是等模型回复，实际 {:?}",
             started.elapsed()
         );
         let _ = std::fs::remove_file(&path);

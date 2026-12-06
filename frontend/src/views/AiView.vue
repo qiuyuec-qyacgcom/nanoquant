@@ -37,7 +37,6 @@ const aiCfg = reactive<any>({
   prompt_profile: 'full',
   max_calls_per_hour: 30,
   inject_news: true,
-  decision_schema_version: 2,
 })
 
 const availableModels = computed(() =>
@@ -380,13 +379,6 @@ onMounted(loadAll)
                 </option>
               </select>
               <span class="hint">模型从下方模型接入区块添加；选择未启用供应商的模型时，保存会自动启用该供应商。</span>
-            </div>
-            <div class="field">
-              <span class="label">决策协议</span>
-              <select v-model.number="aiCfg.decision_schema_version" class="select">
-                <option :value="2">v2 紧凑英文 · 后台转中文</option>
-                <option :value="1">v1 中文详细 JSON</option>
-              </select>
             </div>
             <div class="field">
               <span class="label">提示词档位</span>

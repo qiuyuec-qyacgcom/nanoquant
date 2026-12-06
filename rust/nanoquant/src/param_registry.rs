@@ -115,9 +115,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "take_profit_atr_mult", 0.5, 10.0, 0.1),
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),
     ("strategy", "trailing_arm_r", 0.0, 20.0, 0.1),
-    ("strategy", "breakeven_at_r", 0.0, 20.0, 0.1),
     ("strategy", "stale_exit_hours", 0.0, 72.0, 1.0),
-    ("strategy", "stale_min_r", 0.0, 5.0, 0.1),
     ("strategy", "max_data_gaps", 0.0, 10.0, 1.0),
     ("strategy", "data_stale_mult", 1.0, 10.0, 0.1),
     ("strategy", "partial_tp_at_r", 0.0, 20.0, 0.1),
@@ -147,11 +145,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
 
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
-    ("ai", "decision_schema_version", 1.0, 10.0, 1.0),
 
     ("ai", "review_cache_ttl_sec", 0.0, 600.0, 1.0),
     ("ai", "review_concurrency", 1.0, 16.0, 1.0),
-    ("ai", "review_timeout_sec", 5.0, 120.0, 1.0),
     ("ai", "review_budget_sec", 5.0, 120.0, 1.0),
     ("ai", "circuit_breaker_failures", 0.0, 10.0, 1.0),
     ("ai", "circuit_breaker_sec", 10.0, 600.0, 10.0),

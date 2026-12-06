@@ -1705,15 +1705,17 @@ const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
 impl EngineRuntime {
     pub(crate) fn manage_config(strategy: &Value, _risk: &Value) -> crate::manage::ManageConfig {
+        // 部分止盈、保本、时间止损共用同一个“首个目标 R”，避免三个阈值互相抢触发。
+        let first_target_r = strategy["partial_tp_at_r"].as_f64().unwrap_or(1.0);
         crate::manage::ManageConfig {
-            partial_tp_at_r: strategy["partial_tp_at_r"].as_f64().unwrap_or(1.0),
+            partial_tp_at_r: first_target_r,
             partial_tp_ratio: strategy["partial_tp_ratio"].as_f64().unwrap_or(0.5),
             trailing_pct: strategy["trailing_pct"].as_f64().unwrap_or(0.0),
             trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(1.5),
             exit_threshold: strategy["exit_threshold"].as_f64().unwrap_or(0.6),
-            breakeven_at_r: strategy["breakeven_at_r"].as_f64().unwrap_or(1.0),
+            breakeven_at_r: first_target_r,
             stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(8.0),
-            stale_min_r: strategy["stale_min_r"].as_f64().unwrap_or(1.0),
+            stale_min_r: first_target_r,
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
             min_qty: strategy["min_qty"].as_f64().unwrap_or(0.001),
         }
@@ -2527,13 +2529,9 @@ impl EngineRuntime {
         parsed.unwrap_or(1).clamp(1, 20)
     }
 
-    /// 扫描闸门配置。点差上限优先读界面字段 `max_spread_bps`，
-    /// 兼容历史键 `spread_bps_max`，都为缺时按 8bp 兜底。
+    /// 扫描闸门配置。点差上限只认 `max_spread_bps`，缺失时按 8bp 兜底。
     fn scan_gates_of(strategy: &Value) -> crate::scan::ScanGates {
-        let spread_bps_max = strategy["max_spread_bps"]
-            .as_f64()
-            .or_else(|| strategy["spread_bps_max"].as_f64())
-            .unwrap_or(8.0);
+        let spread_bps_max = strategy["max_spread_bps"].as_f64().unwrap_or(8.0);
         crate::scan::ScanGates {
             atr_pct_min: strategy["atr_pct_min"].as_f64().unwrap_or(0.05),
             atr_pct_max: strategy["atr_pct_max"].as_f64().unwrap_or(4.0),
@@ -8716,13 +8714,16 @@ mod tests {
         );
 
         let legacy = EngineRuntime::scan_gates_of(&serde_json::json!({"spread_bps_max": 4.0}));
-        assert_eq!(legacy.spread_bps_max, 4.0, "旧键仍要兼容");
+        assert_eq!(
+            legacy.spread_bps_max, 8.0,
+            "旧键已退役，缺失 max_spread_bps 时按默认值"
+        );
         let fallback = EngineRuntime::scan_gates_of(&serde_json::json!({}));
-        assert_eq!(fallback.spread_bps_max, 8.0, "两者都缺时缺省 8bp");
+        assert_eq!(fallback.spread_bps_max, 8.0, "缺失时缺省 8bp");
         let both = EngineRuntime::scan_gates_of(
             &serde_json::json!({"max_spread_bps": 2.0, "spread_bps_max": 9.0}),
         );
-        assert_eq!(both.spread_bps_max, 2.0, "新键优先于旧键");
+        assert_eq!(both.spread_bps_max, 2.0, "只认 max_spread_bps");
     }
 
     fn test_runtime_with_bus(db: &Db, events: crate::events::EventBus) -> EngineRuntime {

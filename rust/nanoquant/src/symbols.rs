@@ -184,8 +184,8 @@ pub(crate) fn upsert_contract_row_conn(
         )
         .unwrap_or(1);
     conn.execute(
-        "INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,1,0,?10,?11,?12,?12)",
-        rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("tier_2_momentum"), row["sl_atr_mult"].as_f64().unwrap_or(2.2), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), note, order, crate::now()],
+        "INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,2.2,1,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
+        rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("tier_2_momentum"), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), note, order, crate::now()],
     )
     .map_err(|error| match error {
         rusqlite::Error::SqliteFailure(err, _)
@@ -269,8 +269,8 @@ fn add_with_contracts(
                 |r| r.get(0),
             )
             .unwrap_or(1);
-        conn.execute("INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,?4,0,?5,?6,?7,?8,?9,1,0,?10,?11,?12,?12)",
-            rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("custom"), row["sl_atr_mult"].as_f64().unwrap_or(2.2), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), "自定义标的（无币安行情，不参与交易）", order, crate::now()])
+        conn.execute("INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,2.2,0,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
+            rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("custom"), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), "自定义标的（无币安行情，不参与交易）", order, crate::now()])
             .map_err(|_| pool_error(StatusCode::INTERNAL_SERVER_ERROR, "标的写入失败"))?;
         let mut added = row;
         added["enabled"] = json!(false);
@@ -376,7 +376,6 @@ fn custom_pool_row(symbol: &str, leverage_cap: i64) -> Value {
         "symbol": symbol,
         "name": base,
         "tier": "custom",
-        "sl_atr_mult": 2.2,
         "max_leverage": leverage_cap.clamp(1, 100),
         "precision": 3,
         "tick_sz": "0.0001",
@@ -435,7 +434,6 @@ fn build_pool_row(raw: &Value, leverage_cap: i64) -> Option<Value> {
     } else {
         "tier_2_momentum"
     };
-    let sl = if tier == "tier_1_bluechip" { 1.8 } else { 2.2 };
     let step = filter_value(raw, "LOT_SIZE", "stepSize", "0.001");
     let min_qty = filter_value(raw, "LOT_SIZE", "minQty", &step);
     let tick = filter_value(raw, "PRICE_FILTER", "tickSize", "0.0001");
@@ -443,7 +441,7 @@ fn build_pool_row(raw: &Value, leverage_cap: i64) -> Option<Value> {
         .parse::<f64>()
         .ok()?;
     Some(
-        json!({"symbol":symbol,"name":base,"tier":tier,"sl_atr_mult":sl,
+        json!({"symbol":symbol,"name":base,"tier":tier,
         "max_leverage":leverage_cap.clamp(1, 100),"precision":decimal_precision(&step),"tick_sz":tick,
         "min_sz":min_qty,"min_notional":min_notional,"ct_val":1.0}),
     )
@@ -683,7 +681,7 @@ fn read_symbols(db: &Db) -> Vec<Value> {
 fn read_symbols_from(conn: &Connection) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT symbol, name, tier, sl_atr_mult, enabled, max_leverage, precision, tick_sz, \
+            "SELECT symbol, name, tier, enabled, max_leverage, precision, tick_sz, \
              min_sz, min_notional, ct_val, min_score, note, sort_order, created_at, updated_at \
              FROM trading_symbols ORDER BY sort_order, symbol",
         )
@@ -694,19 +692,18 @@ fn read_symbols_from(conn: &Connection) -> Result<Vec<Value>, String> {
                 "symbol": r.get::<_, String>(0)?,
                 "name": r.get::<_, String>(1)?,
                 "tier": r.get::<_, String>(2)?,
-                "sl_atr_mult": r.get::<_, f64>(3)?,
-                "enabled": r.get::<_, i64>(4)? != 0,
-                "max_leverage": r.get::<_, i64>(5)?,
-                "precision": r.get::<_, i64>(6)?,
-                "tick_sz": r.get::<_, String>(7)?,
-                "min_sz": r.get::<_, String>(8)?,
-                "min_notional": r.get::<_, f64>(9)?,
-                "ct_val": r.get::<_, f64>(10)?,
-                "min_score": r.get::<_, f64>(11)?,
-                "note": r.get::<_, String>(12)?,
-                "sort_order": r.get::<_, i64>(13)?,
-                "created_at": r.get::<_, i64>(14)?,
-                "updated_at": r.get::<_, i64>(15)?,
+                "enabled": r.get::<_, i64>(3)? != 0,
+                "max_leverage": r.get::<_, i64>(4)?,
+                "precision": r.get::<_, i64>(5)?,
+                "tick_sz": r.get::<_, String>(6)?,
+                "min_sz": r.get::<_, String>(7)?,
+                "min_notional": r.get::<_, f64>(8)?,
+                "ct_val": r.get::<_, f64>(9)?,
+                "min_score": r.get::<_, f64>(10)?,
+                "note": r.get::<_, String>(11)?,
+                "sort_order": r.get::<_, i64>(12)?,
+                "created_at": r.get::<_, i64>(13)?,
+                "updated_at": r.get::<_, i64>(14)?,
             }))
         })
         .map_err(|error| format!("读取标的池失败: {error}"))?

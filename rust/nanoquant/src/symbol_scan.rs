@@ -402,11 +402,8 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     let data = setting_group(db, "data")?;
     let mode = crate::symbols::current_mode(db);
 
-    // 点差上限以 `max_spread_bps` 为准，兼容历史上使用的 `spread_bps_max`。
-    let spread_bps_max = strategy["max_spread_bps"]
-        .as_f64()
-        .or_else(|| strategy["spread_bps_max"].as_f64())
-        .unwrap_or(8.0);
+    // 点差上限只认 `max_spread_bps`；旧键 `spread_bps_max` 由启动迁移写入新键。
+    let spread_bps_max = strategy["max_spread_bps"].as_f64().unwrap_or(8.0);
     let gates = ScanGates {
         atr_pct_min: strategy["atr_pct_min"].as_f64().unwrap_or(0.05),
         atr_pct_max: strategy["atr_pct_max"].as_f64().unwrap_or(4.0),
@@ -1540,9 +1537,13 @@ mod tests {
     }
 
     #[test]
-    fn load_config_accepts_legacy_spread_key() {
+    fn load_config_ignores_legacy_spread_key() {
         let db = memory_db(&[("strategy", json!({"spread_bps_max": 6.0}))]);
-        assert_eq!(load_config(&db).unwrap().gates.spread_bps_max, 6.0);
+        assert_eq!(
+            load_config(&db).unwrap().gates.spread_bps_max,
+            8.0,
+            "旧键已退役，启动迁移会把它写入 max_spread_bps"
+        );
     }
 
     #[test]

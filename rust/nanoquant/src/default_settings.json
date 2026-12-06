@@ -85,9 +85,7 @@
     "take_profit_atr_mult": 2.5,
     "trailing_pct": 0.8,
     "trailing_arm_r": 1.0,
-    "breakeven_at_r": 1.0,
     "stale_exit_hours": 8.0,
-    "stale_min_r": 1.0,
     "max_data_gaps": 1,
     "data_stale_mult": 2.0,
 
@@ -131,7 +129,6 @@
 
     "review_cache_ttl_sec": 60,
     "review_concurrency": 8,
-    "review_timeout_sec": 30,
     "review_budget_sec": 20,
     "max_calls_per_hour": 30,
 
@@ -143,8 +140,6 @@
     "circuit_breaker_sec": 60,
     "inject_news": true,
 
-
-    "decision_schema_version": 2,
 
     "use_invalidation_price": false,
     "use_entry_price": false

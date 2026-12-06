@@ -900,13 +900,12 @@ pub struct AiConfig {
 
     pub timeout_sec: i64,
     pub temperature: f64,
-    pub decision_schema_version: i64,
     pub inject_news: bool,
 
 
 
     /// 一轮周期里 AI 复核的派发预算（秒）：耗尽后不再发起新请求，
-    /// 剩余候选直接按 fail-closed 拒绝；在途请求仍受 `review_timeout_sec` 约束。
+    /// 剩余候选直接按 fail-closed 拒绝；在途请求仍受 `timeout_sec` 约束。
     pub review_budget_sec: i64,
     /// 供应商排序模式："config" 按配置顺序，"fastest" 按最近 24h P95 延迟升序。
     pub provider_order_mode: String,
@@ -935,7 +934,6 @@ impl Default for AiConfig {
 
             timeout_sec: 45,
             temperature: 0.2,
-            decision_schema_version: 2,
             inject_news: true,
 
 
@@ -996,9 +994,6 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     }
     if let Some(item) = value.get("temperature").and_then(Value::as_f64) {
         cfg.temperature = item;
-    }
-    if let Some(item) = value.get("decision_schema_version").and_then(Value::as_i64) {
-        cfg.decision_schema_version = item;
     }
 
     if let Some(item) = value.get("inject_news").and_then(Value::as_bool) {

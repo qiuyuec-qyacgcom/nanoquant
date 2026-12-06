@@ -107,7 +107,15 @@ pub(crate) fn atr_leverage_cap(risk: &Value, atr_pct: f64) -> Option<f64> {
     let max_cap = risk["atr_leverage_max"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(16.0);
+        .unwrap_or(16.0)
+        // 复用全局杠杆上限：ATR 上限不能高于 max_leverage。
+        .min(
+            risk["max_leverage"]
+                .as_f64()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(100.0),
+        );
+    let min_cap = min_cap.min(max_cap);
     let distance_pct = stop_mult * atr_pct + buffer;
     if !(distance_pct.is_finite() && distance_pct > 0.0) {
         return None;

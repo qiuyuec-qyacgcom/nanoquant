@@ -20,7 +20,6 @@ export const PLAIN_HINTS: Record<string, string> = {
   atr_pct_max: '波动太大（容易被扫止损）时不做',
 
   trailing_pct: '从浮盈高点回撤这么多保证金收益率就离场（价格回撤 = 该值 ÷ 杠杆）；0=关闭',
-  breakeven_at_r: '浮盈达到初始止损距离的几倍时，把止损移到开仓价',
   partial_tp_at_r: '浮盈达到初始止损距离的几倍时，先平掉一部分仓位；0=关闭',
   partial_tp_ratio: '部分止盈先平掉几成仓位（0.5 = 平一半）',
   max_spread_bps: '买卖价差超过该值就放弃；短线建议 5–12bps',
@@ -171,12 +170,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   stale_exit_hours: {
     label: '时间止损小时',
     unit: 'h',
-    hint: '持仓超过该时长仍未达到时间止损 R 时，把止损收紧到保本；0=关闭',
-  },
-  stale_min_r: {
-    label: '时间止损 R',
-    unit: 'R',
-    hint: '超时后浮盈低于该 R 才收紧止损；1 表示未到 1R 才处理',
+    hint: '持仓超过该时长仍未达到部分止盈 R 时，把止损收紧到保本；0=关闭',
   },
   max_exposure_pct: { label: '总敞口上限', unit: '%', hint: '所有持仓名义额 / 权益' },
   max_same_direction: {
@@ -230,8 +224,7 @@ export const BASE_META: Record<string, FieldMeta> = {
 
   trailing_pct: { label: '移动止损回撤', unit: '%', hint: '保证金收益率回撤；价格回撤 = 该值 ÷ 杠杆，0 表示关闭' },
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },
-  breakeven_at_r: { label: '保本触发', unit: 'R', hint: '浮盈达到该 R 倍数后止损上移到开仓价' },
-  partial_tp_at_r: { label: '部分止盈触发', unit: 'R', hint: '浮盈达到该 R 倍数先平一部分；0=关闭' },
+  partial_tp_at_r: { label: '部分止盈触发', unit: 'R', hint: '浮盈达到该 R 倍数先平一部分，同时作为保本/时间止损的 R 基准；0=关闭' },
   partial_tp_ratio: { label: '部分止盈比例', unit: '比例', hint: '0.5 = 平一半，剩余交给移动止损' },
   max_spread_bps: { label: '盘口点差上限', unit: 'bps', hint: '买一卖一价差超过该值就放弃开仓；0=关闭。短线建议 5–12bps' },
   funding_veto_bps: { label: '资金费率否决', unit: 'bps', hint: '资金费率超过该值时，禁止开同向仓（正费率禁多、负费率禁空）', min: 0, max: 50, step: 0.5 },
@@ -352,12 +345,6 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
       min: 1, max: 16, step: 1,
       hint: '中间区候选并行调用 AI 的上限；越高越快，也更容易触发供应商限频',
     },
-    review_timeout_sec: {
-      label: '单次复核超时',
-      unit: '秒',
-      min: 5, max: 120, step: 1,
-      hint: '单次 AI 复核的最长等待；超时按 AI 不可用降仓处理',
-    },
     review_budget_sec: {
       label: '每轮复核时限',
       unit: '秒',
@@ -387,16 +374,6 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     },
 
     inject_news: { label: '注入资讯', hint: '把 1ms.news 最近资讯与情绪放进 AI 复核上下文' },
-
-    decision_schema_version: {
-      label: '决策协议版本',
-      widget: 'seg',
-      options: [
-        [2, 'v2 紧凑'],
-        [1, 'v1 详细'],
-      ],
-      hint: 'AI 输出协议版本；建议保持 v2，切换前确认模型提示词兼容',
-    },
 
 
     use_invalidation_price: { label: '启用 AI 失效价平仓', hint: '开启后持仓触及 AI 失效价即平仓' },
