@@ -208,7 +208,7 @@ fn exit_cause_for_reason(reason: &str) -> String {
     match reason.trim() {
         "stop_loss" | "global_stop_loss" | "sl" => "hard_stop".to_string(),
         "take_profit" | "global_take_profit" | "tp" => "momentum_tp".to_string(),
-        "trailing" | "trailing_stop" => "trailing_stop".to_string(),
+        "trailing" | "trailing_stop" | "trailing_stop_lock_profit" => "trailing_stop".to_string(),
         "invalidation" => "ai_close".to_string(),
         "partial" | "scale_out" => "scale_out".to_string(),
         "time" | "time_stop" => "time_stop".to_string(),

@@ -133,7 +133,7 @@ describe('numClass', () => {
 
 describe('标签映射', () => {
   it('平仓原因都有中文名，新增枚举别漏', () => {
-    for (const key of ['stop_loss', 'take_profit', 'roi', 'partial_tp', 'trailing_stop', 'timeout', 'signal_flip', 'manual', 'venue_sync']) {
+    for (const key of ['stop_loss', 'take_profit', 'roi', 'partial_tp', 'trailing_stop', 'trailing_stop_lock_profit', 'timeout', 'signal_flip', 'manual', 'venue_sync']) {
       expect(EXIT_LABELS[key], `缺少 ${key} 的中文标签`).toBeTruthy()
     }
   })
@@ -148,6 +148,7 @@ describe('标签映射', () => {
     expect(exitLabel('trailing_stop', 1.2)).toBe('移动止损(锁盈)')
     expect(exitLabel('trailing_stop', -0.3)).toBe('移动止损')
     expect(exitLabel('trailing_stop', 0)).toBe('移动止损')
+    expect(exitLabel('trailing_stop_lock_profit', 0)).toBe('移动止损(锁盈)')
     expect(exitLabel('take_profit', 5)).toBe('止盈')
     expect(exitLabel('unknown_reason', 0)).toBe('unknown_reason')
   })

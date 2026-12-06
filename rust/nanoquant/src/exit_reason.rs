@@ -12,6 +12,8 @@ pub enum ExitReason {
     TakeProfit,
     RoiTarget,
     TrailingStop,
+    /// 移动止损在盈利侧触发，单独归类为锁盈，避免与普通移动止损混算。
+    TrailingStopLockProfit,
     SignalFlip,
     Invalidation,
     Liquidation,
@@ -33,6 +35,7 @@ impl ExitReason {
             ExitReason::TakeProfit => "take_profit",
             ExitReason::RoiTarget => "roi_target",
             ExitReason::TrailingStop => "trailing_stop",
+            ExitReason::TrailingStopLockProfit => "trailing_stop_lock_profit",
             ExitReason::SignalFlip => "signal_flip",
             ExitReason::Invalidation => "invalidation",
             ExitReason::Liquidation => "liquidation",
@@ -54,6 +57,7 @@ impl ExitReason {
             "take_profit" => ExitReason::TakeProfit,
             "roi_target" => ExitReason::RoiTarget,
             "trailing_stop" => ExitReason::TrailingStop,
+            "trailing_stop_lock_profit" => ExitReason::TrailingStopLockProfit,
             "signal_flip" => ExitReason::SignalFlip,
             "invalidation" => ExitReason::Invalidation,
             "liquidation" => ExitReason::Liquidation,
@@ -75,6 +79,7 @@ impl ExitReason {
             ExitReason::TakeProfit,
             ExitReason::RoiTarget,
             ExitReason::TrailingStop,
+            ExitReason::TrailingStopLockProfit,
             ExitReason::SignalFlip,
             ExitReason::Invalidation,
             ExitReason::Liquidation,
@@ -118,6 +123,7 @@ mod tests {
                 "take_profit",
                 "timeout",
                 "trailing_stop",
+                "trailing_stop_lock_profit",
             ]
         )
     }

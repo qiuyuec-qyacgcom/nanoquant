@@ -120,8 +120,16 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
                 pos.mark_price >= pos.peak_price * (1.0 + pullback)
             };
             if pulled_back {
+                // 盈利侧触发记锁盈，亏损侧仍是普通移动止损；历史统计与
+                // 止损熔断不能把两者混成一类。
+                let lock_profit = (pos.mark_price - pos.entry_price) * direction > 0.0;
+                let reason = if lock_profit {
+                    ExitReason::TrailingStopLockProfit
+                } else {
+                    ExitReason::TrailingStop
+                };
                 return ManageAction::Close {
-                    reason: ExitReason::TrailingStop.as_str().to_string(),
+                    reason: reason.as_str().to_string(),
                 };
             }
         }
@@ -284,8 +292,27 @@ mod tests {
         pos.mark_price = 109.5;
         assert_eq!(manage(&pos, &config), ManageAction::Hold);
 
-        // 价格回撤 1%：触发移动止损。
+        // 价格回撤 1%：触发移动止损；仍在成本上方，归为锁盈。
         pos.mark_price = 108.9;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::TrailingStopLockProfit.as_str().to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn trailing_stop_below_entry_keeps_normal_reason() {
+        let mut pos = long_pos();
+        pos.peak_price = 101.0;
+        pos.mark_price = 99.4; // 从峰值回撤约 1.6%，且低于开仓价
+        pos.tp_price = 0.0;
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.trailing_pct = 1.0;
+        config.trailing_arm_r = 0.0;
         assert_eq!(
             manage(&pos, &config),
             ManageAction::Close {
@@ -317,7 +344,7 @@ mod tests {
         assert_eq!(
             manage(&pos, &config),
             ManageAction::Close {
-                reason: ExitReason::TrailingStop.as_str().to_string()
+                reason: ExitReason::TrailingStopLockProfit.as_str().to_string()
             }
         );
     }
