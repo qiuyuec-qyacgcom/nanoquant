@@ -56,9 +56,9 @@ pub struct ManageConfig {
     pub partial_tp_at_r: f64,
     /// 部分止盈平掉的比例。
     pub partial_tp_ratio: f64,
-    /// 移动止损回撤：保证金收益率回撤百分比（价格回撤 = 该值 ÷ 杠杆），0 表示关闭。
+    /// 移动止损回撤：价格从峰值的回撤百分比，0 表示关闭。
     pub trailing_pct: f64,
-    /// 移动止损激活门槛：浮盈先达到多少个 R 才开始追踪。
+    /// 移动止损激活门槛：浮盈先达到多少个初始 R 才开始追踪。
     pub trailing_arm_r: f64,
     /// 信号反转阈值。
     pub exit_threshold: f64,
@@ -100,15 +100,20 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
 
 
     if cfg.trailing_pct > 0.0 && pos.peak_price > 0.0 && pos.entry_price > 0.0 {
-        let risk = if pos.sl_price > 0.0 {
+        // 激活门槛必须用初始风险：保本上移后当前 sl_price 会贴近成本，
+        // 继续用它算 R 会让移动止损在分批止盈后立刻接管，过早锁盈。
+        let risk = if pos.initial_sl > 0.0 {
+            (pos.entry_price - pos.initial_sl).abs()
+        } else if pos.sl_price > 0.0 {
             (pos.entry_price - pos.sl_price).abs()
         } else {
             pos.entry_price * 0.005
-        };
+        }
+        .max(1e-9);
         let favor = (pos.peak_price - pos.entry_price) * direction;
         if favor >= risk * cfg.trailing_arm_r {
-            // 回撤阈值按保证金收益率：价格回撤 = 配置值 ÷ 杠杆。
-            let pullback = cfg.trailing_pct / pos.leverage.max(1.0) / 100.0;
+            // 回撤按价格百分比：与杠杆无关，避免高杠杆下 0.8% 被放大成噪声级回撤。
+            let pullback = cfg.trailing_pct / 100.0;
             let pulled_back = if direction > 0.0 {
                 pos.mark_price <= pos.peak_price * (1.0 - pullback)
             } else {
@@ -153,8 +158,13 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     }
 
     if pos.sl_price > 0.0 && cfg.breakeven_at_r > 0.0 {
-        let r = (pos.mark_price - pos.entry_price) * direction
-            / (pos.entry_price - pos.sl_price).abs().max(1e-9);
+        let risk = if pos.initial_sl > 0.0 {
+            (pos.entry_price - pos.initial_sl).abs()
+        } else {
+            (pos.entry_price - pos.sl_price).abs()
+        }
+        .max(1e-9);
+        let r = (pos.mark_price - pos.entry_price) * direction / risk;
         if r >= cfg.breakeven_at_r {
             let new_sl = pos.entry_price * (1.0 + 0.0004 * direction);
             let tighter = (direction > 0.0 && new_sl > pos.sl_price)
@@ -260,15 +270,50 @@ mod tests {
     }
 
     #[test]
-    fn trailing_stop_uses_margin_pullback() {
+    fn trailing_stop_uses_price_pullback_not_leverage() {
         let mut pos = long_pos();
         pos.peak_price = 110.0;
-        pos.mark_price = 108.9; // 价格回撤 1% × 10x = 保证金回撤 10%
         pos.tp_price = 0.0; // 排除持仓自身止盈先命中
         let mut config = cfg();
         config.partial_tp_at_r = 0.0;
-        config.trailing_pct = 10.0;
+        config.breakeven_at_r = 0.0;
+        config.trailing_pct = 1.0;
         config.trailing_arm_r = 0.0;
+
+        // 价格回撤 0.45%：未到 1% 阈值，高杠杆也不能把它放大成离场信号。
+        pos.mark_price = 109.5;
+        assert_eq!(manage(&pos, &config), ManageAction::Hold);
+
+        // 价格回撤 1%：触发移动止损。
+        pos.mark_price = 108.9;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::TrailingStop.as_str().to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn trailing_arm_uses_initial_risk_after_breakeven() {
+        let mut pos = long_pos();
+        pos.tp_price = 0.0;
+        pos.sl_price = 100.04; // 止损已上移到保本
+        pos.peak_price = 101.8; // 0.9R（初始风险 2.0）
+        pos.mark_price = 101.0;
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.trailing_pct = 0.8;
+        config.trailing_arm_r = 1.0;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Hold,
+            "保本后仍必须按初始风险算 R，0.9R 不能激活移动止损"
+        );
+
+        pos.peak_price = 102.2; // 1.1R
+        pos.mark_price = 101.3; // 从峰值回撤约 0.88%
         assert_eq!(
             manage(&pos, &config),
             ManageAction::Close {

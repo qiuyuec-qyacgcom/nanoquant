@@ -19,7 +19,7 @@ export const PLAIN_HINTS: Record<string, string> = {
   atr_pct_min: '波动太小（赚不回手续费）时不做',
   atr_pct_max: '波动太大（容易被扫止损）时不做',
 
-  trailing_pct: '从浮盈高点回撤这么多保证金收益率就离场（价格回撤 = 该值 ÷ 杠杆）；0=关闭',
+  trailing_pct: '价格从浮盈高点回撤这么多就离场（与杠杆无关）；0=关闭',
   partial_tp_at_r: '浮盈达到初始止损距离的几倍时，先平掉一部分仓位；0=关闭',
   partial_tp_ratio: '部分止盈先平掉几成仓位（0.5 = 平一半）',
   max_spread_bps: '买卖价差超过该值就放弃；短线建议 5–12bps',
@@ -222,7 +222,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   atr_pct_max: { label: 'ATR 上限', unit: '%', hint: '波动过大不参与' },
   min_24h_quote_volume: { label: '24H 最小成交额', unit: 'USDT', hint: '24 小时成交额低于该值的标的不参与本轮扫描' },
 
-  trailing_pct: { label: '移动止损回撤', unit: '%', hint: '保证金收益率回撤；价格回撤 = 该值 ÷ 杠杆，0 表示关闭' },
+  trailing_pct: { label: '移动止损回撤', unit: '%', hint: '价格从峰值的回撤百分比，与杠杆无关；建议 1.5–2.0，0 表示关闭' },
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },
   partial_tp_at_r: { label: '部分止盈触发', unit: 'R', hint: '浮盈达到该 R 倍数先平一部分，同时作为保本/时间止损的 R 基准；0=关闭' },
   partial_tp_ratio: { label: '部分止盈比例', unit: '比例', hint: '0.5 = 平一半，剩余交给移动止损' },

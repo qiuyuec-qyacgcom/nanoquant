@@ -54,7 +54,7 @@
 | 单仓止盈 | `take_profit_atr_mult = 2.0` | TP = 入场价 ± 2.0 × ATR% |
 | 部分止盈 | `partial_tp_at_r = 1.0`，比例 50% | 浮盈达到 1R 时平 50% |
 | 保本 | `breakeven_at_r = 1.0` | 浮盈达到 1R 时止损移至开仓价 ±0.04% |
-| 移动止损 | `trailing_arm_r = 1.0`，`trailing_pct = 0.8` | 1R 激活，回撤阈值 = 0.8% ÷ 杠杆 |
+| 移动止损 | `trailing_arm_r = 1.0`，`trailing_pct = 0.8` | 1R 激活，价格回撤阈值 0.8%（与杠杆无关） |
 | 信号翻转 | `exit_threshold = 0.1` | 未纳入模拟（依赖模型分数时序） |
 
 ### 2.4 成本与强平假设
