@@ -245,6 +245,9 @@ struct EntryTerms {
 
 const MODEL_NAME: &str = "nq-qxqy";
 
+/// 近期亏损样本显示：空单在趋势一致性低于该值时容易被信号反转打掉。
+const SHORT_TREND_CONSISTENCY_MIN: f64 = 0.35;
+
 /// 本轮模型输出快照：写入 engine_state 供同一轮同步的 collect_entries 读取。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ModelSignalState {
@@ -2605,7 +2608,7 @@ fn managed_positions(
             let mut stmt = tx
                 .prepare(
 "SELECT id,symbol,side,qty,entry_price,sl_price,tp_price,peak_price,COALESCE(trough_price,0),\
-                     initial_sl_price,signal_score,partial_taken_at,opened_at,leverage FROM positions \
+                     initial_sl_price,signal_score,partial_taken_at,opened_at FROM positions \
                      WHERE mode=?1 AND status='open' ORDER BY opened_at,id",
                 )
                 .map_err(|error| error.to_string())?;
@@ -2625,7 +2628,6 @@ fn managed_positions(
                         row.get::<_, Option<f64>>(10)?.unwrap_or(0.0),
                         row.get::<_, Option<i64>>(11)?,
                         row.get::<_, Option<i64>>(12)?.unwrap_or(0),
-                        row.get::<_, Option<f64>>(13)?.unwrap_or(1.0),
 
                     ))
                 })
@@ -2649,7 +2651,6 @@ fn managed_positions(
             signal_score,
             partial,
             opened_at,
-            leverage,
 
         ) in rows
         {
@@ -2738,7 +2739,6 @@ fn managed_positions(
                 initial_sl: if initial_sl > 0.0 { initial_sl } else { sl },
                 tp_price: tp,
                 qty,
-                leverage: leverage.max(1.0),
                 partial_taken: partial.is_some(),
                 score,
                 age_sec: crate::now().saturating_sub(opened_at),
@@ -3071,6 +3071,43 @@ let locals: Vec<(String, String, f64, i64)> = {
                     .flatten()
                     .filter(|value| value.is_finite() && *value > 0.0)
                     .unwrap_or(fallback_leverage);
+                // 部分成交先被持仓同步接管时，开仓单仍是 PARTIALLY_FILLED/NEW，
+                // 从 entry_terms 取回原始止损/止盈，避免仓位裸奔到下一主周期。
+                let entry_terms: Option<EntryTerms> = {
+                    let client_order_id: Option<String> = tx
+                        .query_row(
+                            "SELECT client_order_id FROM orders WHERE mode='live' AND symbol=?1 \
+                             AND purpose='entry' \
+                             AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED') \
+                             ORDER BY id DESC LIMIT 1",
+                            [position.symbol.as_str()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    client_order_id.and_then(|client_order_id| {
+                        tx.query_row(
+                            "SELECT value FROM engine_state WHERE key=?1",
+                            [format!("entry_terms.{client_order_id}")],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .and_then(|raw| serde_json::from_str::<EntryTerms>(&raw).ok())
+                    })
+                };
+                let stop = entry_terms.as_ref().map_or(0.0, |terms| terms.stop);
+                let take_profit = entry_terms
+                    .as_ref()
+                    .map_or(0.0, |terms| terms.take_profit);
+                let score = entry_terms.as_ref().map_or(0.0, |terms| terms.score);
+                let leverage = entry_terms
+                    .as_ref()
+                    .map(|terms| terms.leverage)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(leverage);
                 let margin = position.qty * position.entry_price / leverage;
                 let mark = marks[index];
                 let features = serde_json::json!({
@@ -3089,8 +3126,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                      opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,\
                      venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,\
                      trade_id,invalidation_price,features) \
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,0,0,?4,?4,0,0,?8,0,0,'',0,0,'open','live',\
-                     0,0,0,'',0,0,NULL,?9)",
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?4,?4,?8,?10,?11,0,0,'',0,0,'open','live',\
+                     0,0,0,'',0,0,NULL,?12)",
                     rusqlite::params![
                         position.symbol,
                         position.side,
@@ -3099,6 +3136,9 @@ let locals: Vec<(String, String, f64, i64)> = {
                         mark,
                         leverage,
                         margin,
+                        stop,
+                        take_profit,
+                        score,
                         now,
                         features,
                     ],
@@ -3797,6 +3837,28 @@ let locals: Vec<(String, String, f64, i64)> = {
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
                 loss_signature_candle_metrics(&market.candles, &signal.side, price);
+            // 近 7 天亏损观察：空单 + 趋势一致性低是信号反转小亏的主模式。
+            if signal.side == "short" && trend_consistency < SHORT_TREND_CONSISTENCY_MIN {
+                let reason = format!(
+                    "空单逆势：趋势一致性 {trend_consistency:.2} < {SHORT_TREND_CONSISTENCY_MIN}"
+                );
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction("short")
+                    .with_score(signal.preview_score.unwrap_or(0.0))
+                    .with_stage("evaluate")
+                    .with_features(serde_json::json!({
+                        "atr_pct": metric.atr_pct,
+                        "vol_ratio": metric.vol_ratio,
+                        "trend_consistency": trend_consistency,
+                        "chase_distance_pct": chase_distance_pct,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "空单逆势审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
             let entry = crate::quant::entry_features(crate::quant::EntryFeatureInput {
                 mode,
                 symbol,
@@ -4910,8 +4972,40 @@ let locals: Vec<(String, String, f64, i64)> = {
         decision_id: Option<&str>,
         ai_meta: Option<&crate::review::AiEntryMeta>,
     ) -> Result<(), String> {
-        tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
-        let position_id = tx.last_insert_rowid();
+        // 部分成交可能先被持仓同步接管（sl/tp 已从 entry_terms 补齐）；
+        // 订单终态结算时必须合并到同一行，否则会生成第二笔重复仓位。
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM positions WHERE mode=?1 AND symbol=?2 AND side=?3 \
+                 AND status='open' ORDER BY id DESC LIMIT 1",
+                (mode, symbol, side),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let position_id = if let Some(id) = existing {
+            tx.execute(
+                "UPDATE positions SET qty=?1, entry_price=?2, mark_price=?2, peak_price=?2, \
+                 trough_price=?2, leverage=?3, margin=?4, sl_price=?5, tp_price=?6, \
+                 initial_sl_price=?5, signal_score=?7, invalidation_price=?8 WHERE id=?9",
+                (
+                    qty,
+                    price,
+                    entry.leverage.max(1.0),
+                    qty * price / entry.leverage.max(1.0),
+                    entry.stop,
+                    entry.take_profit,
+                    entry.score,
+                    entry.invalidation_price,
+                    id,
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            id
+        } else {
+            tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
+            tx.last_insert_rowid()
+        };
         // 开仓费单独存一列：部分平仓要按比例分摊，不能从累计 fees 反推。
         // 旧库/测试夹具缺列时忽略，平仓侧会按 0 回退。
         let _ = tx.execute(

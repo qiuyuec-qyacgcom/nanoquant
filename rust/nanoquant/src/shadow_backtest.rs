@@ -224,7 +224,37 @@ fn replay(
     ))
 }
 
-fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Result<usize, String> {
+/// 锁内阶段：只读取候选与所需 K 线，不在持锁期间做回放计算。
+struct PreparedCandidate {
+    candidate: Candidate,
+    candles: Vec<crate::providers::CandleSnapshot>,
+    timeframe: String,
+    take_profit_mult: f64,
+    horizon_bars: usize,
+}
+
+/// 锁外阶段产出的待写入记录。
+struct ShadowRow {
+    ts: i64,
+    symbol: String,
+    direction: String,
+    source: String,
+    gate_hits: String,
+    leverage: f64,
+    horizon_bars: i64,
+    outcome: String,
+    roi: f64,
+    atr_pct: f64,
+    tp_pct: f64,
+    sl_pct: f64,
+    params_hash: String,
+}
+
+fn prepare_for_date(
+    conn: &Connection,
+    start: i64,
+    end: i64,
+) -> Result<Vec<PreparedCandidate>, String> {
     let strategy: Value = conn
         .query_row("SELECT value FROM app_settings WHERE key='strategy'", [], |row| {
             row.get::<_, String>(0)
@@ -249,76 +279,134 @@ fn run_for_date(conn: &Connection, start: i64, end: i64, trade_date: &str) -> Re
     let horizon_bars = ((HORIZON_HOURS * 3600 * 1000) / interval_ms).clamp(1, 288) as usize;
 
     let candidates = load_candidates(conn, start, end)?;
-    if candidates.is_empty() {
-        return Ok(0);
-    }
-    let mut written = 0usize;
-    for candidate in &candidates {
+    let mut prepared = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
         let signal_ms = candidate.ts.saturating_mul(1000);
-        let candles =
-            match crate::market_store::load_candles_after(
-                conn,
-                &candidate.symbol,
-                &timeframe,
-                signal_ms,
-                horizon_bars,
-            ) {
-                Ok(candles) => candles,
-                Err(_) => continue,
-            };
-        let entry_price = candidate.entry;
+        let candles = match crate::market_store::load_candles_after(
+            conn,
+            &candidate.symbol,
+            &timeframe,
+            signal_ms,
+            horizon_bars,
+        ) {
+            Ok(candles) => candles,
+            Err(_) => continue,
+        };
+        prepared.push(PreparedCandidate {
+            candidate,
+            candles,
+            timeframe: timeframe.clone(),
+            take_profit_mult,
+            horizon_bars,
+        });
+    }
+    Ok(prepared)
+}
+
+fn compute_rows(prepared: &[PreparedCandidate]) -> Vec<ShadowRow> {
+    let mut rows = Vec::new();
+    for item in prepared {
+        let candidate = &item.candidate;
         for stop_mult in STOP_TIERS {
             let stop_pct = (stop_mult * candidate.atr_pct).clamp(0.5, 8.0);
             for leverage in LEVERAGES {
                 let Some((outcome, roi, _mae, _mfe)) = replay(
                     candidate,
-                    &candles,
+                    &item.candles,
                     leverage,
-                    take_profit_mult,
+                    item.take_profit_mult,
                     stop_pct,
-                    entry_price,
-                    horizon_bars,
+                    candidate.entry,
+                    item.horizon_bars,
                 ) else {
                     continue;
                 };
-                let tp_pct = (take_profit_mult * candidate.atr_pct).clamp(0.1, 50.0);
-                conn.execute(
-                    "INSERT INTO shadow_records(ts,trade_date,symbol,direction,source,gate_hits,leverage,\
-                     horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version) \
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                    params![
-                        candidate.ts,
-                        trade_date,
-                        candidate.symbol,
-                        candidate.direction,
-                        candidate.source,
-                        candidate.gate_hits,
-                        leverage,
-                        horizon_bars as i64,
-                        outcome,
-                        roi,
-                        candidate.atr_pct,
-                        tp_pct,
-                        stop_pct,
-                        format!("{timeframe}_tp{take_profit_mult:.2}_sl{stop_mult:.2}"),
-                        SHADOW_METHOD_VERSION,
-                    ],
-                )
-                .map_err(|error| format!("写入影子回测失败: {error}"))?;
-                written += 1;
+                let tp_pct = (item.take_profit_mult * candidate.atr_pct).clamp(0.1, 50.0);
+                rows.push(ShadowRow {
+                    ts: candidate.ts,
+                    symbol: candidate.symbol.clone(),
+                    direction: candidate.direction.clone(),
+                    source: candidate.source.clone(),
+                    gate_hits: candidate.gate_hits.clone(),
+                    leverage,
+                    horizon_bars: item.horizon_bars as i64,
+                    outcome,
+                    roi,
+                    atr_pct: candidate.atr_pct,
+                    tp_pct,
+                    sl_pct: stop_pct,
+                    params_hash: format!(
+                        "{}_tp{:.2}_sl{:.2}",
+                        item.timeframe, item.take_profit_mult, stop_mult
+                    ),
+                });
             }
         }
     }
-    Ok(written)
+    rows
+}
+
+fn persist_rows(conn: &Connection, rows: &[ShadowRow], trade_date: &str) -> Result<usize, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    for row in rows {
+        tx.execute(
+            "INSERT INTO shadow_records(ts,trade_date,symbol,direction,source,gate_hits,leverage,\
+             horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![
+                row.ts,
+                trade_date,
+                row.symbol,
+                row.direction,
+                row.source,
+                row.gate_hits,
+                row.leverage,
+                row.horizon_bars,
+                row.outcome,
+                row.roi,
+                row.atr_pct,
+                row.tp_pct,
+                row.sl_pct,
+                row.params_hash,
+                SHADOW_METHOD_VERSION,
+            ],
+        )
+        .map_err(|error| format!("写入影子回测失败: {error}"))?;
+    }
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(rows.len())
 }
 
 /// 每日一次：重演昨日全部候选。失败只返回错误，不影响交易。
+/// K 线读取在锁内完成；回放计算移到锁外，避免长时间占用全局数据库锁。
 pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
+    let (prepared, trade_date) = {
+        let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        ensure_table(&conn)?;
+        let now = crate::now();
+        let today = day_start(now);
+        let trade_date = format!("{}", today);
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='shadow.last_date'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if last.as_deref() == Some(trade_date.as_str()) {
+            return Ok(0);
+        }
+        (
+            prepare_for_date(&conn, today - 86_400, today)?,
+            trade_date,
+        )
+    };
+    let rows = compute_rows(&prepared);
     let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    ensure_table(&conn)?;
-    let now = crate::now();
-    let today = day_start(now);
-    let trade_date = format!("{}", today);
+    // 计算期间可能已有另一轮完成，二次检查避免同一天重复写入。
     let last: Option<String> = conn
         .query_row(
             "SELECT value FROM engine_state WHERE key='shadow.last_date'",
@@ -330,12 +418,12 @@ pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
     if last.as_deref() == Some(trade_date.as_str()) {
         return Ok(0);
     }
-    let written = run_for_date(&conn, today - 86_400, today, &trade_date)?;
+    let written = persist_rows(&conn, &rows, &trade_date)?;
     let _ = crate::loss_signature::refresh_evidence_from_shadow(&conn);
     let _ = conn.execute(
         "INSERT INTO engine_state(key,value,updated_at) VALUES('shadow.last_date',?1,?2) \
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-        params![trade_date, now],
+        params![trade_date, crate::now()],
     );
     Ok(written)
 }
@@ -476,14 +564,30 @@ async fn records(State(db): State<Db>, Query(query): Query<RecordsQuery>) -> Jso
     let limit = query.limit.unwrap_or(200).clamp(1, 1000);
     let conn = db.lock();
     let mut stmt = match conn.prepare(
-        "SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version \
-         FROM shadow_records WHERE method_version>=?2 ORDER BY ts DESC, id DESC LIMIT ?1",
+        "WITH canonical AS ( \
+             SELECT sr.* FROM shadow_records sr \
+             JOIN ( \
+                 SELECT MIN(id) AS id FROM shadow_records \
+                 WHERE method_version>=?2 AND leverage=?3 \
+                   AND params_hash LIKE ?4 ESCAPE '\\' \
+                 GROUP BY symbol, direction, ts \
+             ) picked ON picked.id = sr.id \
+         ) \
+         SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version \
+         FROM canonical ORDER BY ts DESC, id DESC LIMIT ?1",
     ) {
         Ok(stmt) => stmt,
         Err(error) => return Json(json!({"error": error.to_string()})),
     };
     let rows = stmt
-        .query_map(rusqlite::params![limit, SHADOW_METHOD_VERSION], |row| {
+        .query_map(
+            rusqlite::params![
+                limit,
+                SHADOW_METHOD_VERSION,
+                CANONICAL_LEVERAGE,
+                CANONICAL_PARAMS_LIKE
+            ],
+            |row| {
             Ok(json!({
                 "ts": row.get::<_, i64>(0)?,
                 "trade_date": row.get::<_, String>(1)?,

@@ -46,7 +46,7 @@ pub(crate) fn normalize_operator(text: &str) -> Option<&'static str> {
 
 /// 候选晋升为 pending 前的最小独立观测数。
 /// 3 条样本不足以支撑一个会硬拒单的规则；即使配置写得更低，也按此下限执行。
-pub(crate) const MIN_CANDIDATE_SAMPLES: i64 = 20;
+pub(crate) const MIN_CANDIDATE_SAMPLES: i64 = 10;
 
 /// 不适合作为入场判据的字段：结果泄漏、出场信息、未归一化的价格/数量。
 const ENTRY_FEATURE_BLACKLIST: &[&str] = &[
@@ -74,6 +74,8 @@ const ENTRY_FEATURE_BLACKLIST: &[&str] = &[
     "pnl_pct",
     "direction_short",
     "direction_long",
+    "mae_pct",
+    "mfe_pct",
 ];
 
 /// 只允许入场时可得、且不直接暴露结果的字段进入候选/门禁。
@@ -92,6 +94,8 @@ pub(crate) fn entry_feature_allowed(key: &str) -> bool {
         || key.starts_with("closed")
         || key.starts_with("hold_")
         || key.starts_with("notional")
+        || key.starts_with("mae_")
+        || key.starts_with("mfe_")
     {
         return false;
     }
@@ -99,6 +103,29 @@ pub(crate) fn entry_feature_allowed(key: &str) -> bool {
         return false;
     }
     true
+}
+
+/// 已知特征的亏损方向。AI 偶尔把 `chase_distance_pct` 的语义理解反：
+/// 该值越大表示离 24h 不利端越远（入场位置越好），亏损侧必须用 `<`。
+fn loss_operator_for(feature_key: &str, proposed: &str) -> String {
+    match feature_key.trim().to_ascii_lowercase().as_str() {
+        "chase_distance_pct" | "trend_consistency" | "expected_edge_bps" | "volume_impact" => {
+            OPERATOR_LT.to_string()
+        }
+        "spread_bps" => OPERATOR_GT.to_string(),
+        _ => proposed.to_string(),
+    }
+}
+
+/// 候选方向是否与已知特征的亏损语义一致；未知特征不限制。
+fn loss_direction_is_valid(feature_key: &str, operator: &str) -> bool {
+    match feature_key.trim().to_ascii_lowercase().as_str() {
+        "chase_distance_pct" | "trend_consistency" | "expected_edge_bps" | "volume_impact" => {
+            operator == OPERATOR_LT
+        }
+        "spread_bps" => operator == OPERATOR_GT,
+        _ => true,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -326,7 +353,8 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     seed(conn)?;
     migrate_seed_rows_v2(conn)?;
     remove_seed_s7_v3(conn)?;
-    cleanup_leaky_candidates_v1(conn)
+    cleanup_leaky_candidates_v1(conn)?;
+    cleanup_invalid_candidates_v2(conn)
 }
 
 /// 种子只是初始库数据，后续新增/删除特征不需要改代码。
@@ -497,10 +525,61 @@ fn cleanup_leaky_candidates_v1(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// v2：清理新增的结果泄漏键（mae/mfe），以及方向与已知亏损语义相反的候选。
+/// AI 曾把 `chase_distance_pct` 的语义理解反，留下 `gt` 候选；这类规则
+/// 即使累计到 20 条也只会得到反向结论，必须在进入待审前拦掉。
+fn cleanup_invalid_candidates_v2(conn: &Connection) -> Result<(), String> {
+    const KEY: &str = "migration.loss_signature_candidates_cleanup_v2";
+    let done = conn
+        .query_row("SELECT 1 FROM engine_state WHERE key=?1", [KEY], |_| Ok(()))
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, rule_kind, operator FROM loss_signature_candidates \
+             WHERE status IN ('watching','pending')",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|error| error.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    drop(stmt);
+    let now = crate::now();
+    for (id, key, operator) in rows {
+        let allowed = entry_feature_allowed(&key);
+        let direction_ok = loss_direction_is_valid(&key, &operator);
+        if allowed && direction_ok {
+            continue;
+        }
+        let note = if !allowed {
+            "自动清理：非入场特征/结果泄漏"
+        } else {
+            "自动清理：特征方向与亏损语义相反"
+        };
+        conn.execute(
+            "UPDATE loss_signature_candidates SET status='rejected', reviewed_at=?1, \
+             reviewer='system', note=?2 WHERE id=?3 AND status IN ('watching','pending')",
+            params![now, note, id],
+        )
+        .map_err(|error| format!("清理无效候选 {id} 失败: {error}"))?;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'done',?2)",
+        params![KEY, now],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub(crate) fn load_active(conn: &Connection) -> Result<Vec<LossSignature>, String> {
     load_where(conn, "status='active' AND enabled=1")
 }
-
 pub(crate) fn load_all(conn: &Connection) -> Result<Vec<LossSignature>, String> {
     load_where(conn, "1=1")
 }
@@ -916,7 +995,7 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         "roi_pct": trade.2,
         "entry": &entry_values,
         "library": library,
-        "instruction": "只提取最多 3 个可量化特征，优先复用 library 已有的 feature_key 和 entry 中存在的字段；输出 JSON: {\"features\":[{\"key\":\"<特征键>\",\"value\":1.2,\"operator\":\"gt|lt\",\"note\":\"一句话\"}],\"summary\":\"中文结论\",\"existing\":[\"库内命中的条目 code\"]}。不得提出无法从 entry 计算的指标；不得使用 roi/pnl/exit_/entry_price/mark_price/qty 等结果或未归一化字段；不得建议放宽风控、加杠杆或修改止损。",
+        "instruction": "只提取最多 3 个可量化特征，优先复用 library 已有的 feature_key 和 entry 中存在的字段；输出 JSON: {\"features\":[{\"key\":\"<特征键>\",\"value\":1.2,\"operator\":\"gt|lt\",\"note\":\"一句话\"}],\"summary\":\"中文结论\",\"existing\":[\"库内命中的条目 code\"]}。不得提出无法从 entry 计算的指标；不得使用 roi/pnl/exit_/entry_price/mark_price/qty/mae/mfe 等结果或未归一化字段；不得建议放宽风控、加杠杆或修改止损。注意：chase_distance_pct 越大表示离 24h 不利端越远、入场位置越好，亏损方向必须用 lt 而不是 gt；trend_consistency 越低越逆势，亏损方向也用 lt。",
     });
     let measurable: HashSet<String> = match context.get("entry").and_then(Value::as_object) {
         Some(entry) => entry.keys().cloned().collect(),
@@ -937,6 +1016,10 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
             entry_feature_allowed(key)
                 && (measurable.contains(key)
                     || active.iter().any(|s| s.feature_key == *key))
+        })
+        .map(|(key, (value, note, operator))| {
+            let operator = loss_operator_for(&key, &operator);
+            (key, (value, note, operator))
         })
         .collect();
     let ai_values: Value = features
@@ -1135,6 +1218,35 @@ fn seed_candidates(
                 continue;
             }
             let sample_n = sample_n.saturating_add(1);
+            // 6 条时先做一次 lift 早停：命中组亏率不比对照组高 3pp 的假设
+            // 继续等 10 条只会浪费观察名额。
+            if sample_n >= 6 && sample_n < min_samples {
+                let stats = candidate_control_stats(
+                    conn,
+                    key.as_str(),
+                    fixed_operator.as_str(),
+                    threshold,
+                );
+                let control_n = stats["control_n"].as_i64().unwrap_or(0);
+                let lift = stats["lift_pp"].as_f64().unwrap_or(0.0);
+                if control_n >= 10 && lift < 3.0 {
+                    conn.execute(
+                        "UPDATE loss_signature_candidates SET sample_n=?1, \
+                         source_observation_ids=json_insert(COALESCE(source_observation_ids,'[]'),'$[#]',?2), \
+                         status='rejected', reviewed_at=?3, reviewer='system', \
+                         note=?4 WHERE id=?5",
+                        params![
+                            sample_n,
+                            observation_id,
+                            crate::now(),
+                            format!("早停：{sample_n} 条样本提升 {lift:.1}pp < 3pp"),
+                            id
+                        ],
+                    )
+                    .map_err(|error| error.to_string())?;
+                    continue;
+                }
+            }
             let next_status = if sample_n >= min_samples {
                 "pending"
             } else {
@@ -1324,6 +1436,75 @@ pub(crate) fn refresh_evidence_from_shadow(conn: &Connection) -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+/// 候选假设在近 30 天全部交易上的命中组/对照组亏损率。
+/// 由候选列表 API 与早停逻辑共用，保证展示与判定口径一致。
+pub(crate) fn candidate_control_stats(
+    conn: &Connection,
+    feature_key: &str,
+    operator: &str,
+    threshold: f64,
+) -> Value {
+    let empty = json!({
+        "match_n": 0,
+        "match_loss_rate": null,
+        "control_n": 0,
+        "control_loss_rate": null,
+        "lift_pp": null,
+    });
+    let cutoff = crate::now() - 30 * 86_400;
+    let mut stmt = match conn.prepare(
+        "SELECT pnl, features FROM trades WHERE closed_at>=?1 AND features IS NOT NULL",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return empty,
+    };
+    let rows = match stmt.query_map([cutoff], |row| {
+        Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
+    }) {
+        Ok(rows) => rows,
+        Err(_) => return empty,
+    };
+    let mut match_n = 0i64;
+    let mut match_loss = 0i64;
+    let mut control_n = 0i64;
+    let mut control_loss = 0i64;
+    for (pnl, raw) in rows.flatten() {
+        let value: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let features = parse_entry_features(&value);
+        let hit = features
+            .get(feature_key)
+            .copied()
+            .is_some_and(|value| operator_hits(operator, value, threshold));
+        if hit {
+            match_n += 1;
+            if pnl <= 0.0 {
+                match_loss += 1;
+            }
+        } else {
+            control_n += 1;
+            if pnl <= 0.0 {
+                control_loss += 1;
+            }
+        }
+    }
+    let rate = |hits: i64, n: i64| {
+        (n > 0).then(|| (hits as f64 / n as f64 * 100.0 * 100.0).round() / 100.0)
+    };
+    let match_rate = rate(match_loss, match_n);
+    let control_rate = rate(control_loss, control_n);
+    let lift_pp = match (match_rate, control_rate) {
+        (Some(a), Some(b)) => Some(((a - b) * 100.0).round() / 100.0),
+        _ => None,
+    };
+    json!({
+        "match_n": match_n,
+        "match_loss_rate": match_rate,
+        "control_n": control_n,
+        "control_loss_rate": control_rate,
+        "lift_pp": lift_pp,
+    })
 }
 
 fn round2(value: f64) -> f64 {
@@ -1900,6 +2081,8 @@ mod tests {
             "notional_usdt",
             "direction_short",
             "adverse_slippage_bps",
+            "mae_pct",
+            "mfe_pct",
         ] {
             assert!(!entry_feature_allowed(key), "{key} 不应作为入场判据");
         }
@@ -1956,6 +2139,62 @@ mod tests {
             .unwrap();
         assert_eq!(roi_status, "rejected");
         assert_eq!(novel_status, "watching");
+    }
+
+    #[test]
+    fn known_feature_loss_directions_are_forced() {
+        assert_eq!(
+            loss_operator_for("chase_distance_pct", OPERATOR_GT),
+            OPERATOR_LT
+        );
+        assert_eq!(
+            loss_operator_for("trend_consistency", OPERATOR_GT),
+            OPERATOR_LT
+        );
+        assert_eq!(
+            loss_operator_for("expected_edge_bps", OPERATOR_GT),
+            OPERATOR_LT
+        );
+        assert_eq!(loss_operator_for("spread_bps", OPERATOR_LT), OPERATOR_GT);
+        assert!(!loss_direction_is_valid("chase_distance_pct", OPERATOR_GT));
+        assert!(loss_direction_is_valid("chase_distance_pct", OPERATOR_LT));
+        assert!(loss_direction_is_valid("vol_ratio", OPERATOR_GT));
+    }
+
+    #[test]
+    fn cleanup_v2_rejects_leaky_and_inverted_candidates() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        conn.execute(
+            "DELETE FROM engine_state WHERE key='migration.loss_signature_candidates_cleanup_v2'",
+            [],
+        )
+        .unwrap();
+        for (code, key, operator) in [
+            ("S92", "mae_pct", OPERATOR_GT),
+            ("S93", "chase_distance_pct", OPERATOR_GT),
+            ("S94", "chase_distance_pct", OPERATOR_LT),
+        ] {
+            conn.execute(
+                "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,operator,threshold,\
+                 sample_n,status,note,created_at) \
+                 VALUES(1,?1,?2,?3,?4,1,1,'watching','',1)",
+                params![code, key, key, operator],
+            )
+            .unwrap();
+        }
+        cleanup_invalid_candidates_v2(&conn).unwrap();
+        let status = |code: &str| -> String {
+            conn.query_row(
+                "SELECT status FROM loss_signature_candidates WHERE code=?1",
+                [code],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(status("S92"), "rejected", "mae/mfe 属于结果泄漏");
+        assert_eq!(status("S93"), "rejected", "chase_distance 的 gt 是反向规则");
+        assert_eq!(status("S94"), "watching");
     }
 
     #[test]

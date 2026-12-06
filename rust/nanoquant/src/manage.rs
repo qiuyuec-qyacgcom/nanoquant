@@ -39,8 +39,6 @@ pub struct ManagedPosition {
     pub initial_sl: f64,
     pub tp_price: f64,
     pub qty: f64,
-    /// 该仓位的杠杆：全局止盈止损与 ROI 阶梯按保证金收益率（价格变动 × 杠杆）判断。
-    pub leverage: f64,
     /// 已部分止盈过就不再触发第二次。
     pub partial_taken: bool,
     /// 当轮重算的方向分。开仓时写入的分数不会随行情反转。
@@ -242,7 +240,6 @@ mod tests {
             initial_sl: 98.0,
             tp_price: 106.0,
             qty: 1.0,
-            leverage: 10.0,
             partial_taken: false,
             score: 0.0,
             age_sec: 0,

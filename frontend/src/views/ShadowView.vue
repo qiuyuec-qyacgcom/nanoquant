@@ -159,7 +159,7 @@ onMounted(load)
       <div class="panel-hd">
         <div class="stack" style="gap: 3px">
           <span class="panel-title">逐条记录</span>
-          <span class="hint" style="font-size: 11px">未去重：同一信号会按 3 档止损 × 5 档杠杆重复出现</span>
+          <span class="hint" style="font-size: 11px">canonical：sl2.00 + 8x，按信号去重</span>
         </div>
         <span class="tag tag-dim">{{ records.length }} 条</span>
       </div>

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::db::Db;
 use crate::loss_signature::{
     entry_feature_allowed, load_all, load_by_id, normalize_operator, observation_config,
-    operator_hits, parse_entry_features, LossSignature, MIN_CANDIDATE_SAMPLES,
+    LossSignature, MIN_CANDIDATE_SAMPLES,
 };
 
 type ApiError = (StatusCode, Json<Value>);
@@ -461,70 +461,7 @@ fn candidate_control_stats(
     operator: &str,
     threshold: f64,
 ) -> Value {
-    let empty = json!({
-        "match_n": 0,
-        "match_loss_rate": null,
-        "control_n": 0,
-        "control_loss_rate": null,
-        "lift_pp": null,
-    });
-    let cutoff = crate::now() - 30 * 86_400;
-    let mut stmt = match conn.prepare(
-        "SELECT pnl, features FROM trades WHERE closed_at>=?1 AND features IS NOT NULL",
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return empty,
-    };
-    let rows = match stmt.query_map([cutoff], |row| {
-        Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
-    }) {
-        Ok(rows) => rows,
-        Err(_) => return empty,
-    };
-    let mut match_n = 0i64;
-    let mut match_loss = 0i64;
-    let mut control_n = 0i64;
-    let mut control_loss = 0i64;
-    for (pnl, raw) in rows.flatten() {
-        let value: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-        let features = parse_entry_features(&value);
-        let hit = features
-            .get(feature_key)
-            .copied()
-            .is_some_and(|value| operator_hits(operator, value, threshold));
-        if hit {
-            match_n += 1;
-            if pnl <= 0.0 {
-                match_loss += 1;
-            }
-        } else {
-            control_n += 1;
-            if pnl <= 0.0 {
-                control_loss += 1;
-            }
-        }
-    }
-    let match_rate = if match_n > 0 {
-        Some((match_loss as f64 / match_n as f64 * 100.0 * 100.0).round() / 100.0)
-    } else {
-        None
-    };
-    let control_rate = if control_n > 0 {
-        Some((control_loss as f64 / control_n as f64 * 100.0 * 100.0).round() / 100.0)
-    } else {
-        None
-    };
-    let lift_pp = match (match_rate, control_rate) {
-        (Some(a), Some(b)) => Some(((a - b) * 100.0).round() / 100.0),
-        _ => None,
-    };
-    json!({
-        "match_n": match_n,
-        "match_loss_rate": match_rate,
-        "control_n": control_n,
-        "control_loss_rate": control_rate,
-        "lift_pp": lift_pp,
-    })
+    crate::loss_signature::candidate_control_stats(conn, feature_key, operator, threshold)
 }
 
 #[derive(Deserialize, Default)]

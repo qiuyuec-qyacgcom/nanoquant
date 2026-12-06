@@ -217,7 +217,6 @@ mod tests {
             initial_sl: 98.0,
             tp_price: 106.0,
             qty: 1.0,
-            leverage: 1.0,
             partial_taken: false,
             score: 0.0,
             age_sec: 0,
