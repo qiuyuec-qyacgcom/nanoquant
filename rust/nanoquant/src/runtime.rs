@@ -245,9 +245,6 @@ struct EntryTerms {
 
 const MODEL_NAME: &str = "nq-qxqy";
 
-/// 近期亏损样本显示：空单在趋势一致性低于该值时容易被信号反转打掉。
-const SHORT_TREND_CONSISTENCY_MIN: f64 = 0.35;
-
 /// 本轮模型输出快照：写入 engine_state 供同一轮同步的 collect_entries 读取。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ModelSignalState {
@@ -3837,10 +3834,20 @@ let locals: Vec<(String, String, f64, i64)> = {
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
                 loss_signature_candle_metrics(&market.candles, &signal.side, price);
-            // 近 7 天亏损观察：空单 + 趋势一致性低是信号反转小亏的主模式。
-            if signal.side == "short" && trend_consistency < SHORT_TREND_CONSISTENCY_MIN {
+            // 自动逆势空单否决：不再依赖固定阈值，直接用模型自己的趋势因子
+            // 和 24h 趋势符号。两者同时向上才拒绝，避免手动参数随行情失配。
+            let model_trend = model_signal
+                .and_then(|signal| {
+                    signal
+                        .factor_scores
+                        .iter()
+                        .find(|(name, _)| name == "trend")
+                        .map(|(_, score)| *score)
+                })
+                .unwrap_or(0.0);
+            if signal.side == "short" && model_trend > 0.0 && prior_trend_pct > 0.0 {
                 let reason = format!(
-                    "空单逆势：趋势一致性 {trend_consistency:.2} < {SHORT_TREND_CONSISTENCY_MIN}"
+                    "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}%"
                 );
                 let row = crate::signal_audit::AuditSignal::new(symbol)
                     .with_direction("short")
@@ -3851,6 +3858,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                         "vol_ratio": metric.vol_ratio,
                         "trend_consistency": trend_consistency,
                         "chase_distance_pct": chase_distance_pct,
+                        "model_trend_factor": model_trend,
+                        "prior_24h_trend_pct": prior_trend_pct,
                     }))
                     .with_decision("rejected")
                     .with_reject_reason(&reason);
