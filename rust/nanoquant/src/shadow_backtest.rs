@@ -15,6 +15,11 @@ const LEVERAGES: [f64; 5] = [5.0, 8.0, 10.0, 12.0, 16.0];
 /// §12.5 标定档位：一次回放同时产出三档 SL，分别落库，避免重复拉 K 线。
 const STOP_TIERS: [f64; 3] = [1.6, 1.8, 2.0];
 
+/// 汇总统一口径：只取 sl2.00 止损档 + 8x 杠杆，并按信号去重，
+/// 避免把同一信号在 3 档止损 × 5 档杠杆下的 15 条记录当成 15 笔独立交易。
+const CANONICAL_LEVERAGE: f64 = 8.0;
+const CANONICAL_PARAMS_LIKE: &str = "%\\_sl2.00";
+
 /// 影子回测方法版本。窗口对齐与秒/毫秒单位修复后从 2 开始；
 /// 证据统计只使用当前版本，避免旧错误记录继续污染 lift。
 pub(crate) const SHADOW_METHOD_VERSION: i64 = 2;
@@ -341,46 +346,94 @@ struct SummaryQuery {
     days: Option<i64>,
 }
 
+/// 影子回测汇总：canonical 口径（sl2.00 + 8x），同一信号只保留一条，
+/// 输出 TP/超时/止损三率；ambiguous 从比率分母剔除，但保留条数供审计。
+fn summary_items(conn: &Connection, cutoff: i64) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "WITH canonical AS ( \
+                 SELECT sr.params_hash, sr.source, sr.ts, sr.outcome, sr.roi \
+                 FROM shadow_records sr \
+                 JOIN ( \
+                     SELECT MIN(id) AS id FROM shadow_records \
+                     WHERE ts>=?1 AND method_version>=?2 AND leverage=?3 \
+                       AND params_hash LIKE ?4 ESCAPE '\\' \
+                     GROUP BY symbol, direction, ts \
+                 ) picked ON picked.id = sr.id \
+             ) \
+             SELECT params_hash, ?3 AS leverage, source, \
+                 CASE WHEN ((ts + 28800) % 86400) / 3600 >= 12 \
+                       AND ((ts + 28800) % 86400) / 3600 < 18 \
+                      THEN '12-18' ELSE 'other' END AS session, \
+                 COUNT(*) AS samples, \
+                 COALESCE(SUM(outcome='win'), 0) AS wins, \
+                 COALESCE(SUM(outcome='timeout'), 0) AS timeouts, \
+                 COALESCE(SUM(outcome='loss'), 0) AS losses, \
+                 COALESCE(SUM(outcome='ambiguous'), 0) AS ambiguous, \
+                 COALESCE(AVG(CASE WHEN outcome <> 'ambiguous' THEN roi END), 0.0) AS avg_roi \
+             FROM canonical \
+             GROUP BY params_hash, source, session \
+             ORDER BY params_hash, source, session",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![
+                cutoff,
+                SHADOW_METHOD_VERSION,
+                CANONICAL_LEVERAGE,
+                CANONICAL_PARAMS_LIKE
+            ],
+            |row| {
+                let samples: i64 = row.get(4)?;
+                let wins: i64 = row.get(5)?;
+                let timeouts: i64 = row.get(6)?;
+                let losses: i64 = row.get(7)?;
+                let ambiguous: i64 = row.get(8)?;
+                let resolved = (samples - ambiguous).max(0);
+                let rate = |count: i64| {
+                    if resolved > 0 {
+                        count as f64 / resolved as f64 * 100.0
+                    } else {
+                        0.0
+                    }
+                };
+                Ok(json!({
+                    "params": row.get::<_, String>(0)?,
+                    "leverage": row.get::<_, f64>(1)?,
+                    "source": row.get::<_, String>(2)?,
+                    "session": row.get::<_, String>(3)?,
+                    "samples": samples,
+                    "resolved": resolved,
+                    "wins": wins,
+                    "timeouts": timeouts,
+                    "losses": losses,
+                    "ambiguous": ambiguous,
+                    "win_rate_pct": rate(wins),
+                    "timeout_pct": rate(timeouts),
+                    "loss_pct": rate(losses),
+                    "ambiguous_pct": if samples > 0 {
+                        ambiguous as f64 / samples as f64 * 100.0
+                    } else {
+                        0.0
+                    },
+                    "avg_roi": row.get::<_, f64>(9)?,
+                }))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
 async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Json<Value> {
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let cutoff = day_start(crate::now()) - days * 86_400;
     let conn = db.lock();
-    let mut stmt = match conn.prepare(
-        "SELECT params_hash, leverage, source, \
-         CASE WHEN ((ts + 28800) % 86400) / 3600 >= 12 AND ((ts + 28800) % 86400) / 3600 < 18 \
-              THEN '12-18' ELSE 'other' END AS session, \
-         COUNT(*), SUM(outcome='win'), SUM(outcome='timeout'), SUM(outcome='ambiguous'), AVG(roi) \
-         FROM shadow_records WHERE ts>=?1 AND method_version>=?2 \
-         GROUP BY params_hash, leverage, source, session \
-         ORDER BY params_hash, leverage, source, session",
-    ) {
-        Ok(stmt) => stmt,
+    let items = match summary_items(&conn, cutoff) {
+        Ok(items) => items,
         Err(_) => return Json(json!({"error": "影子回测汇总查询失败"})),
     };
-    let rows = stmt
-        .query_map(rusqlite::params![cutoff, SHADOW_METHOD_VERSION], |row| {
-            let total: i64 = row.get(4)?;
-            let wins: i64 = row.get(5)?;
-            let timeouts: i64 = row.get(6)?;
-            let ambiguous: i64 = row.get(7)?;
-            let resolved = (total - ambiguous).max(0);
-            Ok(json!({
-                "params": row.get::<_, String>(0)?,
-                "leverage": row.get::<_, f64>(1)?,
-                "source": row.get::<_, String>(2)?,
-                "session": row.get::<_, String>(3)?,
-                "samples": total,
-                "resolved": resolved,
-                "win_rate_pct": if resolved > 0 { wins as f64 / resolved as f64 * 100.0 } else { 0.0 },
-                "timeout_pct": if resolved > 0 { timeouts as f64 / resolved as f64 * 100.0 } else { 0.0 },
-                "ambiguous_pct": if total > 0 { ambiguous as f64 / total as f64 * 100.0 } else { 0.0 },
-                "avg_roi": row.get::<_, f64>(8)?,
-            }))
-        })
-        .ok();
-    let items: Vec<Value> = rows
-        .map(|rows| rows.flatten().collect())
-        .unwrap_or_default();
     let candidate_symbols: i64 = conn
         .query_row(
             "SELECT COUNT(DISTINCT symbol) FROM signals WHERE ts>=?1 AND direction IN ('long','short')",
@@ -390,8 +443,15 @@ async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Jso
         .unwrap_or(0);
     let covered_symbols: i64 = conn
         .query_row(
-            "SELECT COUNT(DISTINCT symbol) FROM shadow_records WHERE ts>=?1",
-            [cutoff],
+            "SELECT COUNT(DISTINCT symbol) FROM shadow_records \
+             WHERE ts>=?1 AND method_version>=?2 AND leverage=?3 \
+               AND params_hash LIKE ?4 ESCAPE '\\'",
+            rusqlite::params![
+                cutoff,
+                SHADOW_METHOD_VERSION,
+                CANONICAL_LEVERAGE,
+                CANONICAL_PARAMS_LIKE
+            ],
             |row| row.get(0),
         )
         .unwrap_or(0);
@@ -400,7 +460,7 @@ async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Jso
         "coverage": {
             "candidate_symbols": candidate_symbols,
             "covered_symbols": covered_symbols,
-            "note": "仅本地策略周期缓存覆盖的标的参与重演；缺失缓存的标的自动跳过",
+            "note": "canonical：sl2.00 + 8x，按 symbol+direction+ts 去重；仅本地策略周期缓存覆盖的标的参与重演，缺失缓存的标的自动跳过",
         },
         "items": items,
     }))
@@ -417,13 +477,13 @@ async fn records(State(db): State<Db>, Query(query): Query<RecordsQuery>) -> Jso
     let conn = db.lock();
     let mut stmt = match conn.prepare(
         "SELECT ts,trade_date,symbol,direction,source,gate_hits,leverage,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version \
-         FROM shadow_records ORDER BY ts DESC, id DESC LIMIT ?1",
+         FROM shadow_records WHERE method_version>=?2 ORDER BY ts DESC, id DESC LIMIT ?1",
     ) {
         Ok(stmt) => stmt,
         Err(error) => return Json(json!({"error": error.to_string()})),
     };
     let rows = stmt
-        .query_map([limit], |row| {
+        .query_map(rusqlite::params![limit, SHADOW_METHOD_VERSION], |row| {
             Ok(json!({
                 "ts": row.get::<_, i64>(0)?,
                 "trade_date": row.get::<_, String>(1)?,
@@ -499,5 +559,55 @@ mod tests {
         let (outcome, _, _, _) =
             replay(&candidate("long"), &candles, 8.0, 2.0, 1.0, 100.0, 8).unwrap();
         assert_eq!(outcome, "win");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_record(
+        conn: &Connection,
+        id: i64,
+        symbol: &str,
+        direction: &str,
+        ts: i64,
+        leverage: f64,
+        params_hash: &str,
+        outcome: &str,
+        roi: f64,
+    ) {
+        conn.execute(
+            "INSERT INTO shadow_records(id,ts,trade_date,symbol,direction,source,gate_hits,\
+             leverage,horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version) \
+             VALUES(?1,?2,'2026-12-05',?3,?4,'candidate','[]',?5,24,?6,?7,1.0,2.5,2.0,?8,2)",
+            params![id, ts, symbol, direction, leverage, outcome, roi, params_hash],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn summary_uses_canonical_dedup_and_three_rates() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_table(&conn).unwrap();
+        // 同一信号：重复写入只保留 MIN(id)，非 canonical 止损/杠杆不参与汇总。
+        insert_record(&conn, 1, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl2.00", "win", 10.0);
+        insert_record(&conn, 2, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl2.00", "win", 99.0);
+        insert_record(&conn, 3, "AAAUSDT", "long", 0, 16.0, "1h_tp2.50_sl2.00", "loss", -99.0);
+        insert_record(&conn, 4, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl1.60", "loss", -99.0);
+        insert_record(&conn, 5, "BBBUSDT", "short", 1, 8.0, "1h_tp2.50_sl2.00", "timeout", 2.0);
+        insert_record(&conn, 6, "CCCUSDT", "short", 2, 8.0, "1h_tp2.50_sl2.00", "loss", -5.0);
+        insert_record(&conn, 7, "DDDUSDT", "long", 3, 8.0, "1h_tp2.50_sl2.00", "ambiguous", 0.0);
+
+        let items = summary_items(&conn, 0).unwrap();
+        assert_eq!(items.len(), 1, "同一 source/session 应聚合成一行");
+        let row = &items[0];
+        assert_eq!(row["samples"], 4);
+        assert_eq!(row["resolved"], 3, "ambiguous 必须从比率分母剔除");
+        assert_eq!(row["wins"], 1);
+        assert_eq!(row["timeouts"], 1);
+        assert_eq!(row["losses"], 1);
+        assert_eq!(row["ambiguous"], 1);
+        assert!((row["win_rate_pct"].as_f64().unwrap() - 33.333).abs() < 0.01);
+        assert!((row["timeout_pct"].as_f64().unwrap() - 33.333).abs() < 0.01);
+        assert!((row["loss_pct"].as_f64().unwrap() - 33.333).abs() < 0.01);
+        assert!((row["ambiguous_pct"].as_f64().unwrap() - 25.0).abs() < 0.01);
+        assert!((row["avg_roi"].as_f64().unwrap() - 2.333).abs() < 0.01);
     }
 }

@@ -9,8 +9,15 @@ interface SummaryRow {
   source: string
   session: string
   samples: number
+  resolved: number
+  wins: number
+  timeouts: number
+  losses: number
+  ambiguous: number
   win_rate_pct: number
   timeout_pct: number
+  loss_pct: number
+  ambiguous_pct: number
   avg_roi: number
 }
 
@@ -50,11 +57,23 @@ const OUTCOME_LABEL: Record<string, string> = {
 }
 
 const totals = computed(() => {
-  const samples = summary.value.reduce((sum, row) => sum + row.samples, 0)
-  const wins = summary.value.reduce((sum, row) => sum + (row.samples * row.win_rate_pct) / 100, 0)
+  let samples = 0
+  let wins = 0
+  let timeouts = 0
+  let losses = 0
+  for (const row of summary.value) {
+    samples += row.samples
+    wins += row.wins ?? 0
+    timeouts += row.timeouts ?? 0
+    losses += row.losses ?? 0
+  }
+  const resolved = wins + timeouts + losses
+  const pct = (value: number) => (resolved > 0 ? (value / resolved) * 100 : 0)
   return {
     samples,
-    winRate: samples > 0 ? (wins / samples) * 100 : 0,
+    winRate: pct(wins),
+    timeoutRate: pct(timeouts),
+    lossRate: pct(losses),
   }
 })
 
@@ -86,8 +105,9 @@ onMounted(load)
         <div class="stack" style="gap: 3px">
           <span class="panel-title">影子回测 · 若放行会怎样</span>
           <span class="hint">
-            用本地缓存的 15m K 线重演昨日全部候选（含被门禁/AI 拒绝的），只读只报告，绝不写回参数。
-            统计按杠杆与候选来源分组；同一根 K 线双触保守按止损计。
+            仅统计 canonical 口径：sl2.00 + 8x，并按 symbol+direction+ts 去重；
+            TP/超时/止损三率按剔除 ambiguous 后的 resolved 计算。
+            只读只报告，绝不写回参数。
           </span>
         </div>
         <div class="right">
@@ -101,10 +121,12 @@ onMounted(load)
       </div>
       <div v-if="error" class="panel-body"><div class="note down">{{ error }}</div></div>
       <div class="panel-body grid g3" style="gap: 10px">
-        <div class="metric"><span>样本数</span><span class="mono">{{ totals.samples }}</span></div>
-        <div class="metric"><span>整体胜率</span><span class="mono">{{ totals.winRate.toFixed(1) }}%</span></div>
+        <div class="metric"><span>样本数（去重）</span><span class="mono">{{ totals.samples }}</span></div>
+        <div class="metric"><span>TP 命中率</span><span class="mono">{{ totals.winRate.toFixed(1) }}%</span></div>
+        <div class="metric"><span>超时率</span><span class="mono">{{ totals.timeoutRate.toFixed(1) }}%</span></div>
+        <div class="metric"><span>止损率</span><span class="mono">{{ totals.lossRate.toFixed(1) }}%</span></div>
+        <div class="metric" :title="coverage?.note || ''"><span>缓存覆盖标的</span><span class="mono">{{ coverage ? coverage.covered_symbols + '/' + coverage.candidate_symbols : '--' }}</span></div>
         <div class="metric"><span>覆盖窗口</span><span class="mono">{{ days }} 天</span></div>
-        <div class="metric"><span>缓存覆盖标的</span><span class="mono">{{ coverage ? coverage.covered_symbols + '/' + coverage.candidate_symbols : '--' }}</span></div>
       </div>
     </div>
 
@@ -113,26 +135,34 @@ onMounted(load)
       <div class="panel-body">
         <table class="table">
           <thead>
-            <tr><th>档位</th><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>胜率</th><th>超时率</th><th>平均 ROI/笔</th></tr>
+            <tr><th>档位</th><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>TP 命中</th><th>超时率</th><th>止损率</th><th>平均 ROI/笔</th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in summary" :key="`${row.params}-${row.leverage}-${row.source}`">
+            <tr v-for="row in summary" :key="`${row.params}-${row.leverage}-${row.source}-${row.session}`">
               <td class="mono">{{ row.params }}</td>
               <td class="mono">{{ row.leverage }}x</td>
               <td>{{ SOURCE_LABEL[row.source] || row.source }}</td>
-              <td class="mono">{{ row.samples }}</td>
+              <td class="mono">{{ row.session }}</td>
+              <td class="mono" :title="`resolved ${row.resolved}；ambiguous ${row.ambiguous} 条（${row.ambiguous_pct.toFixed(1)}%）`">{{ row.samples }}</td>
               <td class="mono" :class="row.win_rate_pct >= 50 ? 'up' : 'down'">{{ row.win_rate_pct.toFixed(1) }}%</td>
               <td class="mono">{{ row.timeout_pct.toFixed(1) }}%</td>
+              <td class="mono" :class="row.loss_pct > 0 ? 'down' : ''">{{ row.loss_pct.toFixed(1) }}%</td>
               <td class="mono" :class="row.avg_roi >= 0 ? 'up' : 'down'">{{ row.avg_roi.toFixed(2) }}%</td>
             </tr>
-            <tr v-if="!summary.length"><td colspan="8" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
+            <tr v-if="!summary.length"><td colspan="9" class="empty">暂无影子回测数据；每日任务会在有候选后自动生成</td></tr>
           </tbody>
         </table>
       </div>
     </div>
 
     <div class="panel">
-      <div class="panel-hd"><span class="panel-title">逐条记录</span><span class="tag tag-dim">{{ records.length }} 条</span></div>
+      <div class="panel-hd">
+        <div class="stack" style="gap: 3px">
+          <span class="panel-title">逐条记录</span>
+          <span class="hint" style="font-size: 11px">未去重：同一信号会按 3 档止损 × 5 档杠杆重复出现</span>
+        </div>
+        <span class="tag tag-dim">{{ records.length }} 条</span>
+      </div>
       <div class="panel-body" style="overflow: auto">
         <table class="table">
           <thead>
