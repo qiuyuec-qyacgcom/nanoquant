@@ -48,6 +48,7 @@ const SOURCE_LABEL: Record<string, string> = {
   candidate: '实际候选',
   gate_rejected: '门禁拒绝',
   ai_rejected: 'AI 拒绝',
+  trend_veto: '趋势否决',
 }
 
 const OUTCOME_LABEL: Record<string, string> = {

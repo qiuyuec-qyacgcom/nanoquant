@@ -3834,8 +3834,8 @@ let locals: Vec<(String, String, f64, i64)> = {
             let close_time = market.candles.last().map_or(0, |c| c.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
                 loss_signature_candle_metrics(&market.candles, &signal.side, price);
-            // 自动逆势空单否决：不再依赖固定阈值，直接用模型自己的趋势因子
-            // 和 24h 趋势符号。两者同时向上才拒绝，避免手动参数随行情失配。
+            // 自动逆势空单否决：不依赖固定阈值，用模型趋势因子 + 24h 趋势，
+            // 并用 ATR 给 24h 趋势一个随波动变化的死区，避免零轴噪声误杀。
             let model_trend = model_signal
                 .and_then(|signal| {
                     signal
@@ -3845,21 +3845,27 @@ let locals: Vec<(String, String, f64, i64)> = {
                         .map(|(_, score)| *score)
                 })
                 .unwrap_or(0.0);
-            if signal.side == "short" && model_trend > 0.0 && prior_trend_pct > 0.0 {
+            let trend_buffer_pct = (metric.atr_pct * 0.25).clamp(0.2, 1.5);
+            if signal.side == "short"
+                && model_trend >= 0.10
+                && prior_trend_pct >= trend_buffer_pct
+            {
                 let reason = format!(
-                    "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}%"
+                    "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {trend_buffer_pct:.1}%"
                 );
                 let row = crate::signal_audit::AuditSignal::new(symbol)
                     .with_direction("short")
                     .with_score(signal.preview_score.unwrap_or(0.0))
                     .with_stage("evaluate")
                     .with_features(serde_json::json!({
+                        "mark_price": price,
                         "atr_pct": metric.atr_pct,
                         "vol_ratio": metric.vol_ratio,
                         "trend_consistency": trend_consistency,
                         "chase_distance_pct": chase_distance_pct,
                         "model_trend_factor": model_trend,
                         "prior_24h_trend_pct": prior_trend_pct,
+                        "trend_buffer_pct": trend_buffer_pct,
                     }))
                     .with_decision("rejected")
                     .with_reject_reason(&reason);

@@ -132,6 +132,8 @@ fn load_candidates(
             "candidate"
         } else if reject_reason.starts_with("败率特征门禁拒") {
             "gate_rejected"
+        } else if reject_reason.starts_with("空单逆势") {
+            "trend_veto"
         } else {
             "ai_rejected"
         };
