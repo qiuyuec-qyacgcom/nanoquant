@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
 use rusqlite::{Connection, OptionalExtension};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::scan::{risk_gate, Candidate, ScanGates};
@@ -62,6 +63,8 @@ pub struct ScanPlan {
     /// 有持仓的标的会带「持仓保留；」前缀：它们不参与替换，但要让面板能看到
     /// 为什么信号审计说量能不足、换池扫描却仍把它留在池里。
     pub blocked: Vec<(String, String)>,
+    /// 本轮模型没有方向信号的池内标的；有持仓的会保留，其余参与替换。
+    pub model_no_signal: Vec<String>,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -99,11 +102,13 @@ pub fn plan(
         target,
         &HashSet::new(),
         0,
+        None,
     )
 }
 
-/// 在 `plan` 基础上增加「合约上线未满 N 天」规则：
-/// 当前池中未满且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
+/// 在 `plan` 基础上增加「合约上线未满 N 天」与「模型无方向信号」规则。
+/// 当前池中上线未满或无模型信号且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
+/// `model_directional` 为 `None` 表示模型不可用/无有效输出，本规则不生效。
 pub fn plan_with_listing(
     current: &[String],
     held: &HashSet<String>,
@@ -113,11 +118,14 @@ pub fn plan_with_listing(
     target: usize,
     listing_short: &HashSet<String>,
     min_listing_days: i64,
+    model_directional: Option<&HashSet<String>>,
 ) -> ScanPlan {
     // `HashMap::collect` 对重复 symbol 保留最后一条扫描记录；原池判定与候选生成共用它，
     // 避免同一标的在两处采用不同行。如需首条优先，应在扫描层先去重。
     let by_symbol: HashMap<&str, &ScannedSymbol> =
         scanned.iter().map(|s| (s.symbol.as_str(), s)).collect();
+    // 空集合表示模型没有观点，不能据此替换全池。
+    let model_directional = model_directional.filter(|symbols| !symbols.is_empty());
 
     // 原池输入可能重复（例如上游拼接了多个来源），按首次出现顺序去重，
     // 否则同一标的会重复进入 keep / delete / delete_reasons。
@@ -148,6 +156,23 @@ pub fn plan_with_listing(
             } else {
                 plan.blocked.push((symbol.clone(), reason.clone()));
                 to_replace.push((symbol.clone(), reason));
+            }
+            continue;
+        }
+        // 模型无方向信号：池内标的直接进入替换；有持仓则保留并说明原因。
+        let no_model_signal = model_directional
+            .is_some_and(|symbols| !symbols.contains(symbol.as_str()));
+        if no_model_signal {
+            plan.model_no_signal.push(symbol.clone());
+            if held.contains(symbol) {
+                plan.keep.push(symbol.clone());
+                plan.held.push(symbol.clone());
+                plan.blocked
+                    .push((symbol.clone(), "持仓保留；模型无信号".to_string()));
+            } else {
+                plan.blocked
+                    .push((symbol.clone(), "模型无信号".to_string()));
+                to_replace.push((symbol.clone(), "模型无信号".to_string()));
             }
             continue;
         }
@@ -660,6 +685,7 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
         "keep": plan.keep.clone(),
         "held": plan.held.clone(),
         "suspended": plan.suspended.clone(),
+        "model_no_signal": plan.model_no_signal.clone(),
         "delete": plan.delete.clone(),
         // dry-run 无法预知二次持仓检查；null 表示不适用，apply 时由 merge_applied_result 写入。
         "delete_skipped": Value::Null,
@@ -787,6 +813,55 @@ fn apply_plan(
     Ok(applied)
 }
 
+/// 模型信号最多允许这么旧；超过视为本轮无有效观点，避免用停更状态换池。
+const MODEL_SIGNAL_MAX_AGE_MS: i64 = 30 * 60 * 1000;
+
+#[derive(Deserialize)]
+struct StoredModelSignals {
+    #[serde(default)]
+    available: bool,
+    #[serde(default)]
+    as_of: i64,
+    #[serde(default)]
+    signals: Vec<StoredModelSignal>,
+}
+
+#[derive(Deserialize)]
+struct StoredModelSignal {
+    symbol: String,
+    action: String,
+}
+
+/// 读取本轮模型输出中有方向信号的标的集合。
+/// `None` 表示模型不可用、输出过期或整批没有任何方向信号，此时不启用无信号替换规则。
+fn model_directional_symbols(db: &crate::db::Db, mode: &str) -> Option<HashSet<String>> {
+    let conn = db.conn.lock().ok()?;
+    let raw = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key=?1",
+            [format!("model_signals.{mode}")],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let state: StoredModelSignals = serde_json::from_str(&raw).ok()?;
+    if !state.available
+        || state.as_of <= 0
+        || crate::now_millis().saturating_sub(state.as_of) > MODEL_SIGNAL_MAX_AGE_MS
+    {
+        return None;
+    }
+    let directional: HashSet<String> = state
+        .signals
+        .into_iter()
+        .filter(|signal| matches!(signal.action.as_str(), "long" | "short"))
+        .map(|signal| signal.symbol)
+        .collect();
+    // 整批都没有方向信号时视为模型“无观点”，不能据此清空整个池。
+    (!directional.is_empty()).then_some(directional)
+}
+
 /// 执行一轮换池扫描。`apply=false` 只返回计划，不写库、不更新上次运行时间。
 /// 行情或合约表读取失败直接返回错误，不修改标的池。
 pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
@@ -810,6 +885,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     let current = current_pool(db)?;
     let current_set: HashSet<String> = current.iter().cloned().collect();
+    let model_directional = model_directional_symbols(db, &mode);
     // 上线未满 N 天的合约不参与新增，池内无持仓的也会被替换。
     let listing_short = listing_short_symbols(&contracts, crate::now(), cfg.min_listing_days);
     // 持仓标的即使未满 N 天也保留，提前读取以便跳过无意义的 K 线扫描。
@@ -934,6 +1010,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         cfg.target,
         &listing_short,
         cfg.min_listing_days,
+        model_directional.as_ref(),
     );
 
     let now = crate::now();
@@ -1145,6 +1222,7 @@ mod tests {
             candidates: vec!["CCCUSDT".into()],
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
             blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+            model_no_signal: vec![],
         };
         let contracts = vec![contract("CCCUSDT")];
         let applied = apply_plan(&conn, "live", &plan, &contracts).unwrap();
@@ -1215,6 +1293,7 @@ mod tests {
             candidates: vec!["CCCUSDT".into()],
             delete_reasons: vec![],
             blocked: vec![],
+            model_no_signal: vec![],
         };
         let applied = apply_plan(&conn, "live", &plan, &[contract("CCCUSDT")]).unwrap();
         assert!(applied.added.is_empty(), "已存在的标的不能重复写入");
@@ -1256,6 +1335,7 @@ mod tests {
             candidates: vec![],
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
             blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+            model_no_signal: vec![],
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(applied.deleted.is_empty(), "有持仓的标的实际未删除");
@@ -1300,6 +1380,7 @@ mod tests {
                 ("AAAUSDT".into(), "量能不足".into()),
                 ("MISSINGUSDT".into(), "缺少行情数据".into()),
             ],
+            model_no_signal: vec![],
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(
@@ -1343,6 +1424,7 @@ mod tests {
                 ("AAAUSDT".into(), "量能不足".into()),
                 ("DDDUSDT".into(), "缺少行情数据".into()),
             ],
+            model_no_signal: vec![],
         };
         let applied = AppliedPlan {
             deleted: vec!["AAAUSDT".into()],
@@ -1629,6 +1711,7 @@ mod tests {
             2,
             &short,
             30,
+            None,
         );
         assert_eq!(plan.delete, owned(&["NEWUSDT"]));
         assert_eq!(plan.add, owned(&["OLDUSDT"]));
@@ -1648,6 +1731,7 @@ mod tests {
             2,
             &short,
             30,
+            None,
         );
         assert_eq!(kept.keep, owned(&["NEWUSDT"]));
         assert_eq!(kept.held, owned(&["NEWUSDT"]));
@@ -1672,9 +1756,90 @@ mod tests {
             2,
             &short,
             30,
+            None,
         );
         assert_eq!(plan.add, owned(&["OLDUSDT"]));
         assert!(!plan.add.contains(&"NEWUSDT".to_string()));
+    }
+
+    #[test]
+    fn plan_replaces_pool_symbol_without_model_signal() {
+        let current = owned(&["AAAUSDT", "BBBUSDT"]);
+        let rows = vec![
+            scanned("AAAUSDT", 2.0),
+            scanned("BBBUSDT", 2.0),
+            scanned("CCCUSDT", 1.5),
+        ];
+        let model: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        let plan = plan_with_listing(
+            &current,
+            &HashSet::new(),
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            2,
+            &HashSet::new(),
+            0,
+            Some(&model),
+        );
+        assert_eq!(plan.delete, owned(&["BBBUSDT"]));
+        assert_eq!(plan.add, owned(&["CCCUSDT"]));
+        assert_eq!(plan.model_no_signal, owned(&["BBBUSDT"]));
+        assert!(plan.delete_reasons.iter().any(|(symbol, reason)| {
+            symbol.as_str() == "BBBUSDT" && reason == "模型无信号"
+        }));
+    }
+
+    #[test]
+    fn plan_keeps_held_symbol_without_model_signal() {
+        let current = owned(&["AAAUSDT", "BBBUSDT"]);
+        let held: HashSet<String> = ["BBBUSDT".to_string()].into_iter().collect();
+        let rows = vec![
+            scanned("AAAUSDT", 2.0),
+            scanned("BBBUSDT", 2.0),
+            scanned("CCCUSDT", 1.5),
+        ];
+        let model: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        let plan = plan_with_listing(
+            &current,
+            &held,
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            2,
+            &HashSet::new(),
+            0,
+            Some(&model),
+        );
+        assert_eq!(plan.keep, owned(&["AAAUSDT", "BBBUSDT"]));
+        assert_eq!(plan.held, owned(&["BBBUSDT"]));
+        assert!(plan.delete.is_empty());
+        assert!(plan.blocked.iter().any(|(symbol, reason)| {
+            symbol.as_str() == "BBBUSDT" && reason.contains("持仓保留；模型无信号")
+        }));
+    }
+
+    #[test]
+    fn plan_ignores_model_rule_when_unavailable_or_empty() {
+        let current = owned(&["AAAUSDT", "BBBUSDT"]);
+        let rows = vec![scanned("AAAUSDT", 2.0), scanned("BBBUSDT", 2.0)];
+        let empty: HashSet<String> = HashSet::new();
+        for model in [None, Some(&empty)] {
+            let plan = plan_with_listing(
+                &current,
+                &HashSet::new(),
+                &HashSet::new(),
+                &rows,
+                &gates(),
+                2,
+                &HashSet::new(),
+                0,
+                model,
+            );
+            assert_eq!(plan.keep, current);
+            assert!(plan.delete.is_empty());
+            assert!(plan.model_no_signal.is_empty());
+        }
     }
 
     fn gates() -> ScanGates {
