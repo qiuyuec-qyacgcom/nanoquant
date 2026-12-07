@@ -385,17 +385,15 @@ async fn review_entry(
     reviewed.prompt_profile = Some(cfg.prompt_profile.clone());
     reviewed.provider = Some(outcome.provider.clone());
     reviewed.model = Some(outcome.model.clone());
-    Ok(fill_default_valid_bars(reviewed, &strategy_cfg))
+    Ok(fill_default_valid_bars(reviewed))
 }
 
-/// AI 未给有效期时回退 strategy.valid_bars，未配置则默认 6 根；越界夹到 1..=24。
-fn fill_default_valid_bars(mut reviewed: ReviewDecision, strategy_cfg: &Value) -> ReviewDecision {
+/// AI 未给有效期时固定回退 6 根；该参数已从策略配置退役。
+const VALID_BARS_DEFAULT: i64 = 6;
+
+fn fill_default_valid_bars(mut reviewed: ReviewDecision) -> ReviewDecision {
     if reviewed.valid_bars.is_none() {
-        reviewed.valid_bars = strategy_cfg
-            .get("valid_bars")
-            .and_then(Value::as_i64)
-            .map(|v| v.clamp(1, 24))
-            .or(Some(6));
+        reviewed.valid_bars = Some(VALID_BARS_DEFAULT);
     }
     reviewed
 }
@@ -1230,30 +1228,17 @@ mod tests {
     }
 
     #[test]
-    fn valid_bars_falls_back_to_strategy_config() {
-        let reviewed =
-            fill_default_valid_bars(reviewed_with_new_fields(), &json!({"valid_bars": 10}));
-        assert_eq!(reviewed.valid_bars, Some(10));
+    fn valid_bars_defaults_when_ai_missing() {
+        let reviewed = fill_default_valid_bars(reviewed_with_new_fields());
+        assert_eq!(reviewed.valid_bars, Some(6));
     }
 
     #[test]
     fn valid_bars_keeps_ai_value_when_present() {
         let mut reviewed = reviewed_with_new_fields();
         reviewed.valid_bars = Some(4);
-        let reviewed = fill_default_valid_bars(reviewed, &json!({"valid_bars": 10}));
+        let reviewed = fill_default_valid_bars(reviewed);
         assert_eq!(reviewed.valid_bars, Some(4));
-    }
-
-    #[test]
-    fn valid_bars_defaults_when_config_missing() {
-        let reviewed = fill_default_valid_bars(reviewed_with_new_fields(), &json!({}));
-        assert_eq!(reviewed.valid_bars, Some(6));
-        // 配置越界值夹到 1..=24。
-        for (input, expected) in [(0, 1), (-3, 1), (99, 24)] {
-            let reviewed =
-                fill_default_valid_bars(reviewed_with_new_fields(), &json!({"valid_bars": input}));
-            assert_eq!(reviewed.valid_bars, Some(expected), "valid_bars={input}");
-        }
     }
 
     /// 第一次返回非 JSON、第二次返回有效决策，用于验证解析失败后的单次重试。
@@ -1363,7 +1348,7 @@ mod tests {
     #[test]
     fn switches_do_not_clear_audit_meta() {
         // 开关只在消费点生效，复核出口必须保留 AI 失效价/入场价供审计落库。
-        let reviewed = fill_default_valid_bars(reviewed_with_new_fields(), &json!({}));
+        let reviewed = fill_default_valid_bars(reviewed_with_new_fields());
         assert_eq!(reviewed.invalidation_price, Some(97.0));
         assert_eq!(reviewed.entry_price, Some(101.0));
     }

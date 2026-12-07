@@ -316,7 +316,7 @@ fn store_kline(bar: &crate::kline_stream::KlineBar) {
         if series
             .bars
             .last()
-            .map_or(true, |last| last.close_time != candle.close_time)
+            .is_none_or(|last| last.close_time != candle.close_time)
         {
             series.bars.push(candle);
         }

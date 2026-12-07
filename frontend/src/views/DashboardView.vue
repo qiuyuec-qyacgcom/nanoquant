@@ -168,15 +168,17 @@ const p99 = computed(() => {
   }
 })
 
+/** 点差闸门固定为内部默认 8bp，策略页已不再暴露该参数。 */
+const EXECUTION_SPREAD_GATE_BPS = 8
+
 /** 超短线执行指标: 近 N 笔持仓时长 + 当前点差闸门 */
 const scalp = computed(() => {
   const list = trades.value || []
   const avgHold = list.length ? list.reduce((s, t) => s + Number(t.hold_seconds || 0), 0) / list.length : 0
-  const strat: any = app.settings.strategy || {}
   return {
     count: list.length,
     avgHold,
-    spread: Number(strat.max_spread_bps ?? 0),
+    spread: EXECUTION_SPREAD_GATE_BPS,
   }
 })
 

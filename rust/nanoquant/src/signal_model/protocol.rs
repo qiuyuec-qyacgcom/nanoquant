@@ -101,7 +101,6 @@ pub fn timeout_error(message: impl Into<String>) -> ModelError {
 }
 
 #[cfg(test)]
-
 pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
     FeatureFrame {
         as_of,

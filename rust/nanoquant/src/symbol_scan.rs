@@ -385,7 +385,6 @@ impl Clone for ScanGates {
             min_24h_quote_volume: self.min_24h_quote_volume,
             spread_bps_max: self.spread_bps_max,
             funding_veto_bps: self.funding_veto_bps,
-
         }
     }
 }
@@ -399,7 +398,6 @@ impl std::fmt::Debug for ScanGates {
             .field("min_24h_quote_volume", &self.min_24h_quote_volume)
             .field("spread_bps_max", &self.spread_bps_max)
             .field("funding_veto_bps", &self.funding_veto_bps)
-
             .finish()
     }
 }
@@ -433,18 +431,14 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     let data = setting_group(db, "data")?;
     let mode = crate::symbols::current_mode(db);
 
-    // 点差上限只认 `max_spread_bps`；旧键 `spread_bps_max` 由启动迁移写入新键。
-    let spread_bps_max = strategy["max_spread_bps"].as_f64().unwrap_or(8.0);
+    // 扫描闸门使用已退役参数的内部默认值，不再从 strategy 组读取。
     let gates = ScanGates {
-        atr_pct_min: strategy["atr_pct_min"].as_f64().unwrap_or(0.05),
-        atr_pct_max: strategy["atr_pct_max"].as_f64().unwrap_or(4.0),
-        volume_ratio_min: strategy["volume_ratio_min"].as_f64().unwrap_or(0.8),
-        min_24h_quote_volume: strategy["min_24h_quote_volume"]
-            .as_f64()
-            .unwrap_or(3_000_000.0),
-        spread_bps_max,
-        funding_veto_bps: strategy["funding_veto_bps"].as_f64().unwrap_or(5.0),
-
+        atr_pct_min: crate::scan::ATR_PCT_MIN,
+        atr_pct_max: crate::scan::ATR_PCT_MAX,
+        volume_ratio_min: crate::scan::VOLUME_RATIO_MIN,
+        min_24h_quote_volume: crate::scan::MIN_24H_QUOTE_VOLUME,
+        spread_bps_max: crate::scan::SPREAD_BPS_MAX,
+        funding_veto_bps: crate::scan::FUNDING_VETO_BPS,
     };
     let (endpoint, fallback) = if mode == "live" {
         ("live_base_url", "https://fapi.binance.com")
@@ -1638,19 +1632,20 @@ mod tests {
         assert_eq!(cfg.kline_limit, 500);
         assert_eq!(cfg.atr_period, 20);
         assert_eq!(cfg.timeframe, "4h", "缺省周期回退 4h");
-        assert_eq!(cfg.gates.spread_bps_max, 5.0);
+        assert_eq!(cfg.gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
 
         assert_eq!(cfg.base_url, "https://example.test");
     }
 
     #[test]
-    fn load_config_ignores_legacy_spread_key() {
-        let db = memory_db(&[("strategy", json!({"spread_bps_max": 6.0}))]);
-        assert_eq!(
-            load_config(&db).unwrap().gates.spread_bps_max,
-            8.0,
-            "旧键已退役，启动迁移会把它写入 max_spread_bps"
-        );
+    fn load_config_ignores_retired_gate_keys() {
+        let db = memory_db(&[(
+            "strategy",
+            json!({"spread_bps_max": 6.0, "max_spread_bps": 2.0, "atr_pct_min": 1.0}),
+        )]);
+        let gates = load_config(&db).unwrap().gates;
+        assert_eq!(gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
+        assert_eq!(gates.atr_pct_min, crate::scan::ATR_PCT_MIN);
     }
 
     #[test]

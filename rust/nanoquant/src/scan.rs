@@ -6,6 +6,14 @@
 //! 每轮送给 AI 的额度有限，候选按「离触发有多近」排序取前几个，
 //! 而不是按扫描到的顺序，否则额度常年被最没机会的标的占掉。
 
+/// 已退役策略参数的内部默认值：闸门仍生效，但不再暴露到配置页。
+pub const ATR_PCT_MIN: f64 = 0.05;
+pub const ATR_PCT_MAX: f64 = 4.0;
+pub const VOLUME_RATIO_MIN: f64 = 0.8;
+pub const MIN_24H_QUOTE_VOLUME: f64 = 3_000_000.0;
+pub const SPREAD_BPS_MAX: f64 = 8.0;
+pub const FUNDING_VETO_BPS: f64 = 5.0;
+
 /// 一个标的本轮的特征，只保留筛选要看的字段。
 pub struct Candidate {
     pub symbol: String,
@@ -33,7 +41,6 @@ pub struct ScanGates {
     pub spread_bps_max: f64,
     /// 资金费率否决阈值（bp）。费率绝对值超过它且方向不利时拒绝开仓；0 表示关闭。
     pub funding_veto_bps: f64,
-
 }
 
 /// 风险闸门。返回拒绝原因，空串表示可交易。

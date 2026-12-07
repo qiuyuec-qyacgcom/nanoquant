@@ -1586,7 +1586,7 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         .unwrap_or_else(|| "1h".to_string());
     let step = crate::history::interval_ms(&interval)
         .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
-    let bars = options.bars.unwrap_or(500).clamp(50, 5_000) as i64;
+    let bars = options.bars.unwrap_or(500).clamp(50, 5_000);
     let symbols: Vec<String> = options
         .symbols
         .clone()

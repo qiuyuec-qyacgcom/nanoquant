@@ -142,8 +142,6 @@ async fn parameter_changes(State(db): State<Db>, Query(query): Query<LimitQuery>
     json!({ "items": items }).into()
 }
 
-/// AI 调参运行记录：候选集 + 激活/调参失败/无候选事件，按时间倒序合并。
-
 /// 调参效果只是时间窗参考值，不构成因果结论。
 const EFFECT_NOTE: &str = "仅供参考，不控制行情与其他变更";
 

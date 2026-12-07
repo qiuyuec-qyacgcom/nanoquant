@@ -42,7 +42,6 @@ pub struct LiquidationCluster {
 /// 稳定币供应、MVRV、美元指数、美债收益率与 VIX 的日频宏观上下文。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MacroContext {
-    pub stablecoin_supply_usd: Option<f64>,
     pub stablecoin_change_7d_pct: Option<f64>,
     pub btc_mvrv: Option<f64>,
     pub dxy_change_5d_pct: Option<f64>,
@@ -604,7 +603,6 @@ async fn refresh_macro(now_ms: i64) {
         .and_then(|cache| *cache)
         .unwrap_or_default();
     if let Some((supply, previous_week)) = stablecoins {
-        context.stablecoin_supply_usd = Some(supply);
         context.stablecoin_change_7d_pct = previous_week
             .filter(|previous| *previous > 0.0)
             .map(|previous| (supply - previous) / previous * 100.0);
@@ -626,7 +624,7 @@ async fn refresh_macro(now_ms: i64) {
     }
     context.updated_ms = now_ms;
     tracing::debug!(
-        stablecoin = ?context.stablecoin_supply_usd,
+        stablecoin = ?context.stablecoin_change_7d_pct,
         mvrv = ?context.btc_mvrv,
         dxy = ?context.dxy_change_5d_pct,
         vix = ?context.vix,

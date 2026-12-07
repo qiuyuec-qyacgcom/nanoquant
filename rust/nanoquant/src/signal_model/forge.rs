@@ -732,12 +732,14 @@ async fn run_candidate_gate(
             Ok(dataset) => dataset,
             Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
         };
-        let mut baseline_cfg = crate::backtest::RunConfig::default();
-        baseline_cfg.symbols = symbols;
-        baseline_cfg.start_ts = start;
-        baseline_cfg.end_ts = end;
-        baseline_cfg.timeframe = timeframe;
-        baseline_cfg.model_params = baseline.clone();
+        let baseline_cfg = crate::backtest::RunConfig {
+            symbols,
+            start_ts: start,
+            end_ts: end,
+            timeframe,
+            model_params: baseline.clone(),
+            ..crate::backtest::RunConfig::default()
+        };
         let mut candidate_cfg = baseline_cfg.clone();
         candidate_cfg.model_params = candidate.clone();
         (dataset, baseline_cfg, candidate_cfg)
