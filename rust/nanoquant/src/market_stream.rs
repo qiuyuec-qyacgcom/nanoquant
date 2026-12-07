@@ -417,15 +417,56 @@ fn stream_name_kline(symbol: &str, interval: &str) -> String {
     format!("{}@kline_{}", symbol.to_lowercase(), interval)
 }
 
+fn stream_name_force_order(symbol: &str) -> String {
+    format!("{}@forceOrder", symbol.to_lowercase())
+}
+
 fn combined_url(env: &str, symbols: &[String], intervals: &[String]) -> String {
     let mut streams = vec!["!ticker@arr".to_string()];
     for symbol in symbols {
         streams.push(stream_name_mark(symbol));
+        streams.push(stream_name_force_order(symbol));
         for interval in intervals {
             streams.push(stream_name_kline(symbol, interval));
         }
     }
     format!("{}?streams={}", stream_url(env), streams.join("/"))
+}
+
+/// 解析币安强平单事件；返回 (标的, 清算单方向, 成交量, 成交均价, 事件时间)。
+fn parse_force_order(text: &str) -> Option<(String, String, f64, f64, i64)> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let data = value.get("data").unwrap_or(&value);
+    if data.get("e").and_then(Value::as_str) != Some("forceOrder") {
+        return None;
+    }
+    let order = data.get("o")?;
+    let symbol = order.get("s").and_then(Value::as_str)?.to_uppercase();
+    let side = order.get("S").and_then(Value::as_str)?.to_uppercase();
+    let qty = order
+        .get("z")
+        .or_else(|| order.get("q"))
+        .and_then(|value| {
+            value
+                .as_str()
+                .and_then(|text| text.parse::<f64>().ok())
+                .or_else(|| value.as_f64())
+        })?;
+    let price = order
+        .get("ap")
+        .or_else(|| order.get("p"))
+        .and_then(|value| {
+            value
+                .as_str()
+                .and_then(|text| text.parse::<f64>().ok())
+                .or_else(|| value.as_f64())
+        })?;
+    let ts = order
+        .get("T")
+        .or_else(|| data.get("E"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    Some((symbol, side, qty, price, ts))
 }
 
 fn handle_message(text: &str) {
@@ -438,6 +479,10 @@ fn handle_message(text: &str) {
 
     if let Some(bar) = crate::kline_stream::parse_kline(text) {
         store_kline(&bar);
+    }
+
+    if let Some((symbol, side, qty, price, ts)) = parse_force_order(text) {
+        crate::market_context::record_liquidation(&symbol, &side, qty, price, ts);
     }
 }
 
@@ -521,6 +566,8 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
             }
         };
         backoff = Duration::from_secs(1);
+        // 本连接同时订阅了池内 forceOrder，清算流从此刻起可作为权威数据源。
+        crate::market_context::set_liquidation_ready(true);
         tracing::info!(
             url,
             symbols = symbols.len(),
@@ -534,7 +581,10 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
         loop {
             tokio::select! {
                 biased;
-                _ = stop.changed() => return,
+                _ = stop.changed() => {
+                    crate::market_context::set_liquidation_ready(false);
+                    return;
+                },
                 message = ws.next() => match message {
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => handle_message(&text),
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(data))) => {
@@ -565,11 +615,13 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
                 }
             }
         }
+        crate::market_context::set_liquidation_ready(false);
         if wait_backoff(&mut stop, backoff).await {
             break;
         }
         backoff = next_backoff(backoff);
     }
+    crate::market_context::set_liquidation_ready(false);
     tracing::info!("引擎行情流任务已停止");
 }
 
@@ -644,10 +696,23 @@ mod tests {
     }
 
     #[test]
-    fn combined_url_contains_mark_ticker_and_kline_streams() {
+    fn parse_force_order_reads_liquidation_side_and_notional() {
+        let raw = r#"{"stream":"btcusdt@forceOrder","data":{"e":"forceOrder","E":1700000000123,"o":{"s":"BTCUSDT","S":"SELL","q":"0.5","p":"42000","ap":"42010","T":1700000000100}}}"#;
+        let (symbol, side, qty, price, ts) = parse_force_order(raw).unwrap();
+        assert_eq!(symbol, "BTCUSDT");
+        assert_eq!(side, "SELL");
+        assert!((qty - 0.5).abs() < 1e-9);
+        assert!((price - 42010.0).abs() < 1e-9);
+        assert_eq!(ts, 1_700_000_000_100);
+        assert!(parse_force_order(r#"{"e":"markPriceUpdate"}"#).is_none());
+    }
+
+    #[test]
+    fn combined_url_contains_mark_ticker_kline_and_force_order_streams() {
         let url = combined_url("live", &["BTCUSDT".into()], &["4h".into()]);
         assert!(url.contains("!ticker@arr"));
         assert!(url.contains("btcusdt@markPrice@1s"));
         assert!(url.contains("btcusdt@kline_4h"));
+        assert!(url.contains("btcusdt@forceOrder"));
     }
 }

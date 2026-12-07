@@ -1,4 +1,3 @@
-﻿
 use crate::db::Db;
 use crate::providers::SnapshotProvider;
 use futures_util::FutureExt;
@@ -45,7 +44,6 @@ fn ai_review_required(cfg: &crate::ai_client::AiConfig) -> bool {
 fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
-
 
 /// 反向开仓的止盈止损镜像：以标记价为轴翻转价格，
 /// 保证反向后止损仍在亏损侧、止盈仍在盈利侧。
@@ -379,7 +377,6 @@ impl EntryDraft {
                 self.quant_score.map(Value::from).unwrap_or(Value::Null),
             );
             object.insert("mark_price".to_string(), json!(self.mark_price));
-
         }
         let mut row = crate::signal_audit::AuditSignal::new(&self.symbol)
             .with_direction(direction)
@@ -586,7 +583,6 @@ impl crate::review::AiReviewer for CachedAnswerReviewer<'_> {
     }
 }
 
-
 /// 交易所 IP/权重级限流不是引擎逻辑故障，事件降为 warn，避免实时事件持续报「引擎循环异常」。
 fn is_exchange_rate_limit(error: &str) -> bool {
     error.contains("HTTP 418")
@@ -610,9 +606,7 @@ fn review_cache_key(
     take_profit: f64,
 ) -> String {
     let bucket = (score * 20.0).round() as i64;
-    format!(
-        "{mode}:{symbol}:{side}:{bucket}:{mark_price:.4}:{stop_price:.4}:{take_profit:.4}"
-    )
+    format!("{mode}:{symbol}:{side}:{bucket}:{mark_price:.4}:{stop_price:.4}:{take_profit:.4}")
 }
 
 #[derive(Clone)]
@@ -673,8 +667,7 @@ pub(crate) struct EngineRuntime {
     /// 模型连续请求失败计数；达到 3 次触发自动回滚。
     model_failures: AtomicU32,
     /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
-    funding_percentile_cache:
-        std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
+    funding_percentile_cache: std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
     /// 4h K 线缓存：供多策略共享，避免每轮为每个策略重复拉取。
     candles_4h_cache:
         std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
@@ -1750,9 +1743,7 @@ impl EngineRuntime {
             partial_tp_ratio: strategy["partial_tp_ratio"].as_f64().unwrap_or(0.0),
             trailing_pct: strategy["trailing_pct"].as_f64().unwrap_or(0.0),
             trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(0.0),
-            exit_threshold: strategy["exit_threshold"]
-                .as_f64()
-                .unwrap_or(f64::INFINITY),
+            exit_threshold: strategy["exit_threshold"].as_f64().unwrap_or(f64::INFINITY),
             breakeven_at_r: first_target_r,
             stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(0.0),
             stale_min_r: first_target_r,
@@ -2063,14 +2054,7 @@ impl EngineRuntime {
         let entry_cfg = Self::risk_settings(&tx)?;
         let _ = tx.execute("DELETE FROM cooldowns WHERE until_ts<=?1", [crate::now()]);
         let (mut preview_value, report, symbols, positions, rejected_rows, risk_halt) =
-            Self::run_cycle_state(
-                &tx,
-                mode,
-                &strategy,
-                snapshot,
-                &metrics,
-                engine_is_enabled,
-            )?;
+            Self::run_cycle_state(&tx, mode, &strategy, snapshot, &metrics, engine_is_enabled)?;
         // 行情闸门就把标的挡掉的，本轮已经有结论了，先落审计：
         // 「为什么没开仓」最常见的一种答案就是它。
         if !rejected_rows.is_empty() {
@@ -2156,7 +2140,6 @@ impl EngineRuntime {
                 &tx,
                 mode,
                 &config,
-
                 snapshot,
                 &metrics,
                 &strategy_symbols,
@@ -2525,7 +2508,6 @@ impl EngineRuntime {
                 .unwrap_or(3_000_000.0),
             spread_bps_max,
             funding_veto_bps: strategy["funding_veto_bps"].as_f64().unwrap_or(5.0),
-
         }
     }
 
@@ -2561,7 +2543,7 @@ impl EngineRuntime {
     /// 三类别跳过：订单状态对不上的标的、没有行情快照的标的、K 线停更的标的。
     /// 停更行情上的标记价不是当前价，拿它触发止损等于赌运气。
     /// 顺带把本轮的标记价和最有利价格写回库，移动止损才有峰值可用。
-fn managed_positions(
+    fn managed_positions(
         tx: &rusqlite::Transaction<'_>,
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
@@ -2691,12 +2673,7 @@ fn managed_positions(
             let score = model_state
                 .as_ref()
                 .filter(|state| state.available)
-                .and_then(|state| {
-                    state
-                        .signals
-                        .iter()
-                        .find(|signal| signal.symbol == symbol)
-                })
+                .and_then(|state| state.signals.iter().find(|signal| signal.symbol == symbol))
                 .map(|signal| match signal.action {
                     nanoquant_model_sdk::Action::Long => signal.score,
                     nanoquant_model_sdk::Action::Short => -signal.score,
@@ -2755,7 +2732,7 @@ fn managed_positions(
             .filter(|position| position.qty > 0.0)
             .map(|position| (position.symbol.as_str(), position.side.as_str()))
             .collect();
-let locals: Vec<(String, String, f64, i64)> = {
+        let locals: Vec<(String, String, f64, i64)> = {
             let mut stmt = tx
                 .prepare(
                     "SELECT symbol,side,COALESCE(mark_price,0),opened_at FROM positions \
@@ -2983,9 +2960,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                 .positions_only()
                 .await
                 .map_err(|error| match error {
-                    crate::providers::ProviderError::Timeout => {
-                        "交易所持仓快照超时".to_string()
-                    }
+                    crate::providers::ProviderError::Timeout => "交易所持仓快照超时".to_string(),
                     crate::providers::ProviderError::Unavailable(message)
                     | crate::providers::ProviderError::InvalidData(message) => message,
                 })?,
@@ -3037,11 +3012,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM trades WHERE mode='live' AND symbol=?1 \
                          AND side=?2 AND closed_at>=?3)",
-                        rusqlite::params![
-                            position.symbol,
-                            position.side,
-                            now.saturating_sub(600)
-                        ],
+                        rusqlite::params![position.symbol, position.side, now.saturating_sub(600)],
                         |row| row.get(0),
                     )
                     .unwrap_or(false);
@@ -3089,9 +3060,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                     })
                 };
                 let stop = entry_terms.as_ref().map_or(0.0, |terms| terms.stop);
-                let take_profit = entry_terms
-                    .as_ref()
-                    .map_or(0.0, |terms| terms.take_profit);
+                let take_profit = entry_terms.as_ref().map_or(0.0, |terms| terms.take_profit);
                 let score = entry_terms.as_ref().map_or(0.0, |terms| terms.score);
                 let leverage = entry_terms
                     .as_ref()
@@ -3455,9 +3424,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                 serde_json::from_value(value.clone()).map_err(|_| "交易时段配置无效".to_string())?
             }
         };
-        let (symbols, positions) = Self::managed_positions(
-            tx, mode, snapshot, now_ms, max_age_ms,
-        )?;
+        let (symbols, positions) = Self::managed_positions(tx, mode, snapshot, now_ms, max_age_ms)?;
         let local: Vec<crate::reconcile::LocalPosition> = {
             let mut stmt = tx
                 .prepare("SELECT symbol,mode,side,qty,entry_price FROM positions WHERE mode=?1 AND status='open'")
@@ -3704,6 +3671,25 @@ let locals: Vec<(String, String, f64, i64)> = {
             }
             _ => crate::entry_strategies::MarketRegime::Neutral,
         };
+        // 动态相关性：用池内最近 48 根收益估计平均两两相关与对 BTC 的相关性。
+        let return_series: std::collections::HashMap<String, Vec<f64>> = snapshot
+            .markets
+            .iter()
+            .map(|market| {
+                (
+                    market.symbol.clone(),
+                    crate::market_context::log_returns(&market.candles, 48),
+                )
+            })
+            .filter(|(_, series)| series.len() >= 12)
+            .collect();
+        let correlation_series: Vec<Vec<f64>> = return_series.values().cloned().collect();
+        let average_correlation =
+            crate::market_context::average_pairwise_correlation(&correlation_series);
+        let btc_returns = return_series.get("BTCUSDT");
+        let now_ms = crate::now_millis();
+        let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
+        let liquidation_ready = crate::market_context::liquidation_ready();
         let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
         let mut atr_sorted: Vec<(&str, f64)> = metrics
             .iter()
@@ -3723,6 +3709,12 @@ let locals: Vec<(String, String, f64, i64)> = {
                     },
                 )
             })
+            .collect();
+        // 已有持仓用于相关性集中度检查：同向高相关标的只降权，不硬拒。
+        let open_positions: Vec<(String, String)> = snapshot
+            .positions
+            .iter()
+            .map(|position| (position.symbol.clone(), position.side.clone()))
             .collect();
         let mut drafts = Vec::new();
         for symbol in scanned {
@@ -3757,12 +3749,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let model_signal = model_state
                 .as_ref()
                 .filter(|state| state.available)
-                .and_then(|state| {
-                    state
-                        .signals
-                        .iter()
-                        .find(|signal| signal.symbol == *symbol)
-                });
+                .and_then(|state| state.signals.iter().find(|signal| signal.symbol == *symbol));
             // 入场语境：前 24h 区间位置与趋势，用于高位追多保护和审计追溯。
             let interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
             let lookback = ((24 * 3600 * 1000) / interval_ms).max(2) as usize;
@@ -3784,7 +3771,11 @@ let locals: Vec<(String, String, f64, i64)> = {
                 (
                     low,
                     high,
-                    if base > 0.0 { (price / base - 1.0) * 100.0 } else { 0.0 },
+                    if base > 0.0 {
+                        (price / base - 1.0) * 100.0
+                    } else {
+                        0.0
+                    },
                 )
             };
             let range_pos = if range_high > range_low && range_low.is_finite() {
@@ -3833,12 +3824,14 @@ let locals: Vec<(String, String, f64, i64)> = {
                 news_cfg.i64_of("window_min", 120),
                 news_cfg.i64_of("min_importance", 2),
             )
-            .map(|(side, score, title, importance, count)| crate::entry_strategies::NewsInput {
-                side: if side == "long" { "long" } else { "short" },
-                score,
-                title,
-                importance,
-                count,
+            .map(|(side, score, title, importance, count)| {
+                crate::entry_strategies::NewsInput {
+                    side: if side == "long" { "long" } else { "short" },
+                    score,
+                    title,
+                    importance,
+                    count,
+                }
             });
             let flow = crate::entry_strategies::FlowInput {
                 imbalance: crate::book_stream::imbalance(symbol),
@@ -3851,6 +3844,33 @@ let locals: Vec<(String, String, f64, i64)> = {
                     side: signal.action.as_str(),
                     score: signal.score,
                 });
+            let external = crate::market_context::symbol_snapshot(symbol, now_ms);
+            let liquidation = crate::market_context::liquidation_stats(symbol, now_ms);
+            let btc_correlation = btc_returns.and_then(|benchmark| {
+                return_series
+                    .get(symbol)
+                    .and_then(|series| crate::market_context::pearson(series, benchmark))
+            });
+            let context = crate::entry_strategies::MarketContextInput {
+                fear_greed,
+                global_long_short_ratio: external.global_long_short_ratio,
+                taker_buy_sell_ratio: external.taker_buy_sell_ratio,
+                taker_buy_sell_ratio_fast: external.taker_buy_sell_ratio_fast,
+                basis_pct: external.basis_pct,
+                liquidation_ready,
+                liquidation: (liquidation.count_15m > 0).then_some(
+                    crate::entry_strategies::LiquidationInput {
+                        long_usd_5m: liquidation.long_usd_5m,
+                        short_usd_5m: liquidation.short_usd_5m,
+                        long_usd_15m: liquidation.long_usd_15m,
+                        short_usd_15m: liquidation.short_usd_15m,
+                        count_15m: liquidation.count_15m,
+                        last_ts_ms: liquidation.last_ts_ms,
+                    },
+                ),
+                average_correlation,
+                btc_correlation,
+            };
             let strategy_input = crate::entry_strategies::StrategyInput {
                 candles: &market.candles,
                 candles_4h: candles_4h.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
@@ -3884,10 +3904,11 @@ let locals: Vec<(String, String, f64, i64)> = {
                 flow,
                 news,
                 model_signal: model_view,
+                context,
             };
             let signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
             let candidates = crate::entry_strategies::dedup_by_family(&signals);
-            let Some(winner) = crate::entry_strategies::best(&candidates).cloned() else {
+            let Some(mut winner) = crate::entry_strategies::best(&candidates).cloned() else {
                 // 保留模型 flat 的既有审计口径，同时标注多策略已评估。
                 let (reason, available) = match model_state.as_ref() {
                     Some(state) if state.available => {
@@ -3924,6 +3945,43 @@ let locals: Vec<(String, String, f64, i64)> = {
                 }
                 continue;
             };
+            // 动态相关性集中度：与已有同向持仓高度相关时把评分打折，降低仓位而不是拒绝开仓。
+            if let Some(own_series) = return_series.get(symbol) {
+                let mut strongest: Option<(String, f64)> = None;
+                for (position_symbol, position_side) in &open_positions {
+                    if position_symbol == symbol || position_side != winner.side {
+                        continue;
+                    }
+                    let Some(other_series) = return_series.get(position_symbol) else {
+                        continue;
+                    };
+                    let Some(correlation) =
+                        crate::market_context::pearson(own_series, other_series)
+                    else {
+                        continue;
+                    };
+                    if correlation >= 0.90
+                        && strongest
+                            .as_ref()
+                            .is_none_or(|(_, current)| correlation > *current)
+                    {
+                        strongest = Some((position_symbol.clone(), correlation));
+                    }
+                }
+                if let Some((position_symbol, correlation)) = strongest {
+                    winner.score = (winner.score * 0.85).clamp(0.0, 1.0);
+                    if let Some(features) = winner.features.as_object_mut() {
+                        features.insert(
+                            "correlation_penalty".into(),
+                            serde_json::json!({
+                                "position": position_symbol,
+                                "correlation": correlation,
+                                "factor": 0.85,
+                            }),
+                        );
+                    }
+                }
+            }
             // 未入选策略也写审计，方便后续按 strategy_type 统计各自命中率。
             let mut competition_rows = Vec::new();
             for signal in &signals {
@@ -4089,13 +4147,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                 .clamp(1.0, 100.0);
             // 高位 100% 反手（v1.1）：区间上沿附近把方向反转为相反方向，
             // 止损/止盈围绕标记价镜像，评分符号翻转；shadow 只记录不改单。
-            let (entry_reverse, reversed) = apply_high_position_reverse(
-                &mut signal,
-                &strategy,
-                range_pos,
-                guard_pct,
-                price,
-            );
+            let (entry_reverse, reversed) =
+                apply_high_position_reverse(&mut signal, &strategy, range_pos, guard_pct, price);
             // 旧 guard 只对未反手信号生效，避免反手后再叠加一次风险调整。
             let guard_capped =
                 !reversed && guard_enabled && signal.side == "long" && range_pos >= guard_pct;
@@ -4148,9 +4201,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                 })
                 .unwrap_or(0.0);
             let trend_buffer_pct = (metric.atr_pct * 0.25).clamp(0.2, 1.5);
-            if signal.side == "short"
-                && model_trend >= 0.10
-                && prior_trend_pct >= trend_buffer_pct
+            if signal.side == "short" && model_trend >= 0.10 && prior_trend_pct >= trend_buffer_pct
             {
                 let reason = format!(
                     "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {trend_buffer_pct:.1}%"
@@ -4198,7 +4249,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                             object.insert("model_signal".into(), json!(true));
                             object.insert("model_version".into(), json!(state.model_version));
                             object.insert("model_score".into(), json!(model_signal.score));
-                            object.insert("factor_scores".into(), json!(model_signal.factor_scores));
+                            object
+                                .insert("factor_scores".into(), json!(model_signal.factor_scores));
                             object.insert(
                                 "expected_edge_bps".into(),
                                 json!(model_signal.expected_edge_bps),
@@ -4373,14 +4425,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let reason = format!("败率特征门禁拒: {detail}");
             rejected.push(
                 draft
-                    .audit_row(
-                        "rejected",
-                        &side,
-                        &reason,
-                        "reject",
-                        &reason,
-                        None,
-                    )
+                    .audit_row("rejected", &side, &reason, "reject", &reason, None)
                     .with_stage("gate"),
             );
         }
@@ -4389,7 +4434,6 @@ let locals: Vec<(String, String, f64, i64)> = {
         }
         Ok(kept)
     }
-
 
     /// 按 1ms.news 负面事件否决同向（做多）候选，并写入信号审计。
     fn filter_news_vetoes(
@@ -4418,7 +4462,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                         draft.signal_side().unwrap_or("flat"),
                         &reason,
                         "reject",
-
                         &reason,
                         None,
                     )
@@ -4685,7 +4728,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                         draft.signal_side().unwrap_or("flat"),
                         &error.reason,
                         &error.action,
-
                         &error.reason,
                         Some(&crate::review::AiMeta::from(&error)),
                     ));
@@ -4792,15 +4834,15 @@ let locals: Vec<(String, String, f64, i64)> = {
                     }),
                 );
                 object.insert("regime".to_string(), serde_json::json!(draft.regime));
-                object.insert("sub_regime".to_string(), serde_json::json!(draft.sub_regime));
+                object.insert(
+                    "sub_regime".to_string(),
+                    serde_json::json!(draft.sub_regime),
+                );
                 object.insert(
                     "strategy_type".to_string(),
                     serde_json::json!(draft.strategy_type),
                 );
-                object.insert(
-                    "regime_metrics".to_string(),
-                    draft.regime_metrics.clone(),
-                );
+                object.insert("regime_metrics".to_string(), draft.regime_metrics.clone());
             }
             let features_text = serde_json::to_string(&features_value)
                 .unwrap_or_else(|_| draft.features_text.clone());
@@ -4862,7 +4904,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             &reply.reason,
                             &reviewed.action,
-
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         ));
@@ -4925,7 +4966,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                         draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                         &reason,
                         &reviewed.action,
-
                         &reviewed.reason,
                         Some(&crate::review::AiMeta::from(&reviewed)),
                     )
@@ -4961,7 +5001,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                         draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                         "已有未完成的实盘开仓挂单，等待成交或对账",
                         &reviewed.action,
-
                         &reviewed.reason,
                         Some(&crate::review::AiMeta::from(&reviewed)),
                     ));
@@ -5166,7 +5205,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             "",
                             &reviewed.action,
-
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         )
@@ -5235,7 +5273,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                             draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                             "",
                             &reviewed.action,
-
                             &reviewed.reason,
                             Some(&crate::review::AiMeta::from(&reviewed)),
                         )
@@ -5270,7 +5307,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                     draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
                     "同一根 K 线已开过单，忽略重复开仓",
                     &reviewed.action,
-
                     &reviewed.reason,
                     Some(&crate::review::AiMeta::from(&reviewed)),
                 ));
@@ -5306,7 +5342,6 @@ let locals: Vec<(String, String, f64, i64)> = {
                 final_side.as_str(),
                 "",
                 &reviewed.action,
-
                 &reviewed.reason,
                 Some(&crate::review::AiMeta::from(&reviewed)),
             ));
@@ -6615,7 +6650,10 @@ let locals: Vec<(String, String, f64, i64)> = {
             let t_settle = Instant::now();
             let fee_rate = Self::plan_fee_rate(&plan, taker_rate, maker_rate);
             let latency_ms = (http_ms + wait_ms).round().max(0.0) as i64;
-            if matches!(plan.purpose.as_str(), "entry") && max_order_rtt > 0 && latency_ms > max_order_rtt {
+            if matches!(plan.purpose.as_str(), "entry")
+                && max_order_rtt > 0
+                && latency_ms > max_order_rtt
+            {
                 self.pause_entries("下单 RTT 超阈值", 60);
             }
             match self.settle_live(&plan, &client_order_id, qty, fee_rate, &reply, latency_ms) {
@@ -7171,12 +7209,11 @@ let locals: Vec<(String, String, f64, i64)> = {
             return model_unavailable("没有 active 模型版本");
         };
         let full_version = format!("{}-{}", version.model_name, version.version);
-        let model_params_json = serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(
-            &version.manifest_json,
-        )
-        .ok()
-        .filter(|manifest| !manifest.parameters.is_empty())
-        .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
+        let model_params_json =
+            serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(&version.manifest_json)
+                .ok()
+                .filter(|manifest| !manifest.parameters.is_empty())
+                .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
         let binary = PathBuf::from(&version.binary_path);
         if !binary.is_file() {
             return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
@@ -7217,7 +7254,6 @@ let locals: Vec<(String, String, f64, i64)> = {
             &candles_4h,
             &candles_1d,
             "unknown",
-
             &extras,
         ) {
             Ok(build) => build,
@@ -7238,8 +7274,7 @@ let locals: Vec<(String, String, f64, i64)> = {
         self.persist_feature_frame(mode, &build, decision_ms);
         let mut guard = self.model_client.lock().await;
         let restart = guard.as_ref().map_or(true, |client| {
-            client.version() != full_version
-                || client.params_json() != model_params_json.as_deref()
+            client.version() != full_version || client.params_json() != model_params_json.as_deref()
         });
         if restart {
             if let Some(mut old) = guard.take() {
@@ -7531,7 +7566,8 @@ let locals: Vec<(String, String, f64, i64)> = {
             "lifetime_evaluations": previous["lifetime_evaluations"].as_u64().unwrap_or(0) + 1,
             "lifetime_failures": previous["lifetime_failures"].as_u64().unwrap_or(0) + u64::from(!state.available),
         });
-        if let Err(error) = crate::signal_model::registry::set_metrics(&conn, version_id, &metrics) {
+        if let Err(error) = crate::signal_model::registry::set_metrics(&conn, version_id, &metrics)
+        {
             tracing::debug!(%error, "模型指标写入失败");
         }
     }
@@ -7560,33 +7596,32 @@ let locals: Vec<(String, String, f64, i64)> = {
         let Ok(conn) = self.db.conn.lock() else {
             return;
         };
-        let (level, message, payload) =
-            match crate::signal_model::registry::rollback(
-                &conn,
-                MODEL_NAME,
-                &format!("模型连续失败 3 次: {error}"),
-                "auto",
-            ) {
-                Ok(activation) => (
-                    "error",
-                    "模型连续失败已自动回滚",
-                    json!({
-                        "mode": mode,
-                        "from_version_id": activation.retired_version_id,
-                        "to_version_id": activation.version_id,
-                        "error": error.to_string(),
-                    }),
-                ),
-                Err(rollback_error) => (
-                    "error",
-                    "模型连续失败但自动回滚失败",
-                    json!({
-                        "mode": mode,
-                        "error": error.to_string(),
-                        "rollback_error": rollback_error,
-                    }),
-                ),
-            };
+        let (level, message, payload) = match crate::signal_model::registry::rollback(
+            &conn,
+            MODEL_NAME,
+            &format!("模型连续失败 3 次: {error}"),
+            "auto",
+        ) {
+            Ok(activation) => (
+                "error",
+                "模型连续失败已自动回滚",
+                json!({
+                    "mode": mode,
+                    "from_version_id": activation.retired_version_id,
+                    "to_version_id": activation.version_id,
+                    "error": error.to_string(),
+                }),
+            ),
+            Err(rollback_error) => (
+                "error",
+                "模型连续失败但自动回滚失败",
+                json!({
+                    "mode": mode,
+                    "error": error.to_string(),
+                    "rollback_error": rollback_error,
+                }),
+            ),
+        };
         let _ = conn.execute(
             "INSERT INTO engine_events(ts,level,category,message,payload) \
              VALUES(?1,?2,'signal_model',?3,?4)",
@@ -7603,8 +7638,7 @@ let locals: Vec<(String, String, f64, i64)> = {
             let Ok(conn) = self.db.conn.lock() else {
                 return;
             };
-            let Ok(Some((active, _))) =
-                crate::signal_model::registry::active(&conn, MODEL_NAME)
+            let Ok(Some((active, _))) = crate::signal_model::registry::active(&conn, MODEL_NAME)
             else {
                 return;
             };
@@ -8349,8 +8383,10 @@ fn record_regimes(
         if let Some(metric) = metrics.get(market.symbol.as_str()) {
             let closes: Vec<f64> = market.candles.iter().map(|candle| candle.close).collect();
             let adx = crate::indicators::adx(&market.candles, 14).unwrap_or(0.0);
-            let fast = crate::indicators::ema_series(&closes, 9).and_then(|series| series.last().copied());
-            let slow = crate::indicators::ema_series(&closes, 21).and_then(|series| series.last().copied());
+            let fast =
+                crate::indicators::ema_series(&closes, 9).and_then(|series| series.last().copied());
+            let slow = crate::indicators::ema_series(&closes, 21)
+                .and_then(|series| series.last().copied());
             let gap_pct = match (fast, slow) {
                 (Some(fast), Some(slow)) if slow > 0.0 => (fast / slow - 1.0) * 100.0,
                 _ => 0.0,
@@ -8390,7 +8426,6 @@ fn upsert_state(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(
 fn apply_regime_transition(conn: &rusqlite::Connection, mode: &str) -> Result<(), String> {
     apply_regime_transition_at(conn, mode, crate::now())
 }
-
 
 fn apply_regime_transition_at(
     conn: &rusqlite::Connection,
@@ -8457,7 +8492,6 @@ fn apply_regime_transition_at(
 
     Ok(())
 }
-
 
 pub(crate) fn acquire_lock(data_dir: &Path) -> io::Result<File> {
     std::fs::create_dir_all(data_dir)?;
@@ -8681,7 +8715,7 @@ mod tests {
         assert!(!ai_review_required(&disabled), "AI 总开关关闭时不进入复核");
     }
 
-#[test]
+    #[test]
     fn limit_entry_ignores_ai_price_when_switch_off() {
         // 限价委托在开关关闭时不采用 AI 入场价，直接回退买一/卖一。
         assert_eq!(crate::fast_risk::gate_ai_value(Some(101.0), false), None);
@@ -8761,14 +8795,8 @@ mod tests {
             .unwrap_or_else(crate::now);
         let conn = db.lock();
         let tx = conn.unchecked_transaction().unwrap();
-        let (_symbols, positions) = EngineRuntime::managed_positions(
-            &tx,
-            "demo",
-            &snapshot,
-            now_ms,
-            1.0,
-        )
-        .unwrap();
+        let (_symbols, positions) =
+            EngineRuntime::managed_positions(&tx, "demo", &snapshot, now_ms, 1.0).unwrap();
         assert_eq!(positions.len(), 2, "多空两个持仓都应参与标记");
         let mut stmt = tx
             .prepare("SELECT side,peak_price,COALESCE(trough_price,0) FROM positions ORDER BY id")
@@ -9284,12 +9312,12 @@ mod tests {
             let Some(_side) = proposal.quant_side.clone() else {
                 return Ok(crate::review::ReviewDecision {
                     action: crate::review::ReviewAction::Reject,
-                side: None,
+                    side: None,
 
-            reason: "flat 候选不自动开仓".to_string(),
-            gate_hits: Vec::new(),
+                    reason: "flat 候选不自动开仓".to_string(),
+                    gate_hits: Vec::new(),
 
-            invalidation_price: None,
+                    invalidation_price: None,
                     valid_bars: None,
                     data_quality: None,
                     rr_target: None,
@@ -9715,7 +9743,7 @@ mod tests {
         ) = conn
             .query_row(
                 // 模型无方向时不得调用 AI、不得开仓，但仍要留 flat 审计。
-            "SELECT direction, decision, reject_reason, features, ai_action \
+                "SELECT direction, decision, reject_reason, features, ai_action \
                  FROM signals WHERE mode='demo' AND reject_reason LIKE '%模型无信号%' \
                  ORDER BY id DESC LIMIT 1",
                 [],
@@ -11105,7 +11133,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "counted approve".to_string(),
                 gate_hits: Vec::new(),
-                    invalidation_price: None,
+                invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -11152,7 +11180,6 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             ai_side: String::new(),
         }
     }
-
 
     fn split_review(
         reviewer: &dyn crate::review::AiReviewer,
@@ -11235,7 +11262,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "slow approve".to_string(),
                 gate_hits: Vec::new(),
-                    invalidation_price: None,
+                invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -11283,7 +11310,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 side: None,
                 reason: "alternating approve".to_string(),
                 gate_hits: Vec::new(),
-                    invalidation_price: None,
+                invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -11433,7 +11460,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[test]
     fn review_event_message_classifies_rejections() {
         assert_eq!(
-            EngineRuntime::review_event_message("败率特征门禁拒: 波动不足 atr_pct 0.5（阈值< 1.47）"),
+            EngineRuntime::review_event_message(
+                "败率特征门禁拒: 波动不足 atr_pct 0.5（阈值< 1.47）"
+            ),
             "败率特征门禁拒"
         );
         assert_eq!(
@@ -11472,7 +11501,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "scale test".to_string(),
                 gate_hits: Vec::new(),
-                    invalidation_price: None,
+                invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
                 rr_target: None,
@@ -12912,7 +12941,6 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
     }
 
-
     fn combo_db(positions: &[(&str, &str, f64, f64)]) -> Db {
         let db = test_db();
         {
@@ -13158,9 +13186,11 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         runtime.record_model_metrics(id, 30, &failed, None);
         let raw: String = db
             .lock()
-            .query_row("SELECT metrics_json FROM model_versions WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT metrics_json FROM model_versions WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
             .unwrap();
         let metrics: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(metrics["lifetime_evaluations"], 2);
@@ -13199,17 +13229,36 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[test]
     fn high_position_long_is_reversed_to_short_with_mirrored_terms() {
         let mut signal = entry_signal("long");
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.83, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut signal,
+            &reverse_strategy(true, false),
+            0.83,
+            0.75,
+            100.0,
+        );
         assert!(reversed);
         assert_eq!(signal.side, "short");
-        assert!((signal.stop_price - 103.0).abs() < 1e-9, "多头止损镜像为空头止损");
-        assert!((signal.take_profit - 96.0).abs() < 1e-9, "多头止盈镜像为空头止盈");
+        assert!(
+            (signal.stop_price - 103.0).abs() < 1e-9,
+            "多头止损镜像为空头止损"
+        );
+        assert!(
+            (signal.take_profit - 96.0).abs() < 1e-9,
+            "多头止盈镜像为空头止盈"
+        );
         assert!((signal.score + 0.63).abs() < 1e-9, "方向分符号必须翻转");
         assert!((signal.quant_score.unwrap() + 0.63).abs() < 1e-9);
         assert!((signal.preview_score.unwrap() + 0.63).abs() < 1e-9);
-        assert_eq!(signal.quant_side.as_deref(), Some("short"), "量化方向必须跟随最终方向");
-        assert_eq!(signal.preview_side.as_deref(), Some("short"), "预览方向必须跟随最终方向");
+        assert_eq!(
+            signal.quant_side.as_deref(),
+            Some("short"),
+            "量化方向必须跟随最终方向"
+        );
+        assert_eq!(
+            signal.preview_side.as_deref(),
+            Some("short"),
+            "预览方向必须跟随最终方向"
+        );
         assert_eq!(audit["triggered"], true);
         assert_eq!(audit["shadow"], false);
         assert_eq!(audit["original_side"], "long");
@@ -13219,8 +13268,13 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[test]
     fn high_position_short_is_reversed_to_long_with_mirrored_terms() {
         let mut signal = entry_signal("short");
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.9, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut signal,
+            &reverse_strategy(true, false),
+            0.9,
+            0.75,
+            100.0,
+        );
         assert!(reversed);
         assert_eq!(signal.side, "long");
         assert!((signal.stop_price - 97.0).abs() < 1e-9);
@@ -13228,22 +13282,40 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert!((signal.score - 0.63).abs() < 1e-9);
         assert_eq!(audit["original_side"], "short");
         assert_eq!(audit["final_side"], "long");
-        assert_eq!(signal.quant_side.as_deref(), Some("long"), "量化方向必须跟随最终方向");
-        assert_eq!(signal.preview_side.as_deref(), Some("long"), "预览方向必须跟随最终方向");
+        assert_eq!(
+            signal.quant_side.as_deref(),
+            Some("long"),
+            "量化方向必须跟随最终方向"
+        );
+        assert_eq!(
+            signal.preview_side.as_deref(),
+            Some("long"),
+            "预览方向必须跟随最终方向"
+        );
     }
 
     #[test]
     fn below_threshold_or_disabled_keeps_the_original_direction() {
         let mut low = entry_signal("long");
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut low, &reverse_strategy(true, false), 0.70, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut low,
+            &reverse_strategy(true, false),
+            0.70,
+            0.75,
+            100.0,
+        );
         assert!(!reversed);
         assert_eq!(low.side, "long");
         assert_eq!(audit["triggered"], false);
 
         let mut disabled = entry_signal("long");
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut disabled, &reverse_strategy(false, false), 0.90, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut disabled,
+            &reverse_strategy(false, false),
+            0.90,
+            0.75,
+            100.0,
+        );
         assert!(!reversed);
         assert_eq!(disabled.side, "long");
         assert_eq!(audit["enabled"], false);
@@ -13253,8 +13325,13 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[test]
     fn shadow_mode_records_trigger_without_changing_the_signal() {
         let mut signal = entry_signal("long");
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut signal, &reverse_strategy(true, true), 0.90, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut signal,
+            &reverse_strategy(true, true),
+            0.90,
+            0.75,
+            100.0,
+        );
         assert!(!reversed);
         assert_eq!(signal.side, "long");
         assert!((signal.score - 0.63).abs() < 1e-9, "影子模式不能改评分");
@@ -13269,8 +13346,13 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let mut signal = entry_signal("long");
         signal.quant_side = None;
         signal.quant_score = None;
-        let (audit, reversed) =
-            apply_high_position_reverse(&mut signal, &reverse_strategy(true, false), 0.90, 0.75, 100.0);
+        let (audit, reversed) = apply_high_position_reverse(
+            &mut signal,
+            &reverse_strategy(true, false),
+            0.90,
+            0.75,
+            100.0,
+        );
         assert!(!reversed);
         assert_eq!(signal.side, "long");
         assert_eq!(audit["triggered"], false);
@@ -13285,4 +13367,3 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         }
     }
 }
-

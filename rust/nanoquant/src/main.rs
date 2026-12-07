@@ -31,7 +31,6 @@ mod ai_review;
 mod ai_role_gate;
 mod ai_role_models;
 
-
 mod app_state;
 mod archive;
 mod auth;
@@ -70,6 +69,7 @@ mod live;
 mod loss_signature;
 mod loss_signature_api;
 mod manage;
+mod market_context;
 mod market_store;
 mod market_stream;
 
@@ -106,7 +106,6 @@ mod submit;
 mod symbol_scan;
 mod symbols;
 mod system;
-
 
 mod ws;
 mod wsauth;
@@ -316,7 +315,6 @@ async fn main() {
     };
     let database = state.db.clone();
     if let Some(db) = database.as_ref() {
-
         if let Err(error) = crate::signal_model::builtin::ensure_builtin_active(db, &data_dir) {
             tracing::warn!(%error, "内置信号模型自动激活失败");
         }
@@ -359,6 +357,12 @@ async fn main() {
         // 引擎行情：markPrice + 全市场 ticker + 多周期 K 线，全部走 WebSocket；
         // REST 仅在冷启动补历史 K 线与 WS 未就绪时兜底。
         tokio::spawn(crate::market_stream::run_task(
+            db.clone(),
+            stop_tx.subscribe(),
+        ));
+        // 外部行情上下文：恐惧贪婪、全局多空比、主动买卖比与基差；
+        // 失败只让对应指标缺失，不阻塞交易主链路。
+        tokio::spawn(crate::market_context::run_task(
             db.clone(),
             stop_tx.subscribe(),
         ));
@@ -1044,7 +1048,6 @@ mod tests {
             ("GET", "/api/v1/engine/signals"),
             ("GET", "/api/v1/engine/equity"),
             ("GET", "/api/v1/engine/stats"),
-
         ];
         for (method, path) in cases {
             let response = app

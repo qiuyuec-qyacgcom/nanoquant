@@ -555,7 +555,6 @@ impl BinanceProvider {
         ))
     }
 
-
     pub fn with_timeframe(mut self, timeframe: &str) -> Result<Self, ProviderError> {
         self.timeframe = match timeframe {
             "1m" | "3m" | "5m" => "15m",
@@ -690,6 +689,67 @@ impl BinanceProvider {
             .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
     }
 
+    /// 全局（散户）多空账户比最新值，多空账户数之比。
+    pub async fn global_long_short_ratio(&self, symbol: &str) -> Result<f64, ProviderError> {
+        let value = self
+            .get_json(
+                "/futures/data/globalLongShortAccountRatio",
+                &[
+                    ("symbol".into(), symbol.to_string()),
+                    ("period".into(), "1h".into()),
+                    ("limit".into(), "1".into()),
+                ],
+                false,
+            )
+            .await?;
+        parse_latest_ratio(&value, "longShortRatio")
+            .ok_or_else(|| ProviderError::InvalidData("全局多空账户比缺失".into()))
+    }
+
+    /// 主动买入/卖出成交量比最新值；`period` 支持币安 futures/data 的周期集合。
+    pub async fn taker_buy_sell_ratio(
+        &self,
+        symbol: &str,
+        period: &str,
+    ) -> Result<f64, ProviderError> {
+        const PERIODS: [&str; 9] = ["5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"];
+        if !PERIODS.contains(&period) {
+            return Err(ProviderError::InvalidData(format!(
+                "不支持的主动买卖比周期: {period}"
+            )));
+        }
+        let value = self
+            .get_json(
+                "/futures/data/takerlongshortRatio",
+                &[
+                    ("symbol".into(), symbol.to_string()),
+                    ("period".into(), period.to_string()),
+                    ("limit".into(), "1".into()),
+                ],
+                false,
+            )
+            .await?;
+        parse_latest_ratio(&value, "buySellRatio")
+            .ok_or_else(|| ProviderError::InvalidData("主动买卖比缺失".into()))
+    }
+
+    /// 标记价相对指数价的基差百分比；升水为正、贴水为负。
+    pub async fn index_basis_pct(&self, symbol: &str) -> Result<f64, ProviderError> {
+        let value = self
+            .get_json(
+                "/fapi/v1/premiumIndex",
+                &[("symbol".to_string(), symbol.to_string())],
+                false,
+            )
+            .await?;
+        let mark = number(&value, "markPrice")?;
+        let index = number(&value, "indexPrice")?;
+        if index <= 0.0 || !index.is_finite() || !mark.is_finite() {
+            return Err(ProviderError::InvalidData("指数价格无效".into()));
+        }
+        Ok((mark - index) / index * 100.0)
+    }
+
     /// 指定周期与标的的已收盘 K 线，供 NQ-QXQY 多周期特征使用。
     pub async fn klines_with_interval(
         &self,
@@ -736,9 +796,7 @@ impl BinanceProvider {
                 "K 线条数必须在 1..=1500 之间".into(),
             ));
         }
-        if let Some(cached) =
-            crate::market_stream::cached_candles(symbol, &self.timeframe, limit)
-        {
+        if let Some(cached) = crate::market_stream::cached_candles(symbol, &self.timeframe, limit) {
             return Ok(cached);
         }
         let value = self
@@ -791,21 +849,15 @@ impl BinanceProvider {
         let now_ms = crate::now_millis();
         let local_book =
             crate::book_stream::fresh_quote(self.book_enabled, self.book_stale_ms, symbol, now_ms);
-        let local_mark = crate::market_stream::fresh_mark(
-            symbol,
-            crate::market_stream::MARKET_STALE_MS,
-            now_ms,
-        );
+        let local_mark =
+            crate::market_stream::fresh_mark(symbol, crate::market_stream::MARKET_STALE_MS, now_ms);
         let local_volume = crate::market_stream::fresh_quote_volume(
             symbol,
             crate::market_stream::MARKET_STALE_MS,
             now_ms,
         );
-        let local_candles = crate::market_stream::cached_candles(
-            symbol,
-            &self.timeframe,
-            SNAPSHOT_KLINE_LIMIT,
-        );
+        let local_candles =
+            crate::market_stream::cached_candles(symbol, &self.timeframe, SNAPSHOT_KLINE_LIMIT);
         let symbol_param = vec![("symbol".to_string(), symbol.to_string())];
         let ticker_fut = async {
             if local_mark.is_some() {
@@ -1007,7 +1059,6 @@ impl BinanceProvider {
         params: &[(String, String)],
         signed: bool,
     ) -> Result<Value, ProviderError> {
-
         if signed && (self.api_key.trim().is_empty() || self.secret.trim().is_empty()) {
             return Err(ProviderError::Unavailable(
                 "未配置交易所 API 凭证，公开 provider 不支持签名接口".into(),
@@ -1637,6 +1688,18 @@ fn parse_open_interest_change_pct(rows: &[Value], hours: usize) -> Option<f64> {
     Some((last - base) / base * 100.0)
 }
 
+/// 币安 futures/data 序列的最后一个比率值；字段可能是字符串或数字。
+fn parse_latest_ratio(rows: &Value, field: &str) -> Option<f64> {
+    let row = rows.as_array()?.last()?;
+    let ratio = row.get(field).and_then(|value| {
+        value
+            .as_str()
+            .and_then(|text| text.parse::<f64>().ok())
+            .or_else(|| value.as_f64())
+    })?;
+    (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+}
+
 /// 大户多空持仓比：返回 (当前值, 最近窗口分位)。
 /// 分位需要至少 24 个 1h 样本；样本不足时仍返回当前值，分位为 None。
 fn parse_top_position_ratio(rows: &[Value]) -> Option<(f64, Option<f64>)> {
@@ -1797,6 +1860,30 @@ mod tests {
         assert!((ratio - 1.0).abs() < 1e-9);
         assert!(percentile.is_none(), "样本不足 24 根时只给当前值");
         assert!(parse_top_position_ratio(&[]).is_none());
+    }
+
+    #[test]
+    fn latest_ratio_accepts_string_and_numeric_rows() {
+        let rows = serde_json::json!([
+            {"longShortRatio": "1.0"},
+            {"longShortRatio": "1.75"}
+        ]);
+        assert!((parse_latest_ratio(&rows, "longShortRatio").unwrap() - 1.75).abs() < 1e-9);
+
+        let rows = serde_json::json!([{"buySellRatio": 1.2}]);
+        assert!((parse_latest_ratio(&rows, "buySellRatio").unwrap() - 1.2).abs() < 1e-9);
+
+        assert!(parse_latest_ratio(&serde_json::json!([]), "longShortRatio").is_none());
+        assert!(parse_latest_ratio(
+            &serde_json::json!([{"longShortRatio": "0"}]),
+            "longShortRatio"
+        )
+        .is_none());
+        assert!(parse_latest_ratio(
+            &serde_json::json!([{"longShortRatio": "bad"}]),
+            "longShortRatio"
+        )
+        .is_none());
     }
 
     #[tokio::test]
@@ -2461,5 +2548,4 @@ mod tests {
             "429 最长冷却 1 小时"
         );
     }
-
-    }
+}
