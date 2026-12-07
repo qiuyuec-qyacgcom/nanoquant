@@ -62,7 +62,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '开仓保护',
       hint: '高位追多、OI 暴增、大户持仓比与极端涨跌的温度计；命中后降杠杆或直接拒单',
-      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'score_band_reverse'],
+      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct'],
     },
     {
       title: '多策略独立评估',

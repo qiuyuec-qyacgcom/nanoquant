@@ -65,80 +65,6 @@ fn reverse_entry_terms(
     (reverse.to_string(), mirror(stop_price), mirror(take_profit))
 }
 
-/// 位置反转：高位信号按相反方向处理时，把评分符号翻转，保持多头正分、空头负分。
-fn reverse_entry_scores(signal: &mut crate::quant::EntrySignal) {
-    signal.score = -signal.score;
-    if let Some(score) = signal.quant_score.as_mut() {
-        *score = -*score;
-    }
-    if let Some(score) = signal.preview_score.as_mut() {
-        *score = -*score;
-    }
-}
-
-/// 分数区间方向规则：强负分空单反手做多、0.45~0.55 多单反手做空，
-/// 其余区间放行原方向。返回 (审计对象, 是否触发空单逆势跳过)。
-///
-/// `shadow=true` 时只记录，不修改信号。
-fn apply_score_band_reverse(
-    signal: &mut crate::quant::EntrySignal,
-    strategy: &Value,
-    price: f64,
-    model_trend: f64,
-    prior_trend_pct: f64,
-    trend_buffer_pct: f64,
-) -> (Value, bool) {
-    let cfg = crate::score_bands::ScoreBandCfg::from_strategy(strategy);
-    let score = signal
-        .quant_score
-        .or(signal.preview_score)
-        .unwrap_or(signal.score);
-    let original_side = signal.side.clone();
-    let target = crate::score_bands::target_side(score, &signal.side, &cfg)
-        .filter(|_| signal.quant_side.is_some());
-    let matched = target.is_some();
-    let mut reversed = false;
-    let mut final_side = original_side.clone();
-    if let Some(target_side) = target {
-        if !cfg.shadow && target_side != signal.side {
-            let (side, stop, take_profit) =
-                reverse_entry_terms(&signal.side, price, signal.stop_price, signal.take_profit);
-            signal.side = side;
-            signal.stop_price = stop;
-            signal.take_profit = take_profit;
-            reverse_entry_scores(signal);
-            signal.quant_side = Some(signal.side.clone());
-            signal.preview_side = Some(signal.side.clone());
-            reversed = true;
-        }
-        final_side = signal.side.clone();
-    }
-    // 空单/多单逆势并入分数规则：只对“原始方向没有被分数规则反手”的信号生效；
-    // 0.45~0.55 多单反手成空单、强负分空单反手成多单时，不再被逆势闸门二次否决。
-    let counter_trend_veto = cfg.enabled
-        && crate::score_bands::counter_trend_applies(
-            &original_side,
-            &signal.side,
-            model_trend,
-            prior_trend_pct,
-            trend_buffer_pct,
-        );
-    (
-        json!({
-            "enabled": cfg.enabled,
-            "matched": matched,
-            "shadow": cfg.shadow,
-            "score": score,
-            "original_side": original_side,
-            "target_side": target,
-            "final_side": final_side,
-            "reversed": reversed,
-            "counter_trend_veto": counter_trend_veto,
-        }),
-        counter_trend_veto,
-    )
-}
-
 fn reverse_entry_enabled(tx: &rusqlite::Transaction<'_>) -> Result<bool, String> {
     let value: Option<String> = tx
         .query_row(
@@ -4014,48 +3940,8 @@ impl EngineRuntime {
                     exchange_max,
                 )
             };
-            // 低分禁区：-0.20 ~ 0.20 表示量化没有明确方向，直接跳过开仓。
-            // 只拦截有量化方向的信号；score=0 的 AI 候选（无 quant_side）不受影响。
-            let score_band_cfg = crate::score_bands::ScoreBandCfg::from_strategy(&strategy);
-            let raw_score = signal
-                .quant_score
-                .or(signal.preview_score)
-                .unwrap_or(signal.score);
-            if signal.quant_side.is_some()
-                && crate::score_bands::in_dead_zone(raw_score, &score_band_cfg)
-            {
-                let reason = format!(
-                    "低分禁区 {raw_score:.3} ∈ [{:.2}, {:.2}]，跳过开仓",
-                    score_band_cfg.dead_zone_low, score_band_cfg.dead_zone_high
-                );
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(raw_score)
-                    .with_stage("evaluate")
-                    .with_strategy_type(strategy_type)
-                    .with_features(serde_json::json!({
-                        "mark_price": price,
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "quote_volume": market.quote_volume,
-                        "spread_bps": market.spread_bps,
-                        "range_pos_24h": range_pos,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "score_band_dead_zone": {
-                            "low": score_band_cfg.dead_zone_low,
-                            "high": score_band_cfg.dead_zone_high,
-                        },
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "低分禁区审计写入失败，不影响本轮周期");
-                }
-                continue;
-            }
-            // 分数区间方向规则优先于所有按方向生效的语境闸门：
-            // 强负分空单先反手做多、0.45~0.55 多单先反手做空，再交给后续闸门与 AI。
-            // 空单/多单逆势并入分数规则：先取模型趋势与动态死区，规则内部统一裁决。
+            // 自动逆势空单否决：不依赖固定阈值，用模型趋势因子 + 24h 趋势，
+            // 并用 ATR 给 24h 趋势一个随波动变化的死区，避免零轴噪声误杀。
             let model_trend = model_signal
                 .and_then(|signal| {
                     signal
@@ -4066,26 +3952,13 @@ impl EngineRuntime {
                 })
                 .unwrap_or(0.0);
             let trend_buffer_pct = (metric.atr_pct * 0.25).clamp(0.2, 1.5);
-            let (score_band_reverse, counter_trend_veto) = apply_score_band_reverse(
-                &mut signal,
-                &strategy,
-                price,
-                model_trend,
-                prior_trend_pct,
-                trend_buffer_pct,
-            );
-            if counter_trend_veto {
-                let reason = if signal.side == "long" {
-                    format!(
-                        "多单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≤ -{trend_buffer_pct:.1}%"
-                    )
-                } else {
-                    format!(
-                        "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {trend_buffer_pct:.1}%"
-                    )
-                };
+            if signal.side == "short" && model_trend >= 0.10 && prior_trend_pct >= trend_buffer_pct
+            {
+                let reason = format!(
+                    "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {trend_buffer_pct:.1}%"
+                );
                 let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
+                    .with_direction("short")
                     .with_score(signal.preview_score.unwrap_or(0.0))
                     .with_stage("evaluate")
                     .with_strategy_type(strategy_type)
@@ -4096,13 +3969,11 @@ impl EngineRuntime {
                         "model_trend_factor": model_trend,
                         "prior_24h_trend_pct": prior_trend_pct,
                         "trend_buffer_pct": trend_buffer_pct,
-                        "counter_trend_side": signal.side,
-                        "score_band_reverse": score_band_reverse.clone(),
                     }))
                     .with_decision("rejected")
                     .with_reject_reason(&reason);
                 if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "逆势信号审计写入失败，不影响本轮周期");
+                    tracing::warn!(%error, "空单逆势审计写入失败，不影响本轮周期");
                 }
                 continue;
             }
@@ -4266,13 +4137,8 @@ impl EngineRuntime {
                     }
                 }
             }
-            // 分数区间方向规则审计：signal 审计与持仓 features 都能看到原始/最终方向。
             if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
                 if let Some(object) = value.as_object_mut() {
-                    object.insert(
-                        "score_band_reverse".into(),
-                        score_band_reverse.clone(),
-                    );
                     object.insert(
                         "ensemble".into(),
                         serde_json::json!({
@@ -4313,7 +4179,6 @@ impl EngineRuntime {
                     "range_high_24h": range_high,
                     "range_pos_24h": range_pos,
                     "prior_24h_trend_pct": prior_trend_pct,
-                    "score_band_reverse": score_band_reverse,
                     "entry_guard": {
                         "enabled": guard_enabled,
                         "capped": guard_capped,
@@ -13004,146 +12869,6 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert_eq!(metrics["lifetime_failures"], 1);
         assert_eq!(metrics["last_available"], false);
         assert_eq!(metrics["last_latency_ms"], 30);
-    }
-
-    fn entry_signal(side: &str) -> crate::quant::EntrySignal {
-        let score = if side == "long" { 0.63 } else { -0.63 };
-        crate::quant::EntrySignal {
-            side: side.to_string(),
-            score,
-            quant_side: Some(side.to_string()),
-            quant_score: Some(score),
-            preview_side: Some(side.to_string()),
-            preview_score: Some(score),
-            quant_passed: true,
-            reason: None,
-            leverage: 10.0,
-            margin_pct: 20.0,
-            stop_price: if side == "long" { 97.0 } else { 103.0 },
-            take_profit: if side == "long" { 104.0 } else { 96.0 },
-            scale: 1.0,
-            journal_snapshot: serde_json::json!({}),
-        }
-    }
-
-    fn set_signal_score(signal: &mut crate::quant::EntrySignal, score: f64) {
-        signal.score = score;
-        signal.quant_score = Some(score);
-        signal.preview_score = Some(score);
-    }
-
-    fn score_band_strategy(enabled: bool, shadow: bool) -> Value {
-        json!({
-            "score_band_reverse": {
-                "enabled": enabled,
-                "shadow": shadow,
-            }
-        })
-    }
-
-    fn apply_band(signal: &mut crate::quant::EntrySignal, strategy: &Value) -> Value {
-        let (audit, _) = apply_score_band_reverse(signal, strategy, 100.0, 0.0, 0.0, 0.8);
-        audit
-    }
-
-    #[test]
-    fn score_band_counter_trend_is_symmetric() {
-        let mut weak = entry_signal("short");
-        set_signal_score(&mut weak, -0.25);
-        let (audit, veto) =
-            apply_score_band_reverse(&mut weak, &score_band_strategy(true, false), 100.0, 0.99, 23.8, 0.8);
-        assert!(veto);
-        assert_eq!(weak.side, "short");
-        assert_eq!(audit["counter_trend_veto"], true);
-
-        let mut weak_long = entry_signal("long");
-        set_signal_score(&mut weak_long, 0.30);
-        let (audit, veto) =
-            apply_score_band_reverse(&mut weak_long, &score_band_strategy(true, false), 100.0, -0.99, -23.8, 0.8);
-        assert!(veto, "多单在强下跌趋势中必须触发逆势跳过");
-        assert_eq!(weak_long.side, "long");
-        assert_eq!(audit["counter_trend_veto"], true);
-
-        // 0.45~0.55 多单被分数规则反手成空单，不能再被逆势闸门否决。
-        let mut reversed = entry_signal("long");
-        set_signal_score(&mut reversed, 0.50);
-        let (audit, veto) =
-            apply_score_band_reverse(&mut reversed, &score_band_strategy(true, false), 100.0, 0.99, 23.8, 0.8);
-        assert!(!veto);
-        assert_eq!(reversed.side, "short");
-        assert_eq!(audit["counter_trend_veto"], false);
-    }
-
-    #[test]
-    fn strong_negative_short_is_reversed_to_long_by_score_band() {
-        let mut signal = entry_signal("short");
-        set_signal_score(&mut signal, -0.63);
-        let audit = apply_band(&mut signal, &score_band_strategy(true, false));
-        assert_eq!(signal.side, "long");
-        assert!((signal.stop_price - 97.0).abs() < 1e-9);
-        assert!((signal.take_profit - 104.0).abs() < 1e-9);
-        assert!((signal.score - 0.63).abs() < 1e-9);
-        assert_eq!(signal.quant_side.as_deref(), Some("long"));
-        assert_eq!(audit["matched"], true);
-        assert_eq!(audit["target_side"], "long");
-        assert_eq!(audit["reversed"], true);
-    }
-
-    #[test]
-    fn weak_negative_short_is_allowed_to_stay_short() {
-        let mut signal = entry_signal("short");
-        set_signal_score(&mut signal, -0.25);
-        let audit = apply_band(&mut signal, &score_band_strategy(true, false));
-        assert_eq!(audit["matched"], true);
-        assert_eq!(signal.side, "short");
-        assert!((signal.score + 0.25).abs() < 1e-9);
-        assert_eq!(audit["target_side"], "short");
-        assert_eq!(audit["reversed"], false);
-    }
-
-    #[test]
-    fn mid_positive_long_is_reversed_to_short_by_score_band() {
-        let mut signal = entry_signal("long");
-        set_signal_score(&mut signal, 0.50);
-        let audit = apply_band(&mut signal, &score_band_strategy(true, false));
-        assert_eq!(audit["matched"], true);
-        assert_eq!(signal.side, "short");
-        assert!((signal.stop_price - 103.0).abs() < 1e-9);
-        assert!((signal.take_profit - 96.0).abs() < 1e-9);
-        assert!((signal.score + 0.50).abs() < 1e-9);
-        assert_eq!(audit["target_side"], "short");
-        assert_eq!(audit["reversed"], true);
-    }
-
-    #[test]
-    fn strong_positive_long_is_allowed_and_mismatched_sign_is_ignored() {
-        let mut strong = entry_signal("long");
-        set_signal_score(&mut strong, 0.70);
-        let audit = apply_band(&mut strong, &score_band_strategy(true, false));
-        assert_eq!(audit["matched"], true);
-        assert_eq!(strong.side, "long");
-        assert_eq!(audit["target_side"], "long");
-        assert_eq!(audit["reversed"], false);
-
-        let mut mismatched = entry_signal("short");
-        set_signal_score(&mut mismatched, 0.70);
-        let audit = apply_band(&mut mismatched, &score_band_strategy(true, false));
-        assert_eq!(mismatched.side, "short");
-        assert_eq!(audit["matched"], false);
-    }
-
-    #[test]
-    fn score_band_shadow_records_without_reversing() {
-        let mut signal = entry_signal("short");
-        set_signal_score(&mut signal, -0.63);
-        let audit = apply_band(&mut signal, &score_band_strategy(true, true));
-        assert_eq!(audit["matched"], true);
-        assert_eq!(signal.side, "short");
-        assert!((signal.score + 0.63).abs() < 1e-9, "影子模式不能改评分");
-        assert_eq!(audit["shadow"], true);
-        assert_eq!(audit["target_side"], "long");
-        assert_eq!(audit["final_side"], "short");
-        assert_eq!(audit["reversed"], false);
     }
 
     fn test_db() -> Db {
