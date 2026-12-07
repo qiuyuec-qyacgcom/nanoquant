@@ -3179,7 +3179,7 @@
     },
     {
       "name": "model_versions",
-      "sql": "CREATE TABLE model_versions (\n\tid INTEGER PRIMARY KEY, model_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'signal_generation', version TEXT NOT NULL, \n\tsource_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \n\tmanifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \n\tactivated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \n\tbuild_log TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, \n\tmetrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)\n)",
+      "sql": "CREATE TABLE model_versions (\n\tid INTEGER PRIMARY KEY, model_name TEXT NOT NULL, version TEXT NOT NULL, \n\tsource_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \n\tmanifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \n\tactivated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \n\tbuild_log TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, \n\tmetrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)\n)",
       "row_count": 0,
       "columns": [
         {

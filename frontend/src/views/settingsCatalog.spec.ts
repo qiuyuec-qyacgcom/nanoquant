@@ -11,23 +11,29 @@ describe('参数配置目录', () => {
   it('只保留量化系统常见的分组', () => {
     expect(groupIds).toEqual([
       'engine',
+      'symbol_scan',
       'strategy',
       'ai',
-      'rl_exec',
-      'symbol_scan',
       'risk',
-      'data',
+      'rl_exec',
       'news',
+      'data',
       'evolution',
+      'loss_signature',
       'system',
       'public',
-      'loss_signature',
       'backup',
       'security',
     ])
     expect(groupIds).toContain('evolution')
     expect(groupIds).not.toContain('journal')
     expect(groupIds).toContain('public')
+  })
+
+  it('交易与开仓参数归入同一分类并排在前面', () => {
+    const trade = SETTINGS_GROUPS.filter((group) => group.category === 'trade').map((group) => group.id)
+    expect(trade).toEqual(['engine', 'symbol_scan', 'strategy', 'ai', 'risk', 'rl_exec', 'news'])
+    expect(SETTINGS_GROUPS[0].category).toBe('trade')
   })
 
   it('交易执行不再展示运行开关及其三个参数', () => {
@@ -177,10 +183,16 @@ describe('参数配置目录', () => {
     expect(keys).toEqual(['ema_fast', 'exit_threshold'])
   })
 
-  it('基础分组只保留 K 线周期', () => {
-    const basic = SETTINGS_SECTIONS.strategy.find((s) => s.title === '基础')
-    const fields = basic?.fields || []
-    expect(fields).toEqual(['timeframe'])
+  it('信号周期与指标集中在一段', () => {
+    const section = SETTINGS_SECTIONS.strategy.find((s) => s.title === '信号周期与指标')
+    expect(section?.fields).toEqual([
+      'timeframe',
+      'ema_fast',
+      'ema_slow',
+      'rsi_period',
+      'atr_period',
+      'valid_bars',
+    ])
   })
 
   it('指标周期与扫描闸门重新可配置', () => {
@@ -195,7 +207,7 @@ describe('参数配置目录', () => {
   })
 
   it('止盈 ATR 倍数与败率特征门禁出现在策略页', () => {
-    const filter = SETTINGS_SECTIONS.strategy.find((s) => s.title === '入场过滤')
+    const filter = SETTINGS_SECTIONS.strategy.find((s) => s.title === '行情准入闸门')
     expect(filter?.fields).not.toContain('min_entry_rr')
     expect(explicitKeys('strategy').has('take_profit_atr_mult')).toBe(true)
     expect(explicitKeys('strategy').has('loss_signature')).toBe(true)

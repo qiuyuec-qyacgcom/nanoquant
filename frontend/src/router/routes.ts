@@ -64,7 +64,8 @@ export const routes: RouteRecordRaw[] = [
         children: [
           { path: '', redirect: '/admin/ai/models' },
           { path: 'models', name: 'ai-models', component: () => import('../views/AiView.vue') },
-          { path: 'runtime', name: 'ai-runtime', component: () => import('../views/RuntimeModelsView.vue') },
+          // 运行模型页已移除；旧书签回到 AI 供应商，保留 query/hash。
+          { path: 'runtime', redirect: legacy('/admin/ai/models') },
 
           { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
           { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },

@@ -23,7 +23,7 @@ import SecurityTab from './settings/SecurityTab.vue'
 import SettingsAudit from './settings/SettingsAudit.vue'
 import { BASE_META, GROUP_META, PLAIN_HINTS } from './settings/meta'
 import SettingsSection from './settings/SettingsSection.vue'
-import { SETTINGS_GROUPS, SETTINGS_SECTIONS, visibleSettingKeys } from './settingsCatalog'
+import { SETTING_CATEGORIES, SETTINGS_GROUPS, SETTINGS_SECTIONS, visibleSettingKeys } from './settingsCatalog'
 import type { FieldMeta, ModelOption, Widget } from './settings/types'
 import { normalizeNumericPayload } from '../utils/paramSets'
 
@@ -36,6 +36,14 @@ interface Row extends FieldMeta {
 }
 
 const groups = SETTINGS_GROUPS
+
+/** 导航按「交易与开仓 / 数据与运维」两级分类渲染。 */
+const groupsByCategory = computed(() =>
+  SETTING_CATEGORIES.map((category) => ({
+    ...category,
+    groups: groups.filter((group) => group.category === category.id),
+  })).filter((category) => category.groups.length > 0),
+)
 
 
 
@@ -50,7 +58,7 @@ const SKIP: Record<string, string[]> = {
   engine: ['enabled', 'mode', 'isolated'],
   // 单供应商模式不再提供备用供应商列表与供应商排序；月度费用预算已下线。
   ai: ['fallback_provider_ids', 'provider_order_mode', 'model_id', 'monthly_budget_usd'],
-  // 自进化模型选择已迁到「AI 治理 → 运行模型」，参数页只保留复盘推理参数。
+  // 历史字段：模型选择入口已移除，旧库残留值不回写。
   evolution: ['model_id'],
   // 只读安全状态，不允许在表单里改。
   security: ['password_is_default'],
@@ -306,7 +314,7 @@ async function jumpTo(group: string, key: string) {
   }, 2200)
 }
 
-/** 当前分组里相对"已保存值"有哪些改动（含已迁移到运行模型的 model_id） */
+/** 当前分组里相对"已保存值"有哪些改动（含历史字段 model_id） */
 const changedKeys = computed(() => {
   const skip = new Set([...PROTECTED, 'symbols'])
   return Object.keys(draft.value || {}).filter(
@@ -441,7 +449,7 @@ async function save() {
       delete payload.mode
       delete payload.enabled
     }
-    // 自进化模型已迁到「运行模型」，参数页不再回写，避免覆盖运行模型面板的选择。
+    // 历史字段 model_id 不再有选择入口，参数页不回写，避免覆盖旧值。
     if (current.value === 'evolution') {
       delete payload.model_id
     }
@@ -813,20 +821,26 @@ onUnmounted(() => {
 
     <div class="settings-layout">
       <aside class="settings-nav">
-        <button
-          v-for="g in groups"
-          :key="g.id"
-          type="button"
-          class="nav-item"
-          :class="{ on: current === g.id }"
-          @click="onGroupClick(g.id)"
-        >
-          <span class="nav-name">
-            {{ g.label }}
-            <span class="nav-count">{{ groupCounts[g.id] ?? 0 }}</span>
-          </span>
-          <span class="nav-hint">{{ g.hint }}</span>
-        </button>
+        <template v-for="category in groupsByCategory" :key="category.id">
+          <div class="nav-category">
+            <span class="nav-category-name">{{ category.label }}</span>
+            <span class="nav-category-hint">{{ category.hint }}</span>
+          </div>
+          <button
+            v-for="g in category.groups"
+            :key="g.id"
+            type="button"
+            class="nav-item"
+            :class="{ on: current === g.id }"
+            @click="onGroupClick(g.id)"
+          >
+            <span class="nav-name">
+              {{ g.label }}
+              <span class="nav-count">{{ groupCounts[g.id] ?? 0 }}</span>
+            </span>
+            <span class="nav-hint">{{ g.hint }}</span>
+          </button>
+        </template>
       </aside>
 
       <div class="stack settings-main">
@@ -874,14 +888,9 @@ onUnmounted(() => {
         </div>
 
         <div v-if="current === 'ai'" class="note">
-          这里是 <b>AI 复核主模型</b> 与复核参数，主模型字段保持在「模块与供应商」原位；
-          信号生成、AI 复核、风险判断、执行优化和自进化模型统一在
-          <router-link to="/admin/ai/runtime">运行模型</router-link> 面板查看与切换。
-        </div>
-
-        <div v-if="current === 'evolution'" class="note">
-          自进化模型选择已迁到 <router-link to="/admin/ai/runtime">运行模型</router-link>；
-          本页只保留复盘开关、心法库与推理参数。
+          这里是 <b>AI 复核主模型</b> 与复核参数，主模型字段保持在「复核开关与主模型」原位；
+          模型的新增、探测与编辑统一在
+          <router-link to="/admin/ai/models">AI 治理 → AI 供应商</router-link>。
         </div>
 
         <!-- 引擎: 交易模式（双向持仓 + 逐仓） -->
@@ -1020,6 +1029,27 @@ onUnmounted(() => {
   transition: all 0.15s ease;
   font-family: var(--sans);
 }
+.nav-category {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px 3px;
+  color: var(--muted);
+}
+.nav-category:not(:first-child) {
+  margin-top: 5px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 11px;
+}
+.nav-category-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.nav-category-hint {
+  font-size: 9.5px;
+  color: var(--muted);
+}
 .nav-item:hover {
   background: rgba(59, 130, 246, 0.07);
   color: var(--text);
@@ -1057,6 +1087,20 @@ onUnmounted(() => {
     white-space: nowrap;
   }
   .nav-hint {
+    display: none;
+  }
+  .nav-category {
+    padding: 0 6px;
+    white-space: nowrap;
+  }
+  .nav-category:not(:first-child) {
+    margin-top: 0;
+    border-top: none;
+    padding-top: 0;
+    border-left: 1px solid var(--line-soft);
+    padding-left: 10px;
+  }
+  .nav-category-hint {
     display: none;
   }
 

@@ -8,9 +8,6 @@ pub const MODEL_NAME: &str = "nq-qxqy";
 
 /// 模型职责：同一职责只允许一个 active 版本。
 pub const MODEL_ROLE_SIGNAL: &str = "signal_generation";
-pub const MODEL_ROLE_AI_REVIEW: &str = "ai_review";
-pub const MODEL_ROLE_RISK: &str = "risk_judgement";
-pub const MODEL_ROLE_EXECUTION: &str = "execution_optimization";
 
 
 pub mod adapter;

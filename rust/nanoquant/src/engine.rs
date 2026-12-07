@@ -2965,7 +2965,7 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
              tick_sz TEXT, min_sz TEXT, min_notional REAL); \
              CREATE TABLE positions(symbol TEXT, side TEXT, status TEXT, mode TEXT); \
              CREATE TABLE ai_providers(id INTEGER PRIMARY KEY, enabled INTEGER); \
-             CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'signal_generation', version TEXT NOT NULL, \
+             CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, version TEXT NOT NULL, \
              source_sha256 TEXT NOT NULL, source_path TEXT NOT NULL, binary_path TEXT NOT NULL, \
              manifest_json TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, \
              activated_at INTEGER, retired_at INTEGER, rollback_reason TEXT, \
@@ -2973,7 +2973,7 @@ mode TEXT, repeats INTEGER, regime TEXT, sub_regime TEXT, strategy_type TEXT, re
              metrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)); \
              CREATE TABLE model_active(model_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
              previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
-             INSERT INTO model_versions VALUES(1,'nq-qxqy','signal_generation','1.0.0','test','source','binary','{}','active',0,0,NULL,NULL,'','builtin','{}'); \
+             INSERT INTO model_versions VALUES(1,'nq-qxqy','1.0.0','test','source','binary','{}','active',0,0,NULL,NULL,'','builtin','{}'); \
              INSERT INTO model_active VALUES('nq-qxqy',1,NULL,0); \
              INSERT INTO engine_state VALUES('enabled','true',0),('mode','demo',0); \
              INSERT INTO app_settings VALUES('engine','{\"enabled\":true,\"mode\":\"demo\",\"trading_windows\":[\"00:00-24:00\"],\"timezone_offset\":8}',0); \

@@ -22,9 +22,6 @@ const LIMIT_ORDER_TIMEOUT_SEC: i64 = 120;
 /// 解析层先按该容差剔除一次，执行层再用同一口径复核，避免跨层漂移。
 const PREFERRED_ENTRY_TOLERANCE: f64 = 0.005;
 
-/// 执行优化模型给出的限价与标记价的最大偏离；超过即视为坏模型输出并回退盘口价。
-const MODEL_LIMIT_TOLERANCE: f64 = 0.01;
-
 /// 引擎判活阈值（秒）。
 ///
 /// 必须跟着扫描周期走：周期 10 分钟时，两轮之间天然有近 10 分钟没有新的扫描心跳，
@@ -641,10 +638,8 @@ pub(crate) struct EngineRuntime {
     cycle_signal: Option<Arc<Notify>>,
     cycle_busy: Arc<AtomicBool>,
     runtime_active: Arc<AtomicBool>,
-    /// 测试注入的复核器；生产为空，按 active ai_review 职责模型动态解析。
+    /// 复核器；生产由主流程注入默认复核器，测试可替换。
     reviewer: Option<Arc<dyn crate::review::AiReviewer>>,
-    /// AI 复核职责模型缓存：active 版本 key + 长驻客户端；版本或参数变化时重建。
-    role_reviewer: std::sync::Mutex<Option<(String, Option<Arc<dyn crate::review::AiReviewer>>)>>,
 
     /// 平仓后自进化复盘用；与 HTTP 层共用同一套供应商选择逻辑。
     ai: Option<crate::ai_providers::AiState>,
@@ -1806,7 +1801,6 @@ impl EngineRuntime {
             cycle_busy: Arc::new(AtomicBool::new(false)),
             runtime_active: Arc::new(AtomicBool::new(false)),
             reviewer: None,
-            role_reviewer: std::sync::Mutex::new(None),
             ai,
             reviewing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             review_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1820,68 +1814,6 @@ impl EngineRuntime {
             funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             candles_4h_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
-    }
-
-    /// 解析当前 AI 复核器：运行模型页选定 AI 模型优先，否则使用默认 AI 复核。
-    fn resolve_role_reviewer(&self) -> Option<Arc<dyn crate::review::AiReviewer>> {
-        let handle = tokio::runtime::Handle::try_current().ok();
-        let selected = self.db.conn.lock().ok().and_then(|conn| {
-            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_AI_REVIEW)
-        });
-        let key = selected
-            .as_ref()
-            .map(|row| format!("ai:{}", row.model))
-            .unwrap_or_else(|| "fallback".to_string());
-        let mut cache = match self.role_reviewer.lock() {
-            Ok(cache) => cache,
-            Err(_) => return None,
-        };
-        if let Some((cached_key, reviewer)) = cache.as_ref() {
-            if cached_key == &key {
-                return reviewer.clone();
-            }
-        }
-        let reviewer = match (&self.ai, selected) {
-            (Some(state), Some(row)) => Some(Arc::new(
-                crate::ai_review::EngineAiReviewer::new(state.clone(), handle)
-                    .with_model(row.model),
-            ) as Arc<dyn crate::review::AiReviewer>),
-            (Some(state), None) => Some(Arc::new(crate::ai_review::EngineAiReviewer::new(
-                state.clone(),
-                handle,
-            )) as Arc<dyn crate::review::AiReviewer>),
-            _ => None,
-        };
-        *cache = Some((key, reviewer.clone()));
-        reviewer
-    }
-
-    /// 风险判断：运行模型页选定的 AI 模型。
-    fn cached_risk_gate(&self) -> Option<Arc<crate::ai_role_gate::AiRiskGate>> {
-        let handle = tokio::runtime::Handle::try_current().ok();
-        let selected = self.db.conn.lock().ok().and_then(|conn| {
-            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_RISK)
-        })?;
-        let state = self.ai.clone()?;
-        Some(Arc::new(crate::ai_role_gate::AiRiskGate::new(
-            state,
-            selected.model,
-            handle,
-        )))
-    }
-
-    /// 执行优化：运行模型页选定的 AI 模型。
-    fn cached_execution_gate(&self) -> Option<Arc<crate::ai_role_gate::AiExecutionGate>> {
-        let handle = tokio::runtime::Handle::try_current().ok();
-        let selected = self.db.conn.lock().ok().and_then(|conn| {
-            crate::ai_role_models::load(&conn, crate::signal_model::MODEL_ROLE_EXECUTION)
-        })?;
-        let state = self.ai.clone()?;
-        Some(Arc::new(crate::ai_role_gate::AiExecutionGate::new(
-            state,
-            selected.model,
-            handle,
-        )))
     }
 
     /// 平仓事务提交后再触发复盘：失败只告警，不能把整轮周期带崩。
@@ -2180,12 +2112,7 @@ impl EngineRuntime {
         drop(conn);
         // AI 总开关开启时，复核固定启用；关闭时量化信号独立开仓，只按 fail-open 系数降仓。
         let ai_required = ai_review_required(&ai_cfg);
-        let role_reviewer = if ai_required {
-            self.resolve_role_reviewer()
-        } else {
-            None
-        };
-        let reviewer = self.reviewer.as_deref().or(role_reviewer.as_deref());
+        let reviewer = self.reviewer.as_deref();
         // 边界：止损、保护单与熔断平仓都已在复核之前完成，
         // AI 只能影响「本轮新开仓」，新发起的复核还受 review_budget_sec 约束。
         let t_review = Instant::now();
@@ -2205,8 +2132,6 @@ impl EngineRuntime {
         self.record_phase("review", elapsed_ms(t_review));
 
         let t_apply = Instant::now();
-        let risk_gate = self.cached_risk_gate();
-        let execution_gate = self.cached_execution_gate();
         let mut conn = self
             .db
             .conn
@@ -2220,8 +2145,6 @@ impl EngineRuntime {
             snapshot,
             reviewed,
             &mut executed,
-            risk_gate.as_deref(),
-            execution_gate.as_deref(),
         )?);
         // 实盘成交后把 pending 审计行补成 opened；否则总览「开 0」和 AI 否决率口径会失真。
         if let Err(error) = crate::schema::backfill_opened_signals(&tx) {
@@ -2358,18 +2281,6 @@ impl EngineRuntime {
             tick,
             PREFERRED_ENTRY_TOLERANCE,
         )
-    }
-
-    /// 执行优化模型返回的限价必须通过同一套方向、容差与 tick 归整校验；
-    /// 坏模型输出（离谱价格、穿过标记价、非法数值）一律回退盘口价。
-    fn validated_model_limit_price(
-        side: &str,
-        mark: f64,
-        price: Option<f64>,
-        tick: f64,
-    ) -> Option<f64> {
-        let price = price?;
-        Self::limit_price_with_tolerance(side, mark, price, tick, MODEL_LIMIT_TOLERANCE)
     }
 
     fn limit_price_with_tolerance(
@@ -4691,8 +4602,6 @@ impl EngineRuntime {
         snapshot: &crate::providers::TradingSnapshot,
         reviewed: Vec<ReviewedDraft>,
         executed: &mut Vec<Value>,
-        risk_gate: Option<&crate::ai_role_gate::AiRiskGate>,
-        execution_gate: Option<&crate::ai_role_gate::AiExecutionGate>,
     ) -> Result<Vec<LivePlan>, String> {
         let cfg = Self::risk_settings(tx)?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(tx);
@@ -4906,58 +4815,6 @@ impl EngineRuntime {
                     qty = min_qty;
                 }
             }
-            if let Some(gate) = risk_gate {
-                let request = nanoquant_model_sdk::RiskRequest {
-                    symbol: draft.symbol.clone(),
-                    side: final_side.clone(),
-                    qty,
-                    price: draft.mark_price,
-                    notional: qty * draft.mark_price,
-                    leverage,
-                    margin_pct,
-                    equity: snapshot.account.equity,
-                    available,
-                    stop_price,
-                    take_profit,
-                    score: draft.score,
-                    regime: draft.regime.clone(),
-                    strategy_type: draft.strategy_type.clone(),
-                };
-                match gate.review(&request) {
-                    Ok(reply)
-                        if matches!(
-                            reply.action.as_str(),
-                            "reject" | "deny" | "veto" | "block"
-                        ) =>
-                    {
-                        audit.push(draft.audit_row(
-                            "rejected",
-                            draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
-                            &reply.reason,
-                            &reviewed.action,
-                            &reviewed.reason,
-                            Some(&crate::review::AiMeta::from(&reviewed)),
-                        ));
-                        continue;
-                    }
-                    Ok(reply) => {
-                        if let Some(scale) = reply.scale {
-                            qty = draft.filter.floor_qty(qty * scale.clamp(0.0, 1.0));
-                        }
-                    }
-                    Err(error) => {
-                        let _ = tx.execute(
-                            "INSERT INTO engine_events(ts,level,category,message,payload) \
-                             VALUES(?1,'warn','risk','风险判断模型失败，回退内置风控',?2)",
-                            rusqlite::params![
-                                now,
-                                serde_json::json!({"symbol": draft.symbol, "error": error, "model": gate.version()})
-                                    .to_string()
-                            ],
-                        );
-                    }
-                }
-            }
             let target_margin = snapshot.account.equity * margin_pct / 100.0;
             // 先走持仓/冷却/敞口门禁：同标的已有仓位时，直接给出「已有持仓」，
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
@@ -5083,151 +4940,14 @@ impl EngineRuntime {
                     LiveOrderType::Market => crate::rl_exec::OrderKind::Market,
                     LiveOrderType::LimitPostOnly => crate::rl_exec::OrderKind::Limit,
                 };
-                let resolved = if let Some(gate) = execution_gate {
-                    let quote = crate::book_stream::quote(&draft.symbol);
-                    let (bid_qty, ask_qty) = quote
-                        .map(|book| (book.bid_qty, book.ask_qty))
-                        .unwrap_or((0.0, 0.0));
-                    let spread_bps = book.map(|market| market.spread_bps).unwrap_or(0.0);
-                    let atr_pct = features_value
-                        .get("atr_pct")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let request = nanoquant_model_sdk::ExecutionRequest {
-                        symbol: draft.symbol.clone(),
-                        side: side.to_string(),
-                        qty,
-                        price: draft.mark_price,
-                        notional: qty * draft.mark_price,
-                        bid,
-                        ask,
-                        bid_qty,
-                        ask_qty,
-                        spread_bps,
-                        atr_pct,
-                        equity: snapshot.account.equity,
-                        default_kind: match entry_order_type {
-                            LiveOrderType::Market => "market",
-                            LiveOrderType::LimitPostOnly => "limit",
-                        }
-                        .into(),
-                        max_wait_ms: rl_cfg.max_wait_ms,
-                    };
-                    match gate.decide(&request) {
-                        Ok(reply) => {
-                            let note = Some(reply.reason.clone());
-                            match reply.action.as_str() {
-                                "market" | "default" => crate::rl_exec::ResolvedExecution {
-                                    kind: default_kind,
-                                    price: None,
-                                    action_key: "model:market".into(),
-                                    degraded: false,
-                                    note,
-                                    parts: 1,
-                                },
-                                "limit" | "post_only" | "maker" => {
-                                    let model_price = reply.price;
-                                    let price = Self::validated_model_limit_price(
-                                        side,
-                                        draft.mark_price,
-                                        model_price,
-                                        draft.filter.price_tick,
-                                    );
-                                    if model_price.is_some() && price.is_none() {
-                                        let _ = tx.execute(
-                                            "INSERT INTO engine_events(ts,level,category,message,payload) \
-                                             VALUES(?1,'warn','execution','执行优化模型限价不合理，已回退盘口价',?2)",
-                                            rusqlite::params![
-                                                now,
-                                                serde_json::json!({
-                                                    "symbol": draft.symbol,
-                                                    "side": side,
-                                                    "model_price": model_price,
-                                                    "mark_price": draft.mark_price,
-                                                })
-                                                .to_string()
-                                            ],
-                                        );
-                                    }
-                                    crate::rl_exec::ResolvedExecution {
-                                        kind: crate::rl_exec::OrderKind::Limit,
-                                        price: price.or(Some(configured_limit)),
-                                        action_key: "model:limit".into(),
-                                        degraded: false,
-                                        note,
-                                        parts: 1,
-                                    }
-                                }
-                                "wait" => crate::rl_exec::ResolvedExecution {
-                                    kind: crate::rl_exec::OrderKind::Wait,
-                                    price: None,
-                                    action_key: "model:wait".into(),
-                                    degraded: false,
-                                    note,
-                                    parts: 1,
-                                },
-                                "split" => {
-                                    let parts = reply.parts.unwrap_or(2).clamp(2, 3);
-                                    crate::rl_exec::ResolvedExecution {
-                                        kind: default_kind,
-                                        price: if matches!(
-                                            default_kind,
-                                            crate::rl_exec::OrderKind::Limit
-                                        ) {
-                                            Some(configured_limit)
-                                        } else {
-                                            None
-                                        },
-                                        action_key: format!("model:split:{parts}"),
-                                        degraded: false,
-                                        note,
-                                        parts,
-                                    }
-                                }
-                                _ => crate::rl_exec::resolve_execution(
-                                    rl_cfg.enabled,
-                                    default_kind,
-                                    Some(configured_limit),
-                                    action,
-                                    side,
-                                    rl_cfg.max_wait_ms,
-                                ),
-                            }
-                        }
-                        Err(error) => {
-                            let _ = tx.execute(
-                                "INSERT INTO engine_events(ts,level,category,message,payload) \
-                                 VALUES(?1,'warn','execution','执行优化模型失败，回退内置执行',?2)",
-                                rusqlite::params![
-                                    now,
-                                    serde_json::json!({
-                                        "symbol": draft.symbol,
-                                        "error": error,
-                                        "model": gate.version(),
-                                    })
-                                    .to_string()
-                                ],
-                            );
-                            crate::rl_exec::resolve_execution(
-                                rl_cfg.enabled,
-                                default_kind,
-                                Some(configured_limit),
-                                action,
-                                side,
-                                rl_cfg.max_wait_ms,
-                            )
-                        }
-                    }
-                } else {
-                    crate::rl_exec::resolve_execution(
-                        rl_cfg.enabled,
-                        default_kind,
-                        Some(configured_limit),
-                        action,
-                        side,
-                        rl_cfg.max_wait_ms,
-                    )
-                };
+                let resolved = crate::rl_exec::resolve_execution(
+                    rl_cfg.enabled,
+                    default_kind,
+                    Some(configured_limit),
+                    action,
+                    side,
+                    rl_cfg.max_wait_ms,
+                );
                 // Wait：上限内本轮不生成订单，候选留待下一轮重新评估。
                 if matches!(resolved.kind, crate::rl_exec::OrderKind::Wait) {
                     let mut row = draft
@@ -8653,48 +8373,6 @@ fn same_equity_cluster(a: &str, b: &str, clusters: &[Vec<String>]) -> bool {
 mod tests {
     use super::*;
     use std::sync::Arc;
-
-    #[test]
-    fn model_limit_price_rejects_crossing_or_far_prices() {
-        // 买单限价必须低于标记价且偏离不超过 1%；卖单相反。
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(99.5), 0.0),
-            Some(99.5)
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(101.0), 0.0),
-            None
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(98.0), 0.0),
-            None
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("SELL", 100.0, Some(100.5), 0.0),
-            Some(100.5)
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("SELL", 100.0, Some(99.5), 0.0),
-            None
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("SELL", 100.0, Some(102.0), 0.0),
-            None
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(f64::NAN), 0.0),
-            None
-        );
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, None, 0.0),
-            None
-        );
-        // tick 归整后仍须满足方向与容差。
-        assert_eq!(
-            EngineRuntime::validated_model_limit_price("BUY", 100.0, Some(99.55), 0.1),
-            Some(99.5)
-        );
-    }
 
     #[test]
     fn reverse_entry_terms_mirror_stop_and_take_profit() {

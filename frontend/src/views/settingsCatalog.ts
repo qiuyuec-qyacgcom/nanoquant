@@ -1,7 +1,16 @@
+export type SettingCategory = 'trade' | 'system'
+
+export interface SettingCategoryDef {
+  id: SettingCategory
+  label: string
+  hint: string
+}
+
 export interface SettingGroup {
   id: string
   label: string
   hint: string
+  category: SettingCategory
 }
 
 export interface SettingSection {
@@ -10,46 +19,51 @@ export interface SettingSection {
   fields: string[]
 }
 
+/** 参数页顶部两级分类：交易链路在前，数据与运维在后。 */
+export const SETTING_CATEGORIES: readonly SettingCategoryDef[] = [
+  { id: 'trade', label: '交易与开仓', hint: '按开仓链路排列' },
+  { id: 'system', label: '数据与运维', hint: '接入、复盘与系统设置' },
+]
+
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
-  { id: 'engine', label: '交易执行', hint: '运行节奏、交易时段与下单方式' },
-  { id: 'strategy', label: '策略', hint: '结构开关手动配置；方向与参数由信号模型版本管理' },
-  { id: 'ai', label: 'AI 复核', hint: '复核分流、降仓、缓存与失效价/限价开关' },
-  { id: 'rl_exec', label: 'RL 执行', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
-  { id: 'symbol_scan', label: '自动换池', hint: '按配置的间隔与数量扫描 USDT 永续，自动替换不达标且无持仓的标的' },
-  { id: 'risk', label: '风控', hint: '仓位、杠杆、熔断与费用' },
-  { id: 'data', label: '交易所', hint: '网络、代理与 API 凭证' },
-  { id: 'news', label: '资讯', hint: '1ms.news 实时资讯、情绪与负面否决' },
-  { id: 'evolution', label: '自进化', hint: '平仓复盘与执行记录（心法/经验库已删除）' },
-  { id: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
-  { id: 'public', label: '公开站点', hint: '公开前台展示开关与文案' },
-  { id: 'loss_signature', label: '败率归因', hint: '平仓后 AI 特征归因观察、预算与去重' },
-  { id: 'backup', label: '备份', hint: '保留与加密' },
-  { id: 'security', label: '安全', hint: '登录与会话' },
+  { id: 'engine', category: 'trade', label: '交易节奏与执行', hint: '扫描节奏、交易时段、最大持仓与下单方式' },
+  { id: 'symbol_scan', category: 'trade', label: '标的准入', hint: '自动换池、上市天数与盘口深度门槛' },
+  { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
+  { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
+  { id: 'risk', category: 'trade', label: '仓位与风控', hint: '杠杆、敞口、止损、熔断与执行成本' },
+  { id: 'rl_exec', category: 'trade', label: '执行优化', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
+  { id: 'news', category: 'trade', label: '资讯与开仓否决', hint: '1ms.news 实时资讯、情绪与负面否决' },
+  { id: 'data', category: 'system', label: '交易所接入', hint: '网络、代理与 API 凭证' },
+  { id: 'evolution', category: 'system', label: '自进化', hint: '平仓复盘与执行记录（心法/经验库已删除）' },
+  { id: 'loss_signature', category: 'system', label: '败率归因', hint: '平仓后 AI 特征归因观察；开仓门禁在「信号与开仓闸门」' },
+  { id: 'system', category: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
+  { id: 'public', category: 'system', label: '公开站点', hint: '公开前台展示开关与文案' },
+  { id: 'backup', category: 'system', label: '备份', hint: '保留与加密' },
+  { id: 'security', category: 'system', label: '安全', hint: '登录与会话' },
 ]
 
 export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   engine: [
 
-    { title: '运行节奏', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
+    { title: '扫描与持仓', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
     { title: '交易时段', hint: '交易时段决定是否允许开仓；保证金时段系数只决定开多大（12-18 全开，其余 50%）', fields: ['trading_windows', 'margin_windows', 'timezone_offset'] },
-    { title: '下单', fields: ['order_type', 'close_on_halt', 'recv_window_ms'] },
+    { title: '下单与保护', fields: ['order_type', 'recv_window_ms', 'close_on_halt'] },
   ],
   strategy: [
-    { title: '基础', fields: ['timeframe'] },
     {
-      title: '指标周期',
+      title: '信号周期与指标',
       hint: 'AI 特征快照与信号计算共用这些周期；EMA 快线必须短于慢线',
-      fields: ['ema_fast', 'ema_slow', 'rsi_period', 'atr_period'],
+      fields: ['timeframe', 'ema_fast', 'ema_slow', 'rsi_period', 'atr_period', 'valid_bars'],
     },
     {
-      title: '入场过滤',
-      hint: '任一项不达标都不开仓',
-      fields: ['exit_threshold', 'valid_bars', 'atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'max_data_gaps', 'data_stale_mult', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
+      title: '行情准入闸门',
+      hint: '波动、量能、点差、资金费与数据完整性，任一项不达标都不开仓',
+      fields: ['atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'max_data_gaps', 'data_stale_mult'],
     },
     {
-      title: '败率特征门禁',
-      hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
-      fields: ['loss_signature'],
+      title: '开仓保护',
+      hint: '高位追多、OI 暴增、大户持仓比与极端涨跌的温度计；命中后降杠杆或直接拒单',
+      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
     },
     {
       title: '多策略独立评估',
@@ -57,8 +71,13 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['ensemble'],
     },
     {
+      title: '败率特征门禁',
+      hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
+      fields: ['loss_signature'],
+    },
+    {
       title: '出场与保护',
-      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；时间阶梯止盈按保证金收益率随持仓时间递减',
+      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；时间阶梯止盈按保证金收益率随持仓时间递减；反转信号平仓也在本段',
       fields: [
         'take_profit_atr_mult',
         'trailing_pct',
@@ -69,18 +88,19 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'partial_tp_ratio',
         'roi_table',
         'roi_min_r',
+        'exit_threshold',
       ],
     },
     {
       title: '信号模型',
-      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 模型管理」上传、构建、激活与回滚。',
+      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 信号模型」上传、构建、激活与回滚。',
       fields: [],
     },
   ],
   ai: [
-    { title: '模块与供应商', fields: ['enabled', 'provider_id'] },
+    { title: '复核开关与主模型', fields: ['enabled', 'provider_id'] },
     { title: '复核行为', hint: 'AI 是唯一复核入口：只按败率特征清单否决，命中即拒；AI 不可用/超时按 fail-closed 不开仓', fields: ['use_invalidation_price', 'use_entry_price', 'review_budget_sec'] },
-    { title: '复核缓存', hint: '结论按标的+方向+评分桶缓存；复核按并发上限并行执行', fields: ['review_cache_ttl_sec', 'review_concurrency'] },
+    { title: '复核缓存与并发', hint: '结论按标的+方向+评分桶缓存；复核按并发上限并行执行', fields: ['review_cache_ttl_sec', 'review_concurrency'] },
     { title: '供应商熔断', hint: '单个供应商连续失败达到阈值后暂停调用，避免反复打 503/超时', fields: ['circuit_breaker_failures', 'circuit_breaker_sec'] },
     { title: '调用限制', fields: ['max_calls_per_hour', 'timeout_sec', 'temperature'] },
     { title: '上下文注入', fields: ['inject_news'] },
@@ -99,7 +119,9 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   symbol_scan: [
-    { title: '扫描', fields: ['enabled', 'interval_hours', 'market_limit', 'min_listing_days', 'min_depth_usd', 'universe_retention_days'] },
+    { title: '扫描与换池', fields: ['enabled', 'interval_hours', 'market_limit'] },
+    { title: '标的质量门槛', hint: '上市时间不足或盘口深度不够的标的不进入交易池', fields: ['min_listing_days', 'min_depth_usd'] },
+    { title: '快照保留', fields: ['universe_retention_days'] },
   ],
   risk: [
     {
@@ -116,11 +138,18 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'atr_leverage_buffer_pct',
         'atr_leverage_min',
         'atr_leverage_max',
+      ],
+    },
+    {
+      title: '敞口与相关性',
+      hint: '总敞口、同向敞口与相关性簇同时生效，取最严格的一项',
+      fields: [
         'max_exposure_pct',
         'max_same_direction',
         'correlation_limit',
         'correlation_clusters',
         'direction_exposure_limit_pct',
+        'category_exposure_limit_pct',
       ],
     },
     {
@@ -139,9 +168,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       hint: '默认关闭或保持保守值；这些参数会实际参与仓位与保护判定',
       fields: [
         'min_equity_usdt',
-        'category_exposure_limit_pct',
-        'auto_protect_external',
         'tradfi_entry_enabled',
+        'auto_protect_external',
       ],
     },
     {
@@ -167,8 +195,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   news: [
-    { title: '接入', fields: ['enabled', 'base_url', 'request_timeout_sec', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
-    { title: '负面否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 治理 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
+    { title: '资讯接入', fields: ['enabled', 'base_url', 'request_timeout_sec', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
+    { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 治理 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
   ],
   evolution: [
     { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note；心法/经验库已整链删除', fields: ['enabled', 'review_on_close'] },

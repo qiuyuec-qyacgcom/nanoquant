@@ -4,7 +4,6 @@
  * 权限沿用后台登录鉴权；构建耗时较长，按钮期间禁用并展示后端日志。
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
 import { getToken, http } from '../api/client'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { timeStr } from '../utils/format'
@@ -22,7 +21,6 @@ interface ModelMetrics {
 interface VersionRow {
   id: number
   model_name: string
-  role?: string
   version: string
   status: string
   source_sha256: string
@@ -41,7 +39,6 @@ interface VersionRow {
 
 interface Status {
   model_name: string
-  role?: string
   active: VersionRow | null
   previous_version_id: number | null
   models_root: string
@@ -56,15 +53,6 @@ const error = ref('')
 const notice = ref('')
 const versionInput = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
-const route = useRoute()
-const ROLES = [
-  { value: 'signal_generation', label: '信号生成' },
-  { value: 'ai_review', label: 'AI 复核' },
-  { value: 'risk_judgement', label: '风险判断' },
-  { value: 'execution_optimization', label: '执行优化' },
-]
-const wantedRole = String(route.query.role || '')
-const role = ref(ROLES.some((item) => item.value === wantedRole) ? wantedRole : 'signal_generation')
 
 const candidates = computed(() => versions.value.filter((item) => item.status === 'candidate').length)
 const activeVersion = computed(() => status.value?.active || versions.value.find((item) => item.is_active) || null)
@@ -74,8 +62,8 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const [list, current] = await Promise.all([
-      http.get<{ versions: VersionRow[] }>(`/signal-model/versions?role=${role.value}`),
-      http.get<Status>(`/signal-model/status?role=${role.value}`),
+      http.get<{ versions: VersionRow[] }>('/signal-model/versions'),
+      http.get<Status>('/signal-model/status'),
     ])
     versions.value = list.versions || []
     status.value = current
@@ -237,10 +225,7 @@ useSilentRefresh(() => load(true), 30_000)
       <div class="panel-body" style="padding: 16px 20px">
         <div class="row" style="gap: 10px; flex-wrap: wrap">
           <span class="panel-title" style="font-size: 14px">模型管理</span>
-          <span class="tag tag-dim">{{ ROLES.find((item) => item.value === role)?.label || role }}</span>
-          <select v-model="role" class="input" style="width: 130px; padding: 4px 8px" @change="load()">
-            <option v-for="item in ROLES" :key="item.value" :value="item.value">{{ item.label }}</option>
-          </select>
+          <span class="tag tag-dim">信号生成</span>
           <span v-if="activeVersion" class="tag tag-long">
             active {{ activeVersion.version }}
             <template v-if="activeVersion.activated_at"> · {{ timeStr(activeVersion.activated_at, false) }}</template>

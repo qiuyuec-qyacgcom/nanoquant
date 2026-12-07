@@ -487,66 +487,6 @@ pub struct ReviewReply {
     pub scale: Option<f64>,
 }
 
-/// 风险判断职责模型请求：只读量化提案与账户约束，不改方向/杠杆/止损止盈。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RiskRequest {
-    pub symbol: String,
-    pub side: String,
-    pub qty: f64,
-    pub price: f64,
-    pub notional: f64,
-    pub leverage: f64,
-    pub margin_pct: f64,
-    pub equity: f64,
-    pub available: f64,
-    pub stop_price: f64,
-    pub take_profit: f64,
-    pub score: f64,
-    pub regime: String,
-    pub strategy_type: String,
-}
-
-/// 风险判断模型只能批准/拒绝/缩量，并给出审计原因。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RiskReply {
-    pub action: String,
-    pub reason: String,
-    #[serde(default)]
-    pub scale: Option<f64>,
-}
-
-/// 执行优化职责模型请求：只读订单与盘口/执行环境。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExecutionRequest {
-    pub symbol: String,
-    pub side: String,
-    pub qty: f64,
-    pub price: f64,
-    pub notional: f64,
-    pub bid: f64,
-    pub ask: f64,
-    pub bid_qty: f64,
-    pub ask_qty: f64,
-    pub spread_bps: f64,
-    pub atr_pct: f64,
-    pub equity: f64,
-    pub default_kind: String,
-    pub max_wait_ms: u32,
-}
-
-/// 执行优化模型只能选择下单方式/限价/等待/拆单。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExecutionReply {
-    pub action: String,
-    pub reason: String,
-    #[serde(default)]
-    pub price: Option<f64>,
-    #[serde(default)]
-    pub parts: Option<u8>,
-    #[serde(default)]
-    pub wait_ms: Option<u32>,
-}
-
 /// 结构化错误码，模型进程与主进程通过 JSON 交换。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

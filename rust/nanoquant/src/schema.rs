@@ -167,10 +167,7 @@ pub(crate) fn ensure_ai_provider_models(conn: &Connection) -> Result<(), String>
          reasoning_effort VARCHAR(16) NOT NULL DEFAULT 'auto', timeout_sec INTEGER NOT NULL DEFAULT 45, \
          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
          UNIQUE(provider_id, model)); \
-         CREATE INDEX IF NOT EXISTS ix_ai_models_provider ON ai_models(provider_id); \
-         CREATE TABLE IF NOT EXISTS ai_role_models(\
-         role TEXT PRIMARY KEY, provider_id INTEGER NOT NULL, model_id INTEGER NOT NULL, \
-         model TEXT NOT NULL, updated_at INTEGER NOT NULL);",
+         CREATE INDEX IF NOT EXISTS ix_ai_models_provider ON ai_models(provider_id);",
     )
     .map_err(|e| format!("建表 ai_models 失败: {e}"))?;
     // 旧库每个供应商只有一个 model；启动时迁入 ai_models，保持原参数。
@@ -349,6 +346,7 @@ fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
         "experiences",
         "tuning_records",
         "model_role_active",
+        "ai_role_models",
     ] {
         conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))
             .map_err(|error| format!("删除旧表 {table} 失败: {error}"))?;
@@ -523,8 +521,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.created_tables.len(), 29);
-        // 基线表 + 迁移期内部表；模型与职责模型选择表一并计数。
-        assert_eq!(table_count(&conn), 35);
+        // 基线表 + 迁移期内部表；AI 模型表一并计数。
+        assert_eq!(table_count(&conn), 34);
     }
 
     #[test]
@@ -535,7 +533,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 35);
+        assert_eq!(table_count(&conn), 34);
     }
 
     #[test]
@@ -692,16 +690,16 @@ mod tests {
     }
 
     #[test]
-    fn ensure_signal_model_backfills_legacy_null_roles() {
+    fn ensure_signal_model_is_idempotent_without_legacy_role_column() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, \
-             role TEXT, version TEXT NOT NULL, status TEXT NOT NULL); \
-             INSERT INTO model_versions(id, model_name, role, version, status) \
-             VALUES(1, 'nq-qxqy', NULL, '1.0.0', 'active');",
+             version TEXT NOT NULL, status TEXT NOT NULL); \
+             INSERT INTO model_versions(id, model_name, version, status) \
+             VALUES(1, 'nq-qxqy', '1.0.0', 'active');",
         )
         .unwrap();
         ensure_signal_model(&conn).unwrap();
-
+        ensure_signal_model(&conn).unwrap();
     }
 }

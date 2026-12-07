@@ -64,7 +64,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',
-    hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.0，与止损同源',
+    hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.5，与止损同源',
   },
   observe_enabled: {
     label: '归因观察开关',
