@@ -75,6 +75,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "atr_leverage_min", 1.0, 50.0, 1.0),
     ("risk", "atr_leverage_max", 1.0, 100.0, 1.0),
     ("risk", "margin_pct", 1.0, 100.0, 1.0),
+    // 单笔止损权益风险上限：margin% × leverage × stop%；0=关闭。
+    ("risk", "max_trade_risk_pct", 0.0, 100.0, 0.5),
     ("risk", "max_exposure_pct", 1.0, 10000.0, 10.0),
     ("risk", "max_same_direction", 0.0, 100.0, 1.0),
     ("risk", "correlation_limit", 1.0, 5.0, 1.0),
@@ -112,6 +114,13 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "min_24h_quote_volume", 0.0, 1.0e12, 100000.0),
     ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
     ("strategy", "entry_position_guard_max_leverage", 1.0, 100.0, 1.0),
+    // |24h 涨跌| 达到该值暂停追单；0=关闭。
+    ("strategy", "entry_extreme_move_pct", 0.0, 100.0, 0.5),
+    // 高位追多：区间位置 ≥ 阈值且 24h 涨幅 ≥ 阈值时拒单。
+    ("strategy", "entry_chase_range_pos", 0.5, 1.0, 0.01),
+    ("strategy", "entry_chase_trend_pct", 0.0, 100.0, 0.5),
+    // 最长持仓小时数；0=关闭。
+    ("strategy", "max_hold_hours", 0.0, 168.0, 0.5),
 
     // 止盈价差 = 该倍数 × ATR%，与杠杆无关。
     ("strategy", "take_profit_atr_mult", 0.5, 10.0, 0.1),

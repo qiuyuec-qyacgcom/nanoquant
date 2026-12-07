@@ -365,6 +365,8 @@ struct Config {
     atr_period: usize,
     timeframe: String,
     gates: ScanGates,
+    /// 是否允许股票/商品类永续进入标的池；默认关闭，只保留加密标的。
+    tradfi_entry_enabled: bool,
     base_url: String,
     backup_urls: Vec<String>,
 }
@@ -424,6 +426,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     let scan = setting_group(db, "symbol_scan")?;
     let engine = setting_group(db, "engine")?;
     let strategy = setting_group(db, "strategy")?;
+    let risk = setting_group(db, "risk")?;
     let data = setting_group(db, "data")?;
     let mode = crate::symbols::current_mode(db);
 
@@ -491,6 +494,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         atr_period: crate::ai_analysis::atr_period_of(&strategy),
         timeframe,
         gates,
+        tradfi_entry_enabled: risk["tradfi_entry_enabled"].as_bool().unwrap_or(false),
         base_url: data[endpoint]
             .as_str()
             .map(str::to_string)
@@ -877,6 +881,10 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 .unwrap_or("无法读取币安合约表")
                 .to_string()
         })?;
+    // TradFi 暂停时，股票/商品类永续不进入本轮扫描与候选；池内无持仓的
+    // TradFi 会因缺行情被替换，有持仓的仍由换池计划保留。
+    let tradfi = crate::symbols::tradfi_symbols(&contracts);
+    let skip_tradfi = !cfg.tradfi_entry_enabled;
 
     let provider = crate::providers::BinanceProvider::public(cfg.base_url.clone())
         .and_then(|provider| provider.with_timeframe(&cfg.timeframe))
@@ -923,12 +931,18 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     let mut scan_symbols: Vec<String> = Vec::with_capacity(scan_budget + current.len());
     let mut seen: HashSet<String> = HashSet::new();
     for ticker in ranked.iter().take(scan_budget) {
+        if skip_tradfi && tradfi.contains(&ticker.symbol) {
+            continue;
+        }
         if seen.insert(ticker.symbol.clone()) {
             scan_symbols.push(ticker.symbol.clone());
         }
     }
     for symbol in &current {
         if suspended.contains(symbol) {
+            continue;
+        }
+        if skip_tradfi && tradfi.contains(symbol) {
             continue;
         }
         // 未满 N 天且无持仓：计划会直接替换，不必为它拉 K 线。
@@ -1016,6 +1030,14 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     let now = crate::now();
     if !apply {
         return Ok(plan_result(&plan, scanned.len(), false));
+    }
+    // 用最新合约表回填池内 TradFi 标记；开仓语境门禁依赖 note 判定类别。
+    {
+        if let Ok(conn) = db.conn.lock() {
+            if let Err(error) = crate::symbols::refresh_pool_notes(&conn, &contracts) {
+                tracing::warn!(%error, "刷新交易池 TradFi 备注失败");
+            }
+        }
     }
 
     // 深度只在真正落库的轮次采集：dry-run 不写快照，省掉上百次 REST 请求。

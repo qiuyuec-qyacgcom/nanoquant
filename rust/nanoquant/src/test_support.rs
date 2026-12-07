@@ -56,12 +56,23 @@ pub(crate) fn scan_gates(
 }
 
 pub(crate) fn contract_json(symbol: &str, contract_type: &str, status: &str, quote: &str) -> Value {
+    contract_json_underlying(symbol, contract_type, status, quote, "COIN")
+}
+
+pub(crate) fn contract_json_underlying(
+    symbol: &str,
+    contract_type: &str,
+    status: &str,
+    quote: &str,
+    underlying: &str,
+) -> Value {
     serde_json::json!({
         "symbol": symbol,
         "baseAsset": symbol.strip_suffix(quote).unwrap_or(symbol),
         "contractType": contract_type,
         "status": status,
         "quoteAsset": quote,
+        "underlyingType": underlying,
         "filters": [
             {"filterType": "LOT_SIZE", "stepSize": "0.0010", "minQty": "0.0010"},
             {"filterType": "PRICE_FILTER", "tickSize": "0.010"},

@@ -72,6 +72,54 @@ pub fn risk_gate(c: &Candidate, g: &ScanGates) -> String {
     String::new()
 }
 
+/// 开仓语境：只使用入场时已知的 24h 区间位置与趋势，不引入未来数据。
+pub struct EntryContext<'a> {
+    pub side: &'a str,
+    pub prior_24h_trend_pct: f64,
+    pub range_pos_24h: f64,
+    pub is_tradfi: bool,
+}
+
+/// 开仓语境门禁配置。
+pub struct EntryGuardCfg {
+    /// 是否允许股票/商品类永续开仓；false 时只保留加密标的。
+    pub tradfi_entry_enabled: bool,
+    /// 0=关闭；|24h 涨跌| 达到该值即拒绝，避免在极端行情末端追单。
+    pub extreme_move_pct: f64,
+    pub chase_guard_enabled: bool,
+    /// 前 24h 区间位置达到该值视为高位。
+    pub chase_range_pos: f64,
+    /// 前 24h 涨幅达到该值视为追高语境。
+    pub chase_trend_pct: f64,
+}
+
+/// 开仓语境门禁：TradFi 暂停 → 极端涨跌 → 高位追多。返回拒绝原因，空表示放行。
+pub fn entry_context_veto(ctx: &EntryContext<'_>, cfg: &EntryGuardCfg) -> Option<String> {
+    if ctx.is_tradfi && !cfg.tradfi_entry_enabled {
+        return Some("TradFi 标的暂停开仓（股票/商品类永续）".to_string());
+    }
+    if !ctx.prior_24h_trend_pct.is_finite() || !ctx.range_pos_24h.is_finite() {
+        return None;
+    }
+    if cfg.extreme_move_pct > 0.0 && ctx.prior_24h_trend_pct.abs() >= cfg.extreme_move_pct {
+        return Some(format!(
+            "24h 涨跌 {:.1}% 达到极端阈值 {:.1}%，暂停追单",
+            ctx.prior_24h_trend_pct, cfg.extreme_move_pct
+        ));
+    }
+    if cfg.chase_guard_enabled
+        && ctx.side == "long"
+        && ctx.range_pos_24h >= cfg.chase_range_pos
+        && ctx.prior_24h_trend_pct >= cfg.chase_trend_pct
+    {
+        return Some(format!(
+            "高位追多：24h 区间位置 {:.2} ≥ {:.2} 且 24h 涨幅 {:.1}% ≥ {:.1}%",
+            ctx.range_pos_24h, cfg.chase_range_pos, ctx.prior_24h_trend_pct, cfg.chase_trend_pct
+        ));
+    }
+    None
+}
+
 /// 过闸门的候选按强度降序取前 `budget` 个。
 pub fn select<'a>(candidates: &'a [Candidate], g: &ScanGates, budget: usize) -> Vec<&'a Candidate> {
     let mut passed: Vec<&Candidate> = candidates
@@ -190,6 +238,102 @@ mod tests {
         c.preview_side = Some("long");
         c.funding_rate = 0.01;
         assert_eq!(risk_gate(&c, &g), "", "阈值 0 表示关闭资金费率否决");
+    }
+
+    fn guard_cfg() -> EntryGuardCfg {
+        EntryGuardCfg {
+            tradfi_entry_enabled: false,
+            extreme_move_pct: 15.0,
+            chase_guard_enabled: true,
+            chase_range_pos: 0.75,
+            chase_trend_pct: 5.0,
+        }
+    }
+
+    fn context<'a>(side: &'a str, trend: f64, range: f64, tradfi: bool) -> EntryContext<'a> {
+        EntryContext {
+            side,
+            prior_24h_trend_pct: trend,
+            range_pos_24h: range,
+            is_tradfi: tradfi,
+        }
+    }
+
+    #[test]
+    fn tradfi_is_paused_unless_explicitly_enabled() {
+        let ctx = context("long", 1.0, 0.5, true);
+        assert!(entry_context_veto(&ctx, &guard_cfg())
+            .unwrap()
+            .contains("TradFi"));
+        let mut cfg = guard_cfg();
+        cfg.tradfi_entry_enabled = true;
+        assert_eq!(entry_context_veto(&ctx, &cfg), None);
+    }
+
+    #[test]
+    fn extreme_24h_move_is_rejected_for_both_sides() {
+        for side in ["long", "short"] {
+            for trend in [15.0, -15.0, 25.0] {
+                assert!(
+                    entry_context_veto(&context(side, trend, 0.5, false), &guard_cfg())
+                        .unwrap()
+                        .contains("极端阈值"),
+                    "{side} {trend} 应被极端行情门禁拒绝"
+                );
+            }
+        }
+        assert_eq!(
+            entry_context_veto(&context("long", 14.9, 0.5, false), &guard_cfg()),
+            None
+        );
+        let mut cfg = guard_cfg();
+        cfg.extreme_move_pct = 0.0;
+        assert_eq!(
+            entry_context_veto(&context("long", 50.0, 0.5, false), &cfg),
+            None,
+            "阈值 0 表示关闭极端行情门禁"
+        );
+    }
+
+    #[test]
+    fn high_range_long_after_a_pump_is_rejected() {
+        assert!(
+            entry_context_veto(&context("long", 6.0, 0.8, false), &guard_cfg())
+                .unwrap()
+                .contains("高位追多")
+        );
+        // 区间位置不足 / 涨幅不足 / 空头方向都不属于该规则。
+        assert_eq!(
+            entry_context_veto(&context("long", 6.0, 0.7, false), &guard_cfg()),
+            None
+        );
+        assert_eq!(
+            entry_context_veto(&context("long", 4.0, 0.9, false), &guard_cfg()),
+            None
+        );
+        assert_eq!(
+            entry_context_veto(&context("short", 6.0, 0.9, false), &guard_cfg()),
+            None
+        );
+        let mut cfg = guard_cfg();
+        cfg.chase_guard_enabled = false;
+        assert_eq!(
+            entry_context_veto(&context("long", 6.0, 0.9, false), &cfg),
+            None,
+            "开关关闭时高位追多规则不生效"
+        );
+    }
+
+    #[test]
+    fn non_finite_context_is_never_rejected() {
+        assert_eq!(
+            entry_context_veto(&context("long", f64::NAN, 0.9, false), &guard_cfg()),
+            None
+        );
+        assert_eq!(
+            entry_context_veto(&context("long", 20.0, f64::NAN, false), &guard_cfg()),
+            None
+        );
     }
 
     #[test]

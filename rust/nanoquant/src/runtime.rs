@@ -1715,6 +1715,7 @@ impl EngineRuntime {
             breakeven_at_r: first_target_r,
             stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(0.0),
             stale_min_r: first_target_r,
+            max_hold_hours: strategy["max_hold_hours"].as_f64().unwrap_or(0.0),
             roi_min_r: strategy["roi_min_r"].as_f64().unwrap_or(0.0),
             roi_table: roi_table(&strategy["roi_table"]),
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
@@ -2640,6 +2641,19 @@ fn managed_positions(
                 .unwrap_or(signal_score);
 
             symbols.push(symbol);
+            // opened_at=1 等历史脏数据按“未知开仓时间”处理；
+            // 否则最长持仓规则会把时间戳异常的老仓位当成超时仓强平。
+            const MIN_SANE_OPEN_TS: i64 = 1_577_836_800; // 2020-01-01 UTC
+            let opened_at = if opened_at >= MIN_SANE_OPEN_TS {
+                opened_at
+            } else {
+                0
+            };
+            let age_sec = if opened_at > 0 {
+                crate::now().saturating_sub(opened_at)
+            } else {
+                0
+            };
             positions.push(crate::manage::ManagedPosition {
                 side,
                 entry_price: entry,
@@ -2651,9 +2665,9 @@ fn managed_positions(
                 qty,
                 partial_taken: partial.is_some(),
                 score,
-                age_sec: crate::now().saturating_sub(opened_at),
+                age_sec,
                 leverage,
-                held_minutes: crate::now().saturating_sub(opened_at).max(0) as f64 / 60.0,
+                held_minutes: age_sec as f64 / 60.0,
             });
         }
         Ok((symbols, positions))
@@ -3582,6 +3596,9 @@ let locals: Vec<(String, String, f64, i64)> = {
             .optional()
             .map_err(|error| error.to_string())?
             .and_then(|raw| serde_json::from_str(&raw).ok());
+        // 开仓语境门禁依赖交易池备注识别 TradFi；备注由换池扫描定期回填。
+        // 老库/精简测试库可能没有 trading_symbols，此时按“无 TradFi 标记”放行。
+        let tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
         let regime = current_regime(tx, mode)?;
         let filters = crate::live::load_filters(tx, scanned);
         let mut drafts = Vec::new();
@@ -3717,6 +3734,55 @@ let locals: Vec<(String, String, f64, i64)> = {
                     continue;
                 }
             };
+            // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
+            // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
+            let guard_cfg = crate::scan::EntryGuardCfg {
+                tradfi_entry_enabled: cfg["tradfi_entry_enabled"].as_bool().unwrap_or(false),
+                extreme_move_pct: strategy["entry_extreme_move_pct"]
+                    .as_f64()
+                    .unwrap_or(15.0)
+                    .max(0.0),
+                chase_guard_enabled: strategy["entry_chase_guard_enabled"]
+                    .as_bool()
+                    .unwrap_or(true),
+                chase_range_pos: strategy["entry_chase_range_pos"]
+                    .as_f64()
+                    .unwrap_or(0.75)
+                    .clamp(0.5, 1.0),
+                chase_trend_pct: strategy["entry_chase_trend_pct"]
+                    .as_f64()
+                    .unwrap_or(5.0)
+                    .max(0.0),
+            };
+            let is_tradfi = tradfi_notes.get(symbol).copied().unwrap_or(false);
+            if let Some(reason) = crate::scan::entry_context_veto(
+                &crate::scan::EntryContext {
+                    side: &signal.side,
+                    prior_24h_trend_pct: prior_trend_pct,
+                    range_pos_24h: range_pos,
+                    is_tradfi,
+                },
+                &guard_cfg,
+            ) {
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction(&signal.side)
+                    .with_score(signal.preview_score.unwrap_or(0.0))
+                    .with_stage("evaluate")
+                    .with_features(serde_json::json!({
+                        "mark_price": price,
+                        "atr_pct": metric.atr_pct,
+                        "vol_ratio": metric.vol_ratio,
+                        "range_pos_24h": range_pos,
+                        "prior_24h_trend_pct": prior_trend_pct,
+                        "tradfi": is_tradfi,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "开仓语境门禁审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
             // 高位阈值复用 entry_position_guard_pct：反手与降杠杆共用同一条线。
             let guard_enabled = strategy["entry_position_guard_enabled"]
                 .as_bool()
@@ -3898,6 +3964,20 @@ let locals: Vec<(String, String, f64, i64)> = {
             });
         }
         Ok(drafts)
+    }
+
+    /// 读取交易池的 TradFi 标记；表缺失时返回错误，由调用方按空表处理。
+    fn load_tradfi_notes(
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<std::collections::HashMap<String, bool>> {
+        let mut stmt = tx.prepare("SELECT symbol, COALESCE(note, '') FROM trading_symbols")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                crate::symbols::is_tradfi_note(&row.get::<_, String>(1)?),
+            ))
+        })?;
+        rows.collect()
     }
 
     /// 败率特征库硬门禁：从库读取 active+enabled 条目，命中任一即拒绝。
@@ -4349,8 +4429,22 @@ let locals: Vec<(String, String, f64, i64)> = {
                     .unwrap_or(&[]),
                 margin_minutes,
             );
-            let margin_pct = (draft.margin_pct * draft.scale.clamp(0.25, 2.0) * margin_window_mult)
-                .clamp(0.0, 100.0);
+            let raw_margin_pct =
+                (draft.margin_pct * draft.scale.clamp(0.25, 2.0) * margin_window_mult)
+                    .clamp(0.0, 100.0);
+            // 单笔止损风险上限：margin% × leverage × stop%，避免高波动/高杠杆下单笔
+            // 就吃掉过大比例权益；与 max_positions 配合把总风险压在日亏上限内。
+            let stop_pct = if draft.mark_price > 0.0 {
+                (draft.mark_price - stop_price).abs() / draft.mark_price * 100.0
+            } else {
+                0.0
+            };
+            let margin_pct = crate::risk::cap_margin_pct_by_risk(
+                raw_margin_pct,
+                leverage,
+                stop_pct,
+                cfg["max_trade_risk_pct"].as_f64().unwrap_or(8.0),
+            );
             let mut features_value: Value = serde_json::from_str(&draft.features_text)
                 .unwrap_or_else(|_| serde_json::json!({}));
             let ai_reason = reviewed.reason.clone();

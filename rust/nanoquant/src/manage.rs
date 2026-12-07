@@ -70,6 +70,8 @@ pub struct ManageConfig {
     pub stale_exit_hours: f64,
     /// 时间止损要求的最低 R；低于它才收紧。
     pub stale_min_r: f64,
+    /// 最大持仓小时数：超过后无论盈亏直接离场；0=关闭。
+    pub max_hold_hours: f64,
     /// 时间阶梯止盈的 R 门槛：达到该 R 倍数后才启用 roi_table，0 表示不设门槛。
     pub roi_min_r: f64,
     /// 时间阶梯止盈 [[分钟, 保证金收益率%]]；随持仓时间递减止盈目标。
@@ -106,6 +108,14 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     if pos.tp_price > 0.0 && hit(direction, pos.mark_price, pos.tp_price, false) {
         return ManageAction::Close {
             reason: ExitReason::TakeProfit.as_str().to_string(),
+        };
+    }
+
+    // 硬性最长持仓：超过上限仍未止盈/止损时直接离场。实测 12h 以上水下仓位
+    // 持续吞噬权益，不能只把盈利仓位收紧止损。
+    if cfg.max_hold_hours > 0.0 && pos.age_sec as f64 >= cfg.max_hold_hours * 3600.0 {
+        return ManageAction::Close {
+            reason: ExitReason::Timeout.as_str().to_string(),
         };
     }
 
@@ -293,6 +303,7 @@ mod tests {
             breakeven_at_r: 1.0,
             stale_exit_hours: 0.0,
             stale_min_r: 1.0,
+            max_hold_hours: 0.0,
             roi_min_r: 0.0,
             roi_table: Vec::new(),
             qty_step: 0.001,
@@ -452,6 +463,45 @@ mod tests {
 
         pos.score = 0.9; // 开仓时的分数一直是正的，不会触发反转
         assert_eq!(manage(&pos, &cfg()), ManageAction::Hold);
+    }
+
+    #[test]
+    fn max_hold_hours_closes_positions_that_outlive_the_limit() {
+        let mut pos = long_pos();
+        pos.age_sec = 13 * 3600;
+        let mut config = cfg();
+        config.max_hold_hours = 12.0;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::Timeout.as_str().to_string()
+            },
+            "超过最大持仓时长仍未止盈止损时必须市价离场"
+        );
+
+        pos.age_sec = 11 * 3600;
+        assert_eq!(manage(&pos, &config), ManageAction::Hold);
+
+        config.max_hold_hours = 0.0;
+        pos.age_sec = 48 * 3600;
+        assert_eq!(manage(&pos, &config), ManageAction::Hold, "0 表示关闭");
+    }
+
+    #[test]
+    fn take_profit_still_wins_at_the_timeout_boundary() {
+        let mut pos = long_pos();
+        pos.age_sec = 13 * 3600;
+        pos.mark_price = 106.0;
+        let mut config = cfg();
+        config.max_hold_hours = 12.0;
+        config.partial_tp_at_r = 0.0;
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::TakeProfit.as_str().to_string()
+            },
+            "同一轮同时满足止盈与超时时，止盈优先，避免把到手的利润按市价回吐"
+        );
     }
 
     #[test]

@@ -145,6 +145,7 @@ mod tests {
             breakeven_at_r: 1.0,
             stale_exit_hours: 0.0,
             stale_min_r: 1.0,
+            max_hold_hours: 0.0,
             roi_min_r: 0.0,
             roi_table: Vec::new(),
             qty_step: 0.001,

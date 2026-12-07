@@ -170,12 +170,8 @@ pub(crate) fn upsert_contract_row_conn(
         .unwrap_or(100)
         .clamp(1, 100);
     let mut row = build_pool_row(raw, cap).ok_or_else(|| "币安合约规格无效".to_string())?;
-    let underlying = raw["underlyingType"].as_str().unwrap_or("").to_uppercase();
-    let note = if underlying == "EQUITY" || underlying == "COMMODITY" {
-        "股票/商品类永续".to_string()
-    } else {
-        String::new()
-    };
+    let underlying = raw["underlyingType"].as_str().unwrap_or("");
+    let note = tradfi_note(underlying);
     let order: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(sort_order),0)+1 FROM trading_symbols",
@@ -404,6 +400,77 @@ pub(crate) fn valid_contract(row: &Value, symbol: &str) -> bool {
         && (row["status"] == "TRADING"
             || (row["contractType"] == "TRADIFI_PERPETUAL" && row["status"] == "BREAK"))
         && row["quoteAsset"] == "USDT"
+}
+
+/// 币安 `underlyingType` → TradFi 判定。
+///
+/// 韩股/港股代币返回 `KR_EQUITY` / `HK_EQUITY`，只匹配 `EQUITY` 会漏掉它们，
+/// 把股票代币当成加密标的继续交易。
+pub(crate) fn tradfi_underlying(underlying: &str) -> bool {
+    let value = underlying.trim().to_ascii_uppercase();
+    value == "COMMODITY" || value.ends_with("EQUITY")
+}
+
+pub(crate) fn tradfi_note(underlying: &str) -> String {
+    if tradfi_underlying(underlying) {
+        "股票/商品类永续".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// 交易池备注是否为 TradFi 标记；用户自定义备注不会被误判成 TradFi。
+pub(crate) fn is_tradfi_note(note: &str) -> bool {
+    note.contains("股票") || note.contains("商品")
+}
+
+/// 当前币安合约表里的全部 TradFi 标的（股票/商品类永续）。
+pub(crate) fn tradfi_symbols(contracts: &[Value]) -> std::collections::HashSet<String> {
+    contracts
+        .iter()
+        .filter(|row| tradfi_underlying(row["underlyingType"].as_str().unwrap_or("")))
+        .filter_map(|row| row["symbol"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// 用最新合约表刷新交易池的 TradFi 标记。
+///
+/// 只覆盖空备注或旧标记，保留用户自定义备注；返回实际更新行数。
+pub(crate) fn refresh_pool_notes(
+    conn: &rusqlite::Connection,
+    contracts: &[Value],
+) -> Result<usize, String> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT symbol, COALESCE(note, '') FROM trading_symbols")
+            .map_err(|error| error.to_string())?;
+        let mapped = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?
+    };
+    let mut updated = 0;
+    for (symbol, current) in rows {
+        let Some(raw) = contracts
+            .iter()
+            .find(|row| row["symbol"].as_str() == Some(symbol.as_str()))
+        else {
+            continue;
+        };
+        let expected = tradfi_note(raw["underlyingType"].as_str().unwrap_or(""));
+        let current_is_managed = current.trim().is_empty() || current == "股票/商品类永续";
+        if current_is_managed && expected != current {
+            conn.execute(
+                "UPDATE trading_symbols SET note=?1, updated_at=?2 WHERE symbol=?3",
+                (&expected, crate::now(), &symbol),
+            )
+            .map_err(|error| error.to_string())?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
 }
 
 fn filter_value(row: &Value, kind: &str, key: &str, default: &str) -> String {
@@ -819,6 +886,82 @@ mod tests {
             .unwrap();
         assert_eq!(enabled, 1, "纯插入不应改动既有标的的启用状态");
         assert_eq!(min_score, 0.0, "纯插入不应改动既有标的的评分门槛");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tradfi_underlying_covers_equity_variants_and_commodities() {
+        for underlying in ["EQUITY", "KR_EQUITY", "HK_EQUITY", "COMMODITY", "equity"] {
+            assert!(
+                tradfi_underlying(underlying),
+                "{underlying} 应标记为 TradFi"
+            );
+        }
+        for underlying in ["COIN", "INDEX", "", "CRYPTO"] {
+            assert!(
+                !tradfi_underlying(underlying),
+                "{underlying} 不应标记为 TradFi"
+            );
+        }
+        assert_eq!(tradfi_note("KR_EQUITY"), "股票/商品类永续");
+        assert_eq!(tradfi_note("COIN"), "");
+        assert!(is_tradfi_note("股票/商品类永续"));
+        assert!(!is_tradfi_note("核心持仓"));
+    }
+
+    #[test]
+    fn refresh_pool_notes_backfills_legacy_rows_and_keeps_custom_notes() {
+        let path = std::env::temp_dir().join("nq-symbol-refresh-notes.db");
+        let db = seed(&path);
+        db.lock()
+            .execute_batch(
+                "INSERT INTO trading_symbols VALUES('SAMSUNGUSDT','SAMSUNG','tier_2',2.0,1,16,2,'0.01','0.01',5.0,1.0,0.0,'',2,100,100); \
+                 INSERT INTO trading_symbols VALUES('PAXGUSDT','PAXG','tier_2',2.0,1,16,3,'0.01','0.001',5.0,1.0,0.0,'核心持仓',3,100,100);",
+            )
+            .unwrap();
+        let contracts = vec![
+            crate::test_support::contract_json_underlying(
+                "SAMSUNGUSDT",
+                "TRADIFI_PERPETUAL",
+                "TRADING",
+                "USDT",
+                "KR_EQUITY",
+            ),
+            crate::test_support::contract_json_underlying(
+                "PAXGUSDT",
+                "TRADIFI_PERPETUAL",
+                "TRADING",
+                "USDT",
+                "COMMODITY",
+            ),
+            crate::test_support::contract_json_underlying(
+                "BTCUSDT",
+                "PERPETUAL",
+                "TRADING",
+                "USDT",
+                "COIN",
+            ),
+        ];
+        let updated = refresh_pool_notes(&db.lock(), &contracts).unwrap();
+        assert_eq!(updated, 1, "只回填空备注，用户自定义备注不覆盖");
+        let samsung: String = db
+            .lock()
+            .query_row(
+                "SELECT note FROM trading_symbols WHERE symbol='SAMSUNGUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let paxg: String = db
+            .lock()
+            .query_row(
+                "SELECT note FROM trading_symbols WHERE symbol='PAXGUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(samsung, "股票/商品类永续");
+        assert_eq!(paxg, "核心持仓");
         let _ = std::fs::remove_file(&path);
     }
 
