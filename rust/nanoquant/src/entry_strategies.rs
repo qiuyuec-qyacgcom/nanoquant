@@ -1539,6 +1539,54 @@ mod tests {
     }
 
     #[test]
+    fn nq_qxqy_model_signal_passes_through_as_strategy() {
+        let bars = candles(&(0..80).map(|index| 100.0 + index as f64 * 0.1).collect::<Vec<_>>());
+        let mut input = base_input("BTCUSDT", &bars);
+        input.model_signal = Some(ModelSignalInput {
+            side: "long",
+            score: 0.7,
+        });
+        let signals = evaluate(&input, &cfg());
+        let signal = signals
+            .iter()
+            .find(|signal| signal.strategy == StrategyKind::NqQxqy)
+            .expect("nq_qxqy 模型信号应进入策略池");
+        assert_eq!(signal.side, "long");
+        assert!((signal.score - 0.7).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trend_pullback_fires_on_uptrend_pullback() {
+        let mut prices: Vec<f64> = (0..200).map(|index| 100.0 * 1.001f64.powi(index)).collect();
+        for _ in 0..5 {
+            let last = *prices.last().unwrap();
+            prices.push(last * 0.999);
+        }
+        for _ in 0..5 {
+            let last = *prices.last().unwrap();
+            prices.push(last * 1.001);
+        }
+        let bars = candles(&prices);
+        let mut input = base_input("BTCUSDT", &bars);
+        input.atr_pct = 1.0;
+        input.prior_24h_trend_pct = 0.0;
+        input.range_pos_24h = 0.5;
+        let cfg = StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({
+                "adx_min": 0.0,
+                "pullback_atr": 10.0,
+                "trend24_max": 100.0,
+                "trend24_min": -100.0,
+                "range_pos_max": 1.0,
+            }),
+        };
+        let signal = trend_pullback(&input, &cfg).expect("趋势回调应触发");
+        assert_eq!(signal.side, "long");
+    }
+
+    #[test]
     fn best_signal_prefers_score_then_priority() {
         let high = StrategySignal::new(
             StrategyKind::MeanReversion,
