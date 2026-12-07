@@ -750,6 +750,27 @@ impl BinanceProvider {
         Ok((mark - index) / index * 100.0)
     }
 
+    /// 盘口原始档位，用于本地大单墙检测；返回 (bids, asks)，每档为 (价格, 数量)。
+    pub async fn depth_levels(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> Result<(Vec<(f64, f64)>, Vec<(f64, f64)>), ProviderError> {
+        let limit = limit.clamp(5, 1_000);
+        let value = self
+            .get_json(
+                "/fapi/v1/depth",
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), limit.to_string()),
+                ],
+                false,
+            )
+            .await?;
+        parse_depth_levels(&value)
+            .ok_or_else(|| ProviderError::InvalidData("盘口档位缺失或无效".into()))
+    }
+
     /// 指定周期与标的的已收盘 K 线，供 NQ-QXQY 多周期特征使用。
     pub async fn klines_with_interval(
         &self,
@@ -1565,6 +1586,24 @@ pub fn parse_depth_usd(value: &Value, band_bps: f64) -> Result<f64, ProviderErro
     Ok(depth)
 }
 
+/// 解析 `/fapi/v1/depth` 的原始档位，供本地大单墙检测使用。
+fn parse_depth_levels(value: &Value) -> Option<(Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let levels = |rows: &Value| -> Option<Vec<(f64, f64)>> {
+        let rows = rows.as_array()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some((price, qty)) = depth_level(row) else {
+                continue;
+            };
+            if price > 0.0 && qty > 0.0 && price.is_finite() && qty.is_finite() {
+                out.push((price, qty));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    };
+    Some((levels(value.get("bids")?)?, levels(value.get("asks")?)?))
+}
+
 fn depth_level(row: &Value) -> Option<(f64, f64)> {
     let price = level_number(row.get(0)?)?;
     let qty = level_number(row.get(1)?)?;
@@ -1904,6 +1943,18 @@ mod tests {
         assert!((depth - 800.7).abs() < 1e-6, "{depth}");
         assert!(parse_depth_usd(&serde_json::json!({"bids": [], "asks": []}), 100.0).is_err());
         assert!(parse_depth_usd(&value, 0.0).is_err());
+    }
+
+    #[test]
+    fn depth_levels_parser_keeps_price_and_quantity() {
+        let value = serde_json::json!({
+            "bids": [["100.0","2.0"],["99.5","3.0"],["bad","1.0"]],
+            "asks": [["100.2","1.0"],["101.0","2.0"]]
+        });
+        let (bids, asks) = parse_depth_levels(&value).unwrap();
+        assert_eq!(bids, vec![(100.0, 2.0), (99.5, 3.0)]);
+        assert_eq!(asks, vec![(100.2, 1.0), (101.0, 2.0)]);
+        assert!(parse_depth_levels(&serde_json::json!({"bids": [], "asks": []})).is_none());
     }
 
     #[test]

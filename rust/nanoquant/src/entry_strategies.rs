@@ -196,6 +196,10 @@ pub struct FlowInput {
     pub imbalance: Option<f64>,
     pub taker_delta: Option<f64>,
     pub cvd_usd: Option<f64>,
+    /// 最近 5 分钟 VPIN，越高代表订单流毒性越强。
+    pub vpin: Option<f64>,
+    /// 最近 5 分钟 footprint 前几档主动买卖额。
+    pub footprint: Vec<crate::book_stream::FootprintLevel>,
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +228,33 @@ pub struct LiquidationInput {
     pub last_ts_ms: i64,
 }
 
+/// 盘口大单墙摘要。
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct WallInput {
+    pub usd: Option<f64>,
+    pub distance_pct: Option<f64>,
+    pub ratio: Option<f64>,
+}
+
+/// 当日清算密集区在现价上下的最近距离与金额。
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct LiquidationClusterInput {
+    pub above_pct: Option<f64>,
+    pub below_pct: Option<f64>,
+    pub above_usd: Option<f64>,
+    pub below_usd: Option<f64>,
+}
+
+/// 稳定币供应、MVRV、美元指数、美债收益率与 VIX 的日频宏观输入。
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct MacroInput {
+    pub stablecoin_change_7d_pct: Option<f64>,
+    pub btc_mvrv: Option<f64>,
+    pub dxy_change_5d_pct: Option<f64>,
+    pub us10y_change_bp: Option<f64>,
+    pub vix: Option<f64>,
+}
+
 /// 外部行情上下文；所有字段都可选，缺失时策略退回原有规则。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MarketContextInput {
@@ -240,6 +271,10 @@ pub struct MarketContextInput {
     /// 真实清算流是否已连接；连接后不再使用 OI+价格代理。
     pub liquidation_ready: bool,
     pub liquidation: Option<LiquidationInput>,
+    pub liquidation_cluster: LiquidationClusterInput,
+    pub bid_wall: WallInput,
+    pub ask_wall: WallInput,
+    pub macro_context: MacroInput,
     /// 全池收益的平均两两相关性；高值代表宏观驱动。
     pub average_correlation: Option<f64>,
     /// 候选标的与 BTC 的收益相关性。
@@ -438,12 +473,59 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             _ => 1.0,
         }
     };
+    // 日频宏观只做风险开关：至少两个指标同向才生效，避免单指标噪声。
+    let macro_context = input.context.macro_context;
+    let risk_off_votes = [
+        macro_context
+            .stablecoin_change_7d_pct
+            .is_some_and(|value| value <= -1.0),
+        macro_context.btc_mvrv.is_some_and(|value| value >= 3.5),
+        macro_context
+            .dxy_change_5d_pct
+            .is_some_and(|value| value >= 1.0),
+        macro_context
+            .us10y_change_bp
+            .is_some_and(|value| value >= 20.0),
+        macro_context.vix.is_some_and(|value| value >= 30.0),
+    ]
+    .into_iter()
+    .filter(|hit| *hit)
+    .count();
+    let risk_on_votes = [
+        macro_context
+            .stablecoin_change_7d_pct
+            .is_some_and(|value| value >= 1.0),
+        macro_context.btc_mvrv.is_some_and(|value| value <= 1.5),
+        macro_context
+            .dxy_change_5d_pct
+            .is_some_and(|value| value <= -1.0),
+        macro_context.vix.is_some_and(|value| value <= 20.0),
+    ]
+    .into_iter()
+    .filter(|hit| *hit)
+    .count();
+    let macro_multiplier = |side: &str| -> f64 {
+        match side {
+            "long" if risk_off_votes >= 2 => 0.90,
+            "short" if risk_on_votes >= 2 => 0.95,
+            _ => 1.0,
+        }
+    };
+    let mvrv_multiplier = |side: &str| -> f64 {
+        match (macro_context.btc_mvrv, side) {
+            (Some(value), "long") if value >= 4.0 => 0.85,
+            (Some(value), "short") if value <= 1.0 => 0.90,
+            _ => 1.0,
+        }
+    };
     for signal in &mut out {
         signal.score = (signal.score
             * regime_multiplier(signal.side)
             * volatility_multiplier
             * fear_greed_multiplier(signal.side)
-            * crowd_multiplier(signal.side))
+            * crowd_multiplier(signal.side)
+            * macro_multiplier(signal.side)
+            * mvrv_multiplier(signal.side))
         .clamp(0.0, 1.0);
         if let Some(object) = signal.features.as_object_mut() {
             object.insert(
@@ -459,6 +541,16 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
                     "average_correlation": input.context.average_correlation,
                     "btc_correlation": input.context.btc_correlation,
                     "liquidation_ready": input.context.liquidation_ready,
+                    "liquidation_cluster": input.context.liquidation_cluster,
+                    "bid_wall": input.context.bid_wall,
+                    "ask_wall": input.context.ask_wall,
+                    "stablecoin_change_7d_pct": macro_context.stablecoin_change_7d_pct,
+                    "btc_mvrv": macro_context.btc_mvrv,
+                    "dxy_change_5d_pct": macro_context.dxy_change_5d_pct,
+                    "us10y_change_bp": macro_context.us10y_change_bp,
+                    "vix": macro_context.vix,
+                    "risk_off_votes": risk_off_votes,
+                    "risk_on_votes": risk_on_votes,
                 }),
             );
         }
@@ -1361,6 +1453,46 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     ))
 }
 
+fn footprint_bias(levels: &[crate::book_stream::FootprintLevel]) -> f64 {
+    let mut buy = 0.0;
+    let mut sell = 0.0;
+    for level in levels {
+        buy += level.buy_usd;
+        sell += level.sell_usd;
+    }
+    let total = buy + sell;
+    if !total.is_finite() || total <= 0.0 {
+        return 0.0;
+    }
+    ((buy - sell) / total).clamp(-1.0, 1.0)
+}
+
+fn wall_bias(side: &str, bid: WallInput, ask: WallInput) -> f64 {
+    let (support, resistance) = if side == "long" {
+        (bid, ask)
+    } else {
+        (ask, bid)
+    };
+    let valid = |wall: WallInput| {
+        wall.distance_pct.is_some_and(|distance| distance <= 0.6)
+            && wall.ratio.is_some_and(|ratio| ratio >= 3.0)
+            && wall.usd.is_some_and(|usd| usd >= 20_000.0)
+    };
+    let mut bias = 0.0;
+    if valid(support) {
+        bias += 0.03;
+    }
+    if resistance
+        .distance_pct
+        .is_some_and(|distance| distance <= 0.4)
+        && resistance.ratio.is_some_and(|ratio| ratio >= 3.0)
+        && resistance.usd.is_some_and(|usd| usd >= 20_000.0)
+    {
+        bias -= 0.03;
+    }
+    bias
+}
+
 fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let imbalance = input.flow.imbalance.filter(|value| value.is_finite())?;
     let taker = input.flow.taker_delta.filter(|value| value.is_finite());
@@ -1404,17 +1536,27 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
         .map(|ratio| ((ratio - 1.0) / 0.5).clamp(-1.0, 1.0))
         .unwrap_or(0.0);
     let side_sign = if side == "long" { 1.0 } else { -1.0 };
+    let vpin = input
+        .flow
+        .vpin
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0);
+    let footprint = footprint_bias(&input.flow.footprint);
+    let walls = wall_bias(side, input.context.bid_wall, input.context.ask_wall);
     let score = 0.50
         + 0.25 * imbalance.abs().min(1.0)
         + 0.15 * cvd_norm.abs()
         + 0.05 * taker_ratio_bias * side_sign
+        + 0.05 * vpin * imbalance.abs().min(1.0)
+        + 0.03 * footprint * side_sign
+        + walls
         + 0.10;
     Some(StrategySignal::new(
         StrategyKind::OrderFlow,
         side,
         score,
         format!(
-            "订单流同向：盘口不平衡 {imbalance:.2}，主动差 {:.2}，CVD {:.0}",
+            "订单流同向：盘口不平衡 {imbalance:.2}，主动差 {:.2}，CVD {:.0}，VPIN {vpin:.2}",
             taker.unwrap_or(0.0),
             cvd.unwrap_or(0.0)
         ),
@@ -1424,6 +1566,12 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
             "cvd_usd": cvd,
             "cvd_norm": cvd_norm,
             "taker_buy_sell_ratio": taker_ratio,
+            "vpin": vpin,
+            "footprint_bias": footprint,
+            "footprint_levels": input.flow.footprint,
+            "wall_bias": walls,
+            "bid_wall": input.context.bid_wall,
+            "ask_wall": input.context.ask_wall,
             "ema20": ema20,
         }),
     ))
@@ -1447,22 +1595,30 @@ fn flow_absorption(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strat
     } else {
         return None;
     };
+    let vpin = input
+        .flow
+        .vpin
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0);
     let score = 0.55
         + 0.20 * ((taker.abs() / threshold) / 3.0).clamp(0.0, 1.0)
         + 0.15 * imbalance.abs().min(1.0)
+        + 0.05 * vpin
         + 0.10;
     Some(StrategySignal::new(
         StrategyKind::FlowAbsorption,
         side,
         score,
         format!(
-            "订单流吸收：主动差 {taker:+.1}，价格 {price_change:+.2}%，盘口不平衡 {imbalance:+.2}"
+            "订单流吸收：主动差 {taker:+.1}，价格 {price_change:+.2}%，盘口不平衡 {imbalance:+.2}，VPIN {vpin:.2}"
         ),
         json!({
             "taker_delta": taker,
             "price_change_pct": price_change,
             "imbalance": imbalance,
             "cvd_usd": cvd,
+            "vpin": vpin,
+            "footprint_levels": input.flow.footprint,
             "source": "order_flow_absorption",
         }),
     ))
@@ -1566,9 +1722,34 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
     } else {
         return None;
     };
+    // 当日清算密集区：顺方向的大额档位是磁吸目标，逆方向过近则视为风险。
+    let cluster = input.context.liquidation_cluster;
+    let significant = |usd: Option<f64>| usd.is_some_and(|value| value >= 25_000.0);
+    let cluster_bonus = if side == "long" {
+        let magnet = cluster
+            .above_pct
+            .is_some_and(|distance| distance <= atr_move * 2.0)
+            && significant(cluster.above_usd);
+        let risk = cluster
+            .below_pct
+            .is_some_and(|distance| distance <= atr_move)
+            && significant(cluster.below_usd);
+        (if magnet { 0.05 } else { 0.0 }) - (if risk { 0.05 } else { 0.0 })
+    } else {
+        let magnet = cluster
+            .below_pct
+            .is_some_and(|distance| distance <= atr_move * 2.0)
+            && significant(cluster.below_usd);
+        let risk = cluster
+            .above_pct
+            .is_some_and(|distance| distance <= atr_move)
+            && significant(cluster.above_usd);
+        (if magnet { 0.05 } else { 0.0 }) - (if risk { 0.05 } else { 0.0 })
+    };
     let score = 0.55
         + 0.20 * ((price_change.abs() / atr_move.max(0.01)) / 3.0).clamp(0.0, 1.0)
         + 0.15 * liq_strength
+        + cluster_bonus
         + 0.10;
     Some(StrategySignal::new(
         StrategyKind::LiquidationReversal,
@@ -1586,6 +1767,8 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
             "rsi": rsi,
             "atr_move_pct": atr_move,
             "min_liq_usd": min_liq_usd,
+            "cluster_bonus": cluster_bonus,
+            "liquidation_cluster": cluster,
             "liquidation": input.context.liquidation,
         }),
     ))
@@ -1673,6 +1856,7 @@ mod tests {
             imbalance: Some(-0.6),
             taker_delta: Some(-30.0),
             cvd_usd: Some(-5_000_000.0),
+            ..FlowInput::default()
         };
         let signals = evaluate(&input, &cfg());
         assert!(signals
@@ -1756,6 +1940,7 @@ mod tests {
             imbalance: Some(0.6),
             taker_delta: Some(30.0),
             cvd_usd: Some(5_000_000.0),
+            ..FlowInput::default()
         };
         let baseline = evaluate(&input, &cfg())
             .into_iter()
@@ -1783,6 +1968,91 @@ mod tests {
         input.context.basis_pct = Some(0.30);
         let short = factor_carry_funding(&input).expect("升水应给出空单");
         assert_eq!(short.side, "short");
+    }
+
+    #[test]
+    fn macro_risk_off_reduces_long_scores() {
+        let bars = candles(
+            &(0..80)
+                .map(|index| 100.0 + index as f64 * 0.1)
+                .collect::<Vec<_>>(),
+        );
+        let mut input = base_input("BTCUSDT", &bars);
+        input.flow = FlowInput {
+            imbalance: Some(0.6),
+            taker_delta: Some(30.0),
+            cvd_usd: Some(5_000_000.0),
+            ..FlowInput::default()
+        };
+        let baseline = evaluate(&input, &cfg())
+            .into_iter()
+            .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
+            .expect("订单流多单应触发");
+        input.context.macro_context = MacroInput {
+            stablecoin_change_7d_pct: Some(-2.0),
+            dxy_change_5d_pct: Some(2.0),
+            ..MacroInput::default()
+        };
+        let adjusted = evaluate(&input, &cfg())
+            .into_iter()
+            .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
+            .expect("订单流多单仍应触发");
+        assert!(adjusted.score < baseline.score);
+    }
+
+    #[test]
+    fn wall_bias_rewards_support_and_penalizes_resistance() {
+        let wall = WallInput {
+            usd: Some(200_000.0),
+            distance_pct: Some(0.3),
+            ratio: Some(6.0),
+        };
+        let empty = WallInput::default();
+        assert!(wall_bias("long", wall, empty) > 0.0);
+        assert!(wall_bias("long", empty, wall) < 0.0);
+        assert!(wall_bias("short", empty, wall) > 0.0);
+        assert_eq!(wall_bias("long", empty, empty), 0.0);
+    }
+
+    #[test]
+    fn liquidation_cluster_bonus_uses_direction_and_distance() {
+        let mut prices: Vec<f64> = (0..78).map(|index| 100.0 + index as f64 * 0.1).collect();
+        prices.push(90.0);
+        prices.push(91.0);
+        let bars = candles(&prices);
+        let mut input = base_input("ETHUSDT", &bars);
+        input.oi_change_pct = 0.0;
+        input.quote_volume = 100_000_000.0;
+        input.context.liquidation_ready = true;
+        input.context.liquidation = Some(LiquidationInput {
+            long_usd_5m: 5_000_000.0,
+            short_usd_5m: 100_000.0,
+            long_usd_15m: 6_000_000.0,
+            short_usd_15m: 200_000.0,
+            count_15m: 12,
+            last_ts_ms: 1_700_000_000_000,
+        });
+        input.context.liquidation_cluster = LiquidationClusterInput {
+            above_pct: Some(0.5),
+            below_pct: Some(3.0),
+            above_usd: Some(500_000.0),
+            below_usd: Some(500_000.0),
+        };
+        let boosted = evaluate(&input, &cfg())
+            .into_iter()
+            .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
+            .expect("清算反转应触发");
+        input.context.liquidation_cluster = LiquidationClusterInput {
+            above_pct: Some(10.0),
+            below_pct: Some(0.3),
+            above_usd: Some(500_000.0),
+            below_usd: Some(500_000.0),
+        };
+        let penalized = evaluate(&input, &cfg())
+            .into_iter()
+            .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
+            .expect("清算反转应触发");
+        assert!(boosted.score > penalized.score);
     }
 
     #[test]
@@ -1978,6 +2248,7 @@ mod tests {
             imbalance: Some(0.8),
             taker_delta: Some(100.0),
             cvd_usd: Some(5_000_000.0),
+            ..FlowInput::default()
         };
         input.now_sec = 1_699_999_200; // 整点
         assert!(quarter_hour(&input, &cfg().cfg(StrategyKind::QuarterHour)).is_some());
@@ -2050,6 +2321,7 @@ mod tests {
             imbalance: Some(0.45),
             taker_delta: Some(-60.0),
             cvd_usd: Some(-2_000_000.0),
+            ..FlowInput::default()
         };
         let cfg = StrategyCfg {
             enabled: true,

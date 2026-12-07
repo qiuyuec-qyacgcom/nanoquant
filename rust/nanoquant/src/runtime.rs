@@ -3690,6 +3690,7 @@ impl EngineRuntime {
         let now_ms = crate::now_millis();
         let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
         let liquidation_ready = crate::market_context::liquidation_ready();
+        let macro_context = crate::market_context::macro_snapshot(now_ms).unwrap_or_default();
         let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
         let mut atr_sorted: Vec<(&str, f64)> = metrics
             .iter()
@@ -3837,6 +3838,8 @@ impl EngineRuntime {
                 imbalance: crate::book_stream::imbalance(symbol),
                 taker_delta: crate::book_stream::taker_delta(symbol),
                 cvd_usd: crate::book_stream::cvd_usd(symbol),
+                vpin: crate::book_stream::vpin(symbol),
+                footprint: crate::book_stream::footprint(symbol, 5),
             };
             let model_view = model_signal
                 .filter(|signal| signal.action.is_directional())
@@ -3846,6 +3849,8 @@ impl EngineRuntime {
                 });
             let external = crate::market_context::symbol_snapshot(symbol, now_ms);
             let liquidation = crate::market_context::liquidation_stats(symbol, now_ms);
+            let (cluster_above, cluster_below) =
+                crate::market_context::liquidation_clusters(symbol, now_ms, price);
             let btc_correlation = btc_returns.and_then(|benchmark| {
                 return_series
                     .get(symbol)
@@ -3868,6 +3873,29 @@ impl EngineRuntime {
                         last_ts_ms: liquidation.last_ts_ms,
                     },
                 ),
+                liquidation_cluster: crate::entry_strategies::LiquidationClusterInput {
+                    above_pct: cluster_above.map(|cluster| cluster.distance_pct),
+                    below_pct: cluster_below.map(|cluster| cluster.distance_pct),
+                    above_usd: cluster_above.map(|cluster| cluster.usd),
+                    below_usd: cluster_below.map(|cluster| cluster.usd),
+                },
+                bid_wall: crate::entry_strategies::WallInput {
+                    usd: external.bid_wall_usd,
+                    distance_pct: external.bid_wall_distance_pct,
+                    ratio: external.bid_wall_ratio,
+                },
+                ask_wall: crate::entry_strategies::WallInput {
+                    usd: external.ask_wall_usd,
+                    distance_pct: external.ask_wall_distance_pct,
+                    ratio: external.ask_wall_ratio,
+                },
+                macro_context: crate::entry_strategies::MacroInput {
+                    stablecoin_change_7d_pct: macro_context.stablecoin_change_7d_pct,
+                    btc_mvrv: macro_context.btc_mvrv,
+                    dxy_change_5d_pct: macro_context.dxy_change_5d_pct,
+                    us10y_change_bp: macro_context.us10y_change_bp,
+                    vix: macro_context.vix,
+                },
                 average_correlation,
                 btc_correlation,
             };

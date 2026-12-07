@@ -259,8 +259,17 @@ pub struct AggTrade {
 #[derive(Debug, Clone)]
 pub struct FlowWindow {
     window_ms: i64,
-    trades: VecDeque<(i64, f64)>,
+    /// (成交时间, 成交价, 带方向的成交额 USD)
+    trades: VecDeque<(i64, f64, f64)>,
     cvd_usd: f64,
+}
+
+/// 一个价格档位上的主动买卖成交额。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FootprintLevel {
+    pub price: f64,
+    pub buy_usd: f64,
+    pub sell_usd: f64,
 }
 
 impl FlowWindow {
@@ -281,7 +290,7 @@ impl FlowWindow {
         }
         let signed = if buyer_is_maker { -usd } else { usd };
         self.cvd_usd += signed;
-        self.trades.push_back((ts, signed));
+        self.trades.push_back((ts, price, signed));
         self.prune(ts);
         true
     }
@@ -291,7 +300,7 @@ impl FlowWindow {
         let start = now_ms.saturating_sub(self.window_ms);
         let mut signed = 0.0;
         let mut gross = 0.0;
-        for (ts, amount) in &self.trades {
+        for (ts, _, amount) in &self.trades {
             if *ts >= start {
                 signed += amount;
                 gross += amount.abs();
@@ -303,17 +312,84 @@ impl FlowWindow {
         Some((signed / gross).clamp(-1.0, 1.0))
     }
 
+    /// VPIN：按成交量分桶后的平均订单流不平衡，`[0,1]`；越高代表订单流毒性越强。
+    pub fn vpin(&self, now_ms: i64, buckets: usize) -> Option<f64> {
+        let start = now_ms.saturating_sub(self.window_ms);
+        let mut total = 0.0;
+        for (ts, _, amount) in &self.trades {
+            if *ts >= start {
+                total += amount.abs();
+            }
+        }
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        let bucket_size = total / buckets.max(1) as f64;
+        if bucket_size <= 0.0 {
+            return None;
+        }
+        let mut filled = 0.0;
+        let mut signed = 0.0;
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for (ts, _, amount) in &self.trades {
+            if *ts < start {
+                continue;
+            }
+            signed += amount;
+            filled += amount.abs();
+            if filled >= bucket_size {
+                sum += (signed / filled).abs();
+                count += 1;
+                filled = 0.0;
+                signed = 0.0;
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        Some((sum / count as f64).clamp(0.0, 1.0))
+    }
+
+    /// 最近窗口内的价格档位 footprint（0.1% 对数价格分桶），按成交额降序取前 `top` 档。
+    pub fn footprint(&self, now_ms: i64, top: usize) -> Vec<FootprintLevel> {
+        let start = now_ms.saturating_sub(self.window_ms);
+        let mut levels: HashMap<i64, (f64, f64)> = HashMap::new();
+        for (ts, price, amount) in &self.trades {
+            if *ts < start || *price <= 0.0 {
+                continue;
+            }
+            let key = (price.ln() / 0.001).round() as i64;
+            let entry = levels.entry(key).or_insert((0.0, 0.0));
+            if *amount >= 0.0 {
+                entry.0 += *amount;
+            } else {
+                entry.1 += -*amount;
+            }
+        }
+        let mut rows: Vec<FootprintLevel> = levels
+            .into_iter()
+            .map(|(key, (buy_usd, sell_usd))| FootprintLevel {
+                price: (key as f64 * 0.001).exp(),
+                buy_usd,
+                sell_usd,
+            })
+            .filter(|row| row.price.is_finite() && row.price > 0.0)
+            .collect();
+        rows.sort_by(|left, right| {
+            (right.buy_usd + right.sell_usd).total_cmp(&(left.buy_usd + left.sell_usd))
+        });
+        rows.truncate(top.max(1));
+        rows
+    }
+
     pub fn cvd_usd(&self) -> f64 {
         self.cvd_usd
     }
 
     fn prune(&mut self, now_ms: i64) {
         let cutoff = now_ms.saturating_sub(self.window_ms.saturating_mul(2));
-        while self
-            .trades
-            .front()
-            .map_or(false, |(ts, _)| *ts < cutoff)
-        {
+        while self.trades.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
             self.trades.pop_front();
         }
         while self.trades.len() > 50_000 {
@@ -352,6 +428,23 @@ pub fn cvd_usd(symbol: &str) -> Option<f64> {
     map.get(&symbol.to_uppercase()).map(FlowWindow::cvd_usd)
 }
 
+/// 最近 5 分钟 VPIN；无成交返回 None。
+pub fn vpin(symbol: &str) -> Option<f64> {
+    let map = flow_map().read().ok()?;
+    map.get(&symbol.to_uppercase())?
+        .vpin(crate::now_millis(), 50)
+}
+
+/// 最近 5 分钟 footprint 的前 `top` 个价格档位。
+pub fn footprint(symbol: &str, top: usize) -> Vec<FootprintLevel> {
+    let Ok(map) = flow_map().read() else {
+        return Vec::new();
+    };
+    map.get(&symbol.to_uppercase())
+        .map(|window| window.footprint(crate::now_millis(), top))
+        .unwrap_or_default()
+}
+
 /// 买一/卖一量不平衡 `[-1,1]`；无本地盘口或双边量都为 0 返回 None。
 pub fn imbalance(symbol: &str) -> Option<f64> {
     let books = book_map().read().ok()?;
@@ -361,7 +454,10 @@ pub fn imbalance(symbol: &str) -> Option<f64> {
 
 pub fn imbalance_of(bid_qty: f64, ask_qty: f64) -> Option<f64> {
     let total = bid_qty + ask_qty;
-    if !bid_qty.is_finite() || !ask_qty.is_finite() || bid_qty < 0.0 || ask_qty < 0.0
+    if !bid_qty.is_finite()
+        || !ask_qty.is_finite()
+        || bid_qty < 0.0
+        || ask_qty < 0.0
         || !total.is_finite()
         || total <= 0.0
     {
@@ -851,7 +947,9 @@ mod tests {
         assert_eq!(trade.qty, 2.0);
         assert!(!trade.buyer_is_maker);
         assert!(parse_agg_trade(r#"{"e":"bookTicker","s":"BTCUSDT"}"#).is_none());
-        assert!(parse_agg_trade(r#"{"e":"aggTrade","s":"BTCUSDT","p":"0","q":"1","m":true}"#).is_none());
+        assert!(
+            parse_agg_trade(r#"{"e":"aggTrade","s":"BTCUSDT","p":"0","q":"1","m":true}"#).is_none()
+        );
     }
 
     #[test]
@@ -869,6 +967,39 @@ mod tests {
             "CVD 是累计值，不随窗口回撤"
         );
         assert!(!flow.record(1_200, f64::NAN, 1.0, false));
+    }
+
+    #[test]
+    fn vpin_reaches_one_for_one_sided_flow_and_zero_for_balanced_flow() {
+        let mut flow = FlowWindow::new(300_000);
+        for index in 0..100 {
+            flow.record(index, 100.0, 1.0, false);
+        }
+        let vpin = flow.vpin(100, 10).expect("vpin");
+        assert!((vpin - 1.0).abs() < 1e-9, "{vpin}");
+
+        let mut balanced = FlowWindow::new(300_000);
+        for index in 0..100 {
+            balanced.record(index, 100.0, 1.0, index % 2 == 0);
+        }
+        let vpin = balanced.vpin(100, 10).expect("vpin");
+        assert!(vpin.abs() < 1e-9, "{vpin}");
+        assert!(FlowWindow::new(300_000).vpin(1, 10).is_none());
+    }
+
+    #[test]
+    fn footprint_aggregates_buy_and_sell_by_price_level() {
+        let mut flow = FlowWindow::new(300_000);
+        flow.record(1_000, 100.0, 2.0, false);
+        flow.record(1_100, 100.0, 1.0, true);
+        flow.record(1_200, 101.0, 1.0, false);
+        let levels = flow.footprint(1_200, 5);
+        assert_eq!(levels.len(), 2);
+        assert!((levels[0].price - 100.0).abs() < 0.2);
+        assert!((levels[0].buy_usd - 200.0).abs() < 1e-9);
+        assert!((levels[0].sell_usd - 100.0).abs() < 1e-9);
+        assert!((levels[1].buy_usd - 101.0).abs() < 1e-9);
+        assert!(flow.footprint(400_000, 5).is_empty());
     }
 
     #[test]
