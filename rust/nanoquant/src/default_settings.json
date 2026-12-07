@@ -145,6 +145,24 @@
         "enabled": true,
         "min_score": 0.58
       },
+      "tsmom": {
+        "enabled": true,
+        "min_score": 0.58
+      },
+      "regime_switch": {
+        "enabled": true,
+        "min_score": 0.58
+      },
+      "volatility_breakout": {
+        "enabled": true,
+        "min_score": 0.58
+      },
+      "quarter_hour": {
+        "enabled": true,
+        "min_score": 0.55,
+        "imbalance": 0.2,
+        "window_min": 2
+      },
       "trend_pullback": {
         "enabled": true,
         "min_score": 0.58,

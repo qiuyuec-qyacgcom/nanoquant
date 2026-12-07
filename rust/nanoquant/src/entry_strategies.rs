@@ -12,26 +12,34 @@ use crate::providers::CandleSnapshot;
 pub enum StrategyKind {
     NqQxqy,
     Trend,
+    Tsmom,
+    RegimeSwitch,
+    VolatilityBreakout,
     TrendPullback,
     Breakout,
     MeanReversion,
     CrossSection,
     CarryFunding,
     OrderFlow,
+    QuarterHour,
     NewsEvent,
     LiquidationReversal,
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 10] = [
+    pub const ALL: [StrategyKind; 14] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
+        StrategyKind::Tsmom,
+        StrategyKind::RegimeSwitch,
+        StrategyKind::VolatilityBreakout,
         StrategyKind::TrendPullback,
         StrategyKind::Breakout,
         StrategyKind::MeanReversion,
         StrategyKind::CrossSection,
         StrategyKind::CarryFunding,
         StrategyKind::OrderFlow,
+        StrategyKind::QuarterHour,
         StrategyKind::NewsEvent,
         StrategyKind::LiquidationReversal,
     ];
@@ -40,12 +48,16 @@ impl StrategyKind {
         match self {
             Self::NqQxqy => "nq_qxqy",
             Self::Trend => "trend",
+            Self::Tsmom => "tsmom",
+            Self::RegimeSwitch => "regime_switch",
+            Self::VolatilityBreakout => "volatility_breakout",
             Self::TrendPullback => "trend_pullback",
             Self::Breakout => "breakout",
             Self::MeanReversion => "mean_reversion",
             Self::CrossSection => "cross_section",
             Self::CarryFunding => "carry_funding",
             Self::OrderFlow => "order_flow",
+            Self::QuarterHour => "quarter_hour",
             Self::NewsEvent => "news_event",
             Self::LiquidationReversal => "liquidation_reversal",
         }
@@ -56,9 +68,13 @@ impl StrategyKind {
         match self {
             Self::NewsEvent => 70,
             Self::LiquidationReversal => 65,
+            Self::QuarterHour => 60,
             Self::Breakout => 55,
+            Self::VolatilityBreakout => 54,
             Self::Trend => 53,
+            Self::Tsmom => 52,
             Self::TrendPullback => 50,
+            Self::RegimeSwitch => 48,
             Self::CrossSection => 45,
             Self::CarryFunding => 42,
             Self::MeanReversion => 40,
@@ -177,6 +193,8 @@ pub struct StrategyInput<'a> {
     pub vol_rank: Option<f64>,
     pub funding_rate: Option<f64>,
     pub funding_percentile: Option<f64>,
+    pub interval_hours: f64,
+    pub now_sec: i64,
     pub flow: FlowInput,
     pub news: Option<NewsInput>,
     pub model_signal: Option<ModelSignalInput>,
@@ -241,6 +259,21 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             out.push(signal);
         }
     }
+    if cfg.active(StrategyKind::Tsmom) {
+        if let Some(signal) = tsmom(input) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::RegimeSwitch) {
+        if let Some(signal) = regime_switch(input) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::VolatilityBreakout) {
+        if let Some(signal) = volatility_breakout(input) {
+            out.push(signal);
+        }
+    }
     if cfg.active(StrategyKind::CrossSection) {
         if let Some(signal) = factor_cross_section(input) {
             out.push(signal);
@@ -263,6 +296,11 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     }
     if cfg.active(StrategyKind::OrderFlow) {
         if let Some(signal) = order_flow(input, cfg.cfg(StrategyKind::OrderFlow)) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::QuarterHour) {
+        if let Some(signal) = quarter_hour(input, cfg.cfg(StrategyKind::QuarterHour)) {
             out.push(signal);
         }
     }
@@ -424,6 +462,312 @@ fn last_bearish(candles: &[CandleSnapshot]) -> bool {
     candles
         .last()
         .is_some_and(|candle| candle.close <= candle.open)
+}
+
+fn stddev(values: &[f64], period: usize) -> Option<f64> {
+    if period == 0 || values.len() < period {
+        return None;
+    }
+    let window = &values[values.len() - period..];
+    let mean = window.iter().sum::<f64>() / period as f64;
+    let variance = window
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / period as f64;
+    Some(variance.sqrt())
+}
+
+fn bollinger_bands(values: &[f64], period: usize) -> Option<(f64, f64)> {
+    if period == 0 || values.len() < period {
+        return None;
+    }
+    let window = &values[values.len() - period..];
+    let mean = window.iter().sum::<f64>() / period as f64;
+    let stddev = stddev(values, period)?;
+    Some((mean, stddev))
+}
+
+/// 随机指标 %K：收盘价在最近 N 根高低区间中的位置。
+fn stochastic_k(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+    if period == 0 || candles.len() < period {
+        return None;
+    }
+    let window = &candles[candles.len() - period..];
+    let high = window
+        .iter()
+        .map(|candle| candle.high)
+        .fold(f64::MIN, f64::max);
+    let low = window
+        .iter()
+        .map(|candle| candle.low)
+        .fold(f64::MAX, f64::min);
+    if high <= low {
+        return None;
+    }
+    candles
+        .last()
+        .map(|candle| (candle.close - low) / (high - low) * 100.0)
+}
+
+/// 波动率压缩指数：高值=震荡，低值=趋势。
+fn choppiness(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+    if period < 2 || candles.len() < period + 1 {
+        return None;
+    }
+    let window = &candles[candles.len() - period..];
+    let mut true_range_sum = 0.0;
+    let mut previous_close = candles[candles.len() - period - 1].close;
+    for candle in window {
+        let true_range = (candle.high - candle.low)
+            .max((candle.high - previous_close).abs())
+            .max((candle.low - previous_close).abs());
+        true_range_sum += true_range;
+        previous_close = candle.close;
+    }
+    let high = window
+        .iter()
+        .map(|candle| candle.high)
+        .fold(f64::MIN, f64::max);
+    let low = window
+        .iter()
+        .map(|candle| candle.low)
+        .fold(f64::MAX, f64::min);
+    if high <= low || true_range_sum <= 0.0 {
+        return None;
+    }
+    let ratio = (true_range_sum / (high - low)).max(1e-9);
+    Some((100.0 * ratio.ln() / (period as f64).ln()).clamp(0.0, 100.0))
+}
+
+/// 多周期时序动量：6h/24h/72h 同向，按 ATR 缩放。
+fn tsmom(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let bars = input.candles;
+    let interval = input.interval_hours.max(0.1);
+    let bars_6 = ((6.0 / interval).round() as usize).max(2);
+    let bars_24 = ((24.0 / interval).round() as usize).max(3);
+    let bars_72 = ((72.0 / interval).round() as usize).max(4);
+    if bars.len() < bars_72 + 1 {
+        return None;
+    }
+    let r6 = change_pct(bars, bars_6)?;
+    let r24 = change_pct(bars, bars_24)?;
+    let r72 = change_pct(bars, bars_72)?;
+    let atr24 = input
+        .atr_pct_24h
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(input.atr_pct * 24.0)
+        .max(0.5);
+    let s6 = (r6 / (atr24 * 0.35).max(0.5)).clamp(-1.0, 1.0);
+    let s24 = (r24 / (atr24 * 1.0).max(0.5)).clamp(-1.0, 1.0);
+    let s72 = (r72 / (atr24 * 2.5).max(0.5)).clamp(-1.0, 1.0);
+    let score = 0.2 * s6 + 0.3 * s24 + 0.5 * s72;
+    if score.abs() < 0.12 {
+        return None;
+    }
+    let direction = score.signum();
+    let agree = [s6, s24, s72]
+        .iter()
+        .filter(|value| value.signum() == direction)
+        .count();
+    if agree < 2 {
+        return None;
+    }
+    let side = if score > 0.0 { "long" } else { "short" };
+    Some(StrategySignal::new(
+        StrategyKind::Tsmom,
+        side,
+        score.abs(),
+        format!("多周期时序动量：6h {r6:+.2}%，24h {r24:+.2}%，72h {r72:+.2}%"),
+        json!({
+            "return_6h_pct": r6,
+            "return_24h_pct": r24,
+            "return_72h_pct": r72,
+            "horizon_agreement": agree,
+            "atr_24h_pct": atr24,
+        }),
+    ))
+}
+
+/// Regime 切换：低波动率压缩=趋势，高压缩=震荡。
+fn regime_switch(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let bars = input.candles;
+    if bars.len() < 60 {
+        return None;
+    }
+    let choppiness = choppiness(bars, 14)?;
+    let closing = closes(bars);
+    let (mean, stddev) = bollinger_bands(&closing, 20)?;
+    if stddev <= 0.0 {
+        return None;
+    }
+    let last = *closing.last()?;
+    if choppiness >= 55.0 {
+        // 震荡：随机指标从超卖/超买回归。
+        let k = stochastic_k(bars, 14)?;
+        let previous_k = stochastic_k(&bars[..bars.len() - 1], 14)?;
+        let long = k <= 25.0 && k > previous_k;
+        let short = k >= 75.0 && k < previous_k;
+        let side = if long {
+            "long"
+        } else if short {
+            "short"
+        } else {
+            return None;
+        };
+        let score = 0.55 + 0.20 * ((choppiness - 55.0) / 45.0).clamp(0.0, 1.0) + 0.10;
+        return Some(StrategySignal::new(
+            StrategyKind::RegimeSwitch,
+            side,
+            score,
+            format!("Regime 震荡：CHOP {choppiness:.0}，%K {k:.0} 回归"),
+            json!({"regime": "range", "choppiness": choppiness, "stochastic_k": k}),
+        ));
+    }
+    if choppiness <= 45.0 {
+        // 趋势：收盘突破布林带外轨。
+        let long = last > mean + stddev && last_bullish(bars);
+        let short = last < mean - stddev && last_bearish(bars);
+        let side = if long {
+            "long"
+        } else if short {
+            "short"
+        } else {
+            return None;
+        };
+        let score = 0.55 + 0.20 * ((45.0 - choppiness) / 45.0).clamp(0.0, 1.0) + 0.10;
+        return Some(StrategySignal::new(
+            StrategyKind::RegimeSwitch,
+            side,
+            score,
+            format!("Regime 趋势：CHOP {choppiness:.0}，价格突破布林带"),
+            json!({
+                "regime": "trend",
+                "choppiness": choppiness,
+                "bollinger_upper": mean + stddev,
+                "bollinger_lower": mean - stddev,
+            }),
+        ));
+    }
+    None
+}
+
+/// 波动率突破：布林带压缩后放量突破。
+fn volatility_breakout(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let bars = input.candles;
+    if bars.len() < 60 {
+        return None;
+    }
+    let closing = closes(bars);
+    let (mean, band_stddev) = bollinger_bands(&closing, 20)?;
+    if band_stddev <= 0.0 || mean <= 0.0 {
+        return None;
+    }
+    // 最近 5 根的最窄带宽在近 50 根中的分位；只有压缩后才允许突破。
+    let mut widths = Vec::new();
+    for end in (20..=closing.len()).rev().take(50) {
+        let window = &closing[end - 20..end];
+        let window_mean = window.iter().sum::<f64>() / 20.0;
+        if window_mean <= 0.0 {
+            continue;
+        }
+        let window_stddev = stddev(&closing[..end], 20)?;
+        widths.push(window_stddev / window_mean);
+    }
+    if widths.len() < 10 {
+        return None;
+    }
+    let recent_min = widths
+        .iter()
+        .take(5)
+        .copied()
+        .fold(f64::MAX, f64::min);
+    let mut sorted = widths.clone();
+    sorted.sort_by(|left, right| left.total_cmp(right));
+    let rank = sorted
+        .iter()
+        .position(|width| (*width - recent_min).abs() < 1e-12)
+        .unwrap_or(sorted.len() / 2);
+    let percentile: f64 = rank as f64 / sorted.len().max(1) as f64;
+    if percentile > 0.35 {
+        return None;
+    }
+    let last = *closing.last()?;
+    let upper = mean + 2.0 * band_stddev;
+    let lower = mean - 2.0 * band_stddev;
+    let long = last > upper && input.vol_ratio >= 1.2 && last_bullish(bars);
+    let short = last < lower && input.vol_ratio >= 1.2 && last_bearish(bars);
+    let side = if long {
+        "long"
+    } else if short {
+        "short"
+    } else {
+        return None;
+    };
+    let score = 0.55
+        + 0.15 * (1.0 - percentile).clamp(0.0, 1.0)
+        + 0.15 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
+        + 0.10;
+    Some(StrategySignal::new(
+        StrategyKind::VolatilityBreakout,
+        side,
+        score,
+        format!(
+            "波动率压缩突破：带宽分位 {:.2}，量比 {:.2}",
+            percentile, input.vol_ratio
+        ),
+        json!({
+            "bandwidth_percentile": percentile,
+            "vol_ratio": input.vol_ratio,
+            "bollinger_upper": upper,
+            "bollinger_lower": lower,
+        }),
+    ))
+}
+
+/// 季度小时订单流：只在整点/15/30/45 分钟附近评估。
+fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
+    let minute = input.now_sec.rem_euclid(3600) / 60;
+    let offset = minute % 15;
+    let window = cfg.i64_of("window_min", 2).clamp(1, 4);
+    if offset > window && offset < 15 - window {
+        return None;
+    }
+    let imbalance = input.flow.imbalance.filter(|value| value.is_finite())?;
+    let taker = input.flow.taker_delta.unwrap_or(0.0);
+    let cvd = input.flow.cvd_usd.unwrap_or(0.0);
+    let closing = closes(input.candles);
+    if closing.len() < 20 {
+        return None;
+    }
+    let ema20 = ema(&closing, 20)?;
+    let last = *closing.last()?;
+    let threshold = cfg.f64_of("imbalance", 0.20).max(0.01);
+    let long = imbalance >= threshold && taker > 0.0 && cvd >= 0.0 && last > ema20;
+    let short = imbalance <= -threshold && taker < 0.0 && cvd <= 0.0 && last < ema20;
+    let side = if long {
+        "long"
+    } else if short {
+        "short"
+    } else {
+        return None;
+    };
+    let score = 0.55 + 0.20 * imbalance.abs().min(1.0) + 0.15;
+    Some(StrategySignal::new(
+        StrategyKind::QuarterHour,
+        side,
+        score,
+        format!(
+            "季度小时订单流：分钟 {minute}，盘口不平衡 {imbalance:.2}，主动差 {taker:.2}"
+        ),
+        json!({
+            "minute_of_hour": minute,
+            "imbalance": imbalance,
+            "taker_delta": taker,
+            "cvd_usd": cvd,
+            "source": "quarter_hour_open",
+        }),
+    ))
 }
 
 fn factor_trend(input: &StrategyInput<'_>) -> Option<StrategySignal> {
@@ -955,6 +1299,8 @@ mod tests {
             vol_rank: None,
             funding_rate: Some(0.0001),
             funding_percentile: None,
+            interval_hours: 1.0,
+            now_sec: 1_699_999_200,
             flow: FlowInput::default(),
             news: None,
             model_signal: None,
@@ -1133,6 +1479,63 @@ mod tests {
         input.oi_change_pct = -6.0;
         let signal = factor_carry_funding(&input).expect("原模型 carry_funding 因子应触发");
         assert_eq!(signal.side, "long");
+    }
+
+    #[test]
+    fn tsmom_fires_on_persistent_uptrend() {
+        let bars = candles(
+            &(0..120)
+                .map(|index| 100.0 * 1.01f64.powi(index))
+                .collect::<Vec<_>>(),
+        );
+        let mut input = base_input("BTCUSDT", &bars);
+        input.atr_pct = 1.0;
+        input.atr_pct_24h = Some(24.0);
+        let signal = tsmom(&input).expect("多周期时序动量应触发");
+        assert_eq!(signal.side, "long");
+    }
+
+    #[test]
+    fn regime_switch_fires_on_low_choppiness_breakout() {
+        let bars = candles(
+            &(0..120)
+                .map(|index| 100.0 * 1.004f64.powi(index))
+                .collect::<Vec<_>>(),
+        );
+        let signal = regime_switch(&base_input("BTCUSDT", &bars));
+        let signal = signal.expect("低 CHOP 趋势应触发");
+        assert_eq!(signal.side, "long");
+        assert_eq!(signal.features["regime"], "trend");
+    }
+
+    #[test]
+    fn volatility_breakout_fires_after_squeeze() {
+        let mut prices = vec![100.0; 80];
+        prices.push(104.0);
+        let bars = candles(&prices);
+        let mut input = base_input("ETHUSDT", &bars);
+        input.vol_ratio = 2.0;
+        let signal = volatility_breakout(&input).expect("压缩后放量突破应触发");
+        assert_eq!(signal.side, "long");
+    }
+
+    #[test]
+    fn quarter_hour_only_fires_near_opening_marks() {
+        let bars = candles(
+            &(0..80)
+                .map(|index| 100.0 + index as f64 * 0.2)
+                .collect::<Vec<_>>(),
+        );
+        let mut input = base_input("SOLUSDT", &bars);
+        input.flow = FlowInput {
+            imbalance: Some(0.8),
+            taker_delta: Some(100.0),
+            cvd_usd: Some(5_000_000.0),
+        };
+        input.now_sec = 1_699_999_200; // 整点
+        assert!(quarter_hour(&input, &cfg().cfg(StrategyKind::QuarterHour)).is_some());
+        input.now_sec = 1_699_999_200 + 7 * 60; // 第 7 分钟
+        assert!(quarter_hour(&input, &cfg().cfg(StrategyKind::QuarterHour)).is_none());
     }
 
     #[test]

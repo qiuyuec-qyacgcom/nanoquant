@@ -3855,6 +3855,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                 vol_rank: atr_ranks.get(symbol.as_str()).copied(),
                 funding_rate: Some(market.funding_rate),
                 funding_percentile: funding_percentiles.get(symbol).copied(),
+                interval_hours: context_interval_ms as f64 / 3_600_000.0,
+                now_sec: crate::now(),
                 flow,
                 news,
                 model_signal: model_view,
