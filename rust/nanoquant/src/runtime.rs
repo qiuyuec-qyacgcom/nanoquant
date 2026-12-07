@@ -16,10 +16,6 @@ use tokio::time::{sleep, Duration};
 const MIN_INTERVAL_SEC: i64 = 15;
 const MAX_INTERVAL_SEC: i64 = 3600;
 
-/// 全局冷却在 `cooldowns` 里的哨兵 symbol。
-/// 真实标的不会叫这个名字，用同一张表避免额外的 schema 迁移。
-const GLOBAL_COOLDOWN_SYMBOL: &str = "__global__";
-
 /// LIMIT 开仓挂单的最短超时。周期更长时按 `cycle_interval_sec * 2` 放宽。
 const LIMIT_ORDER_TIMEOUT_SEC: i64 = 120;
 
@@ -1706,16 +1702,21 @@ const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 impl EngineRuntime {
     pub(crate) fn manage_config(strategy: &Value, _risk: &Value) -> crate::manage::ManageConfig {
         // 部分止盈、保本、时间止损共用同一个“首个目标 R”，避免三个阈值互相抢触发。
-        let first_target_r = strategy["partial_tp_at_r"].as_f64().unwrap_or(1.0);
+        // 策略组已合并默认值；缺失键按“关闭/永不触发”处理，不在代码里写死业务默认。
+        let first_target_r = strategy["partial_tp_at_r"].as_f64().unwrap_or(0.0);
         crate::manage::ManageConfig {
             partial_tp_at_r: first_target_r,
-            partial_tp_ratio: strategy["partial_tp_ratio"].as_f64().unwrap_or(0.5),
+            partial_tp_ratio: strategy["partial_tp_ratio"].as_f64().unwrap_or(0.0),
             trailing_pct: strategy["trailing_pct"].as_f64().unwrap_or(0.0),
-            trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(1.5),
-            exit_threshold: strategy["exit_threshold"].as_f64().unwrap_or(0.6),
+            trailing_arm_r: strategy["trailing_arm_r"].as_f64().unwrap_or(0.0),
+            exit_threshold: strategy["exit_threshold"]
+                .as_f64()
+                .unwrap_or(f64::INFINITY),
             breakeven_at_r: first_target_r,
-            stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(8.0),
+            stale_exit_hours: strategy["stale_exit_hours"].as_f64().unwrap_or(0.0),
             stale_min_r: first_target_r,
+            roi_min_r: strategy["roi_min_r"].as_f64().unwrap_or(0.0),
+            roi_table: roi_table(&strategy["roi_table"]),
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
             min_qty: strategy["min_qty"].as_f64().unwrap_or(0.001),
         }
@@ -1950,20 +1951,20 @@ impl EngineRuntime {
     ) -> Result<Vec<LivePlan>, String> {
         Self::validate_snapshot(mode, snapshot)?;
         let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
-        let strategy = self
+        let strategy_raw = self
             .db
             .setting("strategy")
             .map_err(|error| error.to_string())?
             .unwrap_or(Value::Null);
         // 行情留存用的周期与策略取数口径一致；缺失时按 15m 兜底。
-        let interval = strategy
+        let interval = strategy_raw
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("15m");
-        let atr_period = match strategy.get("atr_period") {
+        let atr_period = match strategy_raw.get("atr_period") {
             None => 14,
             // ATR 周期与 AI 特征快照、回测、证据门共用同一个来源。
-            Some(_) => crate::param_registry::strategy_int(&strategy, "atr_period")
+            Some(_) => crate::param_registry::strategy_int(&strategy_raw, "atr_period")
                 .ok_or_else(|| "策略 ATR 周期必须是 2 到 100 的整数".to_string())?,
         };
         let metrics: std::collections::BTreeMap<_, _> = snapshot
@@ -1980,6 +1981,8 @@ impl EngineRuntime {
             .conn
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
+        // 入场/管仓读合并后的策略组：新增默认键对存量库立即可见。
+        let strategy = crate::settings_api::group_value_public(&conn, "strategy");
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         upsert_state(&tx, &format!("snapshot.{mode}"), &payload)?;
         upsert_state(
@@ -2015,16 +2018,6 @@ impl EngineRuntime {
         let config = Self::engine_config(&tx)?;
         let engine_is_enabled = Self::engine_enabled(&tx, &config)?;
         let entry_cfg = Self::risk_settings(&tx)?;
-        let cooldown_seconds = entry_cfg["symbol_cooldown_minutes"]
-            .as_i64()
-            .unwrap_or(5)
-            .clamp(0, 1440)
-            * 60;
-        let global_cooldown_seconds = entry_cfg["cooldown_minutes"]
-            .as_i64()
-            .unwrap_or(10)
-            .clamp(0, 1440)
-            * 60;
         let _ = tx.execute("DELETE FROM cooldowns WHERE until_ts<=?1", [crate::now()]);
         let (mut preview_value, report, symbols, positions, rejected_rows, risk_halt) =
             Self::run_cycle_state(
@@ -2091,82 +2084,8 @@ impl EngineRuntime {
             .iter()
             .filter_map(|(_, _, _, trade_id)| (*trade_id > 0).then_some(*trade_id))
             .collect();
-        let consecutive_limit = entry_cfg["consecutive_loss_limit"].as_i64().unwrap_or(4);
-        let loss_halt_seconds = entry_cfg["cooldown_minutes"]
-            .as_i64()
-            .unwrap_or(10)
-            .clamp(0, 1440)
-            * 60;
-        let mut consecutive_losses: i64 = tx
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='consecutive_losses'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
-        for (id, symbol, pnl, _) in closed_symbols {
-            let seen: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM engine_state WHERE key=?1)",
-                    [format!("cooldown_close.{mode}.{id}")],
-                    |r| r.get(0),
-                )
-                .unwrap_or(false);
-            if seen {
-                continue;
-            }
-            // 连亏计数必须真实落库：风控闸门读它，但此前只读不写。
-            if pnl < 0.0 {
-                consecutive_losses = consecutive_losses.saturating_add(1);
-            } else {
-                consecutive_losses = 0;
-                let _ = tx.execute("DELETE FROM engine_state WHERE key='loss_halt_until'", []);
-            }
-            upsert_state(&tx, "consecutive_losses", &consecutive_losses.to_string())?;
-            if consecutive_limit > 0
-                && consecutive_losses >= consecutive_limit
-                && loss_halt_seconds > 0
-            {
-                upsert_state(
-                    &tx,
-                    "loss_halt_until",
-                    &(crate::now() + loss_halt_seconds).to_string(),
-                )?;
-            }
-            if pnl < 0.0 && cooldown_seconds > 0 {
-                tx.execute("INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'symbol') ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind WHERE cooldowns.until_ts<excluded.until_ts", (&symbol, crate::now() + cooldown_seconds, format!("本笔亏损 {pnl:.4} USDT"))).map_err(|e| e.to_string())?;
-            } else if pnl >= 0.0 {
-                tx.execute(
-                    "DELETE FROM cooldowns WHERE symbol=?1 AND kind='symbol'",
-                    [&symbol],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            // 全局冷却：亏损平仓后除标的自身冷却外，再对全部新开仓关门一段时间。
-            // 盈利不写全局行，也不清掉既有的全局冷却（那段时间本来就该空仓）。
-            if pnl < 0.0 && global_cooldown_seconds > 0 {
-                tx.execute(
-                    "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'global') \
-                     ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
-                     WHERE cooldowns.until_ts<excluded.until_ts",
-                    (
-                        GLOBAL_COOLDOWN_SYMBOL,
-                        crate::now() + global_cooldown_seconds,
-                        format!("全局冷却: 本笔亏损 {pnl:.4} USDT"),
-                    ),
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            upsert_state(
-                &tx,
-                &format!("cooldown_close.{mode}.{id}"),
-                &crate::now().to_string(),
-            )?;
-        }
+        // 连亏计数与全局冷却在平仓落账（execution::write_close）时更新：
+        // 交易所保护单触发、手动平仓都不经过本事务，不能在这里回扫。
         let ai_cfg = crate::ai_client::read_ai_config_conn(&tx);
         let (review_cache_ttl_sec, review_concurrency) = Self::review_config(&tx);
         let drafts = if engine_is_enabled && !report.ai_symbols.is_empty() {
@@ -2567,16 +2486,9 @@ impl EngineRuntime {
     }
 
     fn risk_settings(tx: &rusqlite::Transaction<'_>) -> Result<Value, String> {
-        Ok(tx
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='risk'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(|| crate::settings_api::defaults_of("risk")))
+        // 合并默认组：新增的配置键（如 min_reward_risk_ratio / correlation_clusters）
+        // 对存量库立即可见，不需要把阈值或名单写死在代码里。
+        Ok(crate::settings_api::group_value_public(tx, "risk"))
     }
 
     /// 装载可撮合的持仓。
@@ -2605,7 +2517,8 @@ fn managed_positions(
             let mut stmt = tx
                 .prepare(
 "SELECT id,symbol,side,qty,entry_price,sl_price,tp_price,peak_price,COALESCE(trough_price,0),\
-                     initial_sl_price,signal_score,partial_taken_at,opened_at FROM positions \
+                     initial_sl_price,signal_score,partial_taken_at,opened_at,COALESCE(leverage,1) \
+                     FROM positions \
                      WHERE mode=?1 AND status='open' ORDER BY opened_at,id",
                 )
                 .map_err(|error| error.to_string())?;
@@ -2625,7 +2538,7 @@ fn managed_positions(
                         row.get::<_, Option<f64>>(10)?.unwrap_or(0.0),
                         row.get::<_, Option<i64>>(11)?,
                         row.get::<_, Option<i64>>(12)?.unwrap_or(0),
-
+                        row.get::<_, Option<f64>>(13)?.unwrap_or(1.0),
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -2648,7 +2561,7 @@ fn managed_positions(
             signal_score,
             partial,
             opened_at,
-
+            leverage,
         ) in rows
         {
             // 交易所已无该仓位、正在等归因窗口：不要按本地行情再生成管仓单，
@@ -2739,6 +2652,8 @@ fn managed_positions(
                 partial_taken: partial.is_some(),
                 score,
                 age_sec: crate::now().saturating_sub(opened_at),
+                leverage,
+                held_minutes: crate::now().saturating_sub(opened_at).max(0) as f64 / 60.0,
             });
         }
         Ok((symbols, positions))
@@ -3228,12 +3143,27 @@ let locals: Vec<(String, String, f64, i64)> = {
                     )
                     .await
                     .unwrap_or_default();
+                    // 保护单走 Algo 接口，触发后的成交单 orderId 与 algoId 不同，
+                    // 必须补查历史 Algo 单才能认出 stop_loss / take_profit。
+                    let algo_orders = crate::live::query_all_algo_orders(
+                        &mut gate,
+                        &gateway,
+                        &creds.base,
+                        &creds.api_key,
+                        &creds.secret,
+                        &symbol,
+                        start_ms,
+                        creds.recv_window_ms,
+                    )
+                    .await
+                    .unwrap_or_default();
                     let local_purposes = self.local_exit_purposes(&symbol);
                     attributed = crate::exit_attribution::attribute_exit(
                         &side,
                         opened_at,
                         &trades,
                         &orders,
+                        &algo_orders,
                         &local_purposes,
                     );
                 }
@@ -3261,6 +3191,18 @@ let locals: Vec<(String, String, f64, i64)> = {
                 exit_price,
                 &reason,
             )? {
+                // 触发腿已经成交：把本地保护单推进到 FILLED，避免面板一直显示 ACCEPTED。
+                if let Some(algo_id) = evidence
+                    .as_ref()
+                    .and_then(|value| value["algo_order"]["algoId"].as_str())
+                    .filter(|id| !id.is_empty())
+                {
+                    let _ = tx.execute(
+                        "UPDATE orders SET status='FILLED', price=?1 \
+                         WHERE mode='live' AND symbol=?2 AND exchange_order_id=?3",
+                        (exit_price, &symbol, algo_id),
+                    );
+                }
                 tx.commit().map_err(|error| error.to_string())?;
                 // 交易所止损/手动平仓也必须进入复盘与败率归因，
                 // 否则快速对账路径会漏掉 observe_loss。
@@ -3370,7 +3312,9 @@ let locals: Vec<(String, String, f64, i64)> = {
             daily_loss_limit_pct: risk_cfg["daily_loss_limit_pct"].as_f64().unwrap_or(25.0),
             max_drawdown_pct: risk_cfg["max_drawdown_pct"].as_f64().unwrap_or(50.0),
             consecutive_losses: int_state("consecutive_losses")?,
-            consecutive_loss_limit: risk_cfg["consecutive_loss_limit"].as_i64().unwrap_or(4),
+            consecutive_loss_limit: risk_cfg["consecutive_loss_limit"]
+                .as_i64()
+                .unwrap_or(i64::MAX),
             cooldown_until: int_state("loss_halt_until")?,
             now,
             halted: state("halted")?.unwrap_or_default(),
@@ -5159,10 +5103,18 @@ let locals: Vec<(String, String, f64, i64)> = {
             .map_err(|e| e.to_string())?;
         let (mut count, mut same, mut correlated, mut same_notional) = (0, 0, 0, notional);
         let (mut total, mut group) = (notional, notional);
+        let clusters = correlation_clusters(&cfg);
         for row in rows {
             let (held, direction, qty, fallback) = row.map_err(|e| e.to_string())?;
             if held == symbol {
                 return Ok(Some(format!("{symbol} 已有持仓")));
+            }
+            // 同一标的的杠杆/反向 ETF 不能同时持有两条腿：方向看似对冲，
+            // 但两条腿各自带止损，一次插针会把两边同时扫掉（SOXL/SOXS 双杀）。
+            if same_equity_cluster(&held, symbol, &clusters) {
+                return Ok(Some(format!(
+                    "{held} 与 {symbol} 属于同一标的的杠杆/反向组合，禁止同时持有"
+                )));
             }
             let price = snapshot
                 .markets
@@ -8159,6 +8111,71 @@ fn correlated_symbols(a: &str, b: &str) -> bool {
     let base = |s: &str| s.strip_suffix("USDT").unwrap_or(s).to_string();
     let (a, b) = (base(a), base(b));
     !a.is_empty() && a == b
+}
+
+/// 时间阶梯止盈表：[[分钟, 保证金收益率%]]，按分钟升序。
+fn roi_table(value: &Value) -> Vec<(f64, f64)> {
+    let mut rows: Vec<(f64, f64)> = value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|row| {
+                    let pair = row.as_array()?;
+                    if pair.len() < 2 {
+                        return None;
+                    }
+                    let minutes = pair[0].as_f64()?;
+                    let pct = pair[1].as_f64()?;
+                    (minutes.is_finite() && minutes >= 0.0 && pct.is_finite() && pct >= 0.0)
+                        .then_some((minutes, pct))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|left, right| left.0.total_cmp(&right.0));
+    rows
+}
+
+/// 同一标的的杠杆/反向组合名单来自 risk.correlation_clusters 配置，
+/// 代码只负责匹配，不再内置任何标的。
+fn correlation_clusters(cfg: &Value) -> Vec<Vec<String>> {
+    cfg["correlation_clusters"]
+        .as_array()
+        .map(|clusters| {
+            clusters
+                .iter()
+                .filter_map(|cluster| {
+                    let symbols: Vec<String> = cluster
+                        .as_array()?
+                        .iter()
+                        .filter_map(|symbol| {
+                            symbol.as_str().map(|text| {
+                                let text = text.trim().to_ascii_uppercase();
+                                text.strip_suffix("USDT").unwrap_or(&text).to_string()
+                            })
+                        })
+                        .collect();
+                    (!symbols.is_empty()).then_some(symbols)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 同一标的的杠杆/反向 ETF 组合。两条腿同时在场等于把两笔仓位绑在同一个
+/// 价格上：方向看似对冲，但各自带止损，一次插针会同时扫掉两边。
+fn same_equity_cluster(a: &str, b: &str, clusters: &[Vec<String>]) -> bool {
+    fn base(symbol: &str) -> &str {
+        symbol.strip_suffix("USDT").unwrap_or(symbol)
+    }
+    let (a, b) = (base(a), base(b));
+    if a == b {
+        return true;
+    }
+    clusters.iter().any(|cluster| {
+        cluster.iter().any(|symbol| symbol == a) && cluster.iter().any(|symbol| symbol == b)
+    })
 }
 
 #[cfg(test)]
@@ -12577,6 +12594,45 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         });
         let reason = combo_check(&db, cfg, "SOLUSDT", "short", 100.0).unwrap();
         assert_eq!(reason, None, "反向开仓不受同向与相关性限制: {reason:?}");
+    }
+
+    #[test]
+    fn inverse_etf_symbols_share_one_cluster() {
+        let cfg = serde_json::json!({
+            "correlation_clusters": [
+                ["SOXL", "SOXS"],
+                ["TQQQ", "SQQQ"],
+                ["SKHYNIX", "CSOPSKHYNIX2L"]
+            ]
+        });
+        let clusters = correlation_clusters(&cfg);
+        assert!(same_equity_cluster("SOXLUSDT", "SOXSUSDT", &clusters));
+        assert!(same_equity_cluster("TQQQUSDT", "SQQQUSDT", &clusters));
+        assert!(same_equity_cluster(
+            "SKHYNIXUSDT",
+            "CSOPSKHYNIX2LUSDT",
+            &clusters
+        ));
+        assert!(same_equity_cluster("SOXLUSDT", "SOXLUSDT", &clusters));
+        assert!(!same_equity_cluster("SOXLUSDT", "BTCUSDT", &clusters));
+    }
+
+    #[test]
+    fn inverse_etf_pair_is_rejected_regardless_of_side() {
+        let db = combo_db(&[("SOXLUSDT", "long", 1.0, 100.0)]);
+        let cfg = serde_json::json!({
+            "max_same_direction": 0,
+            "correlation_limit": 0,
+            "direction_exposure_limit_pct": 1000.0,
+            "max_exposure_pct": 10000.0,
+            "category_exposure_limit_pct": 0.0,
+            "correlation_clusters": [["SOXL", "SOXS"]],
+        });
+        let reason = combo_check(&db, cfg, "SOXSUSDT", "short", 100.0).unwrap();
+        assert!(
+            reason.unwrap_or_default().contains("同一标的"),
+            "反向 ETF 的另一条腿必须被拒绝"
+        );
     }
 
     #[test]

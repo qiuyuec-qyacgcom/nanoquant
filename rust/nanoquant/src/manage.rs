@@ -45,6 +45,10 @@ pub struct ManagedPosition {
     pub score: f64,
     /// 持仓时长（秒）：8h 仍未达到 1R 时收紧止损。
     pub age_sec: i64,
+    /// 开仓杠杆：时间阶梯止盈按保证金收益率计算，需要它把价格变动换算成 ROI。
+    pub leverage: f64,
+    /// 持仓时长（分钟）：供时间阶梯止盈查表。
+    pub held_minutes: f64,
 }
 
 /// 管仓参数。
@@ -66,12 +70,21 @@ pub struct ManageConfig {
     pub stale_exit_hours: f64,
     /// 时间止损要求的最低 R；低于它才收紧。
     pub stale_min_r: f64,
+    /// 时间阶梯止盈的 R 门槛：达到该 R 倍数后才启用 roi_table，0 表示不设门槛。
+    pub roi_min_r: f64,
+    /// 时间阶梯止盈 [[分钟, 保证金收益率%]]；随持仓时间递减止盈目标。
+    pub roi_table: Vec<(f64, f64)>,
     pub qty_step: f64,
     pub min_qty: f64,
 }
 
 pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     let direction = if pos.side == "long" { 1.0 } else { -1.0 };
+    let price_pct = if pos.entry_price > 0.0 {
+        (pos.mark_price - pos.entry_price) * direction / pos.entry_price * 100.0
+    } else {
+        0.0
+    };
 
     // ATR 保护价优先：止损距离由波动决定，不能被保证金收益率抢先。
     if pos.sl_price > 0.0 && hit(direction, pos.mark_price, pos.sl_price, true) {
@@ -96,6 +109,19 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
         };
     }
 
+    // 时间阶梯止盈：持仓越久，要求的保证金收益率越低；先用 R 门槛过滤，
+    // 避免刚开仓的小波动就被阶梯扫出。
+    if let Some(target) = roi_target(&cfg.roi_table, pos.held_minutes) {
+        let roi_pct = price_pct * pos.leverage.max(1.0);
+        let r_ok = cfg.roi_min_r <= 0.0
+            || partial_tp_r(&pos.side, pos.entry_price, pos.initial_sl, pos.mark_price)
+                >= cfg.roi_min_r;
+        if r_ok && roi_pct >= target {
+            return ManageAction::Close {
+                reason: ExitReason::RoiTarget.as_str().to_string(),
+            };
+        }
+    }
 
     if cfg.trailing_pct > 0.0 && pos.peak_price > 0.0 && pos.entry_price > 0.0 {
         // 激活门槛必须用初始风险：保本上移后当前 sl_price 会贴近成本，
@@ -184,6 +210,15 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
 }
 
 
+/// 时间阶梯累计止盈目标：取所有 `分钟 <= 当前持仓` 档位里最大的时间档。
+pub(crate) fn roi_target(table: &[(f64, f64)], minutes: f64) -> Option<f64> {
+    table
+        .iter()
+        .filter(|(at, _)| minutes >= *at)
+        .max_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(_, pct)| *pct)
+}
+
 fn hit(direction: f64, mark: f64, level: f64, is_stop: bool) -> bool {
     if direction > 0.0 {
         if is_stop {
@@ -243,6 +278,8 @@ mod tests {
             partial_taken: false,
             score: 0.0,
             age_sec: 0,
+            leverage: 10.0,
+            held_minutes: 0.0,
         }
     }
 
@@ -256,6 +293,8 @@ mod tests {
             breakeven_at_r: 1.0,
             stale_exit_hours: 0.0,
             stale_min_r: 1.0,
+            roi_min_r: 0.0,
+            roi_table: Vec::new(),
             qty_step: 0.001,
             min_qty: 0.001,
         }
@@ -456,4 +495,86 @@ mod tests {
         }
     }
 
+    #[test]
+    fn time_ladder_closes_when_roi_reaches_threshold() {
+        let mut pos = long_pos();
+        pos.sl_price = 95.0;
+        pos.initial_sl = 95.0;
+        pos.tp_price = 0.0;
+        pos.mark_price = 100.5; // 价格 +0.5% × 10x = 保证金 +5%
+        pos.held_minutes = 31.0;
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.trailing_pct = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.roi_table = vec![
+            (0.0, 0.8),
+            (15.0, 0.6),
+            (30.0, 0.45),
+            (60.0, 0.3),
+            (120.0, 0.2),
+        ];
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::RoiTarget.as_str().to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn time_ladder_holds_below_threshold() {
+        let mut pos = long_pos();
+        pos.sl_price = 95.0;
+        pos.initial_sl = 95.0;
+        pos.tp_price = 0.0;
+        pos.mark_price = 100.05; // 保证金 +0.5%，低于 0.8% 档位
+        pos.held_minutes = 10.0;
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.trailing_pct = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.roi_table = vec![(0.0, 0.8), (15.0, 0.6), (30.0, 0.45)];
+        assert_eq!(manage(&pos, &config), ManageAction::Hold);
+    }
+
+    #[test]
+    fn roi_min_r_gates_the_time_ladder() {
+        let mut pos = long_pos();
+        pos.sl_price = 0.0;
+        pos.initial_sl = 98.0;
+        pos.tp_price = 0.0;
+        pos.held_minutes = 31.0;
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.trailing_pct = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.roi_table = vec![(0.0, 0.3)];
+        config.roi_min_r = 1.0;
+
+        pos.mark_price = 101.6; // 0.8R：ROI 已超 0.3%，但 R 门槛未到
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Hold,
+            "r < roi_min_r 时不得触发时间阶梯止盈"
+        );
+
+        pos.mark_price = 102.0; // 1.0R
+        assert_eq!(
+            manage(&pos, &config),
+            ManageAction::Close {
+                reason: ExitReason::RoiTarget.as_str().to_string()
+            },
+            "r >= roi_min_r 后按 roi_table 执行"
+        );
+    }
+
+    #[test]
+    fn roi_target_picks_the_latest_time_threshold() {
+        let table = [(0.0, 0.8), (15.0, 0.6), (30.0, 0.45)];
+        assert_eq!(roi_target(&table, 0.0), Some(0.8));
+        assert_eq!(roi_target(&table, 20.0), Some(0.6));
+        assert_eq!(roi_target(&table, 31.0), Some(0.45));
+        assert_eq!(roi_target(&[], 31.0), None);
+    }
 }

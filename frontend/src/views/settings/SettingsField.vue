@@ -40,13 +40,13 @@ const selectedModel = computed(
   () => (props.models || []).find((model) => model.id === Number(props.selectedModelId || 0)) || null,
 )
 const isWide = computed(() =>
-  ['json', 'tags', 'time-windows', 'time-range'].includes(props.field.widget),
+  ['json', 'roi', 'tags', 'time-windows', 'time-range'].includes(props.field.widget),
 )
 const defaultText = computed(() => shortFieldValue(props.defaultValue))
 const showDefault = computed(
   () =>
     props.defaultValue !== undefined &&
-    !['json', 'tags', 'time-windows', 'time-range', 'model'].includes(
+    !['json', 'roi', 'tags', 'time-windows', 'time-range', 'model'].includes(
       props.field.widget,
     ),
 )
@@ -239,6 +239,43 @@ const emptyModel: ModelOption = {
   enabled: false,
 }
 
+/** 时间阶梯止盈：两列档位编辑器，保存为 [[分钟, 保证金收益率%], ...] */
+function roiRows(): number[][] {
+  const raw = props.modelValue
+  return Array.isArray(raw)
+    ? raw.map((row: any) => [Number(row?.[0] ?? 0), Number(row?.[1] ?? 0)])
+    : []
+}
+
+function setRoiCell(index: number, column: 0 | 1, event: Event) {
+  const rows = roiRows()
+  if (!rows[index]) return
+  const value = Number((event.target as HTMLInputElement).value)
+  rows[index][column] = Number.isFinite(value) ? value : 0
+  emit('update:modelValue', rows)
+}
+
+function addRoiTier() {
+  const rows = roiRows()
+  if (rows.length >= 12) return
+  const last = rows[rows.length - 1]
+  rows.push([
+    last ? Math.min(2880, Number(last[0]) + 15) : 0,
+    last ? Number(Math.max(0.05, Number(last[1]) * 0.75).toFixed(2)) : 0.8,
+  ])
+  emit('update:modelValue', rows)
+}
+
+function removeRoiTier(index: number) {
+  const rows = roiRows()
+  rows.splice(index, 1)
+  emit('update:modelValue', rows)
+}
+
+function clearRoiTiers() {
+  emit('update:modelValue', [])
+}
+
 const MONO_KEYS = new Set(['base_url', 'proxy'])
 </script>
 
@@ -317,6 +354,54 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
           @change="applyJson"
         />
         <span v-if="jsonError" class="down" style="font-size: 11px">{{ jsonError }}</span>
+      </div>
+
+      <!-- 时间阶梯止盈：分钟 + 保证金收益率，两列档位 -->
+      <div v-else-if="field.widget === 'roi'" class="roi-editor">
+        <div class="roi-head">
+          <span>持仓分钟</span>
+          <span>盈利达 % 自动平仓</span>
+          <span></span>
+        </div>
+        <div v-for="(tier, index) in modelValue || []" :key="index" class="roi-row">
+          <input
+            type="number"
+            min="0"
+            max="2880"
+            step="1"
+            class="input mono"
+            :value="tier[0]"
+            @input="setRoiCell(index, 0, $event)"
+          />
+          <input
+            type="number"
+            min="0"
+            max="50"
+            step="0.05"
+            class="input mono"
+            :value="tier[1]"
+            @input="setRoiCell(index, 1, $event)"
+          />
+          <button class="btn btn-xs btn-danger" title="删除该档" @click="removeRoiTier(index)">
+            ✕
+          </button>
+        </div>
+        <div v-if="!(modelValue || []).length" class="hint">
+          没有档位 = 关闭时间阶梯止盈
+        </div>
+        <div class="row" style="gap: 8px; margin-top: 6px; flex-wrap: wrap">
+          <button class="btn btn-xs" :disabled="(modelValue || []).length >= 12" @click="addRoiTier">
+            + 添加一档
+          </button>
+          <button
+            class="btn btn-xs btn-ghost"
+            :disabled="!(modelValue || []).length"
+            @click="clearRoiTiers"
+          >
+            清空（关闭）
+          </button>
+          <span class="hint">最多 12 档；保存后自动按分钟升序生效</span>
+        </div>
       </div>
 
       <!-- 交易时段：可视化起止时间，避免手输 HH:MM-HH:MM -->
@@ -583,6 +668,35 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
 @media (max-width: 980px) {
   .field-row {
     grid-column: 1 / -1;
+  }
+}
+
+/* ------------------------------------------------ 时间阶梯止盈档位编辑器 */
+.roi-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.roi-head,
+.roi-row {
+  display: grid;
+  grid-template-columns: minmax(88px, 1fr) minmax(110px, 1fr) 28px;
+  gap: 8px;
+  align-items: center;
+}
+.roi-head {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.roi-row .input {
+  padding: 5px 8px;
+}
+@media (max-width: 560px) {
+  .roi-head,
+  .roi-row {
+    grid-template-columns: minmax(70px, 1fr) minmax(88px, 1fr) 26px;
+    gap: 5px;
   }
 }
 

@@ -1109,6 +1109,9 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
     if cfg.partial_tp_at_r <= 0.0 {
         cfg.partial_tp_at_r = 1.0;
     }
+    // 这个自检只验证部分止盈/保本链路；时间阶梯止盈有独立用例，
+    // 不能让它在同一组固定输入里抢先命中。
+    cfg.roi_table.clear();
     let risk = 5.0;
     let entry = 100.0;
     let mut base = ManagedPosition {
@@ -1123,6 +1126,8 @@ fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
         partial_taken: false,
         score: 0.0,
         age_sec: 0,
+        leverage: 10.0,
+        held_minutes: 0.0,
     };
     let expected_qty = {
         let raw = base.qty * cfg.partial_tp_ratio;

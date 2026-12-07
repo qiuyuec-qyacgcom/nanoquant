@@ -145,6 +145,8 @@ mod tests {
             breakeven_at_r: 1.0,
             stale_exit_hours: 0.0,
             stale_min_r: 1.0,
+            roi_min_r: 0.0,
+            roi_table: Vec::new(),
             qty_step: 0.001,
             min_qty: 0.001,
         }
@@ -220,6 +222,8 @@ mod tests {
             partial_taken: false,
             score: 0.0,
             age_sec: 0,
+            leverage: 10.0,
+            held_minutes: 0.0,
         };
         let candidates = vec![Candidate {
             symbol: "BTCUSDT".to_string(),

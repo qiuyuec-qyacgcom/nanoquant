@@ -90,6 +90,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
 
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
+    // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。
+    ("risk", "min_reward_risk_ratio", 1.0, 10.0, 0.05),
 
     ("risk", "min_equity_usdt", 0.0, 100000.0, 0.1),
     ("risk", "fee_rate_taker", 0.0, 0.01, 0.0001),
@@ -120,6 +122,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "data_stale_mult", 1.0, 10.0, 0.1),
     ("strategy", "partial_tp_at_r", 0.0, 20.0, 0.1),
     ("strategy", "partial_tp_ratio", 0.0, 1.0, 0.01),
+    // 时间阶梯止盈的 R 门槛；0 表示不设门槛。
+    ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
     ("strategy", "max_spread_bps", 0.0, 1000.0, 0.5),
     ("strategy", "funding_veto_bps", 0.0, 50.0, 0.5),
 

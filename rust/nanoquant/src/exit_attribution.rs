@@ -19,12 +19,16 @@ pub(crate) struct ExitAttribution {
 ///
 /// - `opened_at` 是秒；币安成交时间是毫秒。
 /// - 只认与仓位方向相反的成交：多仓由 SELL 平，空仓由 BUY 平。
+/// - `venue_algo_orders` 是 `/fapi/v1/allAlgoOrders` 的历史保护单。Algo 保护单
+///   触发后交易所会新生成一笔 MARKET 单，orderId 与 algoId 不同，只能靠
+///   `actualOrderId` 找回原保护单；否则止损会被误记成 `venue_sync`。
 /// - 返回 `None` 表示没有可用的反向成交，调用方回退标记价 + `venue_sync`。
 pub(crate) fn attribute_exit(
     position_side: &str,
     opened_at: i64,
     venue_trades: &[Value],
     venue_orders: &[Value],
+    venue_algo_orders: &[Value],
     local_purposes: &BTreeMap<String, String>,
 ) -> Option<ExitAttribution> {
     let close_side = match position_side {
@@ -48,54 +52,81 @@ pub(crate) fn attribute_exit(
     candidates.sort_by_key(|trade| trade_time_ms(trade));
 
     // ① 本地订单 purpose 最可信：引擎自己发的止损/止盈单，交易所回报的 orderId 能对上。
+    //    Algo 保护单触发时成交的是另一笔 MARKET 单，先用 actualOrderId 找回 algoId。
     if let Some(trade) = candidates.iter().rev().find(|trade| {
         let order_id = order_id_of(trade);
         local_purposes.contains_key(&order_id)
+            || trade_algo_order(trade, venue_algo_orders)
+                .map(|order| local_purposes.contains_key(&id_text(&order["algoId"])))
+                .unwrap_or(false)
     }) {
         let order_id = order_id_of(trade);
+        let algo = trade_algo_order(trade, venue_algo_orders);
         let reason = local_purposes
             .get(&order_id)
+            .or_else(|| {
+                algo.and_then(|order| local_purposes.get(&id_text(&order["algoId"])))
+            })
             .cloned()
             .unwrap_or_else(|| "venue_sync".to_string());
-        return Some(attribution(trade, &reason, venue_orders, &order_id));
+        return Some(attribution(
+            trade,
+            &reason,
+            venue_orders,
+            algo,
+            &order_id,
+        ));
     }
 
     // ② 交易所订单类型：条件单触发、强平都能直接从 type 判断。
-    if let Some((trade, reason)) = candidates.iter().rev().find_map(|trade| {
+    //    触发单本身可能是 MARKET，必须再查同 symbol 的历史 Algo 单。
+    if let Some((trade, reason, algo)) = candidates.iter().rev().find_map(|trade| {
         let order_id = order_id_of(trade);
+        let algo = trade_algo_order(trade, venue_algo_orders);
         let reason = venue_orders
             .iter()
             .find(|order| order_id_of(order) == order_id)
             .and_then(|order| map_order_type(order["type"].as_str().unwrap_or("")))
-            .map(str::to_string);
-        reason.map(|reason| (*trade, reason))
+            .map(str::to_string)
+            .or_else(|| algo.and_then(algo_order_type));
+        reason.map(|reason| (*trade, reason, algo))
     }) {
-        let order_id = order_id_of(trade);
-        return Some(attribution(trade, &reason, venue_orders, &order_id));
+        let order_id = order_id_of(&trade);
+        return Some(attribution(&trade, &reason, venue_orders, algo, &order_id));
     }
 
     // ③ 有成交但认不出订单：保留成交价，原因回退同步，至少不再用标记价估盈亏。
     let trade = candidates.last().copied()?;
     let order_id = order_id_of(&trade);
-    Some(attribution(&trade, "venue_sync", venue_orders, &order_id))
+    let algo = trade_algo_order(&trade, venue_algo_orders);
+    Some(attribution(
+        &trade,
+        "venue_sync",
+        venue_orders,
+        algo,
+        &order_id,
+    ))
 }
 
 fn attribution(
     trade: &Value,
     reason: &str,
     venue_orders: &[Value],
+    algo_order: Option<&Value>,
     order_id: &str,
 ) -> ExitAttribution {
     let order = venue_orders
         .iter()
         .find(|order| order_id_of(order) == order_id)
         .map(compact_order);
+    let algo_order = algo_order.map(compact_algo_order);
     ExitAttribution {
         reason: reason.to_string(),
         exit_price: number(&trade["price"]),
         evidence: json!({
             "trade": compact_trade(trade),
             "order": order,
+            "algo_order": algo_order,
         }),
     }
 }
@@ -124,6 +155,41 @@ fn compact_order(order: &Value) -> Value {
     })
 }
 
+fn compact_algo_order(order: &Value) -> Value {
+    json!({
+        "algoId": id_text(&order["algoId"]),
+        "actualOrderId": id_text(&order["actualOrderId"]),
+        "type": order["orderType"].as_str().or_else(|| order["type"].as_str()).unwrap_or(""),
+        "status": order["algoStatus"].as_str().or_else(|| order["status"].as_str()).unwrap_or(""),
+        "side": order["side"],
+        "triggerPrice": order["triggerPrice"],
+        "closePosition": order["closePosition"],
+        "createTime": order["createTime"].as_i64().or_else(|| order["time"].as_i64()),
+    })
+}
+
+/// 触发保护单后成交单的 orderId 会换成 `actualOrderId`，只能靠它找回原 Algo 单。
+fn trade_algo_order<'a>(trade: &Value, venue_algo_orders: &'a [Value]) -> Option<&'a Value> {
+    let trade_id = order_id_of(trade);
+    if trade_id.is_empty() {
+        return None;
+    }
+    venue_algo_orders.iter().find(|order| {
+        let actual = id_text(&order["actualOrderId"]);
+        let algo = id_text(&order["algoId"]);
+        (!actual.is_empty() && actual != "0" && actual == trade_id)
+            || (!algo.is_empty() && algo == trade_id)
+    })
+}
+
+fn algo_order_type(order: &Value) -> Option<String> {
+    order["orderType"]
+        .as_str()
+        .or_else(|| order["type"].as_str())
+        .and_then(map_order_type)
+        .map(str::to_string)
+}
+
 fn map_order_type(order_type: &str) -> Option<&'static str> {
     match order_type.to_ascii_uppercase().as_str() {
         "STOP" | "STOP_MARKET" | "TRAILING_STOP_MARKET" => Some("stop_loss"),
@@ -136,13 +202,19 @@ fn map_order_type(order_type: &str) -> Option<&'static str> {
 fn order_id_of(value: &Value) -> String {
     ["orderId", "algoId"]
         .iter()
-        .find_map(|key| {
-            value[*key]
-                .as_i64()
-                .map(|id| id.to_string())
-                .or_else(|| value[*key].as_str().map(str::to_string))
-        })
+        .map(|key| id_text(&value[*key]))
+        .find(|id| !id.is_empty())
         .unwrap_or_default()
+}
+
+fn id_text(value: &Value) -> String {
+    if let Some(id) = value.as_i64() {
+        id.to_string()
+    } else if let Some(id) = value.as_u64() {
+        id.to_string()
+    } else {
+        value.as_str().map(str::to_string).unwrap_or_default()
+    }
 }
 
 fn trade_time_ms(trade: &Value) -> i64 {
@@ -179,7 +251,7 @@ mod tests {
         let orders = vec![json!({
             "orderId": 11, "type": "STOP_MARKET", "status": "FILLED", "side": "SELL"
         })];
-        let exit = attribute_exit("long", 1_000, &trades, &orders, &BTreeMap::new()).unwrap();
+        let exit = attribute_exit("long", 1_000, &trades, &orders, &[], &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "stop_loss");
         assert!((exit.exit_price - 95.5).abs() < 1e-9);
         assert_eq!(exit.evidence["order"]["type"], "STOP_MARKET");
@@ -193,7 +265,7 @@ mod tests {
         let orders = vec![json!({
             "orderId": 12, "type": "TAKE_PROFIT_MARKET", "status": "FILLED", "side": "BUY"
         })];
-        let exit = attribute_exit("short", 1_000, &trades, &orders, &BTreeMap::new()).unwrap();
+        let exit = attribute_exit("short", 1_000, &trades, &orders, &[], &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "take_profit");
     }
 
@@ -210,6 +282,7 @@ mod tests {
             1_000,
             &trades,
             &orders,
+            &[],
             &purposes(&[("13", "partial_take_profit")]),
         )
         .unwrap();
@@ -224,7 +297,7 @@ mod tests {
         let orders = vec![json!({
             "orderId": 14, "type": "LIQUIDATION", "status": "FILLED", "side": "SELL"
         })];
-        let exit = attribute_exit("long", 1_000, &trades, &orders, &BTreeMap::new()).unwrap();
+        let exit = attribute_exit("long", 1_000, &trades, &orders, &[], &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "liquidation");
     }
 
@@ -233,7 +306,7 @@ mod tests {
         let trades = vec![json!({
             "orderId": 15, "side": "SELL", "price": "97", "qty": "1", "time": 2_000_000
         })];
-        let exit = attribute_exit("long", 1_000, &trades, &[], &BTreeMap::new()).unwrap();
+        let exit = attribute_exit("long", 1_000, &trades, &[], &[], &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "venue_sync");
         assert!((exit.exit_price - 97.0).abs() < 1e-9);
     }
@@ -244,7 +317,7 @@ mod tests {
             json!({"orderId": 16, "side": "BUY", "price": "100", "qty": "1", "time": 2_000_000}),
             json!({"orderId": 17, "side": "SELL", "price": "95", "qty": "1", "time": 500_000}),
         ];
-        assert!(attribute_exit("long", 1_000, &trades, &[], &BTreeMap::new()).is_none());
+        assert!(attribute_exit("long", 1_000, &trades, &[], &[], &BTreeMap::new()).is_none());
     }
 
     #[test]
@@ -253,7 +326,57 @@ mod tests {
             json!({"orderId": 18, "side": "SELL", "price": "98", "qty": "1", "time": 2_000_000}),
             json!({"orderId": 19, "side": "SELL", "price": "96", "qty": "1", "time": 3_000_000}),
         ];
-        let exit = attribute_exit("long", 1_000, &trades, &[], &BTreeMap::new()).unwrap();
+        let exit = attribute_exit("long", 1_000, &trades, &[], &[], &BTreeMap::new()).unwrap();
         assert!((exit.exit_price - 96.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn algo_trigger_fill_matches_actual_order_id() {
+        // 保护单 algoId 是 4000；触发后交易所生成 orderId=777 的 MARKET 单。
+        let trades = vec![json!({
+            "orderId": 777, "side": "SELL", "price": "95", "qty": "1", "time": 2_000_000
+        })];
+        let orders = vec![json!({
+            "orderId": 777, "type": "MARKET", "status": "FILLED", "side": "SELL"
+        })];
+        let algos = vec![json!({
+            "algoId": 4000, "actualOrderId": 777, "orderType": "STOP_MARKET",
+            "algoStatus": "FINISHED", "side": "SELL", "closePosition": true
+        })];
+        let exit = attribute_exit("long", 1_000, &trades, &orders, &algos, &BTreeMap::new()).unwrap();
+        assert_eq!(exit.reason, "stop_loss");
+        assert_eq!(exit.evidence["algo_order"]["algoId"], "4000");
+        assert_eq!(exit.evidence["algo_order"]["actualOrderId"], "777");
+    }
+
+    #[test]
+    fn local_algo_purpose_wins_when_actual_order_id_matches() {
+        let trades = vec![json!({
+            "orderId": 888, "side": "BUY", "price": "105", "qty": "1", "time": 2_000_000
+        })];
+        let algos = vec![json!({
+            "algoId": 5000, "actualOrderId": 888, "orderType": "STOP_MARKET"
+        })];
+        let exit = attribute_exit(
+            "short",
+            1_000,
+            &trades,
+            &[],
+            &algos,
+            &purposes(&[("5000", "take_profit")]),
+        )
+        .unwrap();
+        assert_eq!(exit.reason, "take_profit", "本地 purpose 必须优先于交易所类型");
+    }
+
+    #[test]
+    fn unknown_market_fill_keeps_algo_evidence() {
+        let trades = vec![json!({
+            "orderId": 999, "side": "SELL", "price": "97", "qty": "1", "time": 2_000_000
+        })];
+        let algos = vec![json!({"algoId": 6000, "actualOrderId": "999"})];
+        let exit = attribute_exit("long", 1_000, &trades, &[], &algos, &BTreeMap::new()).unwrap();
+        assert_eq!(exit.reason, "venue_sync");
+        assert_eq!(exit.evidence["algo_order"]["algoId"], "6000");
     }
 }

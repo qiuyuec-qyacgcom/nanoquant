@@ -174,12 +174,27 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     let leverage = atr_leverage_cap(input.risk, input.atr_pct)
         .map_or(leverage, |cap| leverage.min(cap));
     let margin_pct = input.risk["margin_pct"].as_f64().unwrap_or(20.0);
+    // 止损与止盈同源：SL 价差 = stop_distance_atr_mult × ATR%，不再由模型建议距离决定。
+    let stop_mult = input.risk["stop_distance_atr_mult"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(2.0);
+    let stop_pct = (stop_mult * input.atr_pct).clamp(0.5, 8.0);
     // 止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，不再按保证金收益率换算。
+    // 盈亏比下限来自 risk.min_reward_risk_ratio：TP 至少是 SL 的该倍数。
+    // TP 比 SL 近时，40% 左右的胜率扣费后必亏；止损被 ATR 上限钳制时
+    // 也按实际止损距离守住这个比例。
+    let min_rr = input.risk["min_reward_risk_ratio"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(0.0);
     let take_profit_mult = input.strategy["take_profit_atr_mult"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.5);
-    let tp_move_pct = (take_profit_mult * input.atr_pct).clamp(0.1, 50.0);
+    let tp_move_pct = (take_profit_mult * input.atr_pct)
+        .max(stop_pct * min_rr)
+        .clamp(0.1, 50.0);
     let base_price = input.mark_price;
     let take_profit = if take_profit_mult > 0.0 && input.atr_pct > 0.0 {
         match action {
@@ -190,12 +205,6 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     } else {
         0.0
     };
-    // 止损与止盈同源：SL 价差 = stop_distance_atr_mult × ATR%，不再由模型建议距离决定。
-    let stop_mult = input.risk["stop_distance_atr_mult"]
-        .as_f64()
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(2.0);
-    let stop_pct = (stop_mult * input.atr_pct).clamp(0.5, 8.0);
     let stop_price = match action {
         Action::Long => base_price * (1.0 - stop_pct / 100.0),
         Action::Short => base_price * (1.0 + stop_pct / 100.0),
@@ -275,12 +284,13 @@ mod tests {
             "local_leverage_score_weight": 10.0,
             "margin_pct": 15.0,
             "stop_distance_atr_mult": 1.8,
+            "min_reward_risk_ratio": 1.25,
         })
     }
 
     fn strategy() -> Value {
         json!({
-            "take_profit_atr_mult": 2.0,
+            "take_profit_atr_mult": 2.5,
         })
     }
 
@@ -335,7 +345,7 @@ mod tests {
             model_version: "nq-qxqy-1.0.0",
         });
         assert!(
-            (entry.take_profit - 102.4).abs() < 1e-9,
+            (entry.take_profit - 103.0).abs() < 1e-9,
             "TP 价差应等于 take_profit_atr_mult × ATR%：{}",
             entry.take_profit
         );
@@ -381,6 +391,55 @@ mod tests {
     }
 
     #[test]
+    fn take_profit_is_at_least_125_times_the_stop() {
+        let entry = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal(Action::Long),
+            mark_price: 100.0,
+            atr_pct: 1.0,
+            risk: &json!({
+                "max_leverage": 20,
+                "min_leverage": 2,
+                "local_leverage_base": 10.0,
+                "local_leverage_score_weight": 10.0,
+                "margin_pct": 15.0,
+                "stop_distance_atr_mult": 2.0,
+                "min_reward_risk_ratio": 1.25,
+            }),
+            strategy: &json!({"take_profit_atr_mult": 1.8}),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert!((entry.stop_price - 98.0).abs() < 1e-9);
+        assert!(
+            (entry.take_profit - 102.5).abs() < 1e-9,
+            "TP 比 SL 近时必须抬到 1.25×SL：{}",
+            entry.take_profit
+        );
+    }
+
+    #[test]
+    fn wider_configured_take_profit_is_kept() {
+        let entry = evaluate_model_entry(&ModelEntryInput {
+            signal: &signal(Action::Long),
+            mark_price: 100.0,
+            atr_pct: 1.0,
+            risk: &json!({
+                "max_leverage": 20,
+                "min_leverage": 2,
+                "local_leverage_base": 10.0,
+                "local_leverage_score_weight": 10.0,
+                "margin_pct": 15.0,
+                "stop_distance_atr_mult": 2.0,
+                "min_reward_risk_ratio": 1.25,
+            }),
+            strategy: &json!({"take_profit_atr_mult": 4.0}),
+            exchange_max_leverage: Some(20),
+            model_version: "nq-qxqy-1.0.0",
+        });
+        assert!((entry.take_profit - 104.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn model_entry_short_stop_is_above_price() {
         let mut signal = signal(Action::Short);
         signal.stop_distance_pct = 2.0;
@@ -397,7 +456,7 @@ mod tests {
         assert!((entry.score + 0.8).abs() < 1e-9, "空头信号分必须为负");
         assert!((entry.quant_score.unwrap() + 0.8).abs() < 1e-9);
         assert!((entry.stop_price - 101.8).abs() < 1e-9);
-        assert!((entry.take_profit - 98.0).abs() < 1e-9);
+        assert!((entry.take_profit - 97.5).abs() < 1e-9);
     }
 
     #[test]

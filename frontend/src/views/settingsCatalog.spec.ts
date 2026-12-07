@@ -96,6 +96,8 @@ describe('参数配置目录', () => {
 
       'trailing_pct',
       'partial_tp_at_r',
+      'roi_table',
+      'roi_min_r',
       'max_spread_bps',
       'entry_high_reverse_enabled',
       'entry_high_reverse_shadow',

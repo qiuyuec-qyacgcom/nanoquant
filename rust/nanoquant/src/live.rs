@@ -424,6 +424,9 @@ pub(crate) fn query_params(
 
 pub(crate) const USER_TRADES_PATH: &str = "/fapi/v1/userTrades";
 pub(crate) const ALL_ORDERS_PATH: &str = "/fapi/v1/allOrders";
+/// 历史保护单（Algo 条件单）。2025-12 起 STOP/TAKE_PROFIT 只走 Algo 接口，
+/// `allOrders` 不再返回它们，触发后的成交单也不会带上 algoId。
+pub(crate) const ALL_ALGO_ORDERS_PATH: &str = "/fapi/v1/allAlgoOrders";
 
 /// 只读查询交易所成交。用于对账归因：先看真实成交，再决定退出原因。
 pub(crate) async fn query_user_trades(
@@ -483,6 +486,51 @@ pub(crate) async fn query_all_orders(
         params,
     )
     .await
+}
+
+/// 只读查询历史保护单。触发后的成交单用 `actualOrderId` 指回这里，
+/// 归因靠它把 MARKET 成交还原成 stop_loss / take_profit。
+pub(crate) async fn query_all_algo_orders(
+    gate: &mut BanGate,
+    gateway: &dyn Gateway,
+    base: &str,
+    api_key: &str,
+    secret: &str,
+    symbol: &str,
+    start_ms: i64,
+    recv_window_ms: i64,
+) -> Result<Vec<Value>, String> {
+    let params = vec![
+        ("symbol".to_string(), symbol.to_string()),
+        ("startTime".to_string(), start_ms.max(0).to_string()),
+        ("limit".to_string(), "100".to_string()),
+        ("recvWindow".to_string(), recv_window_ms.to_string()),
+    ];
+    let request = prepare(
+        gate,
+        base,
+        "GET",
+        ALL_ALGO_ORDERS_PATH,
+        &params,
+        api_key,
+        secret,
+    )
+    .await?;
+    let reply = gateway.send(&request).await;
+    if reply.transport_failed {
+        return Err(format!("{ALL_ALGO_ORDERS_PATH} 请求失败"));
+    }
+    if !(200..300).contains(&reply.status) {
+        return Err(format!("{ALL_ALGO_ORDERS_PATH} 返回 HTTP {}", reply.status));
+    }
+    let value = serde_json::from_str::<Value>(&reply.body)
+        .map_err(|error| format!("{ALL_ALGO_ORDERS_PATH} 回包不可读: {error}"))?;
+    Ok(value
+        .as_array()
+        .cloned()
+        .or_else(|| value["orders"].as_array().cloned())
+        .or_else(|| value["data"].as_array().cloned())
+        .unwrap_or_default())
 }
 
 async fn query_signed_list(

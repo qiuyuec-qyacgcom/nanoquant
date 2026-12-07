@@ -1,6 +1,9 @@
 use crate::manage::ManageAction;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
+/// 全局冷却在 `cooldowns` 里的哨兵 symbol，与 runtime 的入口检查共用同一口径。
+pub(crate) const GLOBAL_COOLDOWN_SYMBOL: &str = "__global__";
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DemoFill {
     pub client_order_id: String,
@@ -207,7 +210,7 @@ fn exit_quality_pcts(side: &str, entry: f64, peak: f64, trough: f64) -> (f64, f6
 fn exit_cause_for_reason(reason: &str) -> String {
     match reason.trim() {
         "stop_loss" | "global_stop_loss" | "sl" => "hard_stop".to_string(),
-        "take_profit" | "global_take_profit" | "tp" => "momentum_tp".to_string(),
+        "take_profit" | "global_take_profit" | "roi_target" | "tp" => "momentum_tp".to_string(),
         "trailing" | "trailing_stop" | "trailing_stop_lock_profit" => "trailing_stop".to_string(),
         "invalidation" => "ai_close".to_string(),
         "partial" | "scale_out" => "scale_out".to_string(),
@@ -717,6 +720,9 @@ fn write_close(
         )
         .map_err(|e| e.to_string())?;
         register_symbol_cooldown(tx, position_id, now, pnl - fee - entry_fee)?;
+        // 连亏与全局冷却必须在平仓落账时就更新：交易所保护单触发、手动平仓
+        // 都不经过主周期事务，靠主周期扫描「最近 2 秒」会永远漏掉这些亏损。
+        register_global_loss_halt(tx, now, pnl - fee - entry_fee)?;
     } else {
         tx.execute(
             "UPDATE positions SET qty=?1,mark_price=?2,partial_taken_at=?3,\
@@ -758,16 +764,10 @@ fn register_symbol_cooldown(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
-    let raw: Option<String> = tx
-        .query_row("SELECT value FROM app_settings WHERE key='risk'", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let minutes = raw
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v["symbol_cooldown_minutes"].as_i64())
-        .unwrap_or(5)
+    let risk = crate::settings_api::group_value_public(tx, "risk");
+    let minutes = risk["symbol_cooldown_minutes"]
+        .as_i64()
+        .unwrap_or(0)
         .clamp(0, 1440);
     // 该笔净盈亏口径：分批平仓时不能用 positions.realized_pnl 的累计值判断。
     if trade_pnl >= 0.0 {
@@ -804,6 +804,87 @@ fn register_symbol_cooldown(
             )
             .map_err(|e| e.to_string())?;
         }
+    }
+    Ok(())
+}
+
+fn table_exists(tx: &Transaction<'_>, name: &str) -> bool {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+/// 连亏计数、冷静期与全局冷却：在平仓落账的同一事务里更新。
+///
+/// 不能依赖主周期回扫 `closed_at >= now - 2s`：交易所保护单触发走 15 秒对账
+/// 平仓、手动平仓走 EngineControl，都落在主周期事务之外，回扫永远看不到，
+/// 连亏熔断因此不会触发。
+fn register_global_loss_halt(
+    tx: &Transaction<'_>,
+    now: i64,
+    trade_pnl: f64,
+) -> Result<(), String> {
+    let state_ready = table_exists(tx, "engine_state");
+    let cooldown_ready = table_exists(tx, "cooldowns");
+    if !state_ready && !cooldown_ready {
+        return Ok(());
+    }
+    let risk = crate::settings_api::group_value_public(tx, "risk");
+    let limit = risk["consecutive_loss_limit"].as_i64().unwrap_or(0);
+    let cooldown_seconds = risk["cooldown_minutes"]
+        .as_i64()
+        .unwrap_or(0)
+        .clamp(0, 1440)
+        * 60;
+    if state_ready {
+        let mut consecutive: i64 = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='consecutive_losses'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        if trade_pnl < 0.0 {
+            consecutive = consecutive.saturating_add(1);
+        } else {
+            consecutive = 0;
+            tx.execute("DELETE FROM engine_state WHERE key='loss_halt_until'", [])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "INSERT INTO engine_state(key,value,updated_at) VALUES('consecutive_losses',?1,?2) \
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (consecutive.to_string(), now),
+        )
+        .map_err(|e| e.to_string())?;
+        if trade_pnl < 0.0 && limit > 0 && consecutive >= limit && cooldown_seconds > 0 {
+            tx.execute(
+                "INSERT INTO engine_state(key,value,updated_at) VALUES('loss_halt_until',?1,?2) \
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                ((now + cooldown_seconds).to_string(), now),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if cooldown_ready && trade_pnl < 0.0 && cooldown_seconds > 0 {
+        tx.execute(
+            "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'global') \
+             ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
+             WHERE cooldowns.until_ts<excluded.until_ts",
+            (
+                GLOBAL_COOLDOWN_SYMBOL,
+                now.saturating_add(cooldown_seconds),
+                format!("全局冷却: 本笔亏损 {trade_pnl:.4} USDT"),
+            ),
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1752,6 +1833,61 @@ mod tests {
             (realized - (gross - 0.5 - exit_fee)).abs() < 1e-9,
             "对账平仓同样要扣开仓费与平仓费: {realized}"
         );
+    }
+
+    #[test]
+    fn venue_close_updates_consecutive_losses_and_global_cooldown() {
+        // 交易所侧止损触发不经过主周期事务，连亏计数必须在这里落库。
+        let conn = db();
+        production_trades_table(&conn);
+        conn.execute_batch(
+            "CREATE TABLE engine_state(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); \
+             CREATE TABLE cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT); \
+             CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); \
+             INSERT INTO app_settings VALUES('risk','{\"consecutive_loss_limit\":2,\"cooldown_minutes\":7}',0); \
+             INSERT INTO engine_state VALUES('consecutive_losses','1',0);",
+        )
+        .unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        let closed = close_venue_position_tx(
+            &tx,
+            "demo",
+            42,
+            0.0005,
+            "BTCUSDT",
+            "long",
+            98_500.0,
+            "stop_loss",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert!(closed);
+        let state: String = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='consecutive_losses'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "2", "亏损平仓必须累加连亏计数");
+        let halt: i64 = conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='loss_halt_until'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(halt, 42 + 7 * 60, "达到上限必须写入冷静期");
+        let kind: String = conn
+            .query_row(
+                "SELECT kind FROM cooldowns WHERE symbol=?1",
+                [GLOBAL_COOLDOWN_SYMBOL],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "global", "亏损平仓必须写全局冷却");
     }
 
     #[test]

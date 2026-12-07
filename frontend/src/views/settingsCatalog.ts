@@ -48,7 +48,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '出场与保护',
-      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；两者均与杠杆无关',
+      hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；时间阶梯止盈按保证金收益率随持仓时间递减',
       fields: [
         'take_profit_atr_mult',
         'trailing_pct',
@@ -56,6 +56,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'stale_exit_hours',
         'partial_tp_at_r',
         'partial_tp_ratio',
+        'roi_table',
+        'roi_min_r',
         'max_data_gaps',
         'data_stale_mult',
       ],
@@ -107,13 +109,14 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'max_exposure_pct',
         'max_same_direction',
         'correlation_limit',
+        'correlation_clusters',
         'direction_exposure_limit_pct',
       ],
     },
     {
-      title: '止损',
-      hint: '开仓止损价差 = stop_distance_atr_mult × ATR%，与杠杆无关；模型不再决定止损距离',
-      fields: ['stop_distance_atr_mult'],
+      title: '止损与盈亏比',
+      hint: '开仓止损价差 = stop_distance_atr_mult × ATR%，与杠杆无关；止盈不得比止损更近',
+      fields: ['stop_distance_atr_mult', 'min_reward_risk_ratio'],
     },
     {
 

@@ -61,6 +61,24 @@
     "fee_rate_maker": 0.0002,
     "max_order_rtt_ms": 5000,
     "stop_distance_atr_mult": 2.0,
+    "min_reward_risk_ratio": 1.25,
+    "correlation_clusters": [
+      ["SOXL", "SOXS", "SOXX"],
+      ["TQQQ", "SQQQ", "QQQ"],
+      ["SPXL", "SPXU", "UPRO", "SPY"],
+      ["LABU", "LABD"],
+      ["TNA", "TZA"],
+      ["YINN", "YANG"],
+      ["FNGU", "FNGD"],
+      ["NVDL", "NVDS", "NVDA"],
+      ["TSLL", "TSDD", "TSLA"],
+      ["AAPU", "AAPD", "AAPL"],
+      ["MSFU", "MSFD", "MSFT"],
+      ["METU", "METD", "META"],
+      ["AMZU", "AMZD", "AMZN"],
+      ["GGLL", "GGLS", "GOOGL"],
+      ["SKHYNIX", "SKHY", "CSOPSKHYNIX2L"]
+    ],
 
     "auto_protect_external": false
   },
@@ -89,8 +107,16 @@
     "max_data_gaps": 1,
     "data_stale_mult": 2.0,
 
-    "partial_tp_at_r": 1.0,
+    "partial_tp_at_r": 1.2,
     "partial_tp_ratio": 0.5,
+    "roi_min_r": 1.0,
+    "roi_table": [
+      [0, 0.8],
+      [15, 0.6],
+      [30, 0.45],
+      [60, 0.3],
+      [120, 0.2]
+    ],
     "max_spread_bps": 8.0,
     "funding_veto_bps": 5,
     "entry_position_guard_enabled": true,

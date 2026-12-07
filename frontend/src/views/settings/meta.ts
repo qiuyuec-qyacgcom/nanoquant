@@ -22,6 +22,7 @@ export const PLAIN_HINTS: Record<string, string> = {
   trailing_pct: '价格从浮盈高点回撤这么多就离场（与杠杆无关）；0=关闭',
   partial_tp_at_r: '浮盈达到初始止损距离的几倍时，先平掉一部分仓位；0=关闭',
   partial_tp_ratio: '部分止盈先平掉几成仓位（0.5 = 平一半）',
+  roi_table: '按保证金收益率自动平仓：每档填「持仓分钟 + 保证金赚到百分之几就全平」，清空=关闭',
   max_spread_bps: '买卖价差超过该值就放弃；短线建议 5–12bps',
   min_notional_buffer: '交易所最小下单额的倍数，防止下单被拒',
   fee_rate_taker: '吃单手续费率，0.0005 = 0.05%',
@@ -115,6 +116,16 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '开仓止损 ATR 倍数',
     unit: '×',
     hint: '开仓止损价差 = 该倍数 × ATR%，引擎统一计算，与杠杆无关；模型建议止损距离不再生效',
+  },
+  min_reward_risk_ratio: {
+    label: '最低盈亏比',
+    unit: '倍',
+    hint: '止盈距离至少是止损距离的该倍数；防止止盈比止损还近导致负期望',
+  },
+  correlation_clusters: {
+    label: '同标的相关组',
+    widget: 'json',
+    hint: '同一标的的杠杆/反向 ETF 组合，例如 [["SOXL","SOXS"]]；组内禁止同时持仓',
   },
   local_leverage_base: {
     label: '本地杠杆基准',
@@ -226,6 +237,12 @@ export const BASE_META: Record<string, FieldMeta> = {
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },
   partial_tp_at_r: { label: '部分止盈触发', unit: 'R', hint: '浮盈达到该 R 倍数先平一部分，同时作为保本/时间止损的 R 基准；0=关闭' },
   partial_tp_ratio: { label: '部分止盈比例', unit: '比例', hint: '0.5 = 平一半，剩余交给移动止损' },
+  roi_table: {
+    label: '时间阶梯止盈',
+    widget: 'roi',
+    hint: '按保证金收益率自动平仓：每档填「持仓分钟 + 保证金赚到百分之几就全平」，可增删档位自行配比；清空=关闭',
+  },
+  roi_min_r: { label: 'ROI 阶梯最低 R', unit: 'R', hint: '浮盈先达到该 R 倍数，时间阶梯止盈才生效；0=不设门槛' },
   max_spread_bps: { label: '盘口点差上限', unit: 'bps', hint: '买一卖一价差超过该值就放弃开仓；0=关闭。短线建议 5–12bps' },
   funding_veto_bps: { label: '资金费率否决', unit: 'bps', hint: '资金费率超过该值时，禁止开同向仓（正费率禁多、负费率禁空）', min: 0, max: 50, step: 0.5 },
   max_data_gaps: { label: '最大数据缺口', unit: '根', hint: 'K 线允许缺失的根数；超过就视为行情不可用' },

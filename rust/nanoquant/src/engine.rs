@@ -1477,7 +1477,9 @@ fn evaluate_admission(db: &Db) -> Value {
     let minutes = local.rem_euclid(86_400) / 60;
     let window_ok = crate::risk::trading_window_open(&windows, minutes);
     let consecutive: i64 = state("consecutive_losses").parse().unwrap_or(0);
-    let loss_limit = risk["consecutive_loss_limit"].as_i64().unwrap_or(4);
+    let loss_limit = risk["consecutive_loss_limit"]
+        .as_i64()
+        .unwrap_or(i64::MAX);
     let halted = state("halted");
     let halted_on = !halted.is_empty() && halted != "0" && halted != "false";
     // 全局冷却：任何标的亏损平仓后写一条 kind='global' 的 cooldown，冷却内禁止新开仓。
