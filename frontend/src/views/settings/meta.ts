@@ -15,15 +15,10 @@ export const PLAIN_HINTS: Record<string, string> = {
   daily_loss_limit_pct: '当天亏到这个比例就停止开新仓',
   max_drawdown_pct: '权益从最高点回撤到这个比例就停机',
 
-  volume_ratio_min: '成交量低于该倍数时不参与',
-  atr_pct_min: '波动太小（赚不回手续费）时不做',
-  atr_pct_max: '波动太大（容易被扫止损）时不做',
-
   trailing_pct: '价格从浮盈高点回撤这么多就离场（与杠杆无关）；0=关闭',
   partial_tp_at_r: '浮盈达到初始止损距离的几倍时，先平掉一部分仓位；0=关闭',
   partial_tp_ratio: '部分止盈先平掉几成仓位（0.5 = 平一半）',
   roi_table: '按保证金收益率自动平仓：每档填「持仓分钟 + 保证金赚到百分之几就全平」，清空=关闭',
-  max_spread_bps: '买卖价差超过该值就放弃；短线建议 5–12bps',
   min_notional_buffer: '交易所最小下单额的倍数，防止下单被拒',
   fee_rate_taker: '吃单手续费率，0.0005 = 0.05%',
   fee_rate_maker: '挂单手续费率，0.0002 = 0.02%',
@@ -287,18 +282,7 @@ export const BASE_META: Record<string, FieldMeta> = {
     ],
     hint: '15 分钟–1 天主周期',
   },
-  ema_fast: { label: '快线 EMA', hint: '短周期均线，用于判断短期趋势方向' },
-  ema_slow: { label: '慢线 EMA', hint: '长周期均线，用于判断中期趋势方向' },
-  rsi_period: { label: 'RSI 周期', hint: 'RSI 计算使用的 K 线根数' },
-  atr_period: { label: 'ATR 周期', hint: 'ATR 计算使用的 K 线根数' },
-
-
   exit_threshold: { label: '反转平仓阈值', hint: '反向信号分超过该值就平掉当前仓位' },
-  volume_ratio_min: { label: '最小量比', hint: '低于该值的信号被过滤' },
-  atr_pct_min: { label: 'ATR 下限', unit: '%', hint: '波动太小不足以覆盖手续费' },
-  atr_pct_max: { label: 'ATR 上限', unit: '%', hint: '波动过大不参与' },
-  min_24h_quote_volume: { label: '24H 最小成交额', unit: 'USDT', hint: '24 小时成交额低于该值的标的不参与本轮扫描' },
-
   trailing_pct: { label: '移动止损回撤', unit: '%', hint: '价格从峰值的回撤百分比，与杠杆无关；建议 1.5–2.0，0 表示关闭' },
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },
   partial_tp_at_r: { label: '部分止盈触发', unit: 'R', hint: '浮盈达到该 R 倍数先平一部分，同时作为保本/时间止损的 R 基准；0=关闭' },
@@ -309,10 +293,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     hint: '按保证金收益率自动平仓：每档填「持仓分钟 + 保证金赚到百分之几就全平」，可增删档位自行配比；清空=关闭',
   },
   roi_min_r: { label: 'ROI 阶梯最低 R', unit: 'R', hint: '浮盈先达到该 R 倍数，时间阶梯止盈才生效；0=不设门槛' },
-  max_spread_bps: { label: '盘口点差上限', unit: 'bps', hint: '买一卖一价差超过该值就放弃开仓；0=关闭。短线建议 5–12bps' },
-  funding_veto_bps: { label: '资金费率否决', unit: 'bps', hint: '资金费率超过该值时，禁止开同向仓（正费率禁多、负费率禁空）', min: 0, max: 50, step: 0.5 },
-  max_data_gaps: { label: '最大数据缺口', unit: '根', hint: 'K 线允许缺失的根数；超过就视为行情不可用' },
-  data_stale_mult: { label: '行情过期倍数', hint: '最新 K 线超过「周期 × 该倍数」就停止开仓' },
 
   live_base_url: { label: '实盘域名', hint: '币安 U 本位主网 fapi 地址' },
   demo_base_url: { label: '模拟盘域名', hint: '币安测试网地址（模拟盘真实下单环境）' },
@@ -412,9 +392,6 @@ export const BASE_META: Record<string, FieldMeta> = {
 // 这里按分组覆盖，避免同名字段串成
 // "信号模型 trend/meanrev"这种完全不对的标签和选项。
 export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
-  strategy: {
-    valid_bars: { label: '信号有效期', unit: '根 K 线', min: 1, max: 24, step: 1, hint: 'AI 给出的判断有效期（K 线根数）；1 根 = 1 个当前 K 线周期，仅供审计展示，不改变开仓行为' },
-  },
   ai: {
     review_cache_ttl_sec: {
       label: '复核结果缓存',

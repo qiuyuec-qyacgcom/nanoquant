@@ -655,6 +655,27 @@ fn deep_merge(base: &mut Value, patch: &Value) {
 
 /// 已下线的配置项：老客户端再次提交也不能把它写回库。
 fn drop_removed_keys(group: &str, value: &mut Value) {
+    if group == "strategy" {
+        if let Some(object) = value.as_object_mut() {
+            for key in [
+                "valid_bars",
+                "ema_fast",
+                "ema_slow",
+                "rsi_period",
+                "atr_period",
+                "volume_ratio_min",
+                "atr_pct_min",
+                "atr_pct_max",
+                "min_24h_quote_volume",
+                "max_data_gaps",
+                "data_stale_mult",
+                "max_spread_bps",
+                "funding_veto_bps",
+            ] {
+                object.remove(key);
+            }
+        }
+    }
     if group == "risk" {
         if let Some(object) = value.as_object_mut() {
             object.remove("default_leverage");
@@ -1124,7 +1145,7 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
-            body["groups"]["strategy"]["meta"]["ema_fast"]["visible"],
+            body["groups"]["strategy"]["meta"]["entry_position_guard_pct"]["visible"],
             json!(true),
             "{body}"
         );
@@ -1133,7 +1154,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|value| value == "ema_fast"),
+                .any(|value| value == "entry_position_guard_pct"),
             "{body}"
         );
         assert!(!body.to_string().contains("api_key"));
@@ -1282,32 +1303,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saving_ema_slow_beyond_the_snapshot_window_is_rejected() {
+    async fn saving_retired_ema_key_is_dropped() {
         let path = std::env::temp_dir().join("nq-settings-ema-window.db");
         let db = fixture(&path);
         let app = Router::new()
             .nest("/api/v1", routes())
             .with_state(db.clone());
         let (status, body) = put_settings(app, "strategy", r#"{"ema_slow":250}"#).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert!(
-            body["detail"].as_str().unwrap().contains("ema_slow"),
-            "{body}"
+            body["data"].get("ema_slow").is_none(),
+            "退役参数不得写回: {body}"
         );
-        let stored: i64 = db
+        let raw: String = db
             .lock()
             .query_row(
-                "SELECT COUNT(*) FROM app_settings WHERE key='strategy'",
+                "SELECT value FROM app_settings WHERE key='strategy'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(stored, 0, "非法周期组合不得落库");
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        assert!(stored.get("ema_slow").is_none(), "退役参数不得落库: {stored}");
         let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
-    async fn scan_kline_limit_must_exceed_atr_period() {
+    async fn retired_atr_period_does_not_block_kline_limit() {
         let path = std::env::temp_dir().join("nq-settings-scan-window.db");
         let db = fixture(&path);
         let app = Router::new()
@@ -1315,14 +1337,13 @@ mod tests {
             .with_state(db.clone());
         let (status, body) = put_settings(app.clone(), "strategy", r#"{"atr_period":50}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let (status, body) = put_settings(app.clone(), "data", r#"{"kline_limit":20}"#).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(
-            body["detail"].as_str().unwrap().contains("kline_limit"),
-            "{body}"
+            body["data"].get("atr_period").is_none(),
+            "退役的 atr_period 不得写回: {body}"
         );
-        let (status, body) = put_settings(app, "data", r#"{"kline_limit":100}"#).await;
+        let (status, body) = put_settings(app.clone(), "data", r#"{"kline_limit":20}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["kline_limit"], 20, "{body}");
         let _ = std::fs::remove_file(&path);
     }
 

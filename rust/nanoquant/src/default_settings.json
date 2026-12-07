@@ -88,26 +88,14 @@
 
     "timeframe": "4h",
 
-    "valid_bars": 6,
-
-    "ema_fast": 9,
-    "ema_slow": 21,
-    "rsi_period": 14,
-    "atr_period": 14,
-
 
     "exit_threshold": 0.1,
-    "volume_ratio_min": 0.8,
-    "atr_pct_min": 0.05,
-    "atr_pct_max": 4.0,
-    "min_24h_quote_volume": 3000000,
+
 
     "take_profit_atr_mult": 2.5,
     "trailing_pct": 0.8,
     "trailing_arm_r": 1.0,
     "stale_exit_hours": 8.0,
-    "max_data_gaps": 1,
-    "data_stale_mult": 2.0,
 
     "partial_tp_at_r": 1.2,
     "partial_tp_ratio": 0.5,
@@ -119,8 +107,6 @@
       [60, 0.3],
       [120, 0.2]
     ],
-    "max_spread_bps": 8.0,
-    "funding_veto_bps": 5,
     "entry_position_guard_enabled": true,
     "entry_position_guard_pct": 0.75,
     "entry_position_guard_max_leverage": 10,

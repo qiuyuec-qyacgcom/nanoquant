@@ -98,7 +98,6 @@ describe('参数配置目录', () => {
       'partial_tp_at_r',
       'roi_table',
       'roi_min_r',
-      'max_spread_bps',
       'entry_high_reverse_enabled',
       'entry_high_reverse_shadow',
 
@@ -178,10 +177,10 @@ describe('参数配置目录', () => {
     expect(keys).toEqual(['ema_fast', 'exit_threshold'])
   })
 
-  it('valid_bars 紧跟 K 线周期', () => {
+  it('基础分组只保留 K 线周期', () => {
     const basic = SETTINGS_SECTIONS.strategy.find((s) => s.title === '基础')
     const fields = basic?.fields || []
-    expect(fields.slice(0, 2)).toEqual(['timeframe', 'valid_bars'])
+    expect(fields).toEqual(['timeframe'])
   })
 
   it('止盈 ATR 倍数与败率特征门禁出现在策略页', () => {

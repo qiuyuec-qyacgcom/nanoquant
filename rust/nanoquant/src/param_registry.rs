@@ -28,8 +28,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("engine", "close_on_halt"),
     ("backup", "encrypt"),
 
-    ("strategy", "valid_bars"),
-
 ];
 
 
@@ -39,7 +37,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
 /// 注册表里的整数策略参数都必须在「生效证据」里出现；软参数在此显式登记豁免，
 /// 避免「注册了却不被计算」的装饰参数被静默放过。
 pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[
-    ("strategy", "valid_bars"),
     ("strategy", "entry_position_guard_max_leverage"),
     ("strategy", "stale_exit_hours"),
 ];
@@ -101,17 +98,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
 
     // 下单 RTT 超过该阈值时暂停开仓（不阻塞平仓），单位毫秒。
     ("risk", "max_order_rtt_ms", 100.0, 60000.0, 100.0),
-    ("strategy", "ema_fast", 1.0, 200.0, 1.0),
-    ("strategy", "ema_slow", 2.0, 400.0, 1.0),
-    ("strategy", "rsi_period", 2.0, 100.0, 1.0),
-    ("strategy", "atr_period", 2.0, 100.0, 1.0),
 
 
     ("strategy", "exit_threshold", 0.0, 1.0, 0.01),
-    ("strategy", "volume_ratio_min", 0.0, 10.0, 0.1),
-    ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
-    ("strategy", "atr_pct_max", 0.1, 20.0, 0.1),
-    ("strategy", "min_24h_quote_volume", 0.0, 1.0e12, 100000.0),
     ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
     ("strategy", "entry_position_guard_max_leverage", 1.0, 100.0, 1.0),
     // |24h 涨跌| 达到该值暂停追单；0=关闭。
@@ -132,18 +121,10 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),
     ("strategy", "trailing_arm_r", 0.0, 20.0, 0.1),
     ("strategy", "stale_exit_hours", 0.0, 72.0, 1.0),
-    ("strategy", "max_data_gaps", 0.0, 10.0, 1.0),
-    ("strategy", "data_stale_mult", 1.0, 10.0, 0.1),
     ("strategy", "partial_tp_at_r", 0.0, 20.0, 0.1),
     ("strategy", "partial_tp_ratio", 0.0, 1.0, 0.01),
     // 时间阶梯止盈的 R 门槛；0 表示不设门槛。
     ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
-    ("strategy", "max_spread_bps", 0.0, 1000.0, 0.5),
-    ("strategy", "funding_veto_bps", 0.0, 50.0, 0.5),
-
-
-    // v2 信号有效期：AI 未给出有效期时使用的 K 线根数，默认 6；整数语义。
-    ("strategy", "valid_bars", 1.0, 24.0, 1.0),
 
 
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
@@ -346,19 +327,28 @@ pub(crate) fn strategy_int(strategy: &Value, key: &str) -> Option<usize> {
 }
 
 
-/// EMA 快慢周期：两个值都必须在注册范围内，且**快线必须短于慢线**。
+/// 读取一个不再暴露到参数页、但旧库/测试仍可能携带的整数周期。
+fn retired_period(strategy: &Value, key: &str, min: usize, max: usize) -> Option<usize> {
+    strategy
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.fract() == 0.0)
+        .map(|value| value as i64)
+        .filter(|value| *value >= min as i64 && *value <= max as i64)
+        .map(|value| value as usize)
+}
+
+/// EMA 快慢周期：两个值都必须在合理范围内，且**快线必须短于慢线**。
 ///
 /// 否则 `ema_gap_pct` 的符号会反转，信号方向被系统性带偏 —— 这类配置必须整体回退。
 /// 任一缺失、越界或非整数，或快线不短于慢线，一律回退缺省 (9, 21)。
 pub(crate) fn ema_periods(strategy: &Value) -> (usize, usize) {
-    const DEFAULT_FAST: usize = 9;
-    const DEFAULT_SLOW: usize = 21;
     match (
-        strategy_int(strategy, "ema_fast"),
-        strategy_int(strategy, "ema_slow"),
+        retired_period(strategy, "ema_fast", 1, 400),
+        retired_period(strategy, "ema_slow", 2, 400),
     ) {
         (Some(fast), Some(slow)) if fast < slow => (fast, slow),
-        _ => (DEFAULT_FAST, DEFAULT_SLOW),
+        _ => (9, 21),
     }
 }
 
@@ -372,7 +362,7 @@ mod tests {
         let catalog = catalog();
         let strategy = &catalog["groups"]["strategy"];
         assert_eq!(
-            strategy["meta"]["ema_fast"]["visible"],
+            strategy["meta"]["entry_position_guard_pct"]["visible"],
             json!(true),
             "非敏感隐藏参数应恢复到参数页: {catalog}"
         );
@@ -381,7 +371,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|value| value == "ema_fast"),
+                .any(|value| value == "entry_position_guard_pct"),
             "{catalog}"
         );
         assert!(catalog["groups"].get("security").is_none());
@@ -393,26 +383,19 @@ mod tests {
         for (group, key) in SOFT_PARAMS {
             assert!(find(group, key).is_some(), "{group}.{key} 必须注册");
         }
-        assert!(is_soft("strategy", "valid_bars"));
+        assert!(is_soft("strategy", "entry_position_guard_max_leverage"));
         assert!(!is_soft("strategy", "atr_period"));
-        assert_eq!(
-            catalog()["groups"]["strategy"]["meta"]["valid_bars"]["soft"],
-            json!(true)
-        );
+        assert!(find("strategy", "valid_bars").is_none());
+        assert!(find("strategy", "atr_period").is_none());
     }
 
     #[test]
     fn integer_strategy_params_cover_every_step_one_entry() {
         let listed: Vec<&str> = integer_strategy_params().collect();
-        for key in [
-            "rsi_period",
-            "atr_period",
-            "ema_fast",
-            "ema_slow",
-            "valid_bars",
-        ] {
-            assert!(listed.contains(&key), "整数参数清单缺少 {key}: {listed:?}");
+        for key in ["rsi_period", "atr_period", "ema_fast", "ema_slow", "valid_bars"] {
+            assert!(!listed.contains(&key), "已退役参数不应再被注册: {key}");
         }
+        assert!(listed.contains(&"entry_position_guard_max_leverage"));
     }
 
     #[test]
@@ -524,7 +507,9 @@ mod tests {
     #[test]
     fn ai_writable_covers_hidden_and_core_groups_only() {
         assert!(
-            find("strategy", "ema_fast").unwrap().ai_writable,
+            find("strategy", "entry_position_guard_max_leverage")
+                .unwrap()
+                .ai_writable,
             "隐藏参数可写"
         );
         assert!(
@@ -626,13 +611,12 @@ mod tests {
     #[test]
     fn v2_threshold_params_are_registered() {
         let d = defaults();
-        assert_eq!(d["strategy"]["valid_bars"], json!(6));
+        assert!(d["strategy"].get("valid_bars").is_none());
+        assert!(find("strategy", "valid_bars").is_none());
         assert_eq!(d["ai"]["use_invalidation_price"], json!(false));
         assert_eq!(d["ai"]["use_entry_price"], json!(false));
-        assert!(is_visible("strategy", "valid_bars"));
         assert!(is_visible("ai", "use_invalidation_price"));
         assert!(is_visible("ai", "use_entry_price"));
-        assert!(!find("strategy", "valid_bars").unwrap().ai_writable);
     }
 
     #[test]

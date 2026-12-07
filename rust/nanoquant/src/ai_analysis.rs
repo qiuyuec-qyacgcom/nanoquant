@@ -149,7 +149,13 @@ pub(crate) fn ema_periods_of(strategy: &Value) -> EmaPeriods {
 /// 与实盘扫描、回测共用 `param_registry` 的注册范围，
 /// 避免各处各写一份边界导致 ATR 口径分叉。
 pub(crate) fn atr_period_of(strategy: &Value) -> usize {
-    crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(14)
+    strategy
+        .get("atr_period")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.fract() == 0.0)
+        .map(|value| value as i64)
+        .filter(|period| (2..=100).contains(period))
+        .map_or(14, |period| period as usize)
 }
 
 /// 从 strategy 配置读 RSI 周期；缺省 14，非整数或越界时同样回退 14。
@@ -554,13 +560,11 @@ mod tests {
         };
         let base = feature(&base_strategy);
         for (param, feature_key) in INTEGER_FEATURE_PROBES {
-            let meta = crate::param_registry::find("strategy", param)
-                .unwrap_or_else(|| panic!("{param} 必须注册"));
             let current = base_strategy[param].as_f64().expect("基准值必须是数字");
-            let candidate = (current / 2.0).floor().max(meta.min.unwrap());
+            let candidate = (current / 2.0).floor().max(2.0);
             assert!(
-                candidate != current && candidate <= meta.max.unwrap(),
-                "{param} 的对照值必须在注册范围内且不同于基准值"
+                candidate != current,
+                "{param} 的对照值必须不同于基准值"
             );
             let mut strategy = base_strategy.clone();
             strategy[*param] = json!(candidate);
