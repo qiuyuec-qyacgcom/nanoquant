@@ -2141,6 +2141,16 @@ impl EngineRuntime {
             .lock()
             .map(|cache| cache.clone())
             .unwrap_or_default();
+        let funding_percentiles: std::collections::HashMap<String, f64> = self
+            .funding_percentile_cache
+            .lock()
+            .map(|cache| {
+                cache
+                    .iter()
+                    .map(|(symbol, (_, percentile))| (symbol.clone(), *percentile))
+                    .collect()
+            })
+            .unwrap_or_default();
         let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
             Self::collect_entries(
                 &tx,
@@ -2151,6 +2161,7 @@ impl EngineRuntime {
                 &metrics,
                 &strategy_symbols,
                 &candles_4h,
+                &funding_percentiles,
             )?
         } else {
             Vec::new()
@@ -3611,6 +3622,7 @@ let locals: Vec<(String, String, f64, i64)> = {
         metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
         scanned: &[String],
         candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        funding_percentiles: &std::collections::HashMap<String, f64>,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
@@ -3658,6 +3670,44 @@ let locals: Vec<(String, String, f64, i64)> = {
         let tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
         let regime = current_regime(tx, mode)?;
         let filters = crate::live::load_filters(tx, scanned);
+        // 截面/趋势因子需要的全池上下文：24h 收益、排名、ATR 排名与 BTC 同期收益。
+        let context_interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
+        let context_lookback = ((24 * 3600 * 1000) / context_interval_ms).max(2) as usize;
+        let returns_24h: std::collections::BTreeMap<String, f64> = snapshot
+            .markets
+            .iter()
+            .filter_map(|market| {
+                if market.candles.len() <= context_lookback {
+                    return None;
+                }
+                let last = market.candles.last()?.close;
+                let base = market.candles[market.candles.len() - 1 - context_lookback].close;
+                (base > 0.0).then_some((market.symbol.clone(), (last / base - 1.0) * 100.0))
+            })
+            .collect();
+        let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
+        let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
+        let btc_return_24h = returns_24h.get("BTCUSDT").copied();
+        let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
+        let mut atr_sorted: Vec<(&str, f64)> = metrics
+            .iter()
+            .map(|(symbol, metric)| (*symbol, metric.atr_pct))
+            .collect();
+        atr_sorted.sort_by(|left, right| left.1.total_cmp(&right.1));
+        let atr_ranks: std::collections::HashMap<&str, f64> = atr_sorted
+            .iter()
+            .enumerate()
+            .map(|(index, (symbol, _))| {
+                (
+                    *symbol,
+                    if atr_sorted.len() <= 1 {
+                        0.5
+                    } else {
+                        index as f64 / (atr_sorted.len() - 1) as f64
+                    },
+                )
+            })
+            .collect();
         let mut drafts = Vec::new();
         for symbol in scanned {
             let Some(filter) = filters.get(symbol) else {
@@ -3796,6 +3846,15 @@ let locals: Vec<(String, String, f64, i64)> = {
                 oi_change_4h_pct: market.open_interest_change_4h_pct,
                 range_pos_24h: range_pos,
                 prior_24h_trend_pct: prior_trend_pct,
+                return_24h_pct: returns_24h.get(symbol).copied(),
+                atr_pct_24h: Some(metric.atr_pct * atr_24h_scale),
+                btc_return_24h,
+                cross_section_rank: cross_ranks.get(symbol).copied(),
+                cross_section_zscore: cross_zscores.get(symbol).copied(),
+                universe_size: snapshot.markets.len(),
+                vol_rank: atr_ranks.get(symbol.as_str()).copied(),
+                funding_rate: Some(market.funding_rate),
+                funding_percentile: funding_percentiles.get(symbol).copied(),
                 flow,
                 news,
                 model_signal: model_view,
@@ -9587,9 +9646,21 @@ mod tests {
         assert_eq!(value["stage"], "gate");
     }
 
+    /// 模型专用测试：关闭多策略，隔离出单模型行为。
+    fn disable_ensemble(db: &Db) {
+        db.lock()
+            .execute(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES('strategy','{\"ensemble\":{\"enabled\":false}}',0) \
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                [],
+            )
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn flat_signal_never_reaches_ai_and_never_opens() {
         let (db, mut snapshot) = entry_fixture().await;
+        disable_ensemble(&db);
         install_model_signal(&db, "demo", "BTCUSDT", "flat", 0.0);
         let market = &mut snapshot.markets[0];
         market.funding_rate = 0.0;
@@ -10945,6 +11016,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     #[tokio::test]
     async fn ai_review_error_fails_closed() {
         let (db, snapshot) = entry_fixture().await;
+        disable_ensemble(&db);
         test_runtime(&db)
             .with_reviewer(Arc::new(ErrorReviewer))
             .persist_snapshot("demo", &snapshot)
@@ -10961,7 +11033,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let reason: String = db
             .lock()
             .query_row(
-                "SELECT COALESCE(MAX(reject_reason),'') FROM signals WHERE mode='demo'",
+                "SELECT reject_reason FROM signals WHERE mode='demo' \
+                 AND (reject_reason LIKE '%AI%' OR reject_reason LIKE '%fail-closed%') \
+                 ORDER BY id DESC LIMIT 1",
                 [],
                 |row| row.get(0),
             )

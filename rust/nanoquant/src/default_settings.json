@@ -147,6 +147,18 @@
         "enabled": true,
         "min_score": 0.55
       },
+      "trend": {
+        "enabled": true,
+        "min_score": 0.58
+      },
+      "cross_section": {
+        "enabled": true,
+        "min_score": 0.58
+      },
+      "carry_funding": {
+        "enabled": true,
+        "min_score": 0.58
+      },
       "trend_pullback": {
         "enabled": true,
         "min_score": 0.58,

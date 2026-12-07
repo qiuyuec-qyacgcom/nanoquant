@@ -11,20 +11,26 @@ use crate::providers::CandleSnapshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrategyKind {
     NqQxqy,
+    Trend,
     TrendPullback,
     Breakout,
     MeanReversion,
+    CrossSection,
+    CarryFunding,
     OrderFlow,
     NewsEvent,
     LiquidationReversal,
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 7] = [
+    pub const ALL: [StrategyKind; 10] = [
         StrategyKind::NqQxqy,
+        StrategyKind::Trend,
         StrategyKind::TrendPullback,
         StrategyKind::Breakout,
         StrategyKind::MeanReversion,
+        StrategyKind::CrossSection,
+        StrategyKind::CarryFunding,
         StrategyKind::OrderFlow,
         StrategyKind::NewsEvent,
         StrategyKind::LiquidationReversal,
@@ -33,9 +39,12 @@ impl StrategyKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::NqQxqy => "nq_qxqy",
+            Self::Trend => "trend",
             Self::TrendPullback => "trend_pullback",
             Self::Breakout => "breakout",
             Self::MeanReversion => "mean_reversion",
+            Self::CrossSection => "cross_section",
+            Self::CarryFunding => "carry_funding",
             Self::OrderFlow => "order_flow",
             Self::NewsEvent => "news_event",
             Self::LiquidationReversal => "liquidation_reversal",
@@ -48,7 +57,10 @@ impl StrategyKind {
             Self::NewsEvent => 70,
             Self::LiquidationReversal => 65,
             Self::Breakout => 55,
+            Self::Trend => 53,
             Self::TrendPullback => 50,
+            Self::CrossSection => 45,
+            Self::CarryFunding => 42,
             Self::MeanReversion => 40,
             Self::OrderFlow => 35,
             Self::NqQxqy => 30,
@@ -156,6 +168,15 @@ pub struct StrategyInput<'a> {
     pub oi_change_4h_pct: Option<f64>,
     pub range_pos_24h: f64,
     pub prior_24h_trend_pct: f64,
+    pub return_24h_pct: Option<f64>,
+    pub atr_pct_24h: Option<f64>,
+    pub btc_return_24h: Option<f64>,
+    pub cross_section_rank: Option<f64>,
+    pub cross_section_zscore: Option<f64>,
+    pub universe_size: usize,
+    pub vol_rank: Option<f64>,
+    pub funding_rate: Option<f64>,
+    pub funding_percentile: Option<f64>,
     pub flow: FlowInput,
     pub news: Option<NewsInput>,
     pub model_signal: Option<ModelSignalInput>,
@@ -212,6 +233,21 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     }
     if cfg.active(StrategyKind::TrendPullback) {
         if let Some(signal) = trend_pullback(input, cfg.cfg(StrategyKind::TrendPullback)) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::Trend) {
+        if let Some(signal) = factor_trend(input) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::CrossSection) {
+        if let Some(signal) = factor_cross_section(input) {
+            out.push(signal);
+        }
+    }
+    if cfg.active(StrategyKind::CarryFunding) {
+        if let Some(signal) = factor_carry_funding(input) {
             out.push(signal);
         }
     }
@@ -388,6 +424,134 @@ fn last_bearish(candles: &[CandleSnapshot]) -> bool {
     candles
         .last()
         .is_some_and(|candle| candle.close <= candle.open)
+}
+
+fn factor_trend(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let bars = input.candles;
+    if bars.len() < 60 {
+        return None;
+    }
+    let closing = closes(bars);
+    let fast = ema(&closing, 12)?;
+    let slow = ema(&closing, 48)?;
+    if slow <= 0.0 || !input.atr_pct.is_finite() || input.atr_pct <= 0.0 {
+        return None;
+    }
+    let atr_24h = input
+        .atr_pct_24h
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(input.atr_pct * 24.0);
+    let adx = adx(bars, 14).unwrap_or(15.0);
+    let donchian = donchian_position(bars, 20)?;
+    let momentum = input
+        .return_24h_pct
+        .filter(|value| value.is_finite())
+        .or_else(|| change_pct(bars, 24))?;
+    let ema_score = (((fast / slow - 1.0) * 100.0) / 1.5).clamp(-1.0, 1.0);
+    let momentum_score = (momentum / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0);
+    let residual_score = match input.btc_return_24h {
+        Some(btc) if btc.is_finite() => {
+            ((momentum - btc) / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0)
+        }
+        _ => momentum_score,
+    };
+    let score =
+        0.35 * ema_score + 0.25 * momentum_score + 0.20 * donchian + 0.20 * residual_score;
+    if score.abs() < 0.05 {
+        return None;
+    }
+    let side = if score > 0.0 { "long" } else { "short" };
+    let confidence = (score.abs() * (0.6 + 0.4 * (adx / 30.0).min(1.0))).clamp(0.0, 1.0);
+    Some(StrategySignal::new(
+        StrategyKind::Trend,
+        side,
+        confidence,
+        format!("原模型 trend 因子：EMA12/48 {ema_score:+.2}，动量 {momentum_score:+.2}，ADX {adx:.1}"),
+        json!({
+            "ema_score": ema_score,
+            "momentum_score": momentum_score,
+            "donchian": donchian,
+            "residual_score": residual_score,
+            "adx": adx,
+        }),
+    ))
+}
+
+fn factor_cross_section(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    if input.universe_size < 10 || input.quote_volume < 10_000_000.0 {
+        return None;
+    }
+    let rank = input.cross_section_rank?;
+    let result_24h = input.return_24h_pct?;
+    let atr = input
+        .atr_pct_24h
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(input.atr_pct * 24.0)
+        .max(0.5);
+    let rank_score = (rank - 0.5) * 2.0;
+    let low_vol = 0.5 - input.vol_rank.unwrap_or(0.5);
+    let residual_score = match input.btc_return_24h {
+        Some(btc) if btc.is_finite() => {
+            ((result_24h - btc) / atr * 0.4).clamp(-1.0, 1.0)
+        }
+        _ => 0.0,
+    };
+    let score = match input.cross_section_zscore.filter(|value| value.is_finite()) {
+        Some(zscore) => {
+            0.35 * rank_score + 0.15 * (zscore / 2.0).clamp(-1.0, 1.0) + 0.20 * low_vol
+                + 0.30 * residual_score
+        }
+        None => 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score,
+    };
+    if score.abs() < 0.08 {
+        return None;
+    }
+    let side = if score > 0.0 { "long" } else { "short" };
+    Some(StrategySignal::new(
+        StrategyKind::CrossSection,
+        side,
+        score.abs(),
+        format!("原模型 cross_section 因子：排名 {rank:.2}，残差 {residual_score:+.2}"),
+        json!({
+            "rank": rank,
+            "zscore": input.cross_section_zscore,
+            "low_vol": low_vol,
+            "residual_score": residual_score,
+            "universe_size": input.universe_size,
+        }),
+    ))
+}
+
+fn factor_carry_funding(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let percentile = input.funding_percentile?;
+    let rate = input.funding_rate.filter(|value| value.is_finite())?;
+    let result_24h = input.return_24h_pct?;
+    let crowd = (-(percentile - 0.5) * 1.4).clamp(-1.0, 1.0);
+    let heat = (rate.abs() * 10_000.0 / 5.0).min(1.0);
+    let mut score = crowd * (0.6 + 0.2 * heat);
+    if input.oi_change_pct.is_finite() && input.oi_change_pct.abs() > 5.0 && result_24h.abs() > 0.2
+    {
+        score += (input.oi_change_pct / 25.0).clamp(-0.6, 0.6) * result_24h.signum() * 0.3;
+    }
+    if score.abs() < 0.05 {
+        return None;
+    }
+    let side = if score > 0.0 { "long" } else { "short" };
+    Some(StrategySignal::new(
+        StrategyKind::CarryFunding,
+        side,
+        score.abs(),
+        format!(
+            "原模型 carry_funding 因子：费率分位 {percentile:.2}，费率 {:.4}%",
+            rate * 100.0
+        ),
+        json!({
+            "funding_percentile": percentile,
+            "funding_rate": rate,
+            "crowd_score": crowd,
+            "oi_change_pct": input.oi_change_pct,
+        }),
+    ))
 }
 
 fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
@@ -782,6 +946,15 @@ mod tests {
             oi_change_4h_pct: Some(1.0),
             range_pos_24h: 0.5,
             prior_24h_trend_pct: 2.0,
+            return_24h_pct: Some(1.0),
+            atr_pct_24h: Some(24.0),
+            btc_return_24h: Some(0.5),
+            cross_section_rank: None,
+            cross_section_zscore: None,
+            universe_size: 12,
+            vol_rank: None,
+            funding_rate: Some(0.0001),
+            funding_percentile: None,
             flow: FlowInput::default(),
             news: None,
             model_signal: None,
@@ -917,6 +1090,49 @@ mod tests {
         let rising: Vec<f64> = (0..50).map(|index| 100.0 + index as f64).collect();
         assert!(rsi(&rising, 14).unwrap() > 90.0);
         assert!(bollinger_z(&rising, 20).unwrap() > 1.0);
+    }
+
+    #[test]
+    fn original_trend_factor_fires_on_aligned_uptrend() {
+        let bars = candles(
+            &(0..80)
+                .map(|index| 100.0 * 1.003f64.powi(index))
+                .collect::<Vec<_>>(),
+        );
+        let closing = closes(&bars);
+        let mut input = base_input("BTCUSDT", &bars);
+        input.return_24h_pct = Some((closing[closing.len() - 1] / closing[closing.len() - 25] - 1.0) * 100.0);
+        input.atr_pct_24h = Some(24.0);
+        input.btc_return_24h = Some(2.0);
+        let signal = factor_trend(&input).expect("原模型 trend 因子应触发");
+        assert_eq!(signal.side, "long");
+        assert!(signal.score >= 0.55);
+    }
+
+    #[test]
+    fn original_cross_section_factor_fires_on_top_rank() {
+        let bars = candles(&(0..80).map(|index| 100.0 + index as f64 * 0.1).collect::<Vec<_>>());
+        let mut input = base_input("SOLUSDT", &bars);
+        input.cross_section_rank = Some(0.95);
+        input.cross_section_zscore = Some(1.5);
+        input.vol_rank = Some(0.2);
+        input.return_24h_pct = Some(6.0);
+        input.btc_return_24h = Some(1.0);
+        input.atr_pct_24h = Some(12.0);
+        let signal = factor_cross_section(&input).expect("原模型 cross_section 因子应触发");
+        assert_eq!(signal.side, "long");
+    }
+
+    #[test]
+    fn original_carry_factor_fires_on_negative_funding_extreme() {
+        let bars = candles(&(0..80).map(|index| 100.0 - index as f64 * 0.1).collect::<Vec<_>>());
+        let mut input = base_input("ETHUSDT", &bars);
+        input.funding_percentile = Some(0.05);
+        input.funding_rate = Some(-0.001);
+        input.return_24h_pct = Some(-5.0);
+        input.oi_change_pct = -6.0;
+        let signal = factor_carry_funding(&input).expect("原模型 carry_funding 因子应触发");
+        assert_eq!(signal.side, "long");
     }
 
     #[test]
