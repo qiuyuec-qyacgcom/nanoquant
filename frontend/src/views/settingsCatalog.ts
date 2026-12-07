@@ -47,6 +47,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['loss_signature'],
     },
     {
+      title: '多策略独立评估',
+      hint: '每条策略独立判断每个标的，任一通过即可进入风控与 AI 复核；可用 JSON 启停单条策略或调整阈值',
+      fields: ['ensemble'],
+    },
+    {
       title: '出场与保护',
       hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；时间阶梯止盈按保证金收益率随持仓时间递减',
       fields: [

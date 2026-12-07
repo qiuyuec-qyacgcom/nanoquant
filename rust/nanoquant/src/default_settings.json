@@ -140,6 +140,51 @@
 
     "loss_signature": {
       "enabled": true
+    },
+    "ensemble": {
+      "enabled": true,
+      "nq_qxqy": {
+        "enabled": true,
+        "min_score": 0.55
+      },
+      "trend_pullback": {
+        "enabled": true,
+        "min_score": 0.58,
+        "adx_min": 20,
+        "pullback_atr": 0.8
+      },
+      "breakout": {
+        "enabled": true,
+        "min_score": 0.58,
+        "period": 20,
+        "volume_ratio": 1.2,
+        "adx_min": 20
+      },
+      "mean_reversion": {
+        "enabled": true,
+        "min_score": 0.58,
+        "period": 20,
+        "z_entry": 2.0,
+        "adx_max": 22
+      },
+      "order_flow": {
+        "enabled": true,
+        "min_score": 0.58,
+        "imbalance": 0.25,
+        "spread_max": 8
+      },
+      "news_event": {
+        "enabled": true,
+        "min_score": 0.55,
+        "min_importance": 2,
+        "window_min": 120
+      },
+      "liquidation_reversal": {
+        "enabled": true,
+        "min_score": 0.58,
+        "price_atr": 1.5,
+        "oi_drop_pct": -2.0
+      }
     }
   },
 

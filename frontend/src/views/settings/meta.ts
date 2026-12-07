@@ -61,6 +61,11 @@ export const BASE_META: Record<string, FieldMeta> = {
     widget: 'json',
     hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
   },
+  ensemble: {
+    label: '多策略独立评估',
+    widget: 'json',
+    hint: '每条策略独立判断每个标的，任一通过即可进入风控与 AI 复核；可分别启停与调阈值',
+  },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',

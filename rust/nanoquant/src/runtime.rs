@@ -675,6 +675,9 @@ pub(crate) struct EngineRuntime {
     /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
     funding_percentile_cache:
         std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
+    /// 4h K 线缓存：供多策略共享，避免每轮为每个策略重复拉取。
+    candles_4h_cache:
+        std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
 }
 
 #[derive(Clone)]
@@ -1699,6 +1702,44 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 /// 短退避能把 `wait` 段最坏等待从 3.6 秒压到约 1 秒。
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
+/// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
+fn synthesize_strategy_entry(
+    symbol: &str,
+    winner: &crate::entry_strategies::StrategySignal,
+    price: f64,
+    atr_pct: f64,
+    risk: &Value,
+    strategy: &Value,
+    exchange_max: Option<i64>,
+) -> crate::quant::EntrySignal {
+    let action = if winner.side == "long" {
+        nanoquant_model_sdk::Action::Long
+    } else {
+        nanoquant_model_sdk::Action::Short
+    };
+    let signal = nanoquant_model_sdk::Signal {
+        symbol: symbol.to_string(),
+        action,
+        score: winner.score.clamp(0.0, 1.0),
+        expected_edge_bps: (winner.score * atr_pct * 60.0).max(1.0),
+        horizon_bars: 4,
+        stop_distance_pct: (2.0 * atr_pct).clamp(0.5, 6.0),
+        invalidation_price: 0.0,
+        max_hold_minutes: 240,
+        factor_scores: vec![(winner.strategy.name().to_string(), winner.score)],
+    };
+    let input = crate::quant::ModelEntryInput {
+        signal: &signal,
+        mark_price: price,
+        atr_pct,
+        risk,
+        strategy,
+        exchange_max_leverage: exchange_max,
+        model_version: winner.strategy.name(),
+    };
+    crate::quant::evaluate_model_entry(&input)
+}
+
 impl EngineRuntime {
     pub(crate) fn manage_config(strategy: &Value, _risk: &Value) -> crate::manage::ManageConfig {
         // 部分止盈、保本、时间止损共用同一个“首个目标 R”，避免三个阈值互相抢触发。
@@ -1782,6 +1823,7 @@ impl EngineRuntime {
             model_client: tokio::sync::Mutex::new(None),
             model_failures: AtomicU32::new(0),
             funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            candles_4h_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -2089,7 +2131,17 @@ impl EngineRuntime {
         // 交易所保护单触发、手动平仓都不经过本事务，不能在这里回扫。
         let ai_cfg = crate::ai_client::read_ai_config_conn(&tx);
         let (review_cache_ttl_sec, review_concurrency) = Self::review_config(&tx);
-        let drafts = if engine_is_enabled && !report.ai_symbols.is_empty() {
+        let strategy_symbols: Vec<String> = snapshot
+            .markets
+            .iter()
+            .map(|market| market.symbol.clone())
+            .collect();
+        let candles_4h = self
+            .candles_4h_cache
+            .lock()
+            .map(|cache| cache.clone())
+            .unwrap_or_default();
+        let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
             Self::collect_entries(
                 &tx,
                 mode,
@@ -2097,7 +2149,8 @@ impl EngineRuntime {
 
                 snapshot,
                 &metrics,
-                &report.ai_symbols,
+                &strategy_symbols,
+                &candles_4h,
             )?
         } else {
             Vec::new()
@@ -3557,6 +3610,7 @@ let locals: Vec<(String, String, f64, i64)> = {
         snapshot: &crate::providers::TradingSnapshot,
         metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
         scanned: &[String],
+        candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
@@ -3577,16 +3631,19 @@ let locals: Vec<(String, String, f64, i64)> = {
             }
         }
         let cfg = Self::risk_settings(tx)?;
-        let strategy = tx
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='strategy'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(|| crate::settings_api::defaults_of("strategy"));
+        // 入场读合并后的策略组：新默认键（如 ensemble）对存量库立即可见。
+        let strategy = crate::settings_api::group_value_public(tx, "strategy");
+        let ensemble = crate::entry_strategies::EnsembleConfig::from_strategy(&strategy);
+        let gates = crate::scan::ScanGates {
+            atr_pct_min: strategy["atr_pct_min"].as_f64().unwrap_or(0.05),
+            atr_pct_max: strategy["atr_pct_max"].as_f64().unwrap_or(4.0),
+            volume_ratio_min: strategy["volume_ratio_min"].as_f64().unwrap_or(0.8),
+            min_24h_quote_volume: strategy["min_24h_quote_volume"]
+                .as_f64()
+                .unwrap_or(3_000_000.0),
+            spread_bps_max: strategy["max_spread_bps"].as_f64().unwrap_or(8.0),
+            funding_veto_bps: strategy["funding_veto_bps"].as_f64().unwrap_or(5.0),
+        };
         let model_state: Option<ModelSignalState> = tx
             .query_row(
                 "SELECT value FROM engine_state WHERE key=?1",
@@ -3669,8 +3726,149 @@ let locals: Vec<(String, String, f64, i64)> = {
             } else {
                 0.5
             };
-            let mut signal = match model_signal {
-                Some(model_signal) => {
+            // 基础行情闸门：新策略也必须在量能/波动/点差达标时才能开仓。
+            let preview_side = model_signal.map(|signal| signal.action.as_str());
+            let candidate = crate::scan::Candidate {
+                symbol: symbol.clone(),
+                data_ok: !market.candles.is_empty(),
+                atr_pct: metric.atr_pct,
+                vol_ratio: metric.vol_ratio,
+                quote_volume: market.quote_volume,
+                spread_bps: market.spread_bps,
+                funding_rate: market.funding_rate,
+                strength: 0.0,
+                preview_side,
+            };
+            let gate_reason = crate::scan::risk_gate(&candidate, &gates);
+            if !gate_reason.is_empty() {
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction(preview_side.unwrap_or("flat"))
+                    .with_score(model_signal.map(|signal| signal.score).unwrap_or(0.0))
+                    .with_stage("gate")
+                    .with_strategy_type("ensemble")
+                    .with_features(serde_json::json!({
+                        "atr_pct": metric.atr_pct,
+                        "vol_ratio": metric.vol_ratio,
+                        "quote_volume": market.quote_volume,
+                        "spread_bps": market.spread_bps,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&gate_reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "基础闸门审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
+            // 多策略独立评估：每条策略只看自己的规则，任一通过即可进入后续风控。
+            let news_cfg = ensemble.cfg(crate::entry_strategies::StrategyKind::NewsEvent);
+            let news = crate::news::event_signal(
+                tx,
+                symbol,
+                news_cfg.i64_of("window_min", 120),
+                news_cfg.i64_of("min_importance", 2),
+            )
+            .map(|(side, score, title, importance, count)| crate::entry_strategies::NewsInput {
+                side: if side == "long" { "long" } else { "short" },
+                score,
+                title,
+                importance,
+                count,
+            });
+            let flow = crate::entry_strategies::FlowInput {
+                imbalance: crate::book_stream::imbalance(symbol),
+                taker_delta: crate::book_stream::taker_delta(symbol),
+                cvd_usd: crate::book_stream::cvd_usd(symbol),
+            };
+            let model_view = model_signal
+                .filter(|signal| signal.action.is_directional())
+                .map(|signal| crate::entry_strategies::ModelSignalInput {
+                    side: signal.action.as_str(),
+                    score: signal.score,
+                });
+            let strategy_input = crate::entry_strategies::StrategyInput {
+                candles: &market.candles,
+                candles_4h: candles_4h.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
+                atr_pct: metric.atr_pct,
+                vol_ratio: metric.vol_ratio,
+                spread_bps: market.spread_bps,
+                quote_volume: market.quote_volume,
+                oi_change_pct: market.open_interest_change_pct,
+                oi_change_4h_pct: market.open_interest_change_4h_pct,
+                range_pos_24h: range_pos,
+                prior_24h_trend_pct: prior_trend_pct,
+                flow,
+                news,
+                model_signal: model_view,
+            };
+            let signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
+            let Some(winner) = crate::entry_strategies::best(&signals).cloned() else {
+                // 保留模型 flat 的既有审计口径，同时标注多策略已评估。
+                let (reason, available) = match model_state.as_ref() {
+                    Some(state) if state.available => {
+                        ("模型无信号，按 fail-closed 不开仓".to_string(), true)
+                    }
+                    Some(state) => {
+                        let reason = state.reason.trim();
+                        (
+                            if reason.is_empty() {
+                                "模型不可用，fail-closed 不开仓".to_string()
+                            } else {
+                                reason.to_string()
+                            },
+                            false,
+                        )
+                    }
+                    None => ("模型不可用，fail-closed 不开仓".to_string(), false),
+                };
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction("flat")
+                    .with_score(0.0)
+                    .with_stage("model")
+                    .with_features(serde_json::json!({
+                        "model_available": available,
+                        "model_signal": false,
+                        "model_reason": reason,
+                        "ensemble_evaluated": true,
+                        "ensemble_signals": signals.len(),
+                    }))
+                    .with_decision("flat")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "多策略 flat 审计写入失败，不影响本轮周期");
+                }
+                continue;
+            };
+            // 未入选策略也写审计，方便后续按 strategy_type 统计各自命中率。
+            let mut competition_rows = Vec::new();
+            for signal in &signals {
+                if signal.strategy == winner.strategy {
+                    continue;
+                }
+                competition_rows.push(
+                    crate::signal_audit::AuditSignal::new(symbol)
+                        .with_direction(signal.side)
+                        .with_score(signal.score)
+                        .with_stage("ensemble")
+                        .with_strategy_type(signal.strategy.name())
+                        .with_features(signal.features.clone())
+                        .with_decision("rejected")
+                        .with_reject_reason(&format!(
+                            "多策略竞争未入选：{} 胜出（{:.2}）",
+                            winner.strategy.name(),
+                            winner.score
+                        )),
+                );
+            }
+            if !competition_rows.is_empty() {
+                if let Err(error) =
+                    crate::signal_audit::record(tx, mode, crate::now(), &competition_rows)
+                {
+                    tracing::warn!(%error, "多策略竞争审计写入失败，不影响本轮周期");
+                }
+            }
+            let strategy_type = winner.strategy.name();
+            let mut signal = if winner.strategy == crate::entry_strategies::StrategyKind::NqQxqy {
+                if let Some(model_signal) = model_signal {
                     let input = crate::quant::ModelEntryInput {
                         signal: model_signal,
                         mark_price: price,
@@ -3684,55 +3882,27 @@ let locals: Vec<(String, String, f64, i64)> = {
                             .unwrap_or(""),
                     };
                     crate::quant::evaluate_model_entry(&input)
+                } else {
+                    synthesize_strategy_entry(
+                        symbol,
+                        &winner,
+                        price,
+                        metric.atr_pct,
+                        &cfg,
+                        &strategy,
+                        exchange_max,
+                    )
                 }
-                None if model_state.is_some() => {
-                    let state = model_state.as_ref().expect("model state checked");
-                    let available = state.available;
-                    let reason = if available {
-                        "模型无信号，按 fail-closed 不开仓".to_string()
-                    } else {
-                        let reason = state.reason.trim();
-                        if reason.is_empty() {
-                            "模型不可用，fail-closed 不开仓".to_string()
-                        } else {
-                            reason.to_string()
-                        }
-                    };
-                    let row = crate::signal_audit::AuditSignal::new(symbol)
-                        .with_direction("flat")
-                        .with_score(0.0)
-                        .with_stage("model")
-                        .with_features(serde_json::json!({
-                            "model_available": available,
-                            "model_signal": false,
-                            "model_reason": reason,
-                        }))
-                        .with_decision("flat")
-                        .with_reject_reason(&reason);
-                    if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                        tracing::warn!(%error, "模型不可用信号审计写入失败，不影响本轮周期");
-                    }
-                    continue;
-                }
-                // 生产每轮都会写模型状态；缺失时必须 fail-closed，不允许本地规则补位。
-                None => {
-                    let row = crate::signal_audit::AuditSignal::new(symbol)
-                        .with_direction("flat")
-                        .with_score(0.0)
-                        .with_stage("model")
-                        .with_features(serde_json::json!({
-                            "model_available": false,
-                            "model_signal": false,
-                        }))
-                        .with_decision("flat")
-                        .with_reject_reason("模型不可用，fail-closed 不开仓");
-                    if let Err(error) =
-                        crate::signal_audit::record(tx, mode, crate::now(), &[row])
-                    {
-                        tracing::warn!(%error, "模型不可用信号审计写入失败，不影响本轮周期");
-                    }
-                    continue;
-                }
+            } else {
+                synthesize_strategy_entry(
+                    symbol,
+                    &winner,
+                    price,
+                    metric.atr_pct,
+                    &cfg,
+                    &strategy,
+                    exchange_max,
+                )
             };
             // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
             // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
@@ -3947,6 +4117,23 @@ let locals: Vec<(String, String, f64, i64)> = {
             if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
                 if let Some(object) = value.as_object_mut() {
                     object.insert("entry_reverse".into(), entry_reverse.clone());
+                    object.insert(
+                        "ensemble".into(),
+                        serde_json::json!({
+                            "strategy": strategy_type,
+                            "score": winner.score,
+                            "reason": winner.reason,
+                            "evidence": winner.features,
+                            "competitors": signals
+                                .iter()
+                                .map(|item| serde_json::json!({
+                                    "strategy": item.strategy.name(),
+                                    "side": item.side,
+                                    "score": item.score,
+                                }))
+                                .collect::<Vec<_>>(),
+                        }),
+                    );
                 }
                 features_text = value.to_string();
             }
@@ -3964,7 +4151,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                 take_profit: signal.take_profit,
                 regime: regime.clone().unwrap_or_else(|| "unknown".to_string()),
                 sub_regime: "unknown".to_string(),
-                strategy_type: "nq_qxqy".to_string(),
+                strategy_type: strategy_type.to_string(),
                 regime_metrics: serde_json::json!({
                     "range_low_24h": range_low,
                     "range_high_24h": range_high,
@@ -6915,9 +7102,12 @@ let locals: Vec<(String, String, f64, i64)> = {
             return model_unavailable("交易池为空");
         }
         let candles_primary = Self::fetch_candles(provider, &symbols, &timeframe, 200).await;
-        // 策略周期是唯一主周期；模型只用主周期做指标，不再固定拉 1h/4h/1d。
-        // 更高周期由 adapter 在对应字段为空时从 snapshot 复用，不额外发请求。
-        let candles_4h = std::collections::HashMap::new();
+        // 4h K 线同时缓存给多策略使用；拉取失败时策略自动退回 1h 代理。
+        let candles_4h = Self::fetch_candles(provider, &symbols, "4h", 200).await;
+        if let Ok(mut cache) = self.candles_4h_cache.lock() {
+            *cache = candles_4h.clone();
+        }
+        // 策略周期是唯一主周期；模型只用主周期做指标。
         let candles_1d = std::collections::HashMap::new();
         let extras = self
             .load_universe_extras(mode, provider, &snapshot.markets)

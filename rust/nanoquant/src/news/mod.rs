@@ -707,6 +707,69 @@ pub(crate) fn veto_reason(
     ))
 }
 
+/// 新闻事件策略：返回最近窗口内该标的方向、评分、标题、重要性与命中数。
+/// 只有多空方向不冲突时才返回；调用方仍需做价格确认。
+pub(crate) fn event_signal(
+    tx: &rusqlite::Transaction<'_>,
+    symbol: &str,
+    window_min: i64,
+    min_importance: i64,
+) -> Option<(String, f64, String, i64, usize)> {
+    let cutoff = crate::now_millis() - window_min.max(1) * 60_000;
+    let pattern = format!("%\"{}\"%", symbol.to_uppercase());
+    let mut stmt = tx
+        .prepare(
+            "SELECT sentiment, importance, title FROM news_messages \
+             WHERE ts>=?1 AND sentiment IN ('up','down') AND importance>=?2 \
+             AND symbols LIKE ?3 ORDER BY importance DESC, ts DESC LIMIT 50",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![cutoff, min_importance, pattern],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .ok()?;
+    let mut up = 0usize;
+    let mut down = 0usize;
+    let mut best_up: Option<(i64, String)> = None;
+    let mut best_down: Option<(i64, String)> = None;
+    for (sentiment, importance, title) in rows.flatten() {
+        if sentiment == "up" {
+            up += 1;
+            if best_up.as_ref().is_none_or(|(current, _)| importance > *current) {
+                best_up = Some((importance, title));
+            }
+        } else if sentiment == "down" {
+            down += 1;
+            if best_down
+                .as_ref()
+                .is_none_or(|(current, _)| importance > *current)
+            {
+                best_down = Some((importance, title));
+            }
+        }
+    }
+    if up == 0 && down == 0 {
+        return None;
+    }
+    let (side, count, (importance, title)) = if up > down {
+        ("long", up, best_up?)
+    } else if down > up {
+        ("short", down, best_down?)
+    } else {
+        return None;
+    };
+    let score = (0.45 + 0.15 * importance as f64 + 0.05 * count as f64).clamp(0.0, 0.9);
+    Some((side.to_string(), score, title, importance, count))
+}
+
 /// 给 AI 复核/分析注入最近资讯。
 pub(crate) fn digest_rows(db: &Db, symbol: Option<&str>, limit: i64) -> Vec<Value> {
     let Ok(conn) = db.read() else {

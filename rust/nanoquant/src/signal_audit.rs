@@ -138,6 +138,11 @@ impl AuditSignal {
         self
     }
 
+    pub fn with_strategy_type(mut self, strategy_type: &str) -> Self {
+        self.strategy_type = strategy_type.to_string();
+        self
+    }
+
 
     /// 往 features 里补一个字段（例如 client_order_id），不影响已有读数。
     pub fn with_feature(mut self, key: &str, value: Value) -> Self {
