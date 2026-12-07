@@ -21,13 +21,36 @@ pub enum StrategyKind {
     CrossSection,
     CarryFunding,
     OrderFlow,
+    FlowAbsorption,
     QuarterHour,
     NewsEvent,
     LiquidationReversal,
 }
 
+/// 同族策略只保留最高分，避免趋势/突破/均值回归/订单流重复开仓。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StrategyFamily {
+    Combined,
+    Momentum,
+    Breakout,
+    MeanReversion,
+    RelativeValue,
+    Carry,
+    Flow,
+    News,
+    Liquidation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarketRegime {
+    #[default]
+    Neutral,
+    RiskOn,
+    RiskOff,
+}
+
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 14] = [
+    pub const ALL: [StrategyKind; 15] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
         StrategyKind::Tsmom,
@@ -39,6 +62,7 @@ impl StrategyKind {
         StrategyKind::CrossSection,
         StrategyKind::CarryFunding,
         StrategyKind::OrderFlow,
+        StrategyKind::FlowAbsorption,
         StrategyKind::QuarterHour,
         StrategyKind::NewsEvent,
         StrategyKind::LiquidationReversal,
@@ -57,9 +81,24 @@ impl StrategyKind {
             Self::CrossSection => "cross_section",
             Self::CarryFunding => "carry_funding",
             Self::OrderFlow => "order_flow",
+            Self::FlowAbsorption => "flow_absorption",
             Self::QuarterHour => "quarter_hour",
             Self::NewsEvent => "news_event",
             Self::LiquidationReversal => "liquidation_reversal",
+        }
+    }
+
+    pub fn family(self) -> StrategyFamily {
+        match self {
+            Self::NqQxqy => StrategyFamily::Combined,
+            Self::Trend | Self::Tsmom | Self::TrendPullback => StrategyFamily::Momentum,
+            Self::Breakout | Self::VolatilityBreakout => StrategyFamily::Breakout,
+            Self::MeanReversion | Self::RegimeSwitch => StrategyFamily::MeanReversion,
+            Self::CrossSection => StrategyFamily::RelativeValue,
+            Self::CarryFunding => StrategyFamily::Carry,
+            Self::OrderFlow | Self::FlowAbsorption | Self::QuarterHour => StrategyFamily::Flow,
+            Self::NewsEvent => StrategyFamily::News,
+            Self::LiquidationReversal => StrategyFamily::Liquidation,
         }
     }
 
@@ -76,6 +115,7 @@ impl StrategyKind {
             Self::TrendPullback => 50,
             Self::RegimeSwitch => 48,
             Self::CrossSection => 45,
+            Self::FlowAbsorption => 44,
             Self::CarryFunding => 42,
             Self::MeanReversion => 40,
             Self::OrderFlow => 35,
@@ -195,6 +235,10 @@ pub struct StrategyInput<'a> {
     pub funding_percentile: Option<f64>,
     pub interval_hours: f64,
     pub now_sec: i64,
+    pub atr_percentile: Option<f64>,
+    pub bb_width_percentile: Option<f64>,
+    pub breadth_pct: Option<f64>,
+    pub market_regime: MarketRegime,
     pub flow: FlowInput,
     pub news: Option<NewsInput>,
     pub model_signal: Option<ModelSignalInput>,
@@ -299,6 +343,11 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             out.push(signal);
         }
     }
+    if cfg.active(StrategyKind::FlowAbsorption) {
+        if let Some(signal) = flow_absorption(input, cfg.cfg(StrategyKind::FlowAbsorption)) {
+            out.push(signal);
+        }
+    }
     if cfg.active(StrategyKind::QuarterHour) {
         if let Some(signal) = quarter_hour(input, cfg.cfg(StrategyKind::QuarterHour)) {
             out.push(signal);
@@ -316,8 +365,64 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             out.push(signal);
         }
     }
+    // 行情上下文修正：risk-off 压制多单、risk-on 压制空单；极端波动降置信度。
+    let regime_multiplier = |side: &str| -> f64 {
+        match input.market_regime {
+            MarketRegime::RiskOff if side == "long" => 0.80,
+            MarketRegime::RiskOn if side == "short" => 0.80,
+            _ => 1.0,
+        }
+    };
+    let atr_pctile = input.atr_percentile.unwrap_or(0.5);
+    let bb_pctile = input.bb_width_percentile.unwrap_or(0.5);
+    // 两个波动指标只取较高者做一次修正，避免重复惩罚。
+    let volatility_multiplier = if atr_pctile.max(bb_pctile) > 0.9 {
+        0.90
+    } else if atr_pctile < 0.1 {
+        0.95
+    } else {
+        1.0
+    };
+    for signal in &mut out {
+        signal.score = (signal.score * regime_multiplier(signal.side) * volatility_multiplier)
+            .clamp(0.0, 1.0);
+        if let Some(object) = signal.features.as_object_mut() {
+            object.insert(
+                "market_context".into(),
+                json!({
+                    "regime": format!("{:?}", input.market_regime).to_lowercase(),
+                    "atr_percentile": input.atr_percentile,
+                    "bb_width_percentile": input.bb_width_percentile,
+                    "breadth_pct": input.breadth_pct,
+                }),
+            );
+        }
+    }
     out.retain(|signal| signal.score >= cfg.cfg(signal.strategy).min_score);
     out
+}
+
+/// 同族去重：同一族只保留分数最高的信号，避免趋势/突破/均值回归/订单流重复触发。
+pub fn dedup_by_family(signals: &[StrategySignal]) -> Vec<StrategySignal> {
+    let mut best: std::collections::HashMap<StrategyFamily, StrategySignal> =
+        std::collections::HashMap::new();
+    for signal in signals {
+        let family = signal.strategy.family();
+        match best.get(&family) {
+            Some(current) if current.score >= signal.score => {}
+            _ => {
+                best.insert(family, signal.clone());
+            }
+        }
+    }
+    let mut deduped: Vec<StrategySignal> = best.into_values().collect();
+    deduped.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then(right.strategy.priority().cmp(&left.strategy.priority()))
+    });
+    deduped
 }
 
 /// 同标的竞争：分数高者胜；同分按策略优先级。
@@ -450,6 +555,74 @@ fn change_pct(candles: &[CandleSnapshot], bars: usize) -> Option<f64> {
         return None;
     }
     Some((last / base - 1.0) * 100.0)
+}
+
+/// 当前 ATR% 在最近 `lookback` 根中的分位（0-1）。
+pub fn atr_percentile(
+    candles: &[CandleSnapshot],
+    period: usize,
+    lookback: usize,
+) -> Option<f64> {
+    if period == 0 || lookback == 0 || candles.len() < period + lookback + 1 {
+        return None;
+    }
+    let mut true_ranges = Vec::with_capacity(candles.len());
+    let mut previous_close = candles[0].close;
+    for candle in candles {
+        let true_range = (candle.high - candle.low)
+            .max((candle.high - previous_close).abs())
+            .max((candle.low - previous_close).abs());
+        true_ranges.push(true_range);
+        previous_close = candle.close;
+    }
+    let mut values = Vec::new();
+    for end in period..=true_ranges.len() {
+        let atr = true_ranges[end - period..end].iter().sum::<f64>() / period as f64;
+        let close = candles[end - 1].close;
+        if close > 0.0 {
+            values.push(atr / close * 100.0);
+        }
+    }
+    if values.len() < lookback {
+        return None;
+    }
+    let window = &values[values.len() - lookback..];
+    let last = *window.last()?;
+    let rank = window.iter().filter(|value| **value <= last).count();
+    Some(rank as f64 / window.len() as f64)
+}
+
+/// 当前布林带宽（std/mean）在最近 `lookback` 根中的分位（0-1）。
+pub fn bb_width_percentile(
+    candles: &[CandleSnapshot],
+    period: usize,
+    lookback: usize,
+) -> Option<f64> {
+    if period == 0 || lookback == 0 || candles.len() < period + lookback {
+        return None;
+    }
+    let closing = closes(candles);
+    let mut widths = Vec::new();
+    for end in period..=closing.len() {
+        let window = &closing[end - period..end];
+        let mean = window.iter().sum::<f64>() / period as f64;
+        if mean <= 0.0 {
+            continue;
+        }
+        let variance = window
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / period as f64;
+        widths.push(variance.sqrt() / mean);
+    }
+    if widths.len() < lookback {
+        return None;
+    }
+    let window = &widths[widths.len() - lookback..];
+    let last = *window.last()?;
+    let rank = window.iter().filter(|value| **value <= last).count();
+    Some(rank as f64 / window.len() as f64)
 }
 
 fn last_bullish(candles: &[CandleSnapshot]) -> bool {
@@ -1164,6 +1337,45 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
     ))
 }
 
+fn flow_absorption(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
+    let taker = input.flow.taker_delta.filter(|value| value.is_finite())?;
+    let imbalance = input.flow.imbalance.unwrap_or(0.0);
+    let cvd = input.flow.cvd_usd.unwrap_or(0.0);
+    let price_change = change_pct(input.candles, 1)?;
+    let atr = input.atr_pct.max(0.01);
+    let threshold = cfg.f64_of("taker_delta", 20.0).max(1.0);
+    let hold = cfg.f64_of("price_atr", 0.1).max(0.01) * atr;
+    // 主动卖出很大但价格不跌，且买盘回补 → 吸收做多；反向为做空。
+    let long = taker <= -threshold && price_change >= -hold && imbalance > 0.0;
+    let short = taker >= threshold && price_change <= hold && imbalance < 0.0;
+    let side = if long {
+        "long"
+    } else if short {
+        "short"
+    } else {
+        return None;
+    };
+    let score = 0.55
+        + 0.20 * ((taker.abs() / threshold) / 3.0).clamp(0.0, 1.0)
+        + 0.15 * imbalance.abs().min(1.0)
+        + 0.10;
+    Some(StrategySignal::new(
+        StrategyKind::FlowAbsorption,
+        side,
+        score,
+        format!(
+            "订单流吸收：主动差 {taker:+.1}，价格 {price_change:+.2}%，盘口不平衡 {imbalance:+.2}"
+        ),
+        json!({
+            "taker_delta": taker,
+            "price_change_pct": price_change,
+            "imbalance": imbalance,
+            "cvd_usd": cvd,
+            "source": "order_flow_absorption",
+        }),
+    ))
+}
+
 fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let news = input.news.as_ref()?;
     if news.importance < cfg.i64_of("min_importance", 2) {
@@ -1301,6 +1513,10 @@ mod tests {
             funding_percentile: None,
             interval_hours: 1.0,
             now_sec: 1_699_999_200,
+            atr_percentile: None,
+            bb_width_percentile: None,
+            breadth_pct: None,
+            market_regime: MarketRegime::Neutral,
             flow: FlowInput::default(),
             news: None,
             model_signal: None,
@@ -1584,6 +1800,79 @@ mod tests {
         };
         let signal = trend_pullback(&input, &cfg).expect("趋势回调应触发");
         assert_eq!(signal.side, "long");
+    }
+
+    #[test]
+    fn flow_absorption_fires_when_aggressive_sells_are_absorbed() {
+        let bars = candles(
+            &(0..80)
+                .map(|index| 100.0 + (index as f64 * 0.05).min(0.4))
+                .collect::<Vec<_>>(),
+        );
+        let mut input = base_input("BTCUSDT", &bars);
+        input.atr_pct = 1.0;
+        input.flow = FlowInput {
+            imbalance: Some(0.45),
+            taker_delta: Some(-60.0),
+            cvd_usd: Some(-2_000_000.0),
+        };
+        let cfg = StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({"taker_delta": 20.0, "price_atr": 0.1}),
+        };
+        let signal = flow_absorption(&input, &cfg).expect("主动卖出被吸收应触发");
+        assert_eq!(signal.side, "long");
+        assert_eq!(signal.features["source"], "order_flow_absorption");
+    }
+
+    #[test]
+    fn dedup_by_family_keeps_only_the_best_signal() {
+        let strong = StrategySignal::new(
+            StrategyKind::Tsmom,
+            "long",
+            0.82,
+            "strong".into(),
+            json!({}),
+        );
+        let weak = StrategySignal::new(
+            StrategyKind::Trend,
+            "short",
+            0.60,
+            "weak".into(),
+            json!({}),
+        );
+        let event = StrategySignal::new(
+            StrategyKind::NewsEvent,
+            "long",
+            0.70,
+            "event".into(),
+            json!({}),
+        );
+        let deduped = dedup_by_family(&[strong, weak, event]);
+        assert_eq!(deduped.len(), 2, "动量族只保留一条，事件族另算");
+        assert!(deduped
+            .iter()
+            .any(|signal| signal.strategy == StrategyKind::Tsmom && signal.score == 0.82));
+        assert!(!deduped.iter().any(|signal| signal.strategy == StrategyKind::Trend));
+    }
+
+    #[test]
+    fn market_regime_penalizes_counter_trend_signals() {
+        let bars = candles(&(0..80).map(|index| 100.0 + index as f64 * 0.1).collect::<Vec<_>>());
+        let mut input = base_input("BTCUSDT", &bars);
+        input.model_signal = Some(ModelSignalInput {
+            side: "long",
+            score: 0.7,
+        });
+        input.market_regime = MarketRegime::RiskOff;
+        let signals = evaluate(&input, &cfg());
+        let model = signals
+            .iter()
+            .find(|signal| signal.strategy == StrategyKind::NqQxqy)
+            .expect("模型信号应保留");
+        assert!(model.score < 0.7, "risk-off 必须压低多单分数");
+        assert_eq!(model.features["market_context"]["regime"], "riskoff");
     }
 
     #[test]

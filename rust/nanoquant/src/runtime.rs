@@ -3688,6 +3688,22 @@ let locals: Vec<(String, String, f64, i64)> = {
         let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
         let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
         let btc_return_24h = returns_24h.get("BTCUSDT").copied();
+        let breadth_pct = if returns_24h.is_empty() {
+            None
+        } else {
+            let btc = btc_return_24h.unwrap_or(0.0);
+            let winners = returns_24h.values().filter(|value| **value > btc).count();
+            Some(winners as f64 / returns_24h.len() as f64)
+        };
+        let market_regime = match (btc_return_24h, breadth_pct) {
+            (Some(btc), Some(breadth)) if btc > 2.0 && breadth > 0.6 => {
+                crate::entry_strategies::MarketRegime::RiskOn
+            }
+            (Some(btc), Some(breadth)) if btc < -2.0 && breadth < 0.4 => {
+                crate::entry_strategies::MarketRegime::RiskOff
+            }
+            _ => crate::entry_strategies::MarketRegime::Neutral,
+        };
         let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
         let mut atr_sorted: Vec<(&str, f64)> = metrics
             .iter()
@@ -3857,12 +3873,21 @@ let locals: Vec<(String, String, f64, i64)> = {
                 funding_percentile: funding_percentiles.get(symbol).copied(),
                 interval_hours: context_interval_ms as f64 / 3_600_000.0,
                 now_sec: crate::now(),
+                atr_percentile: crate::entry_strategies::atr_percentile(&market.candles, 14, 100),
+                bb_width_percentile: crate::entry_strategies::bb_width_percentile(
+                    &market.candles,
+                    20,
+                    100,
+                ),
+                breadth_pct,
+                market_regime,
                 flow,
                 news,
                 model_signal: model_view,
             };
             let signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
-            let Some(winner) = crate::entry_strategies::best(&signals).cloned() else {
+            let candidates = crate::entry_strategies::dedup_by_family(&signals);
+            let Some(winner) = crate::entry_strategies::best(&candidates).cloned() else {
                 // 保留模型 flat 的既有审计口径，同时标注多策略已评估。
                 let (reason, available) = match model_state.as_ref() {
                     Some(state) if state.available => {
@@ -3905,6 +3930,19 @@ let locals: Vec<(String, String, f64, i64)> = {
                 if signal.strategy == winner.strategy {
                     continue;
                 }
+                let reason = if signal.strategy.family() == winner.strategy.family() {
+                    format!(
+                        "同族去重：{} 胜出（{:.2}）",
+                        winner.strategy.name(),
+                        winner.score
+                    )
+                } else {
+                    format!(
+                        "多策略竞争未入选：{} 胜出（{:.2}）",
+                        winner.strategy.name(),
+                        winner.score
+                    )
+                };
                 competition_rows.push(
                     crate::signal_audit::AuditSignal::new(symbol)
                         .with_direction(signal.side)
@@ -3913,11 +3951,7 @@ let locals: Vec<(String, String, f64, i64)> = {
                         .with_strategy_type(signal.strategy.name())
                         .with_features(signal.features.clone())
                         .with_decision("rejected")
-                        .with_reject_reason(&format!(
-                            "多策略竞争未入选：{} 胜出（{:.2}）",
-                            winner.strategy.name(),
-                            winner.score
-                        )),
+                        .with_reject_reason(&reason),
                 );
             }
             if !competition_rows.is_empty() {

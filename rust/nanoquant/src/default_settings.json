@@ -189,6 +189,12 @@
         "imbalance": 0.25,
         "spread_max": 8
       },
+      "flow_absorption": {
+        "enabled": true,
+        "min_score": 0.58,
+        "taker_delta": 20,
+        "price_atr": 0.1
+      },
       "news_event": {
         "enabled": true,
         "min_score": 0.55,
