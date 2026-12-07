@@ -37,9 +37,14 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   strategy: [
     { title: '基础', fields: ['timeframe'] },
     {
+      title: '指标周期',
+      hint: 'AI 特征快照与信号计算共用这些周期；EMA 快线必须短于慢线',
+      fields: ['ema_fast', 'ema_slow', 'rsi_period', 'atr_period'],
+    },
+    {
       title: '入场过滤',
       hint: '任一项不达标都不开仓',
-      fields: ['exit_threshold', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
+      fields: ['exit_threshold', 'valid_bars', 'atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'max_data_gaps', 'data_stale_mult', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
     },
     {
       title: '败率特征门禁',

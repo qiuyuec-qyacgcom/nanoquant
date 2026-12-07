@@ -656,19 +656,20 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
     if group == "strategy" {
         if let Some(object) = value.as_object_mut() {
             for key in [
-                "valid_bars",
-                "ema_fast",
-                "ema_slow",
-                "rsi_period",
-                "atr_period",
-                "volume_ratio_min",
-                "atr_pct_min",
-                "atr_pct_max",
-                "min_24h_quote_volume",
-                "max_data_gaps",
-                "data_stale_mult",
-                "max_spread_bps",
-                "funding_veto_bps",
+                "weight_trend",
+                "weight_momentum",
+                "weight_volume",
+                "weight_funding",
+                "weight_oi",
+                "adx_filter",
+                "adx_min",
+                "mr_window",
+                "mr_z_entry",
+                "mr_min_risk_reward",
+                "mr_block_in_trend",
+                "mr_trend_gap_pct",
+                "rsi_adaptive",
+                "adx_period",
             ] {
                 object.remove(key);
             }
@@ -773,15 +774,30 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 跨组校验：换池扫描的 K 线数必须覆盖固定 ATR 窗口。
+/// 跨组校验：指标周期不能超过引擎实际 K 线窗口，换池扫描的 K 线数必须大于 ATR 周期。
 ///
 /// 这些组合不会让进程崩溃，但会让信号内核或换池扫描静默地完全不出结果，
 /// 必须挡在保存前，而不是在内核里悄悄收缩窗口改变策略数值。
-pub(crate) fn validate_indicator_windows(data: &Value) -> Result<(), String> {
+pub(crate) fn validate_indicator_windows(strategy: &Value, data: &Value) -> Result<(), String> {
+    let available = crate::providers::SNAPSHOT_KLINE_LIMIT.saturating_sub(1);
+    let (_, ema_slow) = crate::param_registry::ema_periods(strategy);
+    if ema_slow > available {
+        return Err(format!(
+            "ema_slow={ema_slow} 超过引擎可用 K 线窗口 {available}，信号内核会完全不出信号"
+        ));
+    }
+
+    let atr_period = crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(14);
     let kline_limit = data["kline_limit"].as_f64().unwrap_or(200.0);
     if !kline_limit.is_finite() || kline_limit < 20.0 {
         return Err(format!(
             "kline_limit={kline_limit} 低于换池扫描所需的最小 K 线数 20"
+        ));
+    }
+    let kline_limit = kline_limit as usize;
+    if kline_limit <= atr_period {
+        return Err(format!(
+            "kline_limit={kline_limit} 必须大于 atr_period={atr_period}，否则换池扫描拿不到 ATR，所有标的会被判为数据无效"
         ));
     }
     Ok(())
@@ -793,8 +809,8 @@ fn validate_cross_group(
     candidate: &Value,
 ) -> Result<(), String> {
     match group {
-        "strategy" => validate_indicator_windows(&group_value(conn, "data")),
-        "data" => validate_indicator_windows(candidate),
+        "strategy" => validate_indicator_windows(candidate, &group_value(conn, "data")),
+        "data" => validate_indicator_windows(&group_value(conn, "strategy"), candidate),
         _ => Ok(()),
     }
 }
@@ -1286,18 +1302,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saving_retired_ema_key_is_dropped() {
+    async fn saving_ema_period_is_persisted() {
         let path = std::env::temp_dir().join("nq-settings-ema-window.db");
         let db = fixture(&path);
         let app = Router::new()
             .nest("/api/v1", routes())
             .with_state(db.clone());
-        let (status, body) = put_settings(app, "strategy", r#"{"ema_slow":250}"#).await;
+        let (status, body) = put_settings(app, "strategy", r#"{"ema_slow":200}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(
-            body["data"].get("ema_slow").is_none(),
-            "退役参数不得写回: {body}"
-        );
+        assert_eq!(body["data"]["ema_slow"], 200, "恢复的参数应可写回: {body}");
         let raw: String = db
             .lock()
             .query_row(
@@ -1307,12 +1320,12 @@ mod tests {
             )
             .unwrap();
         let stored: Value = serde_json::from_str(&raw).unwrap();
-        assert!(stored.get("ema_slow").is_none(), "退役参数不得落库: {stored}");
+        assert_eq!(stored["ema_slow"], 200, "恢复的参数应落库: {stored}");
         let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
-    async fn retired_atr_period_does_not_block_kline_limit() {
+    async fn atr_period_validates_kline_limit() {
         let path = std::env::temp_dir().join("nq-settings-scan-window.db");
         let db = fixture(&path);
         let app = Router::new()
@@ -1320,13 +1333,13 @@ mod tests {
             .with_state(db.clone());
         let (status, body) = put_settings(app.clone(), "strategy", r#"{"atr_period":50}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(
-            body["data"].get("atr_period").is_none(),
-            "退役的 atr_period 不得写回: {body}"
-        );
+        assert_eq!(body["data"]["atr_period"], 50, "{body}");
         let (status, body) = put_settings(app.clone(), "data", r#"{"kline_limit":20}"#).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["data"]["kline_limit"], 20, "{body}");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "kline_limit 必须大于 atr_period: {body}"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

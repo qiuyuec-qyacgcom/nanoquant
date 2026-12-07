@@ -183,6 +183,17 @@ describe('参数配置目录', () => {
     expect(fields).toEqual(['timeframe'])
   })
 
+  it('指标周期与扫描闸门重新可配置', () => {
+    const keys = explicitKeys('strategy')
+    for (const key of [
+      'ema_fast', 'ema_slow', 'rsi_period', 'atr_period', 'valid_bars',
+      'atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume',
+      'max_spread_bps', 'funding_veto_bps', 'max_data_gaps', 'data_stale_mult',
+    ]) {
+      expect(keys.has(key), key).toBe(true)
+    }
+  })
+
   it('止盈 ATR 倍数与败率特征门禁出现在策略页', () => {
     const filter = SETTINGS_SECTIONS.strategy.find((s) => s.title === '入场过滤')
     expect(filter?.fields).not.toContain('min_entry_rr')

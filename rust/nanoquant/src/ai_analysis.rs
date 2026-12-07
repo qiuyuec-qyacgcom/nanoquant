@@ -138,10 +138,27 @@ fn interval_of(body_interval: &str) -> String {
     }
 }
 
-/// 已退役指标的固定周期；旧库里的自定义值不再生效。
+/// 指标周期的缺省值；配置缺失或非法时使用。
 pub(crate) const RSI_PERIOD: usize = 14;
 pub(crate) const ATR_PERIOD: usize = 14;
-pub(crate) const EMA_PERIODS: EmaPeriods = EmaPeriods { fast: 9, slow: 21 };
+
+pub(crate) fn ema_periods_of(strategy: &Value) -> EmaPeriods {
+    let (fast, slow) = crate::param_registry::ema_periods(strategy);
+    EmaPeriods { fast, slow }
+}
+
+pub(crate) fn atr_period_of(strategy: &Value) -> usize {
+    crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(ATR_PERIOD)
+}
+
+pub(crate) fn rsi_period_of(strategy: &Value) -> usize {
+    strategy
+        .get("rsi_period")
+        .and_then(Value::as_f64)
+        .map(|period| period.round() as i64)
+        .filter(|period| (2..=200).contains(period))
+        .map_or(RSI_PERIOD, |period| period as usize)
+}
 
 pub(crate) fn feature_snapshot(
     market: &MarketSnapshot,
@@ -234,6 +251,15 @@ pub(crate) fn recent_bars(candles: &[CandleSnapshot], limit: usize) -> Vec<Value
 }
 
 
+
+fn strategy_config(state: &AiState) -> Value {
+    state
+        .db
+        .setting("strategy")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null)
+}
 
 fn analyze_messages(symbol: &str, snapshot: &Value) -> Vec<ChatMessage> {
     vec![
@@ -332,7 +358,14 @@ async fn analyze(
     if market.candles.len() < 30 {
         return Err(bad_request("K 线数据不足, 无法分析"));
     }
-    let features = feature_snapshot(&market, &interval, RSI_PERIOD, ATR_PERIOD, EMA_PERIODS);
+    let strategy = strategy_config(&state);
+    let features = feature_snapshot(
+        &market,
+        &interval,
+        rsi_period_of(&strategy),
+        atr_period_of(&strategy),
+        ema_periods_of(&strategy),
+    );
     let snapshot_view = json!({
         "price": market.mark_price,
         "change_24h": features["change_24h"],
@@ -410,6 +443,19 @@ mod tests {
     use axum::http::Request;
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
+
+    #[test]
+    fn period_settings_drive_ai_feature_snapshot() {
+        assert_eq!(atr_period_of(&json!({})), 14);
+        assert_eq!(atr_period_of(&json!({"atr_period": 7})), 7);
+        assert_eq!(atr_period_of(&json!({"atr_period": 999})), 14);
+        assert_eq!(rsi_period_of(&json!({"rsi_period": 7})), 7);
+        assert_eq!(rsi_period_of(&json!({"rsi_period": 999})), 14);
+        let ema = ema_periods_of(&json!({"ema_fast": 5, "ema_slow": 30}));
+        assert_eq!((ema.fast, ema.slow), (5, 30));
+        let fallback = ema_periods_of(&json!({"ema_fast": 30, "ema_slow": 5}));
+        assert_eq!((fallback.fast, fallback.slow), (9, 21));
+    }
 
     #[test]
     fn feature_snapshot_exposes_the_new_indicators() {
@@ -528,7 +574,7 @@ mod tests {
 
     #[test]
     fn feature_snapshot_respects_rsi_period_argument() {
-        assert_eq!(RSI_PERIOD, 14, "RSI 周期已固定为 14");
+        assert_eq!(RSI_PERIOD, 14, "缺省 RSI 周期是 14");
 
         let mut closes = vec![100.0; 20];
         for index in 0..7 {
@@ -571,8 +617,9 @@ mod tests {
             spread_bps: 1.0,
             candles,
         };
-        let short = feature_snapshot(&market, "15m", 7, ATR_PERIOD, EMA_PERIODS);
-        let long = feature_snapshot(&market, "15m", 14, ATR_PERIOD, EMA_PERIODS);
+        let ema = ema_periods_of(&json!({}));
+        let short = feature_snapshot(&market, "15m", 7, ATR_PERIOD, ema);
+        let long = feature_snapshot(&market, "15m", 14, ATR_PERIOD, ema);
         assert_eq!(short["rsi_period"], json!(7));
         assert_eq!(long["rsi_period"], json!(14));
         assert_ne!(

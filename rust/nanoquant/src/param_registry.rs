@@ -27,7 +27,20 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("engine", "enabled"),
     ("engine", "close_on_halt"),
     ("backup", "encrypt"),
-
+    // 指标周期与扫描闸门由人工维护，AI 只能读取，不能改写。
+    ("strategy", "ema_fast"),
+    ("strategy", "ema_slow"),
+    ("strategy", "rsi_period"),
+    ("strategy", "atr_period"),
+    ("strategy", "valid_bars"),
+    ("strategy", "atr_pct_min"),
+    ("strategy", "atr_pct_max"),
+    ("strategy", "volume_ratio_min"),
+    ("strategy", "min_24h_quote_volume"),
+    ("strategy", "max_spread_bps"),
+    ("strategy", "funding_veto_bps"),
+    ("strategy", "max_data_gaps"),
+    ("strategy", "data_stale_mult"),
 ];
 
 
@@ -100,7 +113,20 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_order_rtt_ms", 100.0, 60000.0, 100.0),
 
 
+    ("strategy", "ema_fast", 1.0, 400.0, 1.0),
+    ("strategy", "ema_slow", 2.0, 400.0, 1.0),
+    ("strategy", "rsi_period", 2.0, 200.0, 1.0),
+    ("strategy", "atr_period", 2.0, 100.0, 1.0),
     ("strategy", "exit_threshold", 0.0, 1.0, 0.01),
+    ("strategy", "valid_bars", 1.0, 24.0, 1.0),
+    ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
+    ("strategy", "atr_pct_max", 0.1, 20.0, 0.01),
+    ("strategy", "volume_ratio_min", 0.0, 10.0, 0.1),
+    ("strategy", "min_24h_quote_volume", 0.0, 1_000_000_000.0, 100_000.0),
+    ("strategy", "max_spread_bps", 0.0, 100.0, 0.1),
+    ("strategy", "funding_veto_bps", 0.0, 100.0, 0.1),
+    ("strategy", "max_data_gaps", 0.0, 20.0, 1.0),
+    ("strategy", "data_stale_mult", 1.0, 20.0, 0.1),
     ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
     ("strategy", "entry_position_guard_max_leverage", 1.0, 100.0, 1.0),
     // |24h 涨跌| 达到该值暂停追单；0=关闭。
@@ -310,6 +336,40 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
 
 
 
+/// 读取 `strategy` 组里一个注册过的整数参数，并按注册范围校验。
+pub(crate) fn strategy_int(strategy: &Value, key: &str) -> Option<usize> {
+    let meta = find("strategy", key)?;
+    let min = meta.min?;
+    let max = meta.max?;
+    strategy
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
+        .filter(|value| (min..=max).contains(value))
+        .map(|value| value as usize)
+}
+
+/// EMA 快慢周期：两个值都必须在合理范围内，且快线必须短于慢线。
+/// 任一缺失、越界或非整数，或快线不短于慢线，一律回退缺省 (9, 21)。
+pub(crate) fn ema_periods(strategy: &Value) -> (usize, usize) {
+    let fast = strategy
+        .get("ema_fast")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.fract() == 0.0)
+        .map(|value| value as i64)
+        .filter(|value| (1..=400).contains(value));
+    let slow = strategy
+        .get("ema_slow")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.fract() == 0.0)
+        .map(|value| value as i64)
+        .filter(|value| (2..=400).contains(value));
+    match (fast, slow) {
+        (Some(fast), Some(slow)) if fast < slow => (fast as usize, slow as usize),
+        _ => (9, 21),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,17 +403,28 @@ mod tests {
         }
         assert!(is_soft("strategy", "entry_position_guard_max_leverage"));
         assert!(!is_soft("strategy", "atr_period"));
-        assert!(find("strategy", "valid_bars").is_none());
-        assert!(find("strategy", "atr_period").is_none());
+        assert!(find("strategy", "valid_bars").is_some());
+        assert!(find("strategy", "atr_period").is_some());
     }
 
     #[test]
     fn integer_strategy_params_cover_every_step_one_entry() {
         let listed: Vec<&str> = integer_strategy_params().collect();
         for key in ["rsi_period", "atr_period", "ema_fast", "ema_slow", "valid_bars"] {
-            assert!(!listed.contains(&key), "已退役参数不应再被注册: {key}");
+            assert!(listed.contains(&key), "参数必须重新注册: {key}");
         }
         assert!(listed.contains(&"entry_position_guard_max_leverage"));
+    }
+
+    #[test]
+    fn ema_periods_read_config_and_reject_inverted_pairs() {
+        assert_eq!(ema_periods(&json!({})), (9, 21));
+        assert_eq!(ema_periods(&json!({"ema_fast": 5, "ema_slow": 30})), (5, 30));
+        assert_eq!(
+            ema_periods(&json!({"ema_fast": 30, "ema_slow": 5})),
+            (9, 21),
+            "快线不短于慢线必须整体回退"
+        );
     }
 
     #[test]
@@ -528,8 +599,8 @@ mod tests {
     #[test]
     fn v2_threshold_params_are_registered() {
         let d = defaults();
-        assert!(d["strategy"].get("valid_bars").is_none());
-        assert!(find("strategy", "valid_bars").is_none());
+        assert_eq!(d["strategy"]["valid_bars"], json!(6));
+        assert!(find("strategy", "valid_bars").is_some());
         assert_eq!(d["ai"]["use_invalidation_price"], json!(false));
         assert_eq!(d["ai"]["use_entry_price"], json!(false));
         assert!(is_visible("ai", "use_invalidation_price"));

@@ -431,14 +431,26 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     let data = setting_group(db, "data")?;
     let mode = crate::symbols::current_mode(db);
 
-    // 扫描闸门使用已退役参数的内部默认值，不再从 strategy 组读取。
+    // 扫描闸门从 strategy 组读取，缺失时使用内部默认值。
     let gates = ScanGates {
-        atr_pct_min: crate::scan::ATR_PCT_MIN,
-        atr_pct_max: crate::scan::ATR_PCT_MAX,
-        volume_ratio_min: crate::scan::VOLUME_RATIO_MIN,
-        min_24h_quote_volume: crate::scan::MIN_24H_QUOTE_VOLUME,
-        spread_bps_max: crate::scan::SPREAD_BPS_MAX,
-        funding_veto_bps: crate::scan::FUNDING_VETO_BPS,
+        atr_pct_min: strategy["atr_pct_min"]
+            .as_f64()
+            .unwrap_or(crate::scan::ATR_PCT_MIN),
+        atr_pct_max: strategy["atr_pct_max"]
+            .as_f64()
+            .unwrap_or(crate::scan::ATR_PCT_MAX),
+        volume_ratio_min: strategy["volume_ratio_min"]
+            .as_f64()
+            .unwrap_or(crate::scan::VOLUME_RATIO_MIN),
+        min_24h_quote_volume: strategy["min_24h_quote_volume"]
+            .as_f64()
+            .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
+        spread_bps_max: strategy["max_spread_bps"]
+            .as_f64()
+            .unwrap_or(crate::scan::SPREAD_BPS_MAX),
+        funding_veto_bps: strategy["funding_veto_bps"]
+            .as_f64()
+            .unwrap_or(crate::scan::FUNDING_VETO_BPS),
     };
     let (endpoint, fallback) = if mode == "live" {
         ("live_base_url", "https://fapi.binance.com")
@@ -488,7 +500,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .clamp(1, 20) as usize,
         kline_limit: data["kline_limit"].as_i64().unwrap_or(200).clamp(20, 500) as usize,
         // ATR 周期与实盘扫描、特征快照、回测同源：范围取注册表，非法值回退 14。
-        atr_period: crate::ai_analysis::ATR_PERIOD,
+        atr_period: crate::ai_analysis::atr_period_of(&strategy),
         timeframe,
         gates,
         tradfi_entry_enabled: risk["tradfi_entry_enabled"].as_bool().unwrap_or(false),
@@ -1630,22 +1642,22 @@ mod tests {
         assert_eq!(cfg.target, 20, "目标池大小必须受缺省标的池上限约束");
         assert_eq!(cfg.concurrency, 1);
         assert_eq!(cfg.kline_limit, 500);
-        assert_eq!(cfg.atr_period, crate::ai_analysis::ATR_PERIOD);
+        assert_eq!(cfg.atr_period, 20);
         assert_eq!(cfg.timeframe, "4h", "缺省周期回退 4h");
-        assert_eq!(cfg.gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
+        assert_eq!(cfg.gates.spread_bps_max, 5.0);
 
         assert_eq!(cfg.base_url, "https://example.test");
     }
 
     #[test]
-    fn load_config_ignores_retired_gate_keys() {
+    fn load_config_reads_gate_keys() {
         let db = memory_db(&[(
             "strategy",
             json!({"spread_bps_max": 6.0, "max_spread_bps": 2.0, "atr_pct_min": 1.0}),
         )]);
         let gates = load_config(&db).unwrap().gates;
-        assert_eq!(gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
-        assert_eq!(gates.atr_pct_min, crate::scan::ATR_PCT_MIN);
+        assert_eq!(gates.spread_bps_max, 2.0);
+        assert_eq!(gates.atr_pct_min, 1.0);
     }
 
     #[test]

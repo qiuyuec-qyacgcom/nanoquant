@@ -455,10 +455,7 @@ fn backfill_sort_order(conn: &Connection) -> Result<(), String> {
 fn drop_legacy_removed_params(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "UPDATE app_settings SET value = json_remove(value, '$.sl_atr_mult', '$.tp_atr_mult', \
-         '$.min_risk_reward', '$.atr_stop_mult', '$.breakeven_at_r', '$.stale_min_r', \
-         '$.valid_bars', '$.ema_fast', '$.ema_slow', '$.rsi_period', '$.atr_period', \
-         '$.volume_ratio_min', '$.atr_pct_min', '$.atr_pct_max', '$.min_24h_quote_volume', \
-         '$.max_data_gaps', '$.data_stale_mult', '$.max_spread_bps', '$.funding_veto_bps') \
+         '$.min_risk_reward', '$.atr_stop_mult', '$.breakeven_at_r', '$.stale_min_r') \
          WHERE key='strategy' AND json_valid(value)",
         [],
     )
@@ -545,7 +542,7 @@ mod tests {
         migrate(&conn).unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
-             VALUES('strategy','{\"spread_bps_max\":6.0}',0)",
+             VALUES('strategy','{\"spread_bps_max\":6.0,\"max_spread_bps\":8.0,\"ema_fast\":9}',0)",
             [],
         )
         .unwrap();
@@ -558,8 +555,9 @@ mod tests {
             )
             .unwrap();
         let value: Value = serde_json::from_str(&raw).unwrap();
-        assert!(value.get("max_spread_bps").is_none(), "退役键必须被删除");
         assert!(value.get("spread_bps_max").is_none(), "旧键必须被删除");
+        assert_eq!(value["max_spread_bps"], 8.0, "恢复后的参数不能被迁移删除");
+        assert_eq!(value["ema_fast"], 9, "恢复后的参数不能被迁移删除");
     }
 
     #[test]

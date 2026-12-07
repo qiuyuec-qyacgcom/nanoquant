@@ -87,9 +87,24 @@
   "strategy": {
 
     "timeframe": "4h",
+    "ema_fast": 9,
+    "ema_slow": 21,
+    "rsi_period": 14,
+    "atr_period": 14,
 
 
     "exit_threshold": 0.1,
+    "valid_bars": 6,
+
+
+    "atr_pct_min": 0.05,
+    "atr_pct_max": 4.0,
+    "volume_ratio_min": 0.8,
+    "min_24h_quote_volume": 3000000.0,
+    "max_spread_bps": 8.0,
+    "funding_veto_bps": 5.0,
+    "max_data_gaps": 1,
+    "data_stale_mult": 2.0,
 
 
     "take_profit_atr_mult": 2.5,

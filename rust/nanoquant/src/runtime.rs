@@ -1999,7 +1999,8 @@ impl EngineRuntime {
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("15m");
-        let atr_period = crate::ai_analysis::ATR_PERIOD;
+        let atr_period = crate::param_registry::strategy_int(&strategy_raw, "atr_period")
+            .unwrap_or(crate::ai_analysis::ATR_PERIOD);
         let metrics: std::collections::BTreeMap<_, _> = snapshot
             .markets
             .iter()
@@ -2495,15 +2496,27 @@ impl EngineRuntime {
         parsed.unwrap_or(1).clamp(1, 20)
     }
 
-    /// 扫描闸门固定使用内部默认值；这些参数已从配置页退役。
-    fn scan_gates() -> crate::scan::ScanGates {
+    /// 扫描闸门配置；参数缺失时使用内部默认值。
+    fn scan_gates_of(strategy: &Value) -> crate::scan::ScanGates {
         crate::scan::ScanGates {
-            atr_pct_min: crate::scan::ATR_PCT_MIN,
-            atr_pct_max: crate::scan::ATR_PCT_MAX,
-            volume_ratio_min: crate::scan::VOLUME_RATIO_MIN,
-            min_24h_quote_volume: crate::scan::MIN_24H_QUOTE_VOLUME,
-            spread_bps_max: crate::scan::SPREAD_BPS_MAX,
-            funding_veto_bps: crate::scan::FUNDING_VETO_BPS,
+            atr_pct_min: strategy["atr_pct_min"]
+                .as_f64()
+                .unwrap_or(crate::scan::ATR_PCT_MIN),
+            atr_pct_max: strategy["atr_pct_max"]
+                .as_f64()
+                .unwrap_or(crate::scan::ATR_PCT_MAX),
+            volume_ratio_min: strategy["volume_ratio_min"]
+                .as_f64()
+                .unwrap_or(crate::scan::VOLUME_RATIO_MIN),
+            min_24h_quote_volume: strategy["min_24h_quote_volume"]
+                .as_f64()
+                .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
+            spread_bps_max: strategy["max_spread_bps"]
+                .as_f64()
+                .unwrap_or(crate::scan::SPREAD_BPS_MAX),
+            funding_veto_bps: strategy["funding_veto_bps"]
+                .as_f64()
+                .unwrap_or(crate::scan::FUNDING_VETO_BPS),
         }
     }
 
@@ -3362,10 +3375,17 @@ impl EngineRuntime {
             now,
             halted: state("halted")?.unwrap_or_default(),
         };
-        let gates = Self::scan_gates();
+        let gates = Self::scan_gates_of(strategy);
         let interval_ms = Self::timeframe_ms(strategy)?;
-        let max_age_ms = interval_ms as f64 * DATA_STALE_MULT;
-        let max_gaps = MAX_DATA_GAPS;
+        let max_age_ms = interval_ms as f64
+            * strategy["data_stale_mult"]
+                .as_f64()
+                .unwrap_or(DATA_STALE_MULT)
+                .clamp(1.0, 20.0);
+        let max_gaps = strategy["max_data_gaps"]
+            .as_u64()
+            .unwrap_or(MAX_DATA_GAPS as u64)
+            .min(20) as usize;
 
         let concurrency = Self::scan_concurrency_of(&engine);
         // 扫描排序直接使用本轮 NQ-QXQY 模型输出；模型不可用时 strength=0。
@@ -3605,7 +3625,7 @@ impl EngineRuntime {
         // 入场读合并后的策略组：新默认键（如 ensemble）对存量库立即可见。
         let strategy = crate::settings_api::group_value_public(tx, "strategy");
         let ensemble = crate::entry_strategies::EnsembleConfig::from_strategy(&strategy);
-        let gates = Self::scan_gates();
+        let gates = Self::scan_gates_of(&strategy);
         let model_state: Option<ModelSignalState> = tx
             .query_row(
                 "SELECT value FROM engine_state WHERE key=?1",
@@ -9262,26 +9282,29 @@ mod tests {
     }
 
     #[test]
-    fn scan_gates_use_fixed_internal_defaults() {
-        let gates = EngineRuntime::scan_gates();
-        assert_eq!(gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
-        assert_eq!(gates.atr_pct_min, crate::scan::ATR_PCT_MIN);
+    fn scan_gates_read_config_and_fallback_to_defaults() {
+        let gates = EngineRuntime::scan_gates_of(&serde_json::json!({
+            "max_spread_bps": 2.0,
+            "atr_pct_min": 0.2,
+        }));
+        assert_eq!(gates.spread_bps_max, 2.0);
+        assert_eq!(gates.atr_pct_min, 0.2);
         assert_eq!(gates.atr_pct_max, crate::scan::ATR_PCT_MAX);
+
+        let fallback = EngineRuntime::scan_gates_of(&serde_json::json!({}));
+        assert_eq!(fallback.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
         let candidate = crate::scan::Candidate {
             symbol: "BTCUSDT".into(),
             data_ok: true,
-            atr_pct: gates.atr_pct_min + 0.1,
-            vol_ratio: gates.volume_ratio_min + 0.1,
-            quote_volume: gates.min_24h_quote_volume + 1.0,
-            spread_bps: gates.spread_bps_max + 1.0,
+            atr_pct: fallback.atr_pct_min + 0.1,
+            vol_ratio: fallback.volume_ratio_min + 0.1,
+            quote_volume: fallback.min_24h_quote_volume + 1.0,
+            spread_bps: fallback.spread_bps_max + 1.0,
             funding_rate: 0.0,
             strength: 0.5,
             preview_side: None,
         };
-        assert!(
-            crate::scan::risk_gate(&candidate, &gates).contains("盘口点差过大"),
-            "超过固定点差上限必须被闸门拒绝"
-        );
+        assert!(crate::scan::risk_gate(&candidate, &fallback).contains("盘口点差过大"));
     }
 
     fn test_runtime_with_bus(db: &Db, events: crate::events::EventBus) -> EngineRuntime {
