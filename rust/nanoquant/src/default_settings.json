@@ -64,6 +64,8 @@
     "max_order_rtt_ms": 5000,
     "stop_distance_atr_mult": 2.0,
     "min_reward_risk_ratio": 1.25,
+    "global_stop_loss_pct": 15.0,
+    "global_take_profit_pct": 30.0,
     "correlation_clusters": [
       ["SOXL", "SOXS", "SOXX"],
       ["TQQQ", "SQQQ", "QQQ"],

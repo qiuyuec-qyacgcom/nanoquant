@@ -3,7 +3,7 @@
 //! 与 480 秒策略周期解耦：命中即走平仓链路，同时把标记价与浮盈写回持仓，
 //! 供权益面板与行情同步。
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::watch;
 use tokio::time::Duration;
 
@@ -71,18 +71,20 @@ pub(crate) fn gate_ai_value<T>(value: Option<T>, enabled: bool) -> Option<T> {
     }
 }
 
-/// 快速风控判定输入：8 个量具名化，避免调用点位置参数错位。
+/// 快速风控判定输入：9 个量具名化，避免调用点位置参数错位。
 pub(crate) struct FastRiskInput<'a> {
     side: &'a str,
     entry: f64,
     mark: f64,
     sl: f64,
     tp: f64,
-
+    leverage: f64,
     invalidation_price: Option<f64>,
+    global_stop_pct: f64,
+    global_tp_pct: f64,
 }
 
-/// 快速风控裁决：AI 失效价 → ATR 保护价 → 单仓止盈价。
+/// 快速风控裁决：AI 失效价 → ATR 保护价 → 资金止盈止损 → 单仓止盈价。
 /// 返回 None 表示继续持仓。
 fn fast_risk_reason(input: &FastRiskInput<'_>) -> Option<ExitReason> {
     // 价格非法时直接放行，避免除零或 NaN 比较导致误平仓。
@@ -114,7 +116,17 @@ fn fast_risk_reason(input: &FastRiskInput<'_>) -> Option<ExitReason> {
         return Some(ExitReason::StopLoss);
     }
 
-    // ③ 单仓止盈价：趋势仓开仓时为 0，仅均值回归仓仍有值。
+    // ③ 仓位资金止盈止损：按保证金收益率检查，0.5 秒任务命中后整仓平仓。
+    let margin_pct =
+        (input.mark - input.entry) * direction / input.entry * 100.0 * input.leverage.max(1.0);
+    if input.global_stop_pct > 0.0 && margin_pct <= -input.global_stop_pct {
+        return Some(ExitReason::GlobalStopLoss);
+    }
+    if input.global_tp_pct > 0.0 && margin_pct >= input.global_tp_pct {
+        return Some(ExitReason::GlobalTakeProfit);
+    }
+
+    // ④ 单仓止盈价：趋势仓开仓时为 0，仅均值回归仓仍有值。
     if input.tp > 0.0
         && ((direction > 0.0 && input.mark >= input.tp)
             || (direction < 0.0 && input.mark <= input.tp))
@@ -129,7 +141,7 @@ async fn fast_risk_cycle(
     control: &EngineControl,
     closing: &mut std::collections::HashSet<i64>,
 ) -> Result<(), String> {
-    let (rows, ai_cfg) = {
+    let (rows, global_stop, global_tp, ai_cfg) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(&conn);
         let mode: String = conn
@@ -142,9 +154,20 @@ async fn fast_risk_cycle(
         if mode != "live" {
             return Ok(());
         }
+        let risk = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='risk'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| json!({}));
+        let global_stop = risk["global_stop_loss_pct"].as_f64().unwrap_or(0.0);
+        let global_tp = risk["global_take_profit_pct"].as_f64().unwrap_or(0.0);
         let mut stmt = conn
             .prepare(
-"SELECT id,symbol,side,entry_price,sl_price,tp_price,qty,invalidation_price \
+"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price \
                  FROM positions WHERE mode='live' AND status='open' AND qty > 0",
             )
             .map_err(|error| error.to_string())?;
@@ -158,14 +181,14 @@ async fn fast_risk_cycle(
                     row.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
                     row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
                     row.get::<_, f64>(6)?,
-                    row.get::<_, Option<f64>>(7)?,
-
+                    row.get::<_, f64>(7)?,
+                    row.get::<_, Option<f64>>(8)?,
                 ))
             })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        (rows, ai_cfg)
+        (rows, global_stop, global_tp, ai_cfg)
     };
     if rows.is_empty() {
         return Ok(());
@@ -179,7 +202,7 @@ async fn fast_risk_cycle(
         .to_string();
     let provider =
         crate::providers::BinanceProvider::public(base).map_err(|error| format!("{error:?}"))?;
-    for (id, symbol, side, entry, sl, tp, qty, invalidation_price) in rows {
+    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price) in rows {
         if closing.contains(&id) {
             continue;
         }
@@ -201,9 +224,10 @@ async fn fast_risk_cycle(
             mark,
             sl,
             tp,
-
+            leverage,
             invalidation_price: gate_ai_value(invalidation_price, ai_cfg.use_invalidation_price),
-
+            global_stop_pct: global_stop,
+            global_tp_pct: global_tp,
         });
         let Some(reason) = reason else {
             continue;
@@ -228,10 +252,10 @@ mod tests {
         mark: f64,
         sl: f64,
         tp: f64,
-        _leverage: f64,
+        leverage: f64,
         invalidation_price: Option<f64>,
-        _global_stop_pct: f64,
-        _global_tp_pct: f64,
+        global_stop_pct: f64,
+        global_tp_pct: f64,
     ) -> FastRiskInput<'a> {
         FastRiskInput {
             side,
@@ -239,8 +263,10 @@ mod tests {
             mark,
             sl,
             tp,
-
+            leverage,
             invalidation_price,
+            global_stop_pct,
+            global_tp_pct,
         }
     }
 
@@ -349,13 +375,42 @@ mod tests {
     }
 
     #[test]
-    fn atr_stop_precedes_take_profit() {
-        // sl=95、entry=100：mark=94 跌破 ATR 保护价，必须先返回 stop_loss。
+    fn atr_stop_precedes_roi_budget() {
+        // sl=95、entry=100、lev=9：mark=94 同时跌破 ATR 保护价并越过 ROI 止损线，
+        // 必须先返回 stop_loss，否则 ATR 保护价永远轮不到触发。
         assert_eq!(
             fast_risk_reason(&risk_input(
                 "long", 100.0, 94.0, 95.0, 0.0, 9.0, None, 10.0, 0.0
             )),
             Some(ExitReason::StopLoss)
+        );
+    }
+
+    #[test]
+    fn roi_stop_still_triggers() {
+        // 无 ATR 保护价（sl=0）时，资金止损仍按保证金收益率平仓。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 95.0, 0.0, 0.0, 2.0, None, 10.0, 0.0
+            )),
+            Some(ExitReason::GlobalStopLoss)
+        );
+    }
+
+    #[test]
+    fn roi_take_profit_still_triggers() {
+        // 资金止盈同样按保证金收益率触发，不等 ATR 止盈价。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 110.0, 0.0, 0.0, 2.0, None, 0.0, 15.0
+            )),
+            Some(ExitReason::GlobalTakeProfit)
+        );
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "short", 100.0, 90.0, 0.0, 0.0, 2.0, None, 0.0, 15.0
+            )),
+            Some(ExitReason::GlobalTakeProfit)
         );
     }
 

@@ -131,6 +131,16 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '倍',
     hint: '止盈距离至少是止损距离的该倍数；防止止盈比止损还近导致负期望',
   },
+  global_stop_loss_pct: {
+    label: '单仓资金止损',
+    unit: '%',
+    hint: '按保证金收益率止损：该仓位亏损达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
+  },
+  global_take_profit_pct: {
+    label: '单仓资金止盈',
+    unit: '%',
+    hint: '按保证金收益率止盈：该仓位盈利达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
+  },
   correlation_clusters: {
     label: '同标的相关组',
     widget: 'json',

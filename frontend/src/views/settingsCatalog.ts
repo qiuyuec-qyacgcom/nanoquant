@@ -157,6 +157,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['stop_distance_atr_mult', 'min_reward_risk_ratio'],
     },
     {
+      title: '资金止盈止损',
+      hint: '0.5 秒快速风控按保证金收益率逐仓检查，命中立即整仓平仓；0=关闭',
+      fields: ['global_stop_loss_pct', 'global_take_profit_pct'],
+    },
+    {
 
       title: '熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',
