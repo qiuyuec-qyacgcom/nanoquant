@@ -15,6 +15,12 @@ pub struct MarketSnapshot {
     pub funding_rate: f64,
     pub open_interest: f64,
     pub open_interest_change_pct: f64,
+    /// 最近 4 小时持仓量变化（%）；数据不可用时为 None。
+    pub open_interest_change_4h_pct: Option<f64>,
+    /// 大户多空持仓比（多头持仓/空头持仓）；数据不可用时为 None。
+    pub top_position_ratio: Option<f64>,
+    /// 大户多空持仓比在最近窗口内的分位（0-1）；样本不足时为 None。
+    pub top_position_ratio_pct: Option<f64>,
     pub bid: f64,
     pub ask: f64,
     pub spread_bps: f64,
@@ -267,6 +273,9 @@ impl SnapshotProvider for DemoProvider {
                     funding_rate: 0.0,
                     open_interest: 1_000_000.0,
                     open_interest_change_pct: 0.0,
+                    open_interest_change_4h_pct: None,
+                    top_position_ratio: None,
+                    top_position_ratio_pct: None,
                     bid: self.mark_price * 0.9999,
                     ask: self.mark_price * 1.0001,
                     spread_bps: (0.0002 / self.mark_price * 10000.0).max(2.0),
@@ -831,6 +840,38 @@ impl BinanceProvider {
                 .ok(),
             )
         };
+        // OI 4h 暴增门禁固定用 1h 粒度，不能跟随策略周期漂移。
+        let oi4h_fut = async {
+            Ok::<_, ProviderError>(
+                self.get_json(
+                    "/futures/data/openInterestHist",
+                    &[
+                        ("symbol".into(), symbol.to_string()),
+                        ("period".into(), "1h".into()),
+                        ("limit".into(), "5".into()),
+                    ],
+                    false,
+                )
+                .await
+                .ok(),
+            )
+        };
+        // 大户多空持仓比：取最近 168 小时，用于计算当前值的历史分位。
+        let top_ratio_fut = async {
+            Ok::<_, ProviderError>(
+                self.get_json(
+                    "/futures/data/topLongShortPositionRatio",
+                    &[
+                        ("symbol".into(), symbol.to_string()),
+                        ("period".into(), "1h".into()),
+                        ("limit".into(), "168".into()),
+                    ],
+                    false,
+                )
+                .await
+                .ok(),
+            )
+        };
         let klines_fut = async {
             if local_candles.is_some() {
                 Ok(None)
@@ -847,8 +888,15 @@ impl BinanceProvider {
                     .map(Some),
             }
         };
-        let (ticker, quote, oi, klines, book) =
-            tokio::try_join!(ticker_fut, quote_fut, oi_fut, klines_fut, book_fut)?;
+        let (ticker, quote, oi, oi4h, top_ratio, klines, book) = tokio::try_join!(
+            ticker_fut,
+            quote_fut,
+            oi_fut,
+            oi4h_fut,
+            top_ratio_fut,
+            klines_fut,
+            book_fut
+        )?;
 
         let (mark_price, funding_rate, timestamp) = if let Some(state) = local_mark {
             (state.mark_price, state.funding_rate, state.ts / 1_000)
@@ -920,6 +968,16 @@ impl BinanceProvider {
             .and_then(|payload| payload.as_array())
             .and_then(|rows| parse_open_interest_history(rows))
             .unwrap_or((0.0, f64::NAN));
+        let open_interest_change_4h_pct = oi4h
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|rows| parse_open_interest_change_pct(rows, 4));
+        let (top_position_ratio, top_position_ratio_pct) = top_ratio
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|rows| parse_top_position_ratio(rows))
+            .map(|(ratio, pct)| (Some(ratio), pct))
+            .unwrap_or((None, None));
         if quote_volume < 0.0 || candles.is_empty() {
             return Err(ProviderError::InvalidData(format!(
                 "{symbol} 行情数据无效或 K 线不足"
@@ -933,6 +991,9 @@ impl BinanceProvider {
             funding_rate,
             open_interest,
             open_interest_change_pct,
+            open_interest_change_4h_pct,
+            top_position_ratio,
+            top_position_ratio_pct,
             bid,
             ask,
             spread_bps,
@@ -1557,6 +1618,52 @@ fn parse_open_interest_history(rows: &[Value]) -> Option<(f64, f64)> {
     Some((last, (last - previous) / previous * 100.0))
 }
 
+/// 从 1h OI 历史计算最近 `hours` 小时的变化百分比；不足 `hours+1` 行返回 None。
+fn parse_open_interest_change_pct(rows: &[Value], hours: usize) -> Option<f64> {
+    let values: Vec<f64> = rows
+        .iter()
+        .filter_map(|row| {
+            row.get("sumOpenInterest")
+                .and_then(Value::as_str)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+        })
+        .collect();
+    if values.len() < hours + 1 {
+        return None;
+    }
+    let last = *values.last()?;
+    let base = *values.get(values.len() - 1 - hours)?;
+    Some((last - base) / base * 100.0)
+}
+
+/// 大户多空持仓比：返回 (当前值, 最近窗口分位)。
+/// 分位需要至少 24 个 1h 样本；样本不足时仍返回当前值，分位为 None。
+fn parse_top_position_ratio(rows: &[Value]) -> Option<(f64, Option<f64>)> {
+    let mut points: Vec<(i64, f64)> = rows
+        .iter()
+        .filter_map(|row| {
+            let ts = row.get("timestamp").and_then(Value::as_i64)?;
+            let ratio = row
+                .get("longShortRatio")
+                .and_then(Value::as_str)
+                .and_then(|value| value.parse::<f64>().ok())
+                .or_else(|| row.get("longShortRatio").and_then(Value::as_f64))?;
+            (ratio.is_finite() && ratio > 0.0).then_some((ts, ratio))
+        })
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    points.sort_by_key(|(ts, _)| *ts);
+    let current = points.last()?.1;
+    let percentile = (points.len() >= 24).then(|| {
+        let below = points.iter().filter(|(_, value)| *value <= current).count();
+        below as f64 / points.len() as f64
+    });
+    Some((current, percentile))
+}
+
 fn parse_open_order(value: &Value) -> Result<OpenOrderSnapshot, ProviderError> {
     let text = |key: &str| {
         value[key]
@@ -1654,6 +1761,42 @@ mod tests {
             .candles
             .iter()
             .all(|candle| candle.close_time < market.timestamp * 1_000));
+    }
+
+    #[test]
+    fn oi_4h_change_uses_oldest_and_latest_rows() {
+        let rows = vec![
+            serde_json::json!({"sumOpenInterest":"100"}),
+            serde_json::json!({"sumOpenInterest":"105"}),
+            serde_json::json!({"sumOpenInterest":"110"}),
+            serde_json::json!({"sumOpenInterest":"115"}),
+            serde_json::json!({"sumOpenInterest":"120"}),
+        ];
+        assert!((parse_open_interest_change_pct(&rows, 4).unwrap() - 20.0).abs() < 1e-9);
+        assert_eq!(
+            parse_open_interest_change_pct(&rows, 6),
+            None,
+            "不足 4h+1 根时必须返回 None，不能拿不完整窗口硬算"
+        );
+    }
+
+    #[test]
+    fn top_position_ratio_reports_current_value_and_percentile() {
+        let mut rows = Vec::new();
+        for index in 0..24 {
+            rows.push(serde_json::json!({
+                "timestamp": index,
+                "longShortRatio": if index == 23 { "2.0" } else { "1.0" }
+            }));
+        }
+        let (ratio, percentile) = parse_top_position_ratio(&rows).unwrap();
+        assert!((ratio - 2.0).abs() < 1e-9);
+        assert!((percentile.unwrap() - 1.0).abs() < 1e-9);
+
+        let (ratio, percentile) = parse_top_position_ratio(&rows[..10]).unwrap();
+        assert!((ratio - 1.0).abs() < 1e-9);
+        assert!(percentile.is_none(), "样本不足 24 根时只给当前值");
+        assert!(parse_top_position_ratio(&[]).is_none());
     }
 
     #[tokio::test]

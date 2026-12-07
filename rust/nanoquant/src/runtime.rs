@@ -3753,6 +3753,28 @@ let locals: Vec<(String, String, f64, i64)> = {
                     .as_f64()
                     .unwrap_or(5.0)
                     .max(0.0),
+                oi_surge_guard_enabled: strategy["oi_surge_guard_enabled"]
+                    .as_bool()
+                    .unwrap_or(true),
+                oi_surge_4h_pct: strategy["oi_surge_4h_pct"]
+                    .as_f64()
+                    .unwrap_or(20.0)
+                    .max(0.0),
+                top_ratio_guard_enabled: strategy["top_ratio_guard_enabled"]
+                    .as_bool()
+                    .unwrap_or(true),
+                top_ratio_short_low_pct: strategy["top_ratio_short_low_pct"]
+                    .as_f64()
+                    .unwrap_or(0.10)
+                    .clamp(0.0, 1.0),
+                top_ratio_short_high_pct: strategy["top_ratio_short_high_pct"]
+                    .as_f64()
+                    .unwrap_or(0.85)
+                    .clamp(0.0, 1.0),
+                top_ratio_long_high_pct: strategy["top_ratio_long_high_pct"]
+                    .as_f64()
+                    .unwrap_or(0.90)
+                    .clamp(0.0, 1.0),
             };
             let is_tradfi = tradfi_notes.get(symbol).copied().unwrap_or(false);
             if let Some(reason) = crate::scan::entry_context_veto(
@@ -3761,6 +3783,8 @@ let locals: Vec<(String, String, f64, i64)> = {
                     prior_24h_trend_pct: prior_trend_pct,
                     range_pos_24h: range_pos,
                     is_tradfi,
+                    oi_change_4h_pct: market.open_interest_change_4h_pct,
+                    top_position_ratio_pct: market.top_position_ratio_pct,
                 },
                 &guard_cfg,
             ) {
@@ -3775,6 +3799,9 @@ let locals: Vec<(String, String, f64, i64)> = {
                         "range_pos_24h": range_pos,
                         "prior_24h_trend_pct": prior_trend_pct,
                         "tradfi": is_tradfi,
+                        "oi_change_4h_pct": market.open_interest_change_4h_pct,
+                        "top_position_ratio": market.top_position_ratio,
+                        "top_position_ratio_pct": market.top_position_ratio_pct,
                     }))
                     .with_decision("rejected")
                     .with_reject_reason(&reason);

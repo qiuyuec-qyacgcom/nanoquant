@@ -78,6 +78,10 @@ pub struct EntryContext<'a> {
     pub prior_24h_trend_pct: f64,
     pub range_pos_24h: f64,
     pub is_tradfi: bool,
+    /// 最近 4h 持仓量变化（%）；None 表示数据不可用。
+    pub oi_change_4h_pct: Option<f64>,
+    /// 大户多空持仓比在最近窗口的分位（0-1）；None 表示数据不可用。
+    pub top_position_ratio_pct: Option<f64>,
 }
 
 /// 开仓语境门禁配置。
@@ -91,9 +95,18 @@ pub struct EntryGuardCfg {
     pub chase_range_pos: f64,
     /// 前 24h 涨幅达到该值视为追高语境。
     pub chase_trend_pct: f64,
+    /// OI 4h 暴增门禁：持仓量快速堆积往往对应拥挤交易。
+    pub oi_surge_guard_enabled: bool,
+    pub oi_surge_4h_pct: f64,
+    /// 大户持仓比极端值门禁：空头看两端，多头只看高位拥挤。
+    pub top_ratio_guard_enabled: bool,
+    pub top_ratio_short_low_pct: f64,
+    pub top_ratio_short_high_pct: f64,
+    pub top_ratio_long_high_pct: f64,
 }
 
-/// 开仓语境门禁：TradFi 暂停 → 极端涨跌 → 高位追多。返回拒绝原因，空表示放行。
+/// 开仓语境门禁：TradFi 暂停 → 极端涨跌 → 高位追多 → OI 4h 暴增 → 大户持仓比极端。
+/// 返回拒绝原因，空表示放行。
 pub fn entry_context_veto(ctx: &EntryContext<'_>, cfg: &EntryGuardCfg) -> Option<String> {
     if ctx.is_tradfi && !cfg.tradfi_entry_enabled {
         return Some("TradFi 标的暂停开仓（股票/商品类永续）".to_string());
@@ -116,6 +129,36 @@ pub fn entry_context_veto(ctx: &EntryContext<'_>, cfg: &EntryGuardCfg) -> Option
             "高位追多：24h 区间位置 {:.2} ≥ {:.2} 且 24h 涨幅 {:.1}% ≥ {:.1}%",
             ctx.range_pos_24h, cfg.chase_range_pos, ctx.prior_24h_trend_pct, cfg.chase_trend_pct
         ));
+    }
+    if cfg.oi_surge_guard_enabled {
+        if let Some(oi) = ctx.oi_change_4h_pct.filter(|value| value.is_finite()) {
+            if cfg.oi_surge_4h_pct > 0.0 && oi >= cfg.oi_surge_4h_pct {
+                return Some(format!(
+                    "OI 4h 暴增 {:.1}% ≥ {:.1}%，拥挤风险",
+                    oi, cfg.oi_surge_4h_pct
+                ));
+            }
+        }
+    }
+    if cfg.top_ratio_guard_enabled {
+        if let Some(pct) = ctx.top_position_ratio_pct.filter(|value| value.is_finite()) {
+            let extreme = if ctx.side == "short" {
+                pct <= cfg.top_ratio_short_low_pct || pct >= cfg.top_ratio_short_high_pct
+            } else {
+                pct >= cfg.top_ratio_long_high_pct
+            };
+            if extreme {
+                return Some(format!(
+                    "大户持仓比极端：分位 {:.0}%{}",
+                    pct * 100.0,
+                    if ctx.side == "short" {
+                        "，空头拥挤"
+                    } else {
+                        "，多头拥挤"
+                    }
+                ));
+            }
+        }
     }
     None
 }
@@ -247,6 +290,12 @@ mod tests {
             chase_guard_enabled: true,
             chase_range_pos: 0.75,
             chase_trend_pct: 5.0,
+            oi_surge_guard_enabled: true,
+            oi_surge_4h_pct: 20.0,
+            top_ratio_guard_enabled: true,
+            top_ratio_short_low_pct: 0.10,
+            top_ratio_short_high_pct: 0.85,
+            top_ratio_long_high_pct: 0.90,
         }
     }
 
@@ -256,7 +305,19 @@ mod tests {
             prior_24h_trend_pct: trend,
             range_pos_24h: range,
             is_tradfi: tradfi,
+            oi_change_4h_pct: None,
+            top_position_ratio_pct: None,
         }
+    }
+
+    fn with_indicators<'a>(
+        mut ctx: EntryContext<'a>,
+        oi: Option<f64>,
+        top: Option<f64>,
+    ) -> EntryContext<'a> {
+        ctx.oi_change_4h_pct = oi;
+        ctx.top_position_ratio_pct = top;
+        ctx
     }
 
     #[test]
@@ -334,6 +395,61 @@ mod tests {
             entry_context_veto(&context("long", 20.0, f64::NAN, false), &guard_cfg()),
             None
         );
+    }
+
+    #[test]
+    fn oi_surge_rejects_both_sides_at_the_threshold() {
+        for side in ["long", "short"] {
+            let ctx = with_indicators(context(side, 1.0, 0.5, false), Some(20.0), None);
+            assert!(
+                entry_context_veto(&ctx, &guard_cfg())
+                    .unwrap()
+                    .contains("OI 4h 暴增"),
+                "{side} 在 OI 4h 暴增 20% 时应被拒绝"
+            );
+        }
+        let ctx = with_indicators(context("long", 1.0, 0.5, false), Some(19.9), None);
+        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None);
+        let ctx = with_indicators(context("long", 1.0, 0.5, false), None, None);
+        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None, "数据缺失必须放行");
+        let mut cfg = guard_cfg();
+        cfg.oi_surge_guard_enabled = false;
+        let ctx = with_indicators(context("long", 1.0, 0.5, false), Some(50.0), None);
+        assert_eq!(entry_context_veto(&ctx, &cfg), None);
+        cfg.oi_surge_guard_enabled = true;
+        cfg.oi_surge_4h_pct = 0.0;
+        assert_eq!(entry_context_veto(&ctx, &cfg), None, "阈值 0 表示关闭");
+    }
+
+    #[test]
+    fn top_position_ratio_extremes_reject_the_evidence_backed_sides() {
+        // 空头：大户极端看多或极端看空都亏，两端都拒绝。
+        for pct in [0.05, 0.90] {
+            let ctx = with_indicators(context("short", 1.0, 0.5, false), None, Some(pct));
+            assert!(
+                entry_context_veto(&ctx, &guard_cfg())
+                    .unwrap()
+                    .contains("大户持仓比极端"),
+                "空头在分位 {pct} 应被拒绝"
+            );
+        }
+        // 空头中段放行。
+        let ctx = with_indicators(context("short", 1.0, 0.5, false), None, Some(0.5));
+        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None);
+        // 多头只拒绝高位拥挤，低位极端不拦。
+        let ctx = with_indicators(context("long", 1.0, 0.5, false), None, Some(0.95));
+        assert!(entry_context_veto(&ctx, &guard_cfg())
+            .unwrap()
+            .contains("多头拥挤"));
+        let ctx = with_indicators(context("long", 1.0, 0.5, false), None, Some(0.05));
+        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None);
+        // 数据缺失或开关关闭时放行。
+        let ctx = with_indicators(context("short", 1.0, 0.5, false), None, None);
+        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None);
+        let mut cfg = guard_cfg();
+        cfg.top_ratio_guard_enabled = false;
+        let ctx = with_indicators(context("short", 1.0, 0.5, false), None, Some(0.05));
+        assert_eq!(entry_context_veto(&ctx, &cfg), None);
     }
 
     #[test]

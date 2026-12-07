@@ -119,6 +119,11 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // 高位追多：区间位置 ≥ 阈值且 24h 涨幅 ≥ 阈值时拒单。
     ("strategy", "entry_chase_range_pos", 0.5, 1.0, 0.01),
     ("strategy", "entry_chase_trend_pct", 0.0, 100.0, 0.5),
+    // OI 4h 暴增阈值与大户持仓比分位门禁；分位取 0-1。
+    ("strategy", "oi_surge_4h_pct", 0.0, 100.0, 0.5),
+    ("strategy", "top_ratio_short_low_pct", 0.0, 1.0, 0.01),
+    ("strategy", "top_ratio_short_high_pct", 0.0, 1.0, 0.01),
+    ("strategy", "top_ratio_long_high_pct", 0.0, 1.0, 0.01),
     // 最长持仓小时数；0=关闭。
     ("strategy", "max_hold_hours", 0.0, 168.0, 0.5),
 
