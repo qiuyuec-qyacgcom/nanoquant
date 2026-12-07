@@ -103,6 +103,15 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '中心值 = 权益 × 该比例；引擎按 ATR 波动率在 0.25–2 倍内缩放，最终仍受可用余额与最小名义额约束；AI 只能缩下单数量',
   },
+  max_trade_risk_pct: {
+    label: '单笔风险上限',
+    unit: '%',
+    hint: '按「保证金占比 × 杠杆 × 止损距离」估算的单笔权益风险；超过该值时自动压缩保证金，0=关闭',
+  },
+  tradfi_entry_enabled: {
+    label: '允许 TradFi 开仓',
+    hint: '股票/商品类永续开关；关闭时只交易加密标的，换池扫描也会把 TradFi 替换掉',
+  },
 
   min_leverage: {
     label: '杠杆下限', unit: 'x', min: 1,
@@ -170,6 +179,53 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: '触发高位追多保护后允许的最大杠杆；建议 8–10',
   },
+  entry_extreme_move_pct: {
+    label: '极端涨跌阈值',
+    unit: '%',
+    hint: '前 24h 涨跌幅绝对值达到该值就暂停开仓，避免在极端行情末端追单；0=关闭',
+  },
+  entry_chase_guard_enabled: {
+    label: '高位追多硬拒单',
+    hint: '开启后，多头在前 24h 区间高位且已有涨幅时直接拒单，不再只降杠杆',
+  },
+  entry_chase_range_pos: {
+    label: '追多区间位置阈值',
+    unit: '比例',
+    hint: '价格位于前 24h 区间上沿的比例；0.75 表示进入最高 25% 区间',
+  },
+  entry_chase_trend_pct: {
+    label: '追多涨幅阈值',
+    unit: '%',
+    hint: '前 24h 涨幅达到该值且处于区间高位时，多头直接拒单',
+  },
+  oi_surge_guard_enabled: {
+    label: 'OI 暴增门禁',
+    hint: '开启后，持仓量在 4 小时内快速堆积时拒绝新开仓，规避拥挤交易',
+  },
+  oi_surge_4h_pct: {
+    label: 'OI 4h 暴增阈值',
+    unit: '%',
+    hint: '4 小时持仓量变化达到该值即拒单；数据缺失时自动放行',
+  },
+  top_ratio_guard_enabled: {
+    label: '大户持仓比门禁',
+    hint: '开启后，按大户多空持仓比的历史分位识别极端拥挤仓位',
+  },
+  top_ratio_short_low_pct: {
+    label: '空头低位分位阈值',
+    unit: '比例',
+    hint: '大户持仓比处于历史极低分位时拒绝做空；0.10 表示最低 10% 分位',
+  },
+  top_ratio_short_high_pct: {
+    label: '空头高位分位阈值',
+    unit: '比例',
+    hint: '大户持仓比处于历史极高分位时拒绝做空；0.85 表示最高 15% 分位',
+  },
+  top_ratio_long_high_pct: {
+    label: '多头高位分位阈值',
+    unit: '比例',
+    hint: '大户持仓比处于历史极高分位时拒绝做多；0.90 表示最高 10% 分位',
+  },
   entry_high_reverse_enabled: {
     label: '高位 100% 反手',
     hint: '价格位于前 24h 区间高位（≥高位阈值）时把信号方向反转为相反方向；默认关闭',
@@ -182,6 +238,11 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '时间止损小时',
     unit: 'h',
     hint: '持仓超过该时长仍未达到部分止盈 R 时，把止损收紧到保本；0=关闭',
+  },
+  max_hold_hours: {
+    label: '最长持仓小时',
+    unit: 'h',
+    hint: '持仓超过该时长仍未止盈/止损时直接市价离场，避免水下仓位长期占用；0=关闭',
   },
   max_exposure_pct: { label: '总敞口上限', unit: '%', hint: '所有持仓名义额 / 权益' },
   max_same_direction: {

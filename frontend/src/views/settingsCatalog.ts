@@ -39,7 +39,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '入场过滤',
       hint: '任一项不达标都不开仓',
-      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
+      fields: ['exit_threshold', 'volume_ratio_min', 'atr_pct_min', 'atr_pct_max', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct', 'entry_high_reverse_enabled', 'entry_high_reverse_shadow'],
     },
     {
       title: '败率特征门禁',
@@ -54,6 +54,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'trailing_pct',
         'trailing_arm_r',
         'stale_exit_hours',
+        'max_hold_hours',
         'partial_tp_at_r',
         'partial_tp_ratio',
         'roi_table',
@@ -98,6 +99,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       hint: '杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间；单仓保证金是中心值，按 ATR 波动缩放；AI 只能缩下单数量',
       fields: [
         'margin_pct',
+        'max_trade_risk_pct',
         'min_leverage',
         'max_leverage',
         'local_leverage_base',
@@ -131,6 +133,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'min_equity_usdt',
         'category_exposure_limit_pct',
         'auto_protect_external',
+        'tradfi_entry_enabled',
       ],
     },
     {

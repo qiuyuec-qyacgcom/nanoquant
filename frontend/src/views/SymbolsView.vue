@@ -448,6 +448,7 @@ onMounted(loadPool)
           <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
           <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
         </div>
+        <div v-if="scanPlan.model_rule_skipped" class="hint">{{ scanPlan.model_rule_skipped }}</div>
 
         <div class="scan-row">
           <div class="scan-row-hd">将替换（{{ scanPlan.delete?.length || 0 }}）</div>

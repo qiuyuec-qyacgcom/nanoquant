@@ -65,6 +65,8 @@ pub struct ScanPlan {
     pub blocked: Vec<(String, String)>,
     /// 本轮模型没有方向信号的池内标的；有持仓的会保留，其余参与替换。
     pub model_no_signal: Vec<String>,
+    /// 本轮模型规则未启用的原因（方向信号覆盖率不足）；None 表示规则正常参与。
+    pub model_rule_skipped: Option<String>,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -136,7 +138,30 @@ pub fn plan_with_listing(
         .collect();
     let current_set: HashSet<&str> = current_unique.iter().map(|s| s.as_str()).collect();
 
+    // 模型只在综合分达到阈值时才输出方向信号；信号太少时不能据此认定池内标的
+    // “没有观点”，否则 1 个信号就会换掉大半个池。门槛取 max(3, 池大小×25%)。
+    let mut model_rule_skipped = None;
+    let model_directional = match model_directional.filter(|symbols| !symbols.is_empty()) {
+        Some(symbols) => {
+            let directional_in_pool = current_unique
+                .iter()
+                .filter(|symbol| symbols.contains(symbol.as_str()))
+                .count();
+            let required = ((current_unique.len() * 25 + 99) / 100).max(3);
+            if directional_in_pool < required {
+                model_rule_skipped = Some(format!(
+                    "模型方向信号仅 {directional_in_pool} 个，低于本轮门槛 {required} 个，暂不启用无信号替换"
+                ));
+                None
+            } else {
+                Some(symbols)
+            }
+        }
+        None => None,
+    };
+
     let mut plan = ScanPlan::default();
+    plan.model_rule_skipped = model_rule_skipped;
     let mut to_replace: Vec<(String, String)> = Vec::new();
 
     for symbol in current_unique.iter().copied() {
@@ -690,6 +715,7 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
         "held": plan.held.clone(),
         "suspended": plan.suspended.clone(),
         "model_no_signal": plan.model_no_signal.clone(),
+        "model_rule_skipped": plan.model_rule_skipped.clone(),
         "delete": plan.delete.clone(),
         // dry-run 无法预知二次持仓检查；null 表示不适用，apply 时由 merge_applied_result 写入。
         "delete_skipped": Value::Null,
@@ -1245,6 +1271,7 @@ mod tests {
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
             blocked: vec![("AAAUSDT".into(), "量能不足".into())],
             model_no_signal: vec![],
+            model_rule_skipped: None,
         };
         let contracts = vec![contract("CCCUSDT")];
         let applied = apply_plan(&conn, "live", &plan, &contracts).unwrap();
@@ -1316,6 +1343,7 @@ mod tests {
             delete_reasons: vec![],
             blocked: vec![],
             model_no_signal: vec![],
+            model_rule_skipped: None,
         };
         let applied = apply_plan(&conn, "live", &plan, &[contract("CCCUSDT")]).unwrap();
         assert!(applied.added.is_empty(), "已存在的标的不能重复写入");
@@ -1358,6 +1386,7 @@ mod tests {
             delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
             blocked: vec![("AAAUSDT".into(), "量能不足".into())],
             model_no_signal: vec![],
+            model_rule_skipped: None,
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(applied.deleted.is_empty(), "有持仓的标的实际未删除");
@@ -1403,6 +1432,7 @@ mod tests {
                 ("MISSINGUSDT".into(), "缺少行情数据".into()),
             ],
             model_no_signal: vec![],
+            model_rule_skipped: None,
         };
         let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
         assert!(
@@ -1447,6 +1477,7 @@ mod tests {
                 ("DDDUSDT".into(), "缺少行情数据".into()),
             ],
             model_no_signal: vec![],
+            model_rule_skipped: None,
         };
         let applied = AppliedPlan {
             deleted: vec!["AAAUSDT".into()],
@@ -1786,59 +1817,107 @@ mod tests {
 
     #[test]
     fn plan_replaces_pool_symbol_without_model_signal() {
-        let current = owned(&["AAAUSDT", "BBBUSDT"]);
+        let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
         let rows = vec![
             scanned("AAAUSDT", 2.0),
             scanned("BBBUSDT", 2.0),
-            scanned("CCCUSDT", 1.5),
+            scanned("CCCUSDT", 2.0),
+            scanned("DDDUSDT", 2.0),
+            scanned("EEEUSDT", 1.5),
         ];
-        let model: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        // 4 个标的里 3 个有方向信号，达到 max(3, 4×25%) 门槛。
+        let model: HashSet<String> = ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         let plan = plan_with_listing(
             &current,
             &HashSet::new(),
             &HashSet::new(),
             &rows,
             &gates(),
-            2,
+            4,
             &HashSet::new(),
             0,
             Some(&model),
         );
-        assert_eq!(plan.delete, owned(&["BBBUSDT"]));
-        assert_eq!(plan.add, owned(&["CCCUSDT"]));
-        assert_eq!(plan.model_no_signal, owned(&["BBBUSDT"]));
+        assert_eq!(plan.delete, owned(&["DDDUSDT"]));
+        assert_eq!(plan.add, owned(&["EEEUSDT"]));
+        assert_eq!(plan.model_no_signal, owned(&["DDDUSDT"]));
+        assert!(plan.model_rule_skipped.is_none());
         assert!(plan.delete_reasons.iter().any(|(symbol, reason)| {
-            symbol.as_str() == "BBBUSDT" && reason == "模型无信号"
+            symbol.as_str() == "DDDUSDT" && reason == "模型无信号"
         }));
     }
 
     #[test]
     fn plan_keeps_held_symbol_without_model_signal() {
-        let current = owned(&["AAAUSDT", "BBBUSDT"]);
-        let held: HashSet<String> = ["BBBUSDT".to_string()].into_iter().collect();
+        let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
+        let held: HashSet<String> = ["DDDUSDT".to_string()].into_iter().collect();
         let rows = vec![
             scanned("AAAUSDT", 2.0),
             scanned("BBBUSDT", 2.0),
-            scanned("CCCUSDT", 1.5),
+            scanned("CCCUSDT", 2.0),
+            scanned("DDDUSDT", 2.0),
+            scanned("EEEUSDT", 1.5),
         ];
-        let model: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        let model: HashSet<String> = ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         let plan = plan_with_listing(
             &current,
             &held,
             &HashSet::new(),
             &rows,
             &gates(),
-            2,
+            4,
             &HashSet::new(),
             0,
             Some(&model),
         );
-        assert_eq!(plan.keep, owned(&["AAAUSDT", "BBBUSDT"]));
-        assert_eq!(plan.held, owned(&["BBBUSDT"]));
+        assert_eq!(
+            plan.keep,
+            owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"])
+        );
+        assert_eq!(plan.held, owned(&["DDDUSDT"]));
         assert!(plan.delete.is_empty());
+        assert!(plan.model_rule_skipped.is_none());
         assert!(plan.blocked.iter().any(|(symbol, reason)| {
-            symbol.as_str() == "BBBUSDT" && reason.contains("持仓保留；模型无信号")
+            symbol.as_str() == "DDDUSDT" && reason.contains("持仓保留；模型无信号")
         }));
+    }
+
+    #[test]
+    fn plan_skips_model_rule_when_directional_coverage_too_low() {
+        let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
+        let rows = vec![
+            scanned("AAAUSDT", 2.0),
+            scanned("BBBUSDT", 2.0),
+            scanned("CCCUSDT", 2.0),
+            scanned("DDDUSDT", 2.0),
+        ];
+        // 只有 1 个方向信号，低于 4 标的池的 3 个门槛：不能据此替换其余标的。
+        let model: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+        let plan = plan_with_listing(
+            &current,
+            &HashSet::new(),
+            &HashSet::new(),
+            &rows,
+            &gates(),
+            4,
+            &HashSet::new(),
+            0,
+            Some(&model),
+        );
+        assert_eq!(plan.keep, current);
+        assert!(plan.delete.is_empty());
+        assert!(plan.model_no_signal.is_empty());
+        let reason = plan.model_rule_skipped.expect("低覆盖时必须给出跳过原因");
+        assert!(
+            reason.contains("仅 1 个") && reason.contains("门槛 3 个"),
+            "{reason}"
+        );
     }
 
     #[test]
