@@ -136,8 +136,15 @@
     "top_ratio_short_high_pct": 0.85,
     "top_ratio_long_high_pct": 0.9,
     "max_hold_hours": 12.0,
-    "entry_high_reverse_enabled": false,
-    "entry_high_reverse_shadow": true,
+    "score_band_reverse": {
+      "enabled": true,
+      "shadow": false,
+      "strong_short_below": -0.3,
+      "long_reverse_low": 0.45,
+      "long_reverse_high": 0.55,
+      "dead_zone_low": -0.2,
+      "dead_zone_high": 0.2
+    },
 
     "loss_signature": {
       "enabled": true

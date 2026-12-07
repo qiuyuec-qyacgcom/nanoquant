@@ -89,6 +89,7 @@ mod rl_exec;
 mod runtime;
 mod scan;
 mod schema;
+mod score_bands;
 mod secret;
 mod settings_api;
 mod shadow_backtest;

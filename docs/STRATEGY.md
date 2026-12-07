@@ -287,20 +287,24 @@ Breakout / Carry / Flow 专家 + regime 门 + 元组合器）。模型只输出�
 - 回放与线上共用 `evaluate_frame`，同一 `FeatureFrame` 输出一致；
 - 旧 NQ-Fusion / MR 信号在模型激活后不再产生新方向，后续版本删除旧分支。
 
-## 十二·五、高位 100% 反手（v1.1，默认 shadow）
+## 十二·五、分数区间方向规则
 
-依据 `docs/SOLUTION_SIGNAL_ENTRY_FILTER.md`：信号价位于前 24h 区间上沿时，样本内原方向
-胜率仅 30–35%，反向处理显著改善期望。
+依据线上样本：强负分空单与 0.45~0.55 多单是主要亏损来源，近零分信号没有明确方向。
+运行时按下表决定最终开仓方向：
 
-- 计算 `range_pos_24h = (price - low) / (high - low)`，范围 0–1；
-- `range_pos_24h >= entry_position_guard_pct`（默认 0.75）时，原方向 100% 反转：
-  `long → short`、`short → long`，止损/止盈围绕标记价镜像，评分符号同步翻转；
-- 低位（`<= 0.25`）不反手；反手只影响新开仓，不改杠杆、TP/SL 公式和已有持仓；
-- 反手后的信号不再叠加旧的「高位多头降杠杆」，未触发反手的信号保持原 guard 行为；
-- `entry_high_reverse_enabled=false` 时完全回到旧行为；`entry_high_reverse_shadow=true`
-  时只写审计不实际反手；
-- 审计字段 `entry_reverse` 写入信号 features 与持仓 regime_metrics：
-  `enabled / triggered / shadow / range_pos_24h / original_side / final_side`。
+| 量化分数 | 处理 |
+|---|---|
+| `< -0.30` | 空单反手做多 |
+| `-0.30 ~ -0.20` | 放行做空 |
+| `-0.20 ~ 0.20` | 低分禁区，跳过开仓 |
+| `0 ~ 0.45` | 放行做多 |
+| `0.45 ~ 0.55` | 多单反手做空 |
+| `> 0.55` | 放行做多 |
 
-上线顺序：先 `enabled=true + shadow=true` 观察 1–2 周，确认反事实表现达标后再关闭 shadow；
-出现异常直接把 `enabled` 置为 `false` 热回滚。
+- 只处理「分数符号与信号方向一致」的常规量化信号；AI 候选或符号错配信号保持原方向；
+- 低分禁区只拦截有量化方向的信号，`score=0` 的 AI 候选仍走原流程；
+- 配置在 `strategy.score_band_reverse`：`enabled / shadow / strong_short_below /
+  long_reverse_low / long_reverse_high / dead_zone_low / dead_zone_high`；
+- 审计字段 `score_band_reverse` 写入信号 features 与持仓 regime_metrics：
+  `enabled / matched / shadow / score / original_side / target_side / final_side / reversed`。
+

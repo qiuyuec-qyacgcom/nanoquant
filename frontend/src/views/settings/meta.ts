@@ -226,13 +226,10 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '比例',
     hint: '大户持仓比处于历史极高分位时拒绝做多；0.90 表示最高 10% 分位',
   },
-  entry_high_reverse_enabled: {
-    label: '高位 100% 反手',
-    hint: '价格位于前 24h 区间高位（≥高位阈值）时把信号方向反转为相反方向；默认关闭',
-  },
-  entry_high_reverse_shadow: {
-    label: '反手影子模式',
-    hint: '开启时只记录反手命中与审计，不修改实际开仓方向；观察达标后关闭即可正式反手',
+  score_band_reverse: {
+    label: '分数区间反手',
+    widget: 'json',
+    hint: '按量化分数决定方向：强负分空单反手做多、弱负分放行做空、0.45~0.55 多单反手做空、高于 0.55 放行做多；-0.20~0.20 为低分禁区始终跳过；shadow 只影响反手，不影响禁区',
   },
   stale_exit_hours: {
     label: '时间止损小时',

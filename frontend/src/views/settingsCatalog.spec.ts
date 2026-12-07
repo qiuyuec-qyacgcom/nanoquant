@@ -104,8 +104,6 @@ describe('参数配置目录', () => {
       'partial_tp_at_r',
       'roi_table',
       'roi_min_r',
-      'entry_high_reverse_enabled',
-      'entry_high_reverse_shadow',
 
       'margin_pct',
       'min_leverage',
