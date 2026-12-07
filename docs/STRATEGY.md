@@ -303,6 +303,8 @@ Breakout / Carry / Flow 专家 + regime 门 + 元组合器）。模型只输出�
 
 - 只处理「分数符号与信号方向一致」的常规量化信号；AI 候选或符号错配信号保持原方向；
 - 低分禁区只拦截有量化方向的信号，`score=0` 的 AI 候选仍走原流程；
+- 空单逆势 / 多单逆势已并入本规则：只对「原始方向没有被反手」的信号生效，
+  原始空单遇强多头趋势、原始多单遇强空头趋势时跳过；
 - 配置在 `strategy.score_band_reverse`：`enabled / shadow / strong_short_below /
   long_reverse_low / long_reverse_high / dead_zone_low / dead_zone_high`；
 - 审计字段 `score_band_reverse` 写入信号 features 与持仓 regime_metrics：

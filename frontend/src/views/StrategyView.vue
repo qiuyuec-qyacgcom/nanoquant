@@ -824,7 +824,6 @@ onUnmounted(() => {
         <template v-for="category in groupsByCategory" :key="category.id">
           <div class="nav-category">
             <span class="nav-category-name">{{ category.label }}</span>
-            <span class="nav-category-hint">{{ category.hint }}</span>
           </div>
           <button
             v-for="g in category.groups"
@@ -832,13 +831,13 @@ onUnmounted(() => {
             type="button"
             class="nav-item"
             :class="{ on: current === g.id }"
+            :title="g.hint"
             @click="onGroupClick(g.id)"
           >
             <span class="nav-name">
               {{ g.label }}
               <span class="nav-count">{{ groupCounts[g.id] ?? 0 }}</span>
             </span>
-            <span class="nav-hint">{{ g.hint }}</span>
           </button>
         </template>
       </aside>
@@ -848,7 +847,7 @@ onUnmounted(() => {
           <div class="panel-hd">
             <div class="stack" style="gap: 2px">
               <span class="panel-title">{{ currentGroup?.label }}参数</span>
-              <span class="muted" style="font-size: 10.5px">{{ currentGroup?.hint }}</span>
+              <span class="muted" style="font-size: 11.5px">{{ currentGroup?.hint }}</span>
             </div>
             <div class="right" style="flex-wrap: wrap">
               <button
@@ -890,7 +889,7 @@ onUnmounted(() => {
         <div v-if="current === 'ai'" class="note">
           这里是 <b>AI 复核主模型</b> 与复核参数，主模型字段保持在「复核开关与主模型」原位；
           模型的新增、探测与编辑统一在
-          <router-link to="/admin/ai/models">AI 治理 → AI 供应商</router-link>。
+          <router-link to="/admin/ai/models">AI 相关 → AI 供应商</router-link>。
         </div>
 
         <!-- 引擎: 交易模式（双向持仓 + 逐仓） -->
@@ -999,14 +998,14 @@ onUnmounted(() => {
 <style scoped>
 .settings-layout {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1017,7 +1016,7 @@ onUnmounted(() => {
 .nav-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   width: 100%;
   text-align: left;
   padding: 8px 10px;
@@ -1033,22 +1032,19 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 8px 10px 3px;
+  padding: 10px 10px 2px;
   color: var(--muted);
 }
 .nav-category:not(:first-child) {
-  margin-top: 5px;
+  margin-top: 6px;
   border-top: 1px solid var(--line-soft);
-  padding-top: 11px;
+  padding-top: 12px;
 }
 .nav-category-name {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
-}
-.nav-category-hint {
-  font-size: 9.5px;
-  color: var(--muted);
+  color: var(--text-dim);
 }
 .nav-item:hover {
   background: rgba(59, 130, 246, 0.07);
@@ -1062,10 +1058,6 @@ onUnmounted(() => {
 .nav-name {
   font-size: 13px;
   font-weight: 600;
-}
-.nav-hint {
-  font-size: 10px;
-  color: var(--muted);
 }
 .section + .section {
   border-top: 1px solid var(--line-soft);
@@ -1086,9 +1078,6 @@ onUnmounted(() => {
     width: auto;
     white-space: nowrap;
   }
-  .nav-hint {
-    display: none;
-  }
   .nav-category {
     padding: 0 6px;
     white-space: nowrap;
@@ -1099,9 +1088,6 @@ onUnmounted(() => {
     padding-top: 0;
     border-left: 1px solid var(--line-soft);
     padding-left: 10px;
-  }
-  .nav-category-hint {
-    display: none;
   }
 
 }
@@ -1220,8 +1206,8 @@ onUnmounted(() => {
 /* 导航上的字段数：点进去之前就知道这一组有多少项 */
 .nav-count {
   margin-left: 4px;
-  padding: 0 4px;
-  font-size: 9.5px;
+  padding: 0 5px;
+  font-size: 10px;
   font-family: var(--mono);
   color: var(--muted);
   border: 1px solid var(--line);

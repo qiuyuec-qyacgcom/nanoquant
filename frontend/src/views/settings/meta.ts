@@ -424,7 +424,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     provider_id: {
       label: '当前模型',
       widget: 'model',
-      hint: 'AI 复核使用的主模型；从已添加模型中选择，选择后自动同步供应商。模型管理入口在「AI 治理 → AI 供应商」',
+      hint: 'AI 复核使用的主模型；从已添加模型中选择，选择后自动同步供应商。模型管理入口在「AI 相关 → AI 供应商」',
     },
     max_calls_per_hour: {
       label: '每小时调用上限',

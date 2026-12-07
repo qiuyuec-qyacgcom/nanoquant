@@ -3,7 +3,6 @@ export type SettingCategory = 'trade' | 'system'
 export interface SettingCategoryDef {
   id: SettingCategory
   label: string
-  hint: string
 }
 
 export interface SettingGroup {
@@ -21,13 +20,13 @@ export interface SettingSection {
 
 /** 参数页顶部两级分类：交易链路在前，数据与运维在后。 */
 export const SETTING_CATEGORIES: readonly SettingCategoryDef[] = [
-  { id: 'trade', label: '交易与开仓', hint: '按开仓链路排列' },
-  { id: 'system', label: '数据与运维', hint: '接入、复盘与系统设置' },
+  { id: 'trade', label: '交易与开仓' },
+  { id: 'system', label: '数据与运维' },
 ]
 
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', category: 'trade', label: '交易节奏与执行', hint: '扫描节奏、交易时段、最大持仓与下单方式' },
-  { id: 'symbol_scan', category: 'trade', label: '标的准入', hint: '自动换池、上市天数与盘口深度门槛' },
+  { id: 'symbol_scan', category: 'trade', label: '自动换池', hint: '自动换池、上市天数与盘口深度门槛' },
   { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
   { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
   { id: 'risk', category: 'trade', label: '仓位与风控', hint: '杠杆、敞口、止损、熔断与执行成本' },
@@ -93,7 +92,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '信号模型',
-      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 治理 → 信号模型」上传、构建、激活与回滚。',
+      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 相关 → 信号模型」上传、构建、激活与回滚。',
       fields: [],
     },
   ],
@@ -196,7 +195,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ],
   news: [
     { title: '资讯接入', fields: ['enabled', 'base_url', 'request_timeout_sec', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
-    { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 治理 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
+    { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 相关 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
   ],
   evolution: [
     { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note；心法/经验库已整链删除', fields: ['enabled', 'review_on_close'] },

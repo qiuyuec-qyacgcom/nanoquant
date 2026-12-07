@@ -50,7 +50,7 @@ export const WORKSPACES: readonly Workspace[] = [
   },
   {
     id: 'research',
-    label: '研究',
+    label: '模型与分析',
     hint: '策略规则、NQ-BT 回测与资讯情绪',
     ico: '◇',
     root: '/admin/research',
@@ -62,7 +62,7 @@ export const WORKSPACES: readonly Workspace[] = [
   },
   {
     id: 'ai',
-    label: 'AI 治理',
+    label: 'AI 相关',
     hint: '供应商接入、复核参数、信号模型与影子验证',
     ico: '◉',
     root: '/admin/ai',
@@ -75,7 +75,7 @@ export const WORKSPACES: readonly Workspace[] = [
   },
   {
     id: 'settings',
-    label: '设置与运维',
+    label: '设置',
     hint: '参数配置、备份还原与落库补偿',
     ico: '⚙',
     root: '/admin/settings',

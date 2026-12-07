@@ -109,6 +109,33 @@ pub(crate) fn target_side(score: f64, side: &str, cfg: &ScoreBandCfg) -> Option<
     })
 }
 
+/// 逆势检查是否适用于当前信号（多空对称）。
+///
+/// 只对“方向没有被分数规则反手”的信号生效：
+/// - 原始空单 / 最终空单：模型趋势明显向上且 24h 上涨 → 跳过；
+/// - 原始多单 / 最终多单：模型趋势明显向下且 24h 下跌 → 跳过；
+/// - 0.45~0.55 多单被反手成空单、强负分空单被反手成多单时，不再被逆势闸门二次否决。
+pub(crate) fn counter_trend_applies(
+    original_side: &str,
+    final_side: &str,
+    model_trend: f64,
+    prior_trend_pct: f64,
+    trend_buffer_pct: f64,
+) -> bool {
+    if original_side != final_side
+        || !model_trend.is_finite()
+        || !prior_trend_pct.is_finite()
+        || !trend_buffer_pct.is_finite()
+    {
+        return false;
+    }
+    match final_side {
+        "short" => model_trend >= 0.10 && prior_trend_pct >= trend_buffer_pct,
+        "long" => model_trend <= -0.10 && prior_trend_pct <= -trend_buffer_pct,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +210,22 @@ mod tests {
         assert_eq!(cfg.dead_zone_high, 0.30);
         assert!(in_dead_zone(0.20, &cfg));
         assert!(!in_dead_zone(0.05, &cfg));
+    }
+
+    #[test]
+    fn counter_trend_is_symmetric_for_original_directions() {
+        // 空单逆势：模型强多头 + 24h 上涨。
+        assert!(counter_trend_applies("short", "short", 0.99, 23.8, 0.8));
+        // 多单逆势：模型强空头 + 24h 下跌。
+        assert!(counter_trend_applies("long", "long", -0.99, -23.8, 0.8));
+        // 分数规则反手后的方向不再被逆势闸门二次否决。
+        assert!(!counter_trend_applies("long", "short", 0.99, 23.8, 0.8));
+        assert!(!counter_trend_applies("short", "long", -0.99, -23.8, 0.8));
+        // 趋势强度或 24h 幅度不够时不触发。
+        assert!(!counter_trend_applies("short", "short", 0.05, 23.8, 0.8));
+        assert!(!counter_trend_applies("long", "long", -0.05, -23.8, 0.8));
+        assert!(!counter_trend_applies("short", "short", 0.99, 0.2, 0.8));
+        assert!(!counter_trend_applies("long", "long", -0.99, -0.2, 0.8));
     }
 
     #[test]

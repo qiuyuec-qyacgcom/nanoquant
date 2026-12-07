@@ -489,7 +489,7 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
         </select>
         <div v-else class="note" style="margin: 0">
           还没有可用模型：请先到
-          <router-link to="/admin/ai/models">AI 治理 → AI 供应商 → 模型接入</router-link>
+          <router-link to="/admin/ai/models">AI 相关 → AI 供应商 → 模型接入</router-link>
           探测并添加模型。
         </div>
         <div v-if="selectedModel" class="hint">

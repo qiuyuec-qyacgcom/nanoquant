@@ -871,20 +871,24 @@ fn register_global_loss_halt(
                 ((now + cooldown_seconds).to_string(), now),
             )
             .map_err(|e| e.to_string())?;
+            // 冷却只在连亏达到 consecutive_loss_limit 的熔断点触发；
+            // 单笔亏损只走单标的冷却，不能因为一笔亏损冻结所有标的。
+            if cooldown_ready {
+                tx.execute(
+                    "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'global') \
+                     ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
+                     WHERE cooldowns.until_ts<excluded.until_ts",
+                    (
+                        GLOBAL_COOLDOWN_SYMBOL,
+                        now.saturating_add(cooldown_seconds),
+                        format!(
+                            "全局冷却: 连亏 {consecutive} 笔达到上限 {limit}，本笔亏损 {trade_pnl:.4} USDT"
+                        ),
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
-    if cooldown_ready && trade_pnl < 0.0 && cooldown_seconds > 0 {
-        tx.execute(
-            "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'global') \
-             ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
-             WHERE cooldowns.until_ts<excluded.until_ts",
-            (
-                GLOBAL_COOLDOWN_SYMBOL,
-                now.saturating_add(cooldown_seconds),
-                format!("全局冷却: 本笔亏损 {trade_pnl:.4} USDT"),
-            ),
-        )
-        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

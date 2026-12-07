@@ -130,6 +130,7 @@ const activeOrderRows = computed(() =>
 )
 
 const cooldowns = computed(() => Object.entries(stats.value?.cooldowns || {}))
+const cooldownLabel = (symbol: string) => (symbol === '__global__' ? '全局冷却' : symbol)
 const dlq = computed(() => stats.value?.dead_letters || { pending: 0, stuck: 0, last_ts: 0 })
 
 /** 执行质量 (下单延迟 / 入场滑点) + 止损熔断状态 */
@@ -423,7 +424,7 @@ useSilentRefresh(load, 3000)
       <div class="kpi">
         <div class="kpi-label">在仓 / 上限</div>
         <div class="kpi-value">{{ positions.length }} <span class="muted" style="font-size: 14px">/ {{ app.settings.engine?.max_positions || 3 }}</span></div>
-        <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 个标的</div>
+        <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 项</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">AI 用量 (30 天)</div>
@@ -499,7 +500,7 @@ useSilentRefresh(load, 3000)
           </div>
           <div v-if="cooldowns.length" class="stack" style="gap: 6px">
             <div v-for="[sym, cd] in cooldowns" :key="sym" class="row" style="font-size: 11px">
-              <span class="tag tag-warn">{{ sym }}</span>
+              <span class="tag tag-warn">{{ cooldownLabel(sym) }}</span>
               <span class="muted">{{ (cd as any).reason }} · 剩余 {{ duration((cd as any).remaining) }}</span>
             </div>
           </div>
