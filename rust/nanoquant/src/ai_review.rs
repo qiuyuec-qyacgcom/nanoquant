@@ -156,9 +156,9 @@ async fn review_entry(
     let features = crate::ai_analysis::feature_snapshot(
         market,
         &interval,
-        crate::ai_analysis::rsi_period_of(&strategy_cfg),
-        crate::ai_analysis::atr_period_of(&strategy_cfg),
-        crate::ai_analysis::ema_periods_of(&strategy_cfg),
+        crate::ai_analysis::RSI_PERIOD,
+        crate::ai_analysis::ATR_PERIOD,
+        crate::ai_analysis::EMA_PERIODS,
     );
     let risk = state
         .db

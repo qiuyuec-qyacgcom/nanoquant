@@ -310,48 +310,6 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
 
 
 
-/// 读取 `strategy` 组里一个注册过的整数参数，并按注册范围校验。
-///
-/// 范围取自本表的注册值（`RANGES`），别处不再维护第二份边界。
-/// 返回 `None` 表示配置缺失、不是整数或越界，由调用方按各自语义处理。
-pub(crate) fn strategy_int(strategy: &Value, key: &str) -> Option<usize> {
-    let meta = find("strategy", key)?;
-    let min = meta.min?;
-    let max = meta.max?;
-    strategy
-        .get(key)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
-        .filter(|value| (min..=max).contains(value))
-        .map(|value| value as usize)
-}
-
-
-/// 读取一个不再暴露到参数页、但旧库/测试仍可能携带的整数周期。
-fn retired_period(strategy: &Value, key: &str, min: usize, max: usize) -> Option<usize> {
-    strategy
-        .get(key)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && value.fract() == 0.0)
-        .map(|value| value as i64)
-        .filter(|value| *value >= min as i64 && *value <= max as i64)
-        .map(|value| value as usize)
-}
-
-/// EMA 快慢周期：两个值都必须在合理范围内，且**快线必须短于慢线**。
-///
-/// 否则 `ema_gap_pct` 的符号会反转，信号方向被系统性带偏 —— 这类配置必须整体回退。
-/// 任一缺失、越界或非整数，或快线不短于慢线，一律回退缺省 (9, 21)。
-pub(crate) fn ema_periods(strategy: &Value) -> (usize, usize) {
-    match (
-        retired_period(strategy, "ema_fast", 1, 400),
-        retired_period(strategy, "ema_slow", 2, 400),
-    ) {
-        (Some(fast), Some(slow)) if fast < slow => (fast, slow),
-        _ => (9, 21),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,47 +357,6 @@ mod tests {
     }
 
     #[test]
-
-    fn ema_periods_read_config_and_reject_inverted_pairs() {
-        assert_eq!(ema_periods(&json!({})), (9, 21), "缺省是 9/21");
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 5, "ema_slow": 30})),
-            (5, 30)
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 5.0, "ema_slow": 30.0})),
-            (5, 30),
-            "整数值的浮点写法也应接受"
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 30, "ema_slow": 5})),
-            (9, 21),
-            "快线不短于慢线必须整体回退，否则 gap 符号会反转"
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 30, "ema_slow": 30})),
-            (9, 21),
-            "快慢相等也回退"
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 0, "ema_slow": 30})),
-            (9, 21),
-            "越界回退"
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 500, "ema_slow": 30})),
-            (9, 21),
-            "越界回退"
-        );
-        assert_eq!(
-            ema_periods(&json!({"ema_fast": 5.5, "ema_slow": 30})),
-            (9, 21),
-            "非整数回退"
-        );
-    }
-
-    #[test]
-
     fn registry_ranges_match_settings_validation() {
         assert_eq!(
             find("engine", "cycle_interval_sec").unwrap().min,

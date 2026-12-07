@@ -488,7 +488,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .clamp(1, 20) as usize,
         kline_limit: data["kline_limit"].as_i64().unwrap_or(200).clamp(20, 500) as usize,
         // ATR 周期与实盘扫描、特征快照、回测同源：范围取注册表，非法值回退 14。
-        atr_period: crate::ai_analysis::atr_period_of(&strategy),
+        atr_period: crate::ai_analysis::ATR_PERIOD,
         timeframe,
         gates,
         tradfi_entry_enabled: risk["tradfi_entry_enabled"].as_bool().unwrap_or(false),
@@ -1630,7 +1630,7 @@ mod tests {
         assert_eq!(cfg.target, 20, "目标池大小必须受缺省标的池上限约束");
         assert_eq!(cfg.concurrency, 1);
         assert_eq!(cfg.kline_limit, 500);
-        assert_eq!(cfg.atr_period, 20);
+        assert_eq!(cfg.atr_period, crate::ai_analysis::ATR_PERIOD);
         assert_eq!(cfg.timeframe, "4h", "缺省周期回退 4h");
         assert_eq!(cfg.gates.spread_bps_max, crate::scan::SPREAD_BPS_MAX);
 

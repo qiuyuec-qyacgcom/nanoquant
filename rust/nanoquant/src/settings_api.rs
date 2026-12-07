@@ -773,30 +773,15 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 跨组校验：指标周期不能超过引擎实际 K 线窗口，换池扫描的 K 线数必须大于 ATR 周期。
+/// 跨组校验：换池扫描的 K 线数必须覆盖固定 ATR 窗口。
 ///
 /// 这些组合不会让进程崩溃，但会让信号内核或换池扫描静默地完全不出结果，
 /// 必须挡在保存前，而不是在内核里悄悄收缩窗口改变策略数值。
-pub(crate) fn validate_indicator_windows(strategy: &Value, data: &Value) -> Result<(), String> {
-    let available = crate::providers::SNAPSHOT_KLINE_LIMIT.saturating_sub(1);
-    let (_, ema_slow) = crate::param_registry::ema_periods(strategy);
-    if ema_slow > available {
-        return Err(format!(
-            "ema_slow={ema_slow} 超过引擎可用 K 线窗口 {available}，信号内核会完全不出信号"
-        ));
-    }
-
-    let atr_period = crate::param_registry::strategy_int(strategy, "atr_period").unwrap_or(14);
+pub(crate) fn validate_indicator_windows(data: &Value) -> Result<(), String> {
     let kline_limit = data["kline_limit"].as_f64().unwrap_or(200.0);
     if !kline_limit.is_finite() || kline_limit < 20.0 {
         return Err(format!(
             "kline_limit={kline_limit} 低于换池扫描所需的最小 K 线数 20"
-        ));
-    }
-    let kline_limit = kline_limit as usize;
-    if kline_limit <= atr_period {
-        return Err(format!(
-            "kline_limit={kline_limit} 必须大于 atr_period={atr_period}，否则换池扫描拿不到 ATR，所有标的会被判为数据无效"
         ));
     }
     Ok(())
@@ -808,8 +793,8 @@ fn validate_cross_group(
     candidate: &Value,
 ) -> Result<(), String> {
     match group {
-        "strategy" => validate_indicator_windows(candidate, &group_value(conn, "data")),
-        "data" => validate_indicator_windows(&group_value(conn, "strategy"), candidate),
+        "strategy" => validate_indicator_windows(&group_value(conn, "data")),
+        "data" => validate_indicator_windows(candidate),
         _ => Ok(()),
     }
 }

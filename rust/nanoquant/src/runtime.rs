@@ -1999,12 +1999,7 @@ impl EngineRuntime {
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("15m");
-        let atr_period = match strategy_raw.get("atr_period") {
-            None => 14,
-            // ATR 周期与 AI 特征快照、回测、证据门共用同一个来源。
-            Some(_) => crate::param_registry::strategy_int(&strategy_raw, "atr_period")
-                .ok_or_else(|| "策略 ATR 周期必须是 2 到 100 的整数".to_string())?,
-        };
+        let atr_period = crate::ai_analysis::ATR_PERIOD;
         let metrics: std::collections::BTreeMap<_, _> = snapshot
             .markets
             .iter()
@@ -9539,7 +9534,7 @@ mod tests {
                     market.symbol.as_str(),
                     crate::providers::candle_metrics(
                         &market.candles,
-                        crate::ai_analysis::atr_period_of(&serde_json::json!({})),
+                        crate::ai_analysis::ATR_PERIOD,
                     )
                     .unwrap(),
                 )

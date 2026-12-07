@@ -138,35 +138,10 @@ fn interval_of(body_interval: &str) -> String {
     }
 }
 
-/// 从 strategy 配置读 EMA 快慢周期。
-pub(crate) fn ema_periods_of(strategy: &Value) -> EmaPeriods {
-    let (fast, slow) = crate::param_registry::ema_periods(strategy);
-    EmaPeriods { fast, slow }
-}
-
-/// 从 strategy 配置读 ATR 周期；缺省 14，配置存在但非法时同样回退 14。
-///
-/// 与实盘扫描、回测共用 `param_registry` 的注册范围，
-/// 避免各处各写一份边界导致 ATR 口径分叉。
-pub(crate) fn atr_period_of(strategy: &Value) -> usize {
-    strategy
-        .get("atr_period")
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && value.fract() == 0.0)
-        .map(|value| value as i64)
-        .filter(|period| (2..=100).contains(period))
-        .map_or(14, |period| period as usize)
-}
-
-/// 从 strategy 配置读 RSI 周期；缺省 14，非整数或越界时同样回退 14。
-pub(crate) fn rsi_period_of(strategy: &Value) -> usize {
-    strategy
-        .get("rsi_period")
-        .and_then(Value::as_f64)
-        .map(|period| period.round() as i64)
-        .filter(|period| (2..=200).contains(period))
-        .map_or(14, |period| period as usize)
-}
+/// 已退役指标的固定周期；旧库里的自定义值不再生效。
+pub(crate) const RSI_PERIOD: usize = 14;
+pub(crate) const ATR_PERIOD: usize = 14;
+pub(crate) const EMA_PERIODS: EmaPeriods = EmaPeriods { fast: 9, slow: 21 };
 
 pub(crate) fn feature_snapshot(
     market: &MarketSnapshot,
@@ -259,15 +234,6 @@ pub(crate) fn recent_bars(candles: &[CandleSnapshot], limit: usize) -> Vec<Value
 }
 
 
-
-fn strategy_config(state: &AiState) -> Value {
-    state
-        .db
-        .setting("strategy")
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null)
-}
 
 fn analyze_messages(symbol: &str, snapshot: &Value) -> Vec<ChatMessage> {
     vec![
@@ -366,14 +332,7 @@ async fn analyze(
     if market.candles.len() < 30 {
         return Err(bad_request("K 线数据不足, 无法分析"));
     }
-    let strategy = strategy_config(&state);
-    let features = feature_snapshot(
-        &market,
-        &interval,
-        rsi_period_of(&strategy),
-        atr_period_of(&strategy),
-        ema_periods_of(&strategy),
-    );
+    let features = feature_snapshot(&market, &interval, RSI_PERIOD, ATR_PERIOD, EMA_PERIODS);
     let snapshot_view = json!({
         "price": market.mark_price,
         "change_24h": features["change_24h"],
@@ -451,130 +410,6 @@ mod tests {
     use axum::http::Request;
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
-
-    #[test]
-    fn atr_period_setting_drives_the_feature_snapshot() {
-        assert_eq!(atr_period_of(&json!({})), 14, "缺省 ATR 周期是 14");
-        assert_eq!(atr_period_of(&json!({"atr_period": 7})), 7);
-        assert_eq!(
-            atr_period_of(&json!({"atr_period": 14.0})),
-            14,
-            "整数值的浮点写法也应接受"
-        );
-        assert_eq!(
-            atr_period_of(&json!({"atr_period": 0})),
-            14,
-            "非法周期回退 14"
-        );
-        assert_eq!(
-            atr_period_of(&json!({"atr_period": 999})),
-            14,
-            "越界回退 14"
-        );
-        assert_eq!(
-            atr_period_of(&json!({"atr_period": 14.5})),
-            14,
-            "非整数回退 14"
-        );
-    }
-
-    /// 整数策略参数 → 特征快照里可直接观测的键。
-    const INTEGER_FEATURE_PROBES: &[(&str, &str)] = &[
-        ("rsi_period", "rsi"),
-        ("atr_period", "atr"),
-        ("ema_fast", "ema_fast"),
-        ("ema_slow", "ema_slow"),
-    ];
-
-    /// 不在特征快照里体现的整数策略参数 → 已有的生效证据位置。
-    const INTEGER_EXTERNAL_EVIDENCE: &[(&str, &str)] = &[("max_data_gaps", "runtime 数据缺口闸门")];
-
-    #[test]
-    fn every_integer_semantics_strategy_param_is_classified_and_effective() {
-        // 清单从注册表推导，而不是手写：新增整数策略参数必须给出特征证据、
-        // 外部模块证据，或在 param_registry::SOFT_PARAMS 登记为软参数。
-        // 这条断言锁死「注册了却不被计算」的装饰参数不会再出现。
-        let registered: Vec<&str> = crate::param_registry::integer_strategy_params().collect();
-        assert!(!registered.is_empty(), "注册表必须包含整数策略参数");
-        let unclassified: Vec<&str> = registered
-            .iter()
-            .copied()
-            .filter(|key| {
-                !crate::param_registry::is_soft("strategy", key)
-                    && !INTEGER_FEATURE_PROBES.iter().any(|(param, _)| param == key)
-                    && !INTEGER_EXTERNAL_EVIDENCE
-                        .iter()
-                        .any(|(param, _)| param == key)
-            })
-            .collect();
-        assert!(
-            unclassified.is_empty(),
-            "整数策略参数缺少生效证据，请补特征探针/外部证据或登记 SOFT_PARAMS: {unclassified:?}"
-        );
-
-        let closes: Vec<f64> = (0..80)
-            .map(|i| 100.0 + (i as f64 * 1.7).sin() * 3.0)
-            .collect();
-        let candles: Vec<CandleSnapshot> = closes
-            .iter()
-            .enumerate()
-            .map(|(index, close)| CandleSnapshot {
-                close_time: 1_700_000_000 + index as i64 * 900_000,
-                open: *close,
-                high: close + 1.0,
-                low: close - 1.0,
-                close: *close,
-                volume: 10.0,
-            })
-            .collect();
-        let market = MarketSnapshot {
-            symbol: "BTCUSDT".into(),
-            mark_price: *closes.last().unwrap(),
-            timestamp: 1_700_000_000,
-            quote_volume: 5_000_000.0,
-            funding_rate: 0.0001,
-            open_interest: 1000.0,
-            open_interest_change_pct: 1.5,
-            open_interest_change_4h_pct: None,
-            top_position_ratio: None,
-            top_position_ratio_pct: None,
-            bid: 100.0,
-            ask: 100.01,
-            spread_bps: 1.0,
-            candles,
-        };
-        let base_strategy = json!({
-            "rsi_period": 14,
-            "atr_period": 14,
-            "ema_fast": 9,
-            "ema_slow": 21,
-        });
-        let feature = |strategy: &Value| {
-            feature_snapshot(
-                &market,
-                "15m",
-                rsi_period_of(strategy),
-                atr_period_of(strategy),
-                ema_periods_of(strategy),
-            )
-        };
-        let base = feature(&base_strategy);
-        for (param, feature_key) in INTEGER_FEATURE_PROBES {
-            let current = base_strategy[param].as_f64().expect("基准值必须是数字");
-            let candidate = (current / 2.0).floor().max(2.0);
-            assert!(
-                candidate != current,
-                "{param} 的对照值必须不同于基准值"
-            );
-            let mut strategy = base_strategy.clone();
-            strategy[*param] = json!(candidate);
-            assert_ne!(
-                base[*feature_key],
-                feature(&strategy)[*feature_key],
-                "{param}={candidate} 必须影响特征 {feature_key}"
-            );
-        }
-    }
 
     #[test]
     fn feature_snapshot_exposes_the_new_indicators() {
@@ -692,15 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn rsi_period_setting_drives_the_feature_snapshot() {
-        assert_eq!(rsi_period_of(&json!({})), 14, "缺省 RSI 周期是 14");
-        assert_eq!(rsi_period_of(&json!({"rsi_period": 7})), 7);
-        assert_eq!(
-            rsi_period_of(&json!({"rsi_period": 0})),
-            14,
-            "非法周期回退 14"
-        );
-        assert_eq!(rsi_period_of(&json!({"rsi_period": 999})), 14);
+    fn feature_snapshot_respects_rsi_period_argument() {
+        assert_eq!(RSI_PERIOD, 14, "RSI 周期已固定为 14");
 
         let mut closes = vec![100.0; 20];
         for index in 0..7 {
@@ -743,8 +571,8 @@ mod tests {
             spread_bps: 1.0,
             candles,
         };
-        let short = feature_snapshot(&market, "15m", 7, 14, ema_periods_of(&json!({})));
-        let long = feature_snapshot(&market, "15m", 14, 14, ema_periods_of(&json!({})));
+        let short = feature_snapshot(&market, "15m", 7, ATR_PERIOD, EMA_PERIODS);
+        let long = feature_snapshot(&market, "15m", 14, ATR_PERIOD, EMA_PERIODS);
         assert_eq!(short["rsi_period"], json!(7));
         assert_eq!(long["rsi_period"], json!(14));
         assert_ne!(
