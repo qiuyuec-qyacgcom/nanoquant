@@ -180,7 +180,7 @@ pub(crate) fn upsert_contract_row_conn(
         )
         .unwrap_or(1);
     conn.execute(
-        "INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,2.2,1,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
+        "INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,1,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
         rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("tier_2_momentum"), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), note, order, crate::now()],
     )
     .map_err(|error| match error {
@@ -265,7 +265,7 @@ fn add_with_contracts(
                 |r| r.get(0),
             )
             .unwrap_or(1);
-        conn.execute("INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,2.2,0,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
+        conn.execute("INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,1,0,?9,?10,?11,?11)",
             rusqlite::params![symbol, row["name"].as_str().unwrap_or(symbol), row["tier"].as_str().unwrap_or("custom"), row["max_leverage"].as_i64().unwrap_or(100), row["precision"].as_i64().unwrap_or(3), row["tick_sz"].as_str().unwrap_or("0.0001"), row["min_sz"].as_str().unwrap_or("0.001"), row["min_notional"].as_f64().unwrap_or(5.0), "自定义标的（无币安行情，不参与交易）", order, crate::now()])
             .map_err(|_| pool_error(StatusCode::INTERNAL_SERVER_ERROR, "标的写入失败"))?;
         let mut added = row;
@@ -839,12 +839,12 @@ fn seed(path: &std::path::Path) -> Db {
     let conn = Connection::open(path).unwrap();
     conn.execute_batch(
         "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-         CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL, \
+         CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, \
          enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT, \
          min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER, \
          created_at INTEGER, updated_at INTEGER); \
          CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT); \
-         INSERT INTO trading_symbols VALUES('BTCUSDT','BTC','tier_1',2.0,1,20,2,'0.1','0.001',5.0,1.0,0.0,'',1,100,100);",
+         INSERT INTO trading_symbols VALUES('BTCUSDT','BTC','tier_1',1,20,2,'0.1','0.001',5.0,1.0,0.0,'',1,100,100);",
     )
     .unwrap();
     drop(conn);
@@ -915,8 +915,8 @@ mod tests {
         let db = seed(&path);
         db.lock()
             .execute_batch(
-                "INSERT INTO trading_symbols VALUES('SAMSUNGUSDT','SAMSUNG','tier_2',2.0,1,16,2,'0.01','0.01',5.0,1.0,0.0,'',2,100,100); \
-                 INSERT INTO trading_symbols VALUES('PAXGUSDT','PAXG','tier_2',2.0,1,16,3,'0.01','0.001',5.0,1.0,0.0,'核心持仓',3,100,100);",
+                "INSERT INTO trading_symbols VALUES('SAMSUNGUSDT','SAMSUNG','tier_2',1,16,2,'0.01','0.01',5.0,1.0,0.0,'',2,100,100); \
+                 INSERT INTO trading_symbols VALUES('PAXGUSDT','PAXG','tier_2',1,16,3,'0.01','0.001',5.0,1.0,0.0,'核心持仓',3,100,100);",
             )
             .unwrap();
         let contracts = vec![

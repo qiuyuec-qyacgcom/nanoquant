@@ -212,9 +212,9 @@ pub(crate) fn seed_default_symbols(conn: &Connection, now: i64) -> Result<usize,
     ];
     for (symbol, name, tier, tick_sz, min_sz, min_notional, max_leverage, order) in DEFAULTS {
         conn.execute(
-            "INSERT OR IGNORE INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,\
+            "INSERT OR IGNORE INTO trading_symbols(symbol,name,tier,enabled,max_leverage,\
              precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
-             VALUES(?1,?2,?3,2.2,1,?4,3,?5,?6,?7,1,0,'',?8,?9,?9)",
+             VALUES(?1,?2,?3,1,?4,3,?5,?6,?7,1,0,'',?8,?9,?9)",
             params![
                 symbol,
                 name,

@@ -1231,16 +1231,16 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
-             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL,
+             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT,
                enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT,
                min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER,
                created_at INTEGER, updated_at INTEGER);
              CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT);
              INSERT INTO app_settings VALUES('risk','{\"max_leverage\":50}',0);
-             INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
-               VALUES('AAAUSDT','AAA','tier_2_momentum',2.2,1,20,3,'0.001','0.001',5.0,1.0,0.0,'',1,1,1);
-             INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
-               VALUES('BBBUSDT','BBB','tier_2_momentum',2.2,1,20,3,'0.001','0.001',5.0,1.0,0.0,'',2,1,1);
+             INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
+               VALUES('AAAUSDT','AAA','tier_2_momentum',1,20,3,'0.001','0.001',5.0,1.0,0.0,'',1,1,1);
+             INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
+               VALUES('BBBUSDT','BBB','tier_2_momentum',1,20,3,'0.001','0.001',5.0,1.0,0.0,'',2,1,1);
              INSERT INTO positions VALUES('BBBUSDT','open','live');",
         )
         .unwrap();
@@ -1305,14 +1305,14 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
-             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, sl_atr_mult REAL,
+             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT,
                enabled INTEGER, max_leverage INTEGER, precision INTEGER, tick_sz TEXT, min_sz TEXT,
                min_notional REAL, ct_val REAL, min_score REAL, note TEXT, sort_order INTEGER,
                created_at INTEGER, updated_at INTEGER);
              CREATE TABLE positions(symbol TEXT, status TEXT, mode TEXT);
              INSERT INTO app_settings VALUES('risk','{\"max_leverage\":50}',0);
-             INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
-               VALUES('CCCUSDT','CCC','tier_1_bluechip',1.8,0,20,2,'0.1','0.01',10.0,1.0,0.0,'手动禁用',5,1,1);",
+             INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at)
+               VALUES('CCCUSDT','CCC','tier_1_bluechip',0,20,2,'0.1','0.01',10.0,1.0,0.0,'手动禁用',5,1,1);",
         )
         .unwrap();
         let plan = ScanPlan {

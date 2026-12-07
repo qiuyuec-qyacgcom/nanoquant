@@ -20,9 +20,9 @@ fn main() {
     for symbol in args[3].split(',').map(str::trim).filter(|s| !s.is_empty()) {
         conn.execute(
             "INSERT OR REPLACE INTO trading_symbols(\
-             symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,\
+             symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,\
              min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
-             VALUES(?1,?2,'core',1.5,1,20,3,'0.1','0.001',5.0,0.001,0.0,'',0,?3,?3)",
+             VALUES(?1,?2,'core',1,20,3,'0.1','0.001',5.0,0.001,0.0,'',0,?3,?3)",
             rusqlite::params![symbol.to_uppercase(), symbol.to_uppercase(), now],
         )
         .expect("insert trading symbol");

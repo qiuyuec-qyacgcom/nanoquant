@@ -551,10 +551,10 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE trades; \
              CREATE TABLE trades(symbol TEXT, side TEXT, qty REAL, entry_price REAL, exit_price REAL, pnl REAL, opened_at INTEGER, closed_at INTEGER, hold_seconds INTEGER, exit_reason TEXT, mode TEXT); \
-             INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
-             VALUES('BTCUSDT','BTCUSDT','C',1.0,1,5,2,'0.01','0.001',5.0,0.0,0.0,'',1,0,0); \
-             INSERT INTO trading_symbols(symbol,name,tier,sl_atr_mult,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
-             VALUES('ETHUSDT','ETHUSDT','C',1.0,1,5,2,'0.01','0.001',5.0,0.0,0.0,'',2,0,0);",
+             INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
+             VALUES('BTCUSDT','BTCUSDT','C',1,5,2,'0.01','0.001',5.0,0.0,0.0,'',1,0,0); \
+             INSERT INTO trading_symbols(symbol,name,tier,enabled,max_leverage,precision,tick_sz,min_sz,min_notional,ct_val,min_score,note,sort_order,created_at,updated_at) \
+             VALUES('ETHUSDT','ETHUSDT','C',1,5,2,'0.01','0.001',5.0,0.0,0.0,'',2,0,0);",
         )
         .unwrap();
         let fernet = fernet::Fernet::new(KEY).unwrap();

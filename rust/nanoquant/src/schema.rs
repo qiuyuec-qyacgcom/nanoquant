@@ -361,6 +361,8 @@ fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
         ("trades", "mantra_ids"),
         ("trades", "ai_tuning_set_id"),
         ("model_versions", "role"),
+        // 止损只认 risk.stop_distance_atr_mult，标的表里的旧列已无读取方。
+        ("trading_symbols", "sl_atr_mult"),
     ] {
         if table_exists(conn, table)? && column_exists(conn, table, column)? {
             conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
@@ -581,7 +583,8 @@ mod tests {
     fn migrate_backfills_legacy_trading_symbols_columns() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE trading_symbols (symbol VARCHAR(32) NOT NULL PRIMARY KEY);",
+            "CREATE TABLE trading_symbols (symbol VARCHAR(32) NOT NULL PRIMARY KEY, \
+             sl_atr_mult FLOAT NOT NULL);",
         )
         .unwrap();
         let report = migrate(&conn).unwrap();
@@ -596,6 +599,10 @@ mod tests {
         };
         assert!(columns.contains(&"name".to_string()));
         assert!(columns.contains(&"sort_order".to_string()));
+        assert!(
+            !columns.contains(&"sl_atr_mult".to_string()),
+            "旧库的 sl_atr_mult 列必须被删除"
+        );
         assert!(report
             .added_columns
             .iter()
