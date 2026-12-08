@@ -145,9 +145,19 @@ fn rewrite_sdk_dependency(cargo_toml: &str) -> String {
 }
 
 /// Web 服务的 systemd PATH 通常不含 rustup/cargo；显式解析 cargo 并补进子进程 PATH。
-fn find_cargo_bin() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+fn cargo_bin_name() -> &'static str {
+    if cfg!(windows) {
+        "cargo.exe"
+    } else {
+        "cargo"
+    }
+}
+
+fn cargo_candidates() -> Vec<PathBuf> {
+    let name = cargo_bin_name();
     let mut candidates = Vec::new();
+    // 编译机上的 cargo 路径：如果线上二进制与工具链来自同一台机器，通常可直接复用。
+    candidates.push(PathBuf::from(env!("CARGO")));
     if let Some(home) = std::env::var_os("CARGO_HOME") {
         candidates.push(PathBuf::from(home).join("bin").join(name));
     }
@@ -155,8 +165,15 @@ fn find_cargo_bin() -> Option<PathBuf> {
         candidates.push(PathBuf::from(home).join(".cargo/bin").join(name));
     }
     candidates.push(PathBuf::from("/usr/local/cargo/bin").join(name));
+    candidates.push(PathBuf::from("/opt/cargo/bin").join(name));
+    candidates.push(PathBuf::from("/opt/rust/bin").join(name));
     candidates.push(PathBuf::from("/usr/local/bin").join(name));
     candidates.push(PathBuf::from("/usr/bin").join(name));
+    candidates
+}
+
+fn find_cargo_bin() -> Option<PathBuf> {
+    let name = cargo_bin_name();
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(name);
@@ -165,7 +182,7 @@ fn find_cargo_bin() -> Option<PathBuf> {
             }
         }
     }
-    candidates.into_iter().find(|path| path.is_file())
+    cargo_candidates().into_iter().find(|path| path.is_file())
 }
 
 /// 把 cargo 所在目录放到 PATH 最前，保证 cargo 能找到同目录的 rustc。
@@ -274,10 +291,59 @@ pub fn build_version(
     copy_dir(&sdk_source, &sdk_target)?;
 
     let target_dir = version_dir.join("target");
-    let cargo = find_cargo_bin();
-    let mut command = Command::new(cargo.as_deref().unwrap_or_else(|| Path::new("cargo")));
-    if let Some(dir) = cargo.as_deref().and_then(|path| path.parent()) {
+    // 线上 systemd 常把 Rust 装在 data/.cargo；优先复用这种与模型目录同级的本地工具链。
+    let local_cargo = models_root
+        .parent()
+        .map(|data| data.join(".cargo/bin").join(cargo_bin_name()))
+        .filter(|path| path.is_file());
+    let Some(cargo) = find_cargo_bin().or(local_cargo) else {
+        let log = format!(
+            "未找到 cargo：已检查 {} 和 PATH。请在服务运行用户下安装 Rust，或在模型目录同级创建 data/.cargo 并安装工具链（RUSTUP_HOME=data/.rustup）。",
+            cargo_candidates()
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        {
+            let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+            registry::set_build_log(&conn, version_id, &log)?;
+            registry::mark_failed(&conn, version_id, "构建失败")?;
+        }
+        return Ok(BuildOutcome {
+            version_id,
+            model_name: version.model_name,
+            version: version.version,
+            success: false,
+            log,
+        });
+    };
+    let mut command = Command::new(&cargo);
+    if let Some(dir) = cargo.parent() {
         command.env("PATH", prepend_path(dir));
+        // rustup 默认布局是 ~/.cargo + ~/.rustup；cargo 的上级目录名能帮助
+        // 自动补 CARGO_HOME/RUSTUP_HOME，避免 systemd 忘记注入环境变量。
+        if std::env::var_os("CARGO_HOME").is_none() {
+            if let Some(cargo_home) = dir.parent() {
+                let name = cargo_home
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default();
+                if name == ".cargo" || name == "cargo" {
+                    command.env("CARGO_HOME", cargo_home);
+                    if std::env::var_os("RUSTUP_HOME").is_none() {
+                        if let Some(parent) = cargo_home.parent() {
+                            for rustup in [parent.join(".rustup"), parent.join("rustup")] {
+                                if rustup.is_dir() {
+                                    command.env("RUSTUP_HOME", rustup);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     let output = command
         .arg("build")
