@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::providers::CandleSnapshot;
 
 /// 策略枚举。`name()` 会写进信号审计与成交的 `strategy_type`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrategyKind {
     NqQxqy,
     Trend,

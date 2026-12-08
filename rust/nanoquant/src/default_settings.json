@@ -144,6 +144,9 @@
     },
     "ensemble": {
       "enabled": true,
+      "calibration_enabled": true,
+      "calibration_min_samples": 20,
+      "calibration_blend": 0.5,
       "nq_qxqy": {
         "enabled": true,
         "min_score": 0.55

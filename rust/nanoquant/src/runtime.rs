@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
 use tokio::time::{sleep, Duration};
@@ -596,6 +596,8 @@ pub(crate) struct EngineRuntime {
     cycle_phases: Arc<std::sync::Mutex<Vec<(&'static str, f64)>>>,
     /// 本轮周期实际使用的交易环境，用于给样本分 key。
     cycle_mode: Arc<std::sync::Mutex<String>>,
+    /// 跨策略分数校准状态；随运行时复用，重启后重新热身。
+    score_calibrator: Arc<Mutex<crate::score_calibration::ScoreCalibrator>>,
     /// 七段延迟样本的异步上报通道；None = 执行内核未连接。
     exec_client: Option<Arc<crate::exec_client::ExecClient>>,
     /// NQ-QXQY 模型子进程；active 版本变化时重启。
@@ -1749,6 +1751,9 @@ impl EngineRuntime {
             leverage_until: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             cycle_phases: Arc::new(std::sync::Mutex::new(Vec::new())),
             cycle_mode: Arc::new(std::sync::Mutex::new("demo".to_string())),
+            score_calibrator: Arc::new(Mutex::new(
+                crate::score_calibration::ScoreCalibrator::default(),
+            )),
             exec_client: None,
             model_client: tokio::sync::Mutex::new(None),
             model_failures: AtomicU32::new(0),
@@ -2009,7 +2014,7 @@ impl EngineRuntime {
             })
             .unwrap_or_default();
         let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
-            Self::collect_entries(
+            self.collect_entries(
                 &tx,
                 mode,
                 &config,
@@ -3445,6 +3450,7 @@ impl EngineRuntime {
     }
 
     fn collect_entries(
+        &self,
         tx: &rusqlite::Transaction<'_>,
         mode: &str,
         _engine: &Value,
@@ -3789,7 +3795,15 @@ impl EngineRuntime {
                 model_signal: model_view,
                 context,
             };
-            let signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
+            let mut signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
+            // 跨策略分数校准：只影响“同标的多策略竞争”的排序，胜出后还原原始分，
+            // 下游仓位、AI 复核与审计仍使用策略原始评分。
+            let calibration_cfg = crate::score_calibration::CalibrationCfg::from_strategy(&strategy);
+            if let Ok(mut calibrator) = self.score_calibrator.lock() {
+                calibrator.calibrate(&mut signals, &calibration_cfg);
+            } else {
+                tracing::warn!("分数校准状态锁失败，本轮使用原始分数");
+            }
             let candidates = crate::entry_strategies::dedup_by_family(&signals);
             let Some(mut winner) = crate::entry_strategies::best(&candidates).cloned() else {
                 // 保留模型 flat 的既有审计口径，同时标注多策略已评估。
@@ -3828,6 +3842,14 @@ impl EngineRuntime {
                 }
                 continue;
             };
+            // 校准分只用于竞争排序；胜出后还原原始分，保持仓位/AI/审计口径不变。
+            if let Some(raw) = winner
+                .features
+                .pointer("/score_calibration/raw")
+                .and_then(Value::as_f64)
+            {
+                winner.score = raw;
+            }
             // 动态相关性集中度：与已有同向持仓高度相关时把评分打折，降低仓位而不是拒绝开仓。
             if let Some(own_series) = return_series.get(symbol) {
                 let mut strongest: Option<(String, f64)> = None;
