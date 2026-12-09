@@ -771,10 +771,30 @@ fn register_symbol_cooldown(
         )
         .map_err(|e| e.to_string())?;
     let risk = crate::settings_api::group_value_public(tx, "risk");
-    let minutes = risk["symbol_cooldown_minutes"]
+    let base_minutes = risk["symbol_cooldown_minutes"]
         .as_i64()
         .unwrap_or(0)
         .clamp(0, 1440);
+    // 震荡市止损后更容易被二次扫，使用更长的标的冷却。
+    let regime = if column_exists(tx, "positions", "regime") {
+        tx.query_row(
+            "SELECT COALESCE(regime,'') FROM positions WHERE id=?1",
+            [position_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let range_minutes = risk["range_cooldown_minutes"]
+        .as_i64()
+        .unwrap_or(15)
+        .clamp(0, 1440);
+    let minutes = if regime.eq_ignore_ascii_case("range") {
+        base_minutes.max(range_minutes)
+    } else {
+        base_minutes
+    };
     // 该笔净盈亏口径：分批平仓时不能用 positions.realized_pnl 的累计值判断。
     if trade_pnl >= 0.0 {
         tx.execute(

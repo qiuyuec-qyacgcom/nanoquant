@@ -62,7 +62,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '开仓保护',
       hint: '高位追多、OI 暴增、大户持仓比与极端涨跌的温度计；命中后降杠杆或直接拒单',
-      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct'],
+      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'range_entry_edge', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct'],
     },
     {
       title: '多策略独立评估',
@@ -152,7 +152,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
 
       title: '熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',
-      fields: ['daily_loss_limit_pct', 'max_drawdown_pct', 'consecutive_loss_limit', 'cooldown_minutes', 'symbol_cooldown_minutes'],
+      fields: ['daily_loss_limit_pct', 'max_drawdown_pct', 'consecutive_loss_limit', 'cooldown_minutes', 'symbol_cooldown_minutes', 'range_cooldown_minutes'],
     },
     {
       title: '高级风控',

@@ -296,7 +296,7 @@ fn decision_system_prompt() -> String {
         "Decision engine (loss-signature veto only). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
      {\"a\":\"L|S|H\",\"gh\":[\"<rubric code>\"],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
      \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
-     \"claims\":[{\"k\":\"<fact key>\",\"v\":1.23}],\"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
+     \"sa\":0,\"ta\":0,\"ld\":0,\"claims\":[{\"k\":\"<fact key>\",\"v\":1.23}],\"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
      a: L=long S=short H=hold; gh: codes exactly as listed in loss_signature_rubric.items, empty array when none. \
      The facts object is the only source of numeric truth. Every number you mention in why/risk/f MUST be copied \
      from facts with the same key and value; claims lists up to 5 decisive numbers you relied on (k = exact fact key, \
@@ -307,8 +307,13 @@ fn decision_system_prompt() -> String {
      H or reject always means no entry (fail-closed); only L/S matching proposal.side can open. \
      The library entries, codes and thresholds are defined only by loss_signature_rubric; never invent codes, rules or thresholds. \
      dq: data quality 0..1; rr: expected reward/risk 0..10; both are audit-only and must NOT be veto reasons. \
-     Direction, leverage, margin, stop loss and take profit are decided by the quant engine; \
-     never output or try to override them. \
+     sa/ta: ATR multiples for stop-loss / take-profit, ONLY when regime is \"range\" (sa 1..4, ta 1..8, ta/sa must be \
+     >= min_reward_risk_ratio); otherwise output 0 and the engine keeps its own prices. ld: leverage reduction 1..8, \
+     ONLY in range; engine leverage becomes max(1, proposal.leverage - ld). \
+     In range, the stop MUST sit outside the 24h range boundary (long: below range.low by about 0.25 ATR; short: above \
+     range.high by about 0.25 ATR); never place it inside the range where it gets swept. If the range is too wide for a \
+     sane stop, output H. Outside range, direction, leverage, margin, stop loss and take profit are decided by the quant \
+     engine; never output or try to override them. \
      why/risk/inv: free Chinese text; ip: invalidation price (0 = not given, within 10% of current price); \
      vb: valid bars 1..24 (0 = not given); ep: preferred entry price (0 = not given, within 0.5% of current price). \
      Four Chinese text fields (why+risk+inv+f) must not exceed 2000 chars in total (including indicator/supplement prefixes). \

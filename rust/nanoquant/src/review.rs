@@ -50,6 +50,11 @@ pub(crate) struct ReviewDecision {
     pub scale: Option<f64>,
     /// AI 引用的败率特征编号（已按库内 active code 白名单过滤）。
     pub gate_hits: Vec<String>,
+    /// 震荡市 AI 覆盖的止损/止盈价与杠杆；None=沿用量化提案。
+    /// 杠杆只能下调，价格必须在开仓价的正确一侧。
+    pub stop_price: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub leverage: Option<f64>,
     /// 复核分段耗时；wall_ms 由 runtime 补齐。
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
@@ -133,6 +138,8 @@ pub(crate) struct EntryProposal {
     pub sub_regime: String,
     pub range_low: f64,
     pub range_high: f64,
+    /// 当前价在 24h 区间内的位置（0=下沿，1=上沿）。
+    pub range_pos: f64,
     pub breakout_risk: bool,
     pub lower_distance: f64,
     pub upper_distance: f64,
@@ -339,18 +346,25 @@ fn action_for(side: &str) -> String {
 
 /// 止损必须在开仓价的亏损侧、止盈必须在盈利侧；方向错误一律拒绝。
 fn prices_aligned(proposal: &EntryProposal) -> bool {
-    proposal.mark_price.is_finite()
-        && proposal.mark_price > 0.0
-        && proposal.take_profit.is_finite()
-        && match proposal.side.as_str() {
-            "long" => {
-                proposal.stop_price < proposal.mark_price
-                    && proposal.take_profit > proposal.mark_price
-            }
-            "short" => {
-                proposal.stop_price > proposal.mark_price
-                    && proposal.take_profit < proposal.mark_price
-            }
+    prices_aligned_values(
+        &proposal.side,
+        proposal.mark_price,
+        proposal.stop_price,
+        proposal.take_profit,
+    )
+}
+
+/// 同上，但用于 AI 覆盖后的价格：任何非法价格都不得进入执行层。
+fn prices_aligned_values(side: &str, mark: f64, stop: f64, take_profit: f64) -> bool {
+    mark.is_finite()
+        && mark > 0.0
+        && stop.is_finite()
+        && stop > 0.0
+        && take_profit.is_finite()
+        && take_profit > 0.0
+        && match side {
+            "long" => stop < mark && take_profit > mark,
+            "short" => stop > mark && take_profit < mark,
             _ => false,
         }
 }
@@ -420,7 +434,8 @@ pub(crate) fn apply_review(
     apply_decision(proposal, decision)
 }
 
-/// AI 只能同意/否决/降仓：方向、杠杆、保证金、止损、止盈始终取自量化提案。
+/// AI 默认只能同意/否决/降仓；震荡市可由复核层携带覆盖后的杠杆与止损止盈价，
+/// 但杠杆只能下调，价格必须在开仓价的正确一侧，否则拒绝。
 #[allow(clippy::result_large_err)]
 fn apply_decision(
     proposal: &EntryProposal,
@@ -436,8 +451,18 @@ fn apply_decision(
         return Err(ReviewError::new("缺少有效止损价，无法开仓", "reject").with_meta(&decision));
     }
     let side = proposal.side.clone();
-    let prices_ok = prices_aligned(proposal);
+    let stop_price = decision.stop_price.unwrap_or(proposal.stop_price);
+    let take_profit = decision.take_profit.unwrap_or(proposal.take_profit);
+    let leverage = decision.leverage.unwrap_or(proposal.leverage);
+    let prices_ok = prices_aligned_values(&side, proposal.mark_price, stop_price, take_profit);
+    let leverage_ok =
+        leverage.is_finite() && leverage > 0.0 && leverage <= proposal.leverage + 1e-9;
     match decision.action {
+        ReviewAction::Agree if !leverage_ok => Err(ReviewError::new(
+            "AI 杠杆只能下调且必须大于 0，拒绝开仓",
+            "reject",
+        )
+        .with_meta(&decision)),
         ReviewAction::Agree if !prices_ok => Err(ReviewError::new(
             "止损/止盈方向与开仓方向不一致，拒绝开仓",
             "reject",
@@ -445,10 +470,10 @@ fn apply_decision(
         .with_meta(&decision)),
         ReviewAction::Agree => Ok(ReviewedEntry {
             side: side.clone(),
-            leverage: proposal.leverage,
+            leverage,
 
-            stop_price: proposal.stop_price,
-            take_profit: proposal.take_profit,
+            stop_price,
+            take_profit,
             invalidation_price: decision.invalidation_price,
             valid_bars: decision.valid_bars,
             data_quality: decision.data_quality,
@@ -529,6 +554,7 @@ mod tests {
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,
             range_high: 110.0,
+            range_pos: 0.2,
             breakout_risk: false,
             lower_distance: 0.2,
             upper_distance: 0.2,
@@ -550,6 +576,9 @@ mod tests {
             risk_text: None,
             scale: None,
             gate_hits: Vec::new(),
+            stop_price: None,
+            take_profit: None,
+            leverage: None,
             latency: AiLatency::default(),
             prompt_profile: None,
             provider: None,
@@ -594,13 +623,32 @@ mod tests {
         approved.provider = Some("deepseek".to_string());
         approved.model = Some("deepseek-chat".to_string());
         approved.prompt_profile = Some("full".to_string());
-        let reviewed =
-            apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap();
+        let reviewed = apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap();
         assert_eq!(reviewed.provider.as_deref(), Some("deepseek"));
         assert_eq!(reviewed.model.as_deref(), Some("deepseek-chat"));
         let meta = AiEntryMeta::from_reviewed(&reviewed);
         assert_eq!(meta.provider.as_deref(), Some("deepseek"));
         assert_eq!(meta.model.as_deref(), Some("deepseek-chat"));
+    }
+
+    #[test]
+    fn range_override_applies_when_decision_carries_prices() {
+        let mut approved = decision(ReviewAction::Agree);
+        approved.leverage = Some(6.0);
+        approved.stop_price = Some(94.0);
+        approved.take_profit = Some(108.0);
+        let reviewed = apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap();
+        assert_eq!(reviewed.leverage, 6.0);
+        assert_eq!(reviewed.stop_price, 94.0);
+        assert_eq!(reviewed.take_profit, 108.0);
+    }
+
+    #[test]
+    fn ai_leverage_cannot_be_raised_in_range() {
+        let mut approved = decision(ReviewAction::Agree);
+        approved.leverage = Some(20.0);
+        let error = apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap_err();
+        assert!(error.reason.contains("杠杆"), "{}", error.reason);
     }
 
     #[test]
@@ -646,6 +694,9 @@ mod tests {
             risk_text: None,
             scale: None,
             gate_hits: Vec::new(),
+            stop_price: None,
+            take_profit: None,
+            leverage: None,
             latency: AiLatency::default(),
             prompt_profile: None,
             provider: None,

@@ -87,6 +87,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "consecutive_loss_limit", 1.0, 100.0, 1.0),
     ("risk", "cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "symbol_cooldown_minutes", 0.0, 1440.0, 1.0),
+    ("risk", "range_cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
@@ -129,6 +130,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "entry_extreme_move_pct", 0.0, 100.0, 0.5),
     // 高位追多：区间位置 ≥ 阈值且 24h 涨幅 ≥ 阈值时拒单。
     ("strategy", "entry_chase_range_pos", 0.5, 1.0, 0.01),
+    ("strategy", "range_entry_edge", 0.05, 0.5, 0.01),
     ("strategy", "entry_chase_trend_pct", 0.0, 100.0, 0.5),
     // OI 4h 暴增阈值与大户持仓比分位门禁；分位取 0-1。
     ("strategy", "oi_surge_4h_pct", 0.0, 100.0, 0.5),

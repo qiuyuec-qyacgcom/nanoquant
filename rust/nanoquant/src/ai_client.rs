@@ -1197,6 +1197,12 @@ pub struct Decision {
     pub entry_price: Option<f64>,
     /// AI 声称命中的败率特征 code（库内 S1…）；为空表示未命中。
     pub gate_hits: Vec<String>,
+    /// 震荡市 AI 给出的止损 ATR 倍数；None 表示不覆盖引擎参数。
+    pub sl_atr_mult: Option<f64>,
+    /// 震荡市 AI 给出的止盈 ATR 倍数；None 表示不覆盖引擎参数。
+    pub tp_atr_mult: Option<f64>,
+    /// 震荡市 AI 建议的杠杆下调幅度（1–8）；None 表示不调整。
+    pub leverage_delta: Option<f64>,
 }
 
 impl Decision {
@@ -1291,6 +1297,9 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
         rr_target: opt_float("rr_target").map(|v| v.clamp(0.0, RR_MAX)),
         entry_price: opt_float("entry_price").filter(|v| within(*v, EP_TOLERANCE)),
         gate_hits,
+        sl_atr_mult: opt_float("sl_atr").filter(|v| *v > 0.0),
+        tp_atr_mult: opt_float("tp_atr").filter(|v| *v > 0.0),
+        leverage_delta: opt_float("leverage_delta").filter(|v| *v > 0.0),
     }
     .normalized())
 }
@@ -1419,6 +1428,10 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
     out.insert("data_quality".to_string(), json!(opt("dq")));
     out.insert("rr_target".to_string(), json!(opt("rr")));
     out.insert("entry_price".to_string(), json!(opt("ep")));
+    // 震荡市战术字段：AI 用短键输出，解析层统一成长键。
+    out.insert("sl_atr".to_string(), json!(opt("sa")));
+    out.insert("tp_atr".to_string(), json!(opt("ta")));
+    out.insert("leverage_delta".to_string(), json!(opt("ld")));
     let gate_hits: Vec<String> = data
         .get("gh")
         .map(|value| match value {

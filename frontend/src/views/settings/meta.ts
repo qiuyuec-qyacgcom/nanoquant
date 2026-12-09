@@ -195,6 +195,11 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '前 24h 涨幅达到该值且处于区间高位时，多头直接拒单',
   },
+  range_entry_edge: {
+    label: '震荡市边缘阈值',
+    unit: '比例',
+    hint: '震荡市只在区间边缘开仓：多单要求 range_pos ≤ 该值，空单要求 ≥ 1-该值；0.30 表示只在最低/最高 30% 区间开仓',
+  },
   oi_surge_guard_enabled: {
     label: 'OI 暴增门禁',
     hint: '开启后，持仓量在 4 小时内快速堆积时拒绝新开仓，规避拥挤交易',
@@ -238,6 +243,11 @@ export const BASE_META: Record<string, FieldMeta> = {
   consecutive_loss_limit: { label: '连亏熔断', unit: '笔', hint: '连续亏损达到该笔数就暂停开新仓' },
   cooldown_minutes: { label: '熔断冷静期', unit: '分钟', hint: '熔断后暂停开新仓的分钟数' },
   symbol_cooldown_minutes: { label: '单标的冷却', unit: '分钟', hint: '亏损后该标的的冷却时间' },
+  range_cooldown_minutes: {
+    label: '震荡市冷却',
+    unit: '分钟',
+    hint: '震荡市止损后该标的的冷却时间，取它与单标的冷却的较大值，避免被同一段行情二次扫损',
+  },
   min_equity_usdt: { label: '最低运行权益', unit: 'USDT', hint: '低于该值停止开仓' },
   min_notional_buffer: { label: '最小名义额缓冲', unit: '×', hint: '交易所下限的倍数，防止 -1013' },
   fee_rate_taker: { label: '吃单费率', hint: '0.0005 = 0.05%' },

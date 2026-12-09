@@ -276,8 +276,15 @@ impl EntryDraft {
             strategy_type: self.strategy_type.clone(),
             regime: self.regime.clone(),
             sub_regime: self.sub_regime.clone(),
-            range_low: self.regime_metrics["range_low"].as_f64().unwrap_or(0.0),
-            range_high: self.regime_metrics["range_high"].as_f64().unwrap_or(0.0),
+            range_low: self.regime_metrics["range_low"]
+                .as_f64()
+                .or_else(|| self.regime_metrics["range_low_24h"].as_f64())
+                .unwrap_or(0.0),
+            range_high: self.regime_metrics["range_high"]
+                .as_f64()
+                .or_else(|| self.regime_metrics["range_high_24h"].as_f64())
+                .unwrap_or(0.0),
+            range_pos: self.regime_metrics["range_pos_24h"].as_f64().unwrap_or(0.5),
             breakout_risk: self.regime_metrics["breakout_risk"]
                 .as_bool()
                 .unwrap_or(false),
@@ -2074,6 +2081,8 @@ impl EngineRuntime {
         let drafts = Self::loss_signature_gate(&tx, mode, drafts)?;
         // 1ms.news 负面事件在 AI 复核前否决同向候选。
         let drafts = Self::filter_news_vetoes(&tx, mode, drafts)?;
+        // 震荡市过滤：只在区间边缘开仓，禁止突破策略与覆盖不了成本的窄区间。
+        let drafts = Self::range_entry_filter(&tx, mode, drafts)?;
         // 实盘订单要离线发送：这里只给出计划，网络请求留给调用方在事务外做。
         let mut plans = if mode == "live" && engine_is_enabled {
             // 上一轮没拿到结论的平仓单还挂着：再发一张就是重复平仓。
@@ -4413,6 +4422,92 @@ impl EngineRuntime {
         Ok(kept)
     }
 
+    /// 震荡市开仓过滤：区间中部不开、突破策略不开、区间宽度覆盖不了成本不开。
+    /// 被拒的候选写入信号审计，解释「为什么这一轮没开」。
+    fn range_entry_filter(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        drafts: Vec<EntryDraft>,
+    ) -> Result<Vec<EntryDraft>, String> {
+        if drafts.is_empty() {
+            return Ok(drafts);
+        }
+        let risk = Self::risk_settings(tx)?;
+        let strategy = crate::settings_api::group_value_public(tx, "strategy");
+        let edge = strategy["range_entry_edge"]
+            .as_f64()
+            .unwrap_or(0.30)
+            .clamp(0.05, 0.5);
+        let fee_pct = risk["fee_rate_taker"].as_f64().unwrap_or(0.0005) * 100.0;
+        let mut kept = Vec::new();
+        let mut rejected = Vec::new();
+        for draft in drafts {
+            if !draft.regime.eq_ignore_ascii_case("range") {
+                kept.push(draft);
+                continue;
+            }
+            let range_pos = draft.regime_metrics["range_pos_24h"]
+                .as_f64()
+                .unwrap_or(0.5);
+            let range_low = draft.regime_metrics["range_low_24h"]
+                .as_f64()
+                .or_else(|| draft.regime_metrics["range_low"].as_f64())
+                .unwrap_or(0.0);
+            let range_high = draft.regime_metrics["range_high_24h"]
+                .as_f64()
+                .or_else(|| draft.regime_metrics["range_high"].as_f64())
+                .unwrap_or(0.0);
+            let spread_bps = serde_json::from_str::<Value>(&draft.features_text)
+                .ok()
+                .and_then(|value| value["spread_bps"].as_f64())
+                .unwrap_or(0.0);
+            let mut reason = None;
+            if matches!(
+                draft.strategy_type.as_str(),
+                "breakout" | "volatility_breakout"
+            ) {
+                reason = Some(format!("震荡市禁止 {} 突破开仓", draft.strategy_type));
+            } else if (draft.side == "long" && range_pos > edge)
+                || (draft.side == "short" && range_pos < 1.0 - edge)
+            {
+                reason = Some(format!(
+                    "震荡市只在区间边缘开仓：range_pos {range_pos:.2}，{}要求 {}",
+                    if draft.side == "long" {
+                        "多单"
+                    } else {
+                        "空单"
+                    },
+                    if draft.side == "long" {
+                        format!("≤ {edge:.2}")
+                    } else {
+                        format!("≥ {:.2}", 1.0 - edge)
+                    }
+                ));
+            } else if range_high > range_low && draft.mark_price > 0.0 {
+                let width_pct = (range_high - range_low) / draft.mark_price * 100.0;
+                let cost_pct = spread_bps / 100.0 + 2.0 * fee_pct;
+                if width_pct < cost_pct * 3.0 {
+                    reason = Some(format!(
+                        "区间宽度 {width_pct:.3}% 不足 3 倍交易成本 {:.3}%",
+                        cost_pct * 3.0
+                    ));
+                }
+            }
+            if let Some(reason) = reason {
+                let side = draft.side.clone();
+                rejected.push(draft.audit_row("rejected", &side, &reason, "none", "", None));
+            } else {
+                kept.push(draft);
+            }
+        }
+        if !rejected.is_empty() {
+            if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &rejected) {
+                tracing::warn!(%error, "震荡市过滤审计写入失败，不影响本轮周期");
+            }
+        }
+        Ok(kept)
+    }
+
     /// 按 1ms.news 负面事件否决同向（做多）候选，并写入信号审计。
     fn filter_news_vetoes(
         tx: &rusqlite::Transaction<'_>,
@@ -5329,9 +5424,7 @@ impl EngineRuntime {
             .clamp(1, 10);
         let open_symbols: Vec<String> = {
             let mut stmt = tx
-                .prepare(
-                    "SELECT symbol FROM positions WHERE mode=?1 AND status='open' AND qty>0",
-                )
+                .prepare("SELECT symbol FROM positions WHERE mode=?1 AND status='open' AND qty>0")
                 .map_err(|error| error.to_string())?;
             let rows = stmt
                 .query_map([mode], |row| row.get::<_, String>(0))
@@ -8962,6 +9055,9 @@ mod tests {
 
                     reason: "flat 候选不自动开仓".to_string(),
                     gate_hits: Vec::new(),
+                    stop_price: None,
+                    take_profit: None,
+                    leverage: None,
 
                     invalidation_price: None,
                     valid_bars: None,
@@ -8983,6 +9079,9 @@ mod tests {
 
                 reason: "test approve".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10203,6 +10302,9 @@ mod tests {
 
                 reason: "test reject".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: Some(97.5),
                 valid_bars: Some(6),
                 data_quality: Some(0.3),
@@ -10816,6 +10918,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "counted approve".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10945,6 +11050,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "slow approve".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -10993,6 +11101,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 side: None,
                 reason: "alternating approve".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,
@@ -11121,10 +11232,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         assert_eq!(entry.leverage, 10.0, "影子模式不得改杠杆");
         assert_eq!(entry.stop_price, 95.0, "影子模式不得改止损");
         assert_eq!(entry.scale, None, "影子模式不得缩仓");
-        assert_eq!(
-            entry.invalidation_price, None,
-            "影子模式不得继承 AI 失效价"
-        );
+        assert_eq!(entry.invalidation_price, None, "影子模式不得继承 AI 失效价");
         assert_eq!(entry.provider.as_deref(), Some("deepseek"));
     }
 
@@ -11246,6 +11354,9 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
 
                 reason: "scale test".to_string(),
                 gate_hits: Vec::new(),
+                stop_price: None,
+                take_profit: None,
+                leverage: None,
                 invalidation_price: None,
                 valid_bars: None,
                 data_quality: None,

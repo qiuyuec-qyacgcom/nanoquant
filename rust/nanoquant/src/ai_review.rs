@@ -226,6 +226,13 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         "loss_signature_rubric": loss_signature_rubric,
         "loss_metrics": proposal.loss_values,
         "symbol": proposal.symbol,
+        "regime": proposal.regime,
+        "range": {
+            "low": proposal.range_low,
+            "high": proposal.range_high,
+            "pos_24h": proposal.range_pos,
+            "breakout_risk": proposal.breakout_risk,
+        },
         "price": market.mark_price,
         "score": features["ema_gap_pct"].as_f64().map(|value| value / 0.22).unwrap_or(0.0),
         "side_hint": proposal.quant_side.clone().unwrap_or_else(|| "flat".to_string()),
@@ -264,7 +271,10 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         },
         "position_context": {
 
-            "review_focus": "这是 NQ-QXQY 量化模型信号：只按败率特征清单复核；命中任一条才允许否决并给出编号，未命中必须给出最终方向，不得修改止损止盈。",
+            "review_focus": "这是 NQ-QXQY 量化模型信号：只按败率特征清单复核；命中任一条才允许否决并给出编号。\
+    未命中时必须输出最终方向；普通行情不得修改止损止盈。\
+    只有 regime=range 时，才允许用 sl_atr/tp_atr 给出以 ATR 为单位的止损止盈，并用 ld 下调 1–8 倍杠杆；\
+    止损必须放在区间边界之外，否则会被上下扫打掉；给出的每个价格都必须是可执行的合理价格。",
         },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news);
@@ -347,6 +357,30 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             &[],
         );
     }
+    // 震荡市：AI 用 ATR 倍数决定止损止盈，并下调杠杆；引擎负责换算与合理性校验。
+    if matches!(reviewed.action, ReviewAction::Agree)
+        && proposal.regime.eq_ignore_ascii_case("range")
+    {
+        let min_rr = risk
+            .get("min_reward_risk_ratio")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.25);
+        match range_review_terms(&proposal, &decision, &context, min_rr) {
+            Ok((stop, take_profit, leverage)) => {
+                reviewed.stop_price = Some(stop);
+                reviewed.take_profit = Some(take_profit);
+                reviewed.leverage = Some(leverage);
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    symbol = %proposal.symbol,
+                    %reason,
+                    "震荡市 AI 止盈止损无效，拒绝开仓"
+                );
+                reviewed = reject_with(format!("震荡市参数无效: {reason}"), &decision, &[]);
+            }
+        }
+    }
     reviewed.latency = AiLatency {
         provider_ms: Some(provider_ms),
         parse_ms: Some(parse_ms),
@@ -420,6 +454,21 @@ fn build_facts(context: &Value) -> serde_json::Map<String, Value> {
             }
         }
     }
+    // 区间边界也是模型判断“止损放在哪里”的事实来源。
+    for (fact_key, range_key) in [
+        ("range_low", "low"),
+        ("range_high", "high"),
+        ("range_pos", "pos_24h"),
+    ] {
+        if let Some(number) = context
+            .get("range")
+            .and_then(|range| range.get(range_key))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+        {
+            facts.insert(fact_key.to_string(), json!(number));
+        }
+    }
     facts
 }
 
@@ -485,6 +534,88 @@ fn claim_violations(text: &str, facts: &serde_json::Map<String, Value>) -> Vec<S
     violations
 }
 
+/// 震荡市 AI 战术参数换算：AI 只给 ATR 倍数与杠杆下调幅度，
+/// 引擎负责换算价格、检查方向、区间结构与最低盈亏比。
+fn range_review_terms(
+    proposal: &EntryProposal,
+    decision: &ai_client::Decision,
+    context: &Value,
+    min_rr: f64,
+) -> Result<(f64, f64, f64), String> {
+    let atr_pct = context
+        .get("features")
+        .and_then(|features| features.get("atr_pct"))
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| "ATR% 缺失，无法换算止盈止损".to_string())?;
+    let sl_atr = decision
+        .sl_atr_mult
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "未给出 sl_atr".to_string())?;
+    let tp_atr = decision
+        .tp_atr_mult
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "未给出 tp_atr".to_string())?;
+    let delta = decision
+        .leverage_delta
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "未给出杠杆下调幅度".to_string())?;
+    if !(1.0..=4.0).contains(&sl_atr) {
+        return Err(format!("sl_atr {sl_atr} 超出 1–4"));
+    }
+    if !(1.0..=8.0).contains(&tp_atr) {
+        return Err(format!("tp_atr {tp_atr} 超出 1–8"));
+    }
+    if !(1.0..=8.0).contains(&delta) {
+        return Err(format!("杠杆下调 {delta} 超出 1–8"));
+    }
+    let mark = proposal.mark_price;
+    if !mark.is_finite() || mark <= 0.0 {
+        return Err("开仓价无效".to_string());
+    }
+    let atr_dist = mark * atr_pct / 100.0;
+    if atr_dist <= 0.0 {
+        return Err("ATR 距离为 0".to_string());
+    }
+    let mut stop_dist = sl_atr * atr_dist;
+    let tp_dist = tp_atr * atr_dist;
+    // 结构检查：止损必须落在区间边界之外 0.25×ATR，避免和区间内的扫针挤在一起。
+    let buffer = 0.25 * atr_dist;
+    match proposal.side.as_str() {
+        "long" if proposal.range_low > 0.0 && proposal.range_low < mark => {
+            stop_dist = stop_dist.max(mark - (proposal.range_low - buffer));
+        }
+        "short" if proposal.range_high > 0.0 && proposal.range_high > mark => {
+            stop_dist = stop_dist.max((proposal.range_high + buffer) - mark);
+        }
+        _ => {}
+    }
+    // 结构止损最多放宽到 4×ATR，再宽说明区间本身不适合交易。
+    let max_stop_dist = 4.0 * atr_dist;
+    if stop_dist > max_stop_dist * 1.000_001 {
+        return Err(format!(
+            "结构止损 {:.2}% 超过 4×ATR {:.2}%",
+            stop_dist / mark * 100.0,
+            max_stop_dist / mark * 100.0
+        ));
+    }
+    let rr = tp_dist / stop_dist;
+    let floor = min_rr.max(1.0);
+    if !rr.is_finite() || rr < floor {
+        return Err(format!("止盈/止损比 {rr:.2} 低于最低 {floor:.2}"));
+    }
+    let (stop, take_profit) = if proposal.side == "long" {
+        (mark - stop_dist, mark + tp_dist)
+    } else {
+        (mark + stop_dist, mark - tp_dist)
+    };
+    if !stop.is_finite() || stop <= 0.0 || !take_profit.is_finite() {
+        return Err("换算后的止盈止损价格无效".to_string());
+    }
+    let leverage = (proposal.leverage - delta).max(1.0);
+    Ok((stop, take_profit, leverage))
+}
+
 fn reject(reason: impl Into<String>) -> ReviewDecision {
     ReviewDecision {
         action: ReviewAction::Reject,
@@ -499,6 +630,9 @@ fn reject(reason: impl Into<String>) -> ReviewDecision {
         risk_text: None,
         scale: None,
         gate_hits: Vec::new(),
+        stop_price: None,
+        take_profit: None,
+        leverage: None,
         latency: AiLatency::default(),
         prompt_profile: None,
         provider: None,
@@ -629,6 +763,9 @@ fn decision_to_review(
         risk_text,
         scale: None,
         gate_hits: Vec::new(),
+        stop_price: None,
+        take_profit: None,
+        leverage: None,
         latency: AiLatency::default(),
         prompt_profile: None,
         provider: None,
@@ -648,8 +785,47 @@ mod tests {
         assert!(claim_violations(ok, &facts).is_empty());
         let bad = r#"{"claims":[{"k":"rsi","v":60.0},{"k":"magic","v":1.0}]}"#;
         let violations = claim_violations(bad, &facts);
-        assert_eq!(violations.len(), 2, "偏差超容差与未知键都要报: {violations:?}");
+        assert_eq!(
+            violations.len(),
+            2,
+            "偏差超容差与未知键都要报: {violations:?}"
+        );
         assert!(claim_violations(r#"{"a":"L"}"#, &facts).is_empty());
+    }
+
+    #[test]
+    fn range_terms_place_stop_outside_range_and_reduce_leverage() {
+        let context = json!({"features": {"atr_pct": 2.0}});
+        let mut ai = decision("open_long", 0.0);
+        ai.sl_atr_mult = Some(2.0);
+        ai.tp_atr_mult = Some(4.0);
+        ai.leverage_delta = Some(3.0);
+        let mut proposal = proposal("long");
+        proposal.leverage = 10.0;
+        let (stop, take_profit, leverage) =
+            range_review_terms(&proposal, &ai, &context, 1.25).unwrap();
+        assert!(
+            (stop - 94.5).abs() < 1e-9,
+            "止损必须放到区间下沿之外: {stop}"
+        );
+        assert!((take_profit - 108.0).abs() < 1e-9, "止盈按 ATR 倍数换算");
+        assert_eq!(leverage, 7.0, "杠杆只能在原值上减 3");
+    }
+
+    #[test]
+    fn range_terms_reject_illegal_atr_bounds() {
+        let context = json!({"features": {"atr_pct": 2.0}});
+        let mut ai = decision("open_long", 0.0);
+        ai.sl_atr_mult = Some(0.5);
+        ai.tp_atr_mult = Some(4.0);
+        ai.leverage_delta = Some(3.0);
+        assert!(range_review_terms(&proposal("long"), &ai, &context, 1.25).is_err());
+        ai.sl_atr_mult = Some(2.0);
+        ai.tp_atr_mult = Some(2.0);
+        assert!(
+            range_review_terms(&proposal("long"), &ai, &context, 1.25).is_err(),
+            "止盈距离不足以覆盖结构止损时必须拒绝"
+        );
     }
 
     fn proposal(side: &str) -> EntryProposal {
@@ -673,10 +849,11 @@ mod tests {
                 ("vol_ratio".to_string(), 0.9),
             ]),
             strategy_type: "nq_qxqy".to_string(),
-            regime: "range".to_string(),
+            regime: "trend".to_string(),
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,
             range_high: 110.0,
+            range_pos: 0.2,
             breakout_risk: false,
             lower_distance: 0.2,
             upper_distance: 0.2,
@@ -697,6 +874,9 @@ mod tests {
             rr_target: None,
             entry_price: None,
             gate_hits: Vec::new(),
+            sl_atr_mult: None,
+            tp_atr_mult: None,
+            leverage_delta: None,
         }
     }
 
@@ -764,9 +944,7 @@ mod tests {
 
     #[test]
     fn ai_cannot_change_direction() {
-        let result =
-            decision_to_review(&proposal("long"), &decision("open_short", 0.9))
-                .unwrap();
+        let result = decision_to_review(&proposal("long"), &decision("open_short", 0.9)).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(
             result.reason.contains("不一致"),
@@ -777,16 +955,13 @@ mod tests {
 
     #[test]
     fn matching_ai_entry_is_approved() {
-        let result =
-            decision_to_review(&proposal("long"), &decision("open_long", 0.8))
-                .unwrap();
+        let result = decision_to_review(&proposal("long"), &decision("open_long", 0.8)).unwrap();
         assert_eq!(result.action, ReviewAction::Agree);
     }
 
     #[test]
     fn hold_without_gate_hits_is_rejected() {
-        let hold =
-            decision_to_review(&proposal("long"), &decision("hold", 0.9)).unwrap();
+        let hold = decision_to_review(&proposal("long"), &decision("hold", 0.9)).unwrap();
         assert_eq!(hold.action, ReviewAction::Reject);
         assert!(hold.reason.contains("未批准开仓"), "{}", hold.reason);
     }
@@ -1049,6 +1224,60 @@ mod tests {
             .query_row("SELECT 1", [], |row| row.get(0))
             .unwrap();
         assert_eq!(locked, 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 震荡市响应：给出 ATR 倍数与杠杆下调，验证 review_entry 会把它们换算成价格。
+    struct RangeTransport;
+
+    impl crate::ai_client::AiTransport for RangeTransport {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: &'a Value,
+            _timeout_secs: u64,
+        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
+            Box::pin(async move {
+                Ok(crate::ai_client::HttpReply {
+                    status: 200,
+                    body: r#"{"choices":[{"message":{"content":"{\"a\":\"L\",\"sa\":2.0,\"ta\":4.0,\"ld\":3.0,\"r\":[1],\"k\":[9],\"x\":2}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
+                })
+            })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _timeout_secs: u64,
+        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
+            Box::pin(async move { Err("unused".to_string()) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn range_review_converts_ai_atr_terms_to_prices() {
+        let path = std::env::temp_dir().join("nq-ai-review-range.db");
+        let db = fixture(&path);
+        let state = AiState::with_transport(
+            db.clone(),
+            MASTER_KEY.as_bytes().to_vec(),
+            std::sync::Arc::new(RangeTransport),
+        )
+        .with_market(std::sync::Arc::new(StaticMarket));
+        let mut proposal = proposal("long");
+        proposal.regime = "range".to_string();
+        proposal.leverage = 10.0;
+        let reviewed = EngineAiReviewer::new(state, None)
+            .review(&proposal)
+            .unwrap();
+        assert_eq!(reviewed.action, ReviewAction::Agree);
+        let stop = reviewed.stop_price.expect("震荡市必须覆盖止损价");
+        let take_profit = reviewed.take_profit.expect("震荡市必须覆盖止盈价");
+        assert!(stop < 95.0, "止损必须放到区间下沿之外: {stop}");
+        assert!(take_profit > 100.0, "止盈必须在盈利侧: {take_profit}");
+        assert_eq!(reviewed.leverage, Some(7.0), "杠杆按 AI 下调 3 倍");
         let _ = std::fs::remove_file(&path);
     }
 
