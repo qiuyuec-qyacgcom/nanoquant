@@ -101,6 +101,7 @@ mod signal_model_api;
 mod user_stream;
 
 mod strategy_eval;
+mod strategy_scoreboard;
 mod submit;
 mod symbol_scan;
 mod symbols;

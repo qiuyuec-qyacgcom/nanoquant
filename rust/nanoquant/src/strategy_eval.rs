@@ -643,7 +643,9 @@ struct ListQuery {
 }
 
 pub fn routes() -> Router<Db> {
-    Router::new().route("/strategy-factors", get(list))
+    Router::new()
+        .route("/strategy-factors", get(list))
+        .route("/strategy-scoreboard", get(scoreboard))
 }
 
 async fn list(
@@ -752,6 +754,49 @@ async fn list(
         "rounds": rounds,
         "symbols": symbols,
         "modules": modules,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct ScoreboardQuery {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    lookback: Option<usize>,
+}
+
+/// 策略记分牌：按 `trades.strategy_type` 汇总滚动表现与当前动态权重，
+/// 供前端面板与实盘奖罚规则共用同一口径。
+async fn scoreboard(
+    State(db): State<Db>,
+    Query(query): Query<ScoreboardQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = db.lock();
+    let mode = match query.mode.as_deref() {
+        Some("live") => "live".to_string(),
+        Some("demo") => "demo".to_string(),
+        _ => conn
+            .query_row(
+                "SELECT value FROM engine_state WHERE key='mode'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .unwrap_or_else(|| "demo".to_string()),
+    };
+    let strategy = crate::settings_api::group_value_public(&conn, "strategy");
+    let mut cfg = crate::strategy_scoreboard::PerformanceCfg::from_strategy(&strategy);
+    if let Some(lookback) = query.lookback {
+        cfg.lookback = lookback.clamp(5, 500);
+    }
+    let items = crate::strategy_scoreboard::load_stats(&conn, &mode, crate::now(), &cfg)
+        .map_err(db_error)?;
+    Ok(Json(json!({
+        "mode": mode,
+        "lookback": cfg.lookback,
+        "weighting_enabled": cfg.enabled,
+        "items": items,
     })))
 }
 

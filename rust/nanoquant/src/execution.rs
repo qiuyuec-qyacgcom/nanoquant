@@ -729,6 +729,8 @@ fn write_close(
         // 连亏与全局冷却必须在平仓落账时就更新：交易所保护单触发、手动平仓
         // 都不经过主周期事务，靠主周期扫描「最近 2 秒」会永远漏掉这些亏损。
         register_global_loss_halt(tx, now, pnl - fee - entry_fee)?;
+        // 策略级奖罚：窗口止损过多或近期平均亏损时只锁该策略，不影响其他策略。
+        register_strategy_cooldown(tx, position_id, now)?;
     } else {
         tx.execute(
             "UPDATE positions SET qty=?1,mark_price=?2,partial_taken_at=?3,\
@@ -842,6 +844,105 @@ fn table_exists(tx: &Transaction<'_>, name: &str) -> bool {
     )
     .unwrap_or(0)
         != 0
+}
+
+/// 策略级冷却（Freqtrade Protections 风格）：窗口内止损过多或近期平均盈利
+/// 为负时，只锁该策略的新开仓，不影响其他策略与已有仓位。
+///
+/// 必须在成交落库之后调用：本笔已经写进 `trades`，统计口径包含本笔。
+fn register_strategy_cooldown(
+    tx: &Transaction<'_>,
+    position_id: i64,
+    now: i64,
+) -> Result<(), String> {
+    if !table_exists(tx, "cooldowns") || !table_exists(tx, "trades") {
+        return Ok(());
+    }
+    // 旧库可能还没有 strategy_type 列：没有归因维度就跳过策略级奖罚。
+    if !column_exists(tx, "positions", "strategy_type") {
+        return Ok(());
+    }
+    let (strategy_type, mode): (String, String) = tx
+        .query_row(
+            "SELECT COALESCE(strategy_type,''), mode FROM positions WHERE id=?1",
+            [position_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    if strategy_type.trim().is_empty() {
+        return Ok(());
+    }
+    let risk = crate::settings_api::group_value_public(tx, "risk");
+    let cooldown_minutes = risk["strategy_cooldown_minutes"]
+        .as_i64()
+        .unwrap_or(30)
+        .clamp(0, 1440);
+    if cooldown_minutes <= 0 {
+        return Ok(());
+    }
+    let stop_limit = risk["strategy_stop_loss_limit"]
+        .as_i64()
+        .unwrap_or(3)
+        .clamp(0, 100);
+    let stop_window = risk["strategy_stop_loss_window_minutes"]
+        .as_i64()
+        .unwrap_or(120)
+        .clamp(1, 1440);
+    let low_min = risk["strategy_low_profit_min_trades"]
+        .as_i64()
+        .unwrap_or(8)
+        .clamp(0, 100);
+    let low_threshold = risk["strategy_low_profit_threshold"]
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0);
+    let mut trigger = None;
+    if stop_limit > 0 {
+        let stops: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM trades WHERE strategy_type=?1 AND mode=?2 \
+                 AND closed_at>=?3 AND exit_reason IN ('stop_loss','global_stop_loss')",
+                (&strategy_type, &mode, now.saturating_sub(stop_window * 60)),
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if stops >= stop_limit {
+            trigger = Some(format!(
+                "策略 {strategy_type} {stop_window} 分钟内止损 {stops} 次"
+            ));
+        }
+    }
+    if trigger.is_none() && low_min > 0 {
+        let (count, avg): (i64, f64) = tx
+            .query_row(
+                "SELECT COUNT(*), COALESCE(AVG(pnl),0) FROM (\
+                 SELECT pnl FROM trades WHERE strategy_type=?1 AND mode=?2 \
+                 ORDER BY closed_at DESC LIMIT ?3)",
+                (&strategy_type, &mode, low_min),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap_or((0, 0.0));
+        if count >= low_min && avg <= low_threshold {
+            trigger = Some(format!(
+                "策略 {strategy_type} 最近 {count} 笔平均 {avg:.4} USDT"
+            ));
+        }
+    }
+    let Some(reason) = trigger else {
+        return Ok(());
+    };
+    let key = format!(
+        "{}{strategy_type}",
+        crate::strategy_scoreboard::COOLDOWN_PREFIX
+    );
+    tx.execute(
+        "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'strategy') \
+         ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
+         WHERE cooldowns.until_ts<excluded.until_ts",
+        (&key, now.saturating_add(cooldown_minutes * 60), reason),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 连亏计数、冷静期与全局冷却：在平仓落账的同一事务里更新。
@@ -1804,6 +1905,71 @@ mod tests {
             (trade_fees - (1.0 + exit_fee)).abs() < 1e-9,
             "成交费用口径一致"
         );
+    }
+
+    #[test]
+    fn strategy_cooldown_locks_strategy_after_stop_loss_streak() {
+        // 策略级保护：窗口内止损达到上限时只冷却该策略，其他策略不受影响。
+        let conn = db();
+        production_trades_table(&conn);
+        conn.execute_batch(
+            "ALTER TABLE positions ADD COLUMN strategy_type TEXT DEFAULT ''; \
+             UPDATE positions SET strategy_type='trend' WHERE id=1; \
+             ALTER TABLE positions ADD COLUMN regime TEXT DEFAULT ''; \
+             ALTER TABLE positions ADD COLUMN sub_regime TEXT DEFAULT ''; \
+             ALTER TABLE positions ADD COLUMN regime_metrics TEXT DEFAULT ''; \
+             ALTER TABLE trades ADD COLUMN strategy_type TEXT DEFAULT ''; \
+             ALTER TABLE trades ADD COLUMN regime TEXT DEFAULT ''; \
+             ALTER TABLE trades ADD COLUMN sub_regime TEXT DEFAULT ''; \
+             ALTER TABLE trades ADD COLUMN regime_metrics TEXT DEFAULT ''; \
+             CREATE TABLE cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT);",
+        )
+        .unwrap();
+        let now = crate::now();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,\
+                     pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,\
+                     signal_score,slippage_bps,mode,reviewed,review_note,strategy_type) \
+                     VALUES('BTCUSDT','long',1,100000,99000,5,100,-1,-1,-5,0,?1,?2,1,'stop_loss','',\
+                     0.5,0,'demo',0,'','trend')",
+                )
+                .unwrap();
+            for (index, closed_at) in [now - 120, now - 60].into_iter().enumerate() {
+                stmt.execute(rusqlite::params![now - 600 + index as i64, closed_at])
+                    .unwrap();
+            }
+        }
+        let fill = DemoFill {
+            client_order_id: "demo-strategy-cooldown".into(),
+            exchange_order_id: String::new(),
+            symbol: "BTCUSDT".into(),
+            side: "SELL".into(),
+            qty: 0.25,
+            price: 98_500.0,
+            reduce_only: true,
+            reason: "stop_loss".into(),
+        };
+        apply_demo_fill(&conn, "demo", now, 0.0005, &fill).unwrap();
+        let (until, reason, kind): (i64, String, String) = conn
+            .query_row(
+                "SELECT until_ts,reason,kind FROM cooldowns WHERE symbol='strategy:trend'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("窗口内第 3 次止损应写入策略冷却");
+        assert_eq!(kind, "strategy");
+        assert!(until > now, "冷却应覆盖未来时间");
+        assert!(reason.contains("止损"), "冷却原因应写明止损次数: {reason}");
+        let other: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM cooldowns WHERE kind='strategy' AND symbol!='strategy:trend'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(other, 0, "其他策略不应被连带冷却");
     }
 
     #[test]

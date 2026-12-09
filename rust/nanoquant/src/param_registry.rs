@@ -90,6 +90,12 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "symbol_cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "range_cooldown_minutes", 0.0, 1440.0, 1.0),
+    // 策略级奖罚：止损次数与近期平均盈利触发后只锁该策略的新开仓。
+    ("risk", "strategy_stop_loss_limit", 0.0, 20.0, 1.0),
+    ("risk", "strategy_stop_loss_window_minutes", 10.0, 1440.0, 10.0),
+    ("risk", "strategy_low_profit_min_trades", 0.0, 50.0, 1.0),
+    ("risk", "strategy_low_profit_threshold", -100.0, 100.0, 0.5),
+    ("risk", "strategy_cooldown_minutes", 0.0, 1440.0, 5.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),

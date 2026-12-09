@@ -262,6 +262,31 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '分钟',
     hint: '震荡市止损后该标的的冷却时间，取它与单标的冷却的较大值，避免被同一段行情二次扫损',
   },
+  strategy_stop_loss_limit: {
+    label: '策略止损上限',
+    unit: '次',
+    hint: '单个策略在统计窗口内止损达到该次数就冷却该策略；0=关闭',
+  },
+  strategy_stop_loss_window_minutes: {
+    label: '策略止损统计窗口',
+    unit: '分钟',
+    hint: '统计策略止损次数的时间窗口',
+  },
+  strategy_low_profit_min_trades: {
+    label: '策略低盈利样本',
+    unit: '笔',
+    hint: '最近这么多笔的平均盈利低于阈值时冷却该策略；0=关闭',
+  },
+  strategy_low_profit_threshold: {
+    label: '策略低盈利阈值',
+    unit: 'USDT',
+    hint: '最近样本的平均每笔净盈亏低于该值时触发冷却',
+  },
+  strategy_cooldown_minutes: {
+    label: '策略冷却时长',
+    unit: '分钟',
+    hint: '策略触发止损上限或低盈利规则后暂停该策略的分钟数；0=关闭',
+  },
   min_equity_usdt: { label: '最低运行权益', unit: 'USDT', hint: '低于该值停止开仓' },
   min_notional_buffer: { label: '最小名义额缓冲', unit: '×', hint: '交易所下限的倍数，防止 -1013' },
   fee_rate_taker: { label: '吃单费率', hint: '0.0005 = 0.05%' },

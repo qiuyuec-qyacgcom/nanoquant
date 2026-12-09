@@ -33,9 +33,32 @@ interface Payload {
   modules: EvalModule[]
 }
 
+interface ScoreItem {
+  strategy: string
+  samples: number
+  wins: number
+  win_rate: number
+  total_pnl: number
+  avg_pnl: number
+  avg_roi_pct: number
+  max_consecutive_losses: number
+  last_closed_at: number
+  cooldown_until: number
+  cooldown_reason: string
+  weight: number
+}
+
+interface ScorePayload {
+  mode: string
+  lookback: number
+  weighting_enabled: boolean
+  items: ScoreItem[]
+}
+
 const app = useAppStore()
 const mode = ref<'demo' | 'live'>('demo')
 const payload = ref<Payload | null>(null)
+const scoreboard = ref<ScorePayload | null>(null)
 const loading = ref(false)
 const error = ref('')
 
@@ -126,13 +149,30 @@ function cellClass(row: EvalRow): string[] {
 async function load() {
   loading.value = true
   try {
-    payload.value = await http.get<Payload>(`/strategy-factors?mode=${mode.value}&limit=20`)
+    const [factors, board] = await Promise.all([
+      http.get<Payload>(`/strategy-factors?mode=${mode.value}&limit=20`),
+      http.get<ScorePayload>(`/strategy-scoreboard?mode=${mode.value}`),
+    ])
+    payload.value = factors
+    scoreboard.value = board
     error.value = ''
   } catch (err: any) {
     error.value = err?.message || '加载策略与因子数据失败'
   } finally {
     loading.value = false
   }
+}
+
+function pnlClass(value: number): string {
+  if (value > 0) return 'pnl-up'
+  if (value < 0) return 'pnl-down'
+  return ''
+}
+
+function weightClass(value: number): string {
+  if (value > 1.001) return 'pnl-up'
+  if (value < 0.999) return 'pnl-down'
+  return ''
 }
 
 async function switchMode() {
@@ -178,6 +218,57 @@ useSilentRefresh(load, 15_000)
         </div>
         <div v-if="error" class="note error" style="margin-top: 10px">{{ error }}</div>
       </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">策略记分牌</span>
+        <span class="tag tag-dim mono">
+          最近 {{ scoreboard?.lookback || 0 }} 笔/策略 · 权重{{ scoreboard?.weighting_enabled ? '生效' : '关闭' }}
+        </span>
+      </div>
+      <div v-if="scoreboard?.items?.length" class="panel-body flush table-scroll">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>策略</th>
+              <th>样本</th>
+              <th>胜率</th>
+              <th>总盈亏</th>
+              <th>平均盈亏</th>
+              <th>平均 ROI</th>
+              <th>最大连亏</th>
+              <th>动态权重</th>
+              <th>冷却</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in scoreboard?.items || []" :key="item.strategy">
+              <td>{{ strategyLabels[item.strategy] || item.strategy }}</td>
+              <td class="mono">{{ item.samples }}</td>
+              <td class="mono">{{ (item.win_rate * 100).toFixed(0) }}%</td>
+              <td class="mono" :class="pnlClass(item.total_pnl)">
+                {{ item.total_pnl.toFixed(2) }}
+              </td>
+              <td class="mono" :class="pnlClass(item.avg_pnl)">
+                {{ item.avg_pnl.toFixed(2) }}
+              </td>
+              <td class="mono" :class="pnlClass(item.avg_roi_pct)">
+                {{ item.avg_roi_pct.toFixed(2) }}%
+              </td>
+              <td class="mono">{{ item.max_consecutive_losses }}</td>
+              <td class="mono" :class="weightClass(item.weight)">{{ item.weight.toFixed(2) }}</td>
+              <td>
+                <span v-if="item.cooldown_until" class="tag tag-dim" :title="item.cooldown_reason">
+                  冷却中
+                </span>
+                <span v-else class="muted">—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="panel-body empty">暂无成交归因数据</div>
     </div>
 
     <div v-if="!rounds.length && !loading" class="panel">
@@ -328,5 +419,11 @@ useSilentRefresh(load, 15_000)
   right: 3px;
   font-size: 9px;
   color: var(--accent);
+}
+.pnl-up {
+  color: var(--up);
+}
+.pnl-down {
+  color: var(--down);
 }
 </style>

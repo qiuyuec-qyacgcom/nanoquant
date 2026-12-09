@@ -3544,6 +3544,22 @@ impl EngineRuntime {
         // 入场读合并后的策略组：新默认键（如 ensemble）对存量库立即可见。
         let strategy = crate::settings_api::group_value_public(tx, "strategy");
         let ensemble = crate::entry_strategies::EnsembleConfig::from_strategy(&strategy);
+        // 策略级奖罚：冷却中的策略不进入竞争；表现权重只调整竞争排序，
+        // 胜出后仍会还原原始分，仓位、AI 复核与审计口径不变。
+        let strategy_cooldowns = crate::strategy_scoreboard::active_cooldowns(tx, crate::now())
+            .map(|map| {
+                map.into_keys()
+                    .collect::<std::collections::HashSet<String>>()
+            })
+            .unwrap_or_default();
+        let performance_cfg = crate::strategy_scoreboard::PerformanceCfg::from_strategy(&strategy);
+        let performance_weights = if performance_cfg.enabled {
+            crate::strategy_scoreboard::load_stats(tx, mode, crate::now(), &performance_cfg)
+                .map(|stats| crate::strategy_scoreboard::weights(&stats, &performance_cfg))
+                .unwrap_or_default()
+        } else {
+            std::collections::HashMap::new()
+        };
         let gates = Self::scan_gates_of(&strategy);
         let model_state: Option<ModelSignalState> = tx
             .query_row(
@@ -3858,6 +3874,10 @@ impl EngineRuntime {
                 factor_signals: factor_signals.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
             };
             let mut signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
+            // 策略级冷却：只剔除被惩罚的策略候选，其他策略照常竞争。
+            if !strategy_cooldowns.is_empty() {
+                signals.retain(|signal| !strategy_cooldowns.contains(signal.strategy.name()));
+            }
             // 跨策略分数校准：只影响“同标的多策略竞争”的排序，胜出后还原原始分，
             // 下游仓位、AI 复核与审计仍使用策略原始评分。
             let calibration_cfg =
@@ -3866,6 +3886,28 @@ impl EngineRuntime {
                 calibrator.calibrate(&mut signals, &calibration_cfg);
             } else {
                 tracing::warn!("分数校准状态锁失败，本轮使用原始分数");
+            }
+            // 策略表现权重：样本达标的策略按滚动 ROI 加权/降权，同样只作用于竞争排序。
+            if !performance_weights.is_empty() {
+                for signal in &mut signals {
+                    let Some(weight) = performance_weights.get(signal.strategy.name()).copied()
+                    else {
+                        continue;
+                    };
+                    let raw = signal.score;
+                    signal.score = (signal.score * weight).clamp(0.0, 1.0);
+                    if let Some(features) = signal.features.as_object_mut() {
+                        features.insert(
+                            "performance_weighting".into(),
+                            json!({
+                                "strategy": signal.strategy.name(),
+                                "weight": weight,
+                                "raw": raw,
+                                "adjusted": signal.score,
+                            }),
+                        );
+                    }
+                }
             }
             let candidates = crate::entry_strategies::dedup_by_family(&signals);
             let Some(mut winner) = crate::entry_strategies::best(&candidates).cloned() else {

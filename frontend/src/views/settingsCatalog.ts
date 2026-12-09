@@ -157,6 +157,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['daily_loss_limit_pct', 'max_drawdown_pct', 'consecutive_loss_limit', 'cooldown_minutes', 'symbol_cooldown_minutes', 'range_cooldown_minutes'],
     },
     {
+      title: '策略级奖罚',
+      hint: '单个策略止损过多或近期平均亏损时只冷却该策略；触发后不强制平仓，其他策略照常开仓',
+      fields: ['strategy_stop_loss_limit', 'strategy_stop_loss_window_minutes', 'strategy_low_profit_min_trades', 'strategy_low_profit_threshold', 'strategy_cooldown_minutes'],
+    },
+    {
       title: '高级风控',
       hint: '默认关闭或保持保守值；这些参数会实际参与仓位与保护判定',
       fields: [
