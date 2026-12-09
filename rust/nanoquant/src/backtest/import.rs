@@ -13,6 +13,19 @@ use crate::backtest::data::Bar;
 
 /// 解析 CSV 文本；表头与非数字行跳过。
 pub fn parse_klines_csv(text: &str) -> Result<Vec<Bar>, String> {
+    Ok(parse_klines_csv_with_flow(text)?
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .collect())
+}
+
+/// 解析 K 线 CSV，并附带主动买卖量 `(taker_buy_volume, taker_sell_volume)`。
+///
+/// Binance Data Vision 的 K 线归档带 `taker_buy_volume` 列（第 10 列）；
+/// 缺失该列时 flow 为 None，不影响旧文件导入。
+pub fn parse_klines_csv_with_flow(
+    text: &str,
+) -> Result<Vec<(Bar, Option<(f64, f64)>)>, String> {
     let mut bars = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -48,15 +61,26 @@ pub fn parse_klines_csv(text: &str) -> Result<Vec<Bar>, String> {
         {
             continue;
         }
-        bars.push(Bar {
-            open_time,
-            close_time,
-            open,
-            high,
-            low,
-            close,
-            volume,
-        });
+        let flow = fields
+            .get(9)
+            .and_then(|raw| raw.trim().parse::<f64>().ok())
+            .filter(|buy| buy.is_finite() && *buy >= 0.0 && volume > 0.0)
+            .map(|buy| {
+                let buy = buy.min(volume);
+                (buy, (volume - buy).max(0.0))
+            });
+        bars.push((
+            Bar {
+                open_time,
+                close_time,
+                open,
+                high,
+                low,
+                close,
+                volume,
+            },
+            flow,
+        ));
     }
     if bars.is_empty() {
         return Err("CSV 中没有可导入的 K 线".into());
@@ -106,8 +130,9 @@ pub fn import_klines(
         return Err(format!("不支持的周期: {interval}"));
     }
     crate::market_store::ensure_table(conn)?;
+    crate::market_store::ensure_flow_table(conn)?;
     let text = read_text(path)?;
-    let bars = parse_klines_csv(&text)?;
+    let bars = parse_klines_csv_with_flow(&text)?;
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("开启导入事务失败: {error}"))?;
@@ -119,7 +144,13 @@ pub fn import_klines(
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .map_err(|error| format!("准备导入失败: {error}"))?;
-        for bar in bars {
+        let mut flow_stmt = tx
+            .prepare(
+                "INSERT OR REPLACE INTO market_flow(symbol, interval, close_time, taker_buy_volume, taker_sell_volume) \
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(|error| format!("准备导入主动买卖量失败: {error}"))?;
+        for (bar, flow) in bars {
             stmt.execute(rusqlite::params![
                 symbol,
                 interval,
@@ -131,6 +162,17 @@ pub fn import_klines(
                 bar.volume
             ])
             .map_err(|error| format!("写入导入行失败: {error}"))?;
+            if let Some((buy, sell)) = flow {
+                flow_stmt
+                    .execute(rusqlite::params![
+                        symbol,
+                        interval,
+                        bar.close_time,
+                        buy,
+                        sell
+                    ])
+                    .map_err(|error| format!("写入主动买卖量失败: {error}"))?;
+            }
             written += 1;
         }
     }
@@ -269,6 +311,35 @@ mod tests {
     #[test]
     fn rejects_empty_csv() {
         assert!(parse_klines_csv("open_time,open\n").is_err());
+    }
+
+    #[test]
+    fn parses_taker_buy_volume_for_flow() {
+        let csv = "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n\
+                   1000,100,101,99,100.5,10,2000,1000,5,4,400,0\n";
+        let rows = parse_klines_csv_with_flow(csv).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, Some((4.0, 6.0)));
+    }
+
+    #[test]
+    fn imports_taker_flow_into_market_flow() {
+        let dir = std::env::temp_dir().join(format!("nq-flow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("BTCUSDT-1h.csv");
+        std::fs::write(
+            &path,
+            "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n\
+             1000,100,101,99,100.5,10,2000,1000,5,4,400,0\n\
+             2000,100,102,99,101.5,20,3000,2000,6,12,1200,0\n",
+        )
+        .unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let count = import_klines(&conn, "BTCUSDT", "1h", &path).unwrap();
+        assert_eq!(count, 2);
+        let flow = crate::market_store::load_flow(&conn, "BTCUSDT", "1h", 0, 4000);
+        assert_eq!(flow, vec![(2000, 4.0, 6.0), (3000, 12.0, 8.0)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

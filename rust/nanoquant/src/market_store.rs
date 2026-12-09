@@ -18,6 +18,16 @@ pub(crate) const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_candles
     PRIMARY KEY(symbol, interval, close_time)\
 )";
 
+/// 主动买卖量：来自 Binance K 线归档的 taker_buy_volume 列，供回测计算 flow 因子。
+pub(crate) const CREATE_FLOW_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_flow(\
+    symbol TEXT NOT NULL,\
+    interval TEXT NOT NULL,\
+    close_time INTEGER NOT NULL,\
+    taker_buy_volume FLOAT NOT NULL,\
+    taker_sell_volume FLOAT NOT NULL,\
+    PRIMARY KEY(symbol, interval, close_time)\
+)";
+
 /// 资金费/OI/盘口快照：每轮引擎已经拿到的市场状态，供离线回放与复盘。
 pub(crate) const CREATE_METRICS_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_metrics(\
     symbol TEXT NOT NULL,\
@@ -40,6 +50,44 @@ pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("建索引 market_candles 失败: {e}"))?;
     Ok(())
+}
+
+/// 主动买卖量表：旧库不存在时按需创建，不影响实时行情写入。
+pub(crate) fn ensure_flow_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(CREATE_FLOW_TABLE)
+        .map_err(|e| format!("建表 market_flow 失败: {e}"))?;
+    Ok(())
+}
+
+/// 读回某个标的的主动买卖量，按 close_time 升序；表缺失时返回空。
+pub(crate) fn load_flow(
+    conn: &Connection,
+    symbol: &str,
+    interval: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> Vec<(i64, f64, f64)> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT close_time, taker_buy_volume, taker_sell_volume FROM market_flow \
+         WHERE symbol=?1 AND interval=?2 AND close_time>=?3 AND close_time<=?4 \
+         ORDER BY close_time ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map(params![symbol, interval, start_ms, end_ms], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, f64>(1)?,
+            row.get::<_, f64>(2)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .filter(|(_, buy, sell)| {
+            buy.is_finite() && sell.is_finite() && *buy >= 0.0 && *sell >= 0.0
+        })
+        .collect()
 }
 
 pub(crate) fn ensure_metrics_table(conn: &Connection) -> Result<(), String> {

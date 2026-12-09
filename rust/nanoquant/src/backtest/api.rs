@@ -116,7 +116,8 @@ pub(crate) fn load_dataset(
     let mut bars_1d = BTreeMap::new();
     let mut funding = BTreeMap::new();
     for symbol in symbols {
-        let candles = crate::market_store::load_candles(conn, symbol, timeframe, 5_000)?;
+        // 训练可能覆盖 12 个月以上；5000 根 1h 只有约 7 个月，必须放宽。
+        let candles = crate::market_store::load_candles(conn, symbol, timeframe, 20_000)?;
         let converted: Vec<Bar> = candles
             .into_iter()
             .filter(|candle| candle.close_time <= end_ts)
@@ -138,7 +139,7 @@ pub(crate) fn load_dataset(
             if target == timeframe {
                 continue;
             }
-            if let Ok(candles) = crate::market_store::load_candles(conn, symbol, target, 1_000) {
+            if let Ok(candles) = crate::market_store::load_candles(conn, symbol, target, 3_000) {
                 let period = crate::history::interval_ms(target).unwrap_or(step);
                 let converted: Vec<Bar> = candles
                     .into_iter()
@@ -222,6 +223,21 @@ pub(crate) fn load_dataset(
             open_interest.insert(symbol.clone(), points);
         }
     }
+    let mut flow: BTreeMap<String, Vec<crate::backtest::data::FlowPoint>> = BTreeMap::new();
+    for symbol in symbols {
+        let points: Vec<crate::backtest::data::FlowPoint> =
+            crate::market_store::load_flow(conn, symbol, timeframe, start_ts, end_ts)
+                .into_iter()
+                .map(|(ts, buy_volume, sell_volume)| crate::backtest::data::FlowPoint {
+                    ts,
+                    buy_volume,
+                    sell_volume,
+                })
+                .collect();
+        if !points.is_empty() {
+            flow.insert(symbol.clone(), points);
+        }
+    }
     let mut universe: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     if let Ok(mut stmt) = conn.prepare(
         "SELECT as_of, symbol FROM universe_snapshots WHERE admitted=1 ORDER BY as_of, symbol",
@@ -239,6 +255,7 @@ pub(crate) fn load_dataset(
         .with_periods(bars_4h, bars_1d)
         .with_funding(funding)
         .with_open_interest(open_interest)
+        .with_flow(flow)
         .with_universe(universe))
 }
 

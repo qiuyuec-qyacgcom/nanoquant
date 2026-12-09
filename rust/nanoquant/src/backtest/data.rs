@@ -32,6 +32,14 @@ pub struct OiPoint {
     pub change_pct: f64,
 }
 
+/// 单根 K 线的主动买卖量，来自 Binance 归档的 taker 成交量列。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FlowPoint {
+    pub ts: i64,
+    pub buy_volume: f64,
+    pub sell_volume: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DatasetMeta {
     pub exchange: String,
@@ -59,6 +67,9 @@ pub struct Dataset {
     pub funding: BTreeMap<String, Vec<FundingPoint>>,
     /// 历史持仓量快照；缺失时模型特征保持 None。
     pub open_interest: BTreeMap<String, Vec<OiPoint>>,
+    /// 主动买卖量；缺失时 flow 因子只保留盘口/点差相关部分。
+    #[serde(default)]
+    pub flow: BTreeMap<String, Vec<FlowPoint>>,
     /// as_of -> 可交易 universe；缺省时使用配置 symbols（会标注幸存者风险）。
     pub universe: BTreeMap<i64, Vec<String>>,
     /// 数据哈希缓存；信号缓存依赖它，避免每帧重新序列化整个 Dataset。
@@ -75,6 +86,7 @@ impl Dataset {
             bars_1d: BTreeMap::new(),
             funding: BTreeMap::new(),
             open_interest: BTreeMap::new(),
+            flow: BTreeMap::new(),
             universe: BTreeMap::new(),
             hash_cache: OnceLock::new(),
         }
@@ -93,6 +105,11 @@ impl Dataset {
 
     pub fn with_open_interest(mut self, open_interest: BTreeMap<String, Vec<OiPoint>>) -> Self {
         self.open_interest = open_interest;
+        self
+    }
+
+    pub fn with_flow(mut self, flow: BTreeMap<String, Vec<FlowPoint>>) -> Self {
+        self.flow = flow;
         self
     }
 
