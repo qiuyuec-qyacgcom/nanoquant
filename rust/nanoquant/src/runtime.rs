@@ -4025,6 +4025,24 @@ impl EngineRuntime {
                     exchange_max,
                 )
             };
+            // 趋势/突破族：限制杠杆，让 ATR 止损先于 15% 资金止损生效。
+            if matches!(
+                winner.strategy.family(),
+                crate::entry_strategies::StrategyFamily::Momentum
+                    | crate::entry_strategies::StrategyFamily::Breakout
+                    | crate::entry_strategies::StrategyFamily::Combined
+            ) {
+                let cap = cfg["trend_max_leverage"]
+                    .as_f64()
+                    .unwrap_or(5.0)
+                    .clamp(1.0, 20.0);
+                if signal.leverage > cap {
+                    signal.leverage = cap;
+                    if let Some(object) = signal.journal_snapshot.as_object_mut() {
+                        object.insert("trend_leverage_cap".to_string(), json!(cap));
+                    }
+                }
+            }
             // 自动逆势空单否决：不依赖固定阈值，用模型趋势因子 + 24h 趋势，
             // 并用 ATR 给 24h 趋势一个随波动变化的死区，避免零轴噪声误杀。
             let model_trend = model_signal

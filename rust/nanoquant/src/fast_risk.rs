@@ -136,12 +136,34 @@ fn fast_risk_reason(input: &FastRiskInput<'_>) -> Option<ExitReason> {
     None
 }
 
+/// 趋势/突破族：ATR 止损通常比 15% 资金止损更远，需要用更宽的资金止损倍数。
+fn trend_like_strategy(strategy_type: &str) -> bool {
+    matches!(
+        strategy_type,
+        "trend"
+            | "tsmom"
+            | "trend_pullback"
+            | "breakout"
+            | "volatility_breakout"
+            | "nq_qxqy"
+            | "composite_factor"
+    )
+}
+
+fn effective_global_stop(strategy_type: &str, base: f64, mult: f64) -> f64 {
+    if trend_like_strategy(strategy_type) {
+        base * mult
+    } else {
+        base
+    }
+}
+
 async fn fast_risk_cycle(
     db: &crate::db::Db,
     control: &EngineControl,
     closing: &mut std::collections::HashSet<i64>,
 ) -> Result<(), String> {
-    let (rows, global_stop, global_tp, ai_cfg) = {
+    let (rows, global_stop, global_tp, trend_stop_mult, ai_cfg) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
         let ai_cfg = crate::ai_client::read_ai_config_conn(&conn);
         let mode: String = conn
@@ -165,9 +187,14 @@ async fn fast_risk_cycle(
             .unwrap_or_else(|| json!({}));
         let global_stop = risk["global_stop_loss_pct"].as_f64().unwrap_or(0.0);
         let global_tp = risk["global_take_profit_pct"].as_f64().unwrap_or(0.0);
+        // 趋势/突破族需要更宽的资金止损，否则 ATR 止损还没走到就被 15% ROI 扫掉。
+        let trend_stop_mult = risk["trend_global_stop_mult"]
+            .as_f64()
+            .unwrap_or(2.0)
+            .clamp(1.0, 4.0);
         let mut stmt = conn
             .prepare(
-"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price \
+"SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price,COALESCE(strategy_type,'') \
                  FROM positions WHERE mode='live' AND status='open' AND qty > 0",
             )
             .map_err(|error| error.to_string())?;
@@ -183,12 +210,13 @@ async fn fast_risk_cycle(
                     row.get::<_, f64>(6)?,
                     row.get::<_, f64>(7)?,
                     row.get::<_, Option<f64>>(8)?,
+                    row.get::<_, String>(9)?,
                 ))
             })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        (rows, global_stop, global_tp, ai_cfg)
+        (rows, global_stop, global_tp, trend_stop_mult, ai_cfg)
     };
     if rows.is_empty() {
         return Ok(());
@@ -202,7 +230,8 @@ async fn fast_risk_cycle(
         .to_string();
     let provider =
         crate::providers::BinanceProvider::public(base).map_err(|error| format!("{error:?}"))?;
-    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price) in rows {
+    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price, strategy_type) in rows
+    {
         if closing.contains(&id) {
             continue;
         }
@@ -218,6 +247,7 @@ async fn fast_risk_cycle(
         if let Ok(conn) = db.conn.lock() {
             let _ = apply_position_mark(&conn, id, mark, entry, qty, direction);
         }
+        let stop_pct = effective_global_stop(&strategy_type, global_stop, trend_stop_mult);
         let reason = fast_risk_reason(&FastRiskInput {
             side: &side,
             entry,
@@ -226,7 +256,7 @@ async fn fast_risk_cycle(
             tp,
             leverage,
             invalidation_price: gate_ai_value(invalidation_price, ai_cfg.use_invalidation_price),
-            global_stop_pct: global_stop,
+            global_stop_pct: stop_pct,
             global_tp_pct: global_tp,
         });
         let Some(reason) = reason else {
@@ -244,6 +274,14 @@ async fn fast_risk_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trend_family_uses_wider_global_stop() {
+        assert_eq!(effective_global_stop("breakout", 15.0, 2.0), 30.0);
+        assert_eq!(effective_global_stop("trend", 15.0, 2.0), 30.0);
+        assert_eq!(effective_global_stop("composite_factor", 15.0, 2.0), 30.0);
+        assert_eq!(effective_global_stop("mean_reversion", 15.0, 2.0), 15.0);
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn risk_input<'a>(

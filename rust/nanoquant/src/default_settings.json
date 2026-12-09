@@ -27,6 +27,8 @@
     "atr_leverage_min": 5,
     "atr_leverage_max": 16,
     "margin_pct": 50.0,
+    "trend_max_leverage": 5.0,
+    "trend_global_stop_mult": 2.0,
     "tradfi_entry_enabled": false,
 
     "daily_loss_limit_pct": 25.0,
@@ -115,7 +117,9 @@
       },
       "trend": {
         "enabled": true,
-        "min_score": 0.58
+        "min_score": 0.58,
+        "signal_min_score": 0.15,
+        "adx_min": 18
       },
       "cross_section": {
         "enabled": true,
@@ -131,11 +135,16 @@
       },
       "regime_switch": {
         "enabled": true,
-        "min_score": 0.58
+        "min_score": 0.58,
+        "trend_volume_ratio": 1.2,
+        "trend_adx_min": 20
       },
       "volatility_breakout": {
         "enabled": true,
-        "min_score": 0.58
+        "min_score": 0.58,
+        "max_extension_atr": 1.0,
+        "trend24_max": 15.0,
+        "volume_ratio": 1.2
       },
       "quarter_hour": {
         "enabled": true,
@@ -154,7 +163,9 @@
         "min_score": 0.58,
         "period": 20,
         "volume_ratio": 1.2,
-        "adx_min": 20
+        "adx_min": 20,
+        "max_distance_atr": 0.8,
+        "trend24_max": 15.0
       },
       "mean_reversion": {
         "enabled": true,

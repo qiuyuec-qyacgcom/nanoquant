@@ -449,7 +449,7 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     if cfg.active(StrategyKind::Trend) {
-        if let Some(signal) = factor_trend(input) {
+        if let Some(signal) = factor_trend(input, cfg.cfg(StrategyKind::Trend)) {
             out.push(signal);
         }
     }
@@ -459,12 +459,13 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     if cfg.active(StrategyKind::RegimeSwitch) {
-        if let Some(signal) = regime_switch(input) {
+        if let Some(signal) = regime_switch(input, cfg.cfg(StrategyKind::RegimeSwitch)) {
             out.push(signal);
         }
     }
     if cfg.active(StrategyKind::VolatilityBreakout) {
-        if let Some(signal) = volatility_breakout(input) {
+        if let Some(signal) = volatility_breakout(input, cfg.cfg(StrategyKind::VolatilityBreakout))
+        {
             out.push(signal);
         }
     }
@@ -997,7 +998,7 @@ fn tsmom(input: &StrategyInput<'_>) -> Option<StrategySignal> {
 }
 
 /// Regime 切换：低波动率压缩=趋势，高压缩=震荡。
-fn regime_switch(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
     if bars.len() < 60 {
         return None;
@@ -1032,7 +1033,13 @@ fn regime_switch(input: &StrategyInput<'_>) -> Option<StrategySignal> {
         ));
     }
     if choppiness <= 45.0 {
-        // 趋势：收盘突破布林带外轨。
+        // 趋势：收盘突破布林带外轨；量能和 ADX 必须确认，避免低量假突破。
+        let adx = adx(bars, 14).unwrap_or(0.0);
+        let volume_ok = input.vol_ratio >= cfg.f64_of("trend_volume_ratio", 1.2);
+        let adx_ok = adx >= cfg.f64_of("trend_adx_min", 20.0);
+        if !volume_ok || !adx_ok {
+            return None;
+        }
         let long = last > mean + stddev && last_bullish(bars);
         let short = last < mean - stddev && last_bearish(bars);
         let side = if long {
@@ -1060,7 +1067,7 @@ fn regime_switch(input: &StrategyInput<'_>) -> Option<StrategySignal> {
 }
 
 /// 波动率突破：布林带压缩后放量突破。
-fn volatility_breakout(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
     if bars.len() < 60 {
         return None;
@@ -1098,8 +1105,17 @@ fn volatility_breakout(input: &StrategyInput<'_>) -> Option<StrategySignal> {
     let last = *closing.last()?;
     let upper = mean + 2.0 * band_stddev;
     let lower = mean - 2.0 * band_stddev;
-    let long = last > upper && input.vol_ratio >= 1.2 && last_bullish(bars);
-    let short = last < lower && input.vol_ratio >= 1.2 && last_bearish(bars);
+    let atr = last * input.atr_pct.max(0.01) / 100.0;
+    let trend24_max = cfg.f64_of("trend24_max", 15.0);
+    let volume_min = cfg.f64_of("volume_ratio", 1.2);
+    let long = last > upper
+        && input.vol_ratio >= volume_min
+        && last_bullish(bars)
+        && input.prior_24h_trend_pct <= trend24_max;
+    let short = last < lower
+        && input.vol_ratio >= volume_min
+        && last_bearish(bars)
+        && input.prior_24h_trend_pct >= -trend24_max;
     let side = if long {
         "long"
     } else if short {
@@ -1107,10 +1123,21 @@ fn volatility_breakout(input: &StrategyInput<'_>) -> Option<StrategySignal> {
     } else {
         return None;
     };
+    // 突破离带外轨越远，追高和回撤风险越大；超过上限直接放弃。
+    let extension = if long {
+        (last - upper).max(0.0) / atr.max(1e-9)
+    } else {
+        (lower - last).max(0.0) / atr.max(1e-9)
+    };
+    let max_extension = cfg.f64_of("max_extension_atr", 1.0).max(0.1);
+    if extension > max_extension {
+        return None;
+    }
     let score = 0.55
         + 0.15 * (1.0 - percentile).clamp(0.0, 1.0)
-        + 0.15 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
-        + 0.10;
+        + 0.10 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
+        + 0.10
+        - 0.10 * (extension / max_extension).min(1.0);
     Some(StrategySignal::new(
         StrategyKind::VolatilityBreakout,
         side,
@@ -1124,6 +1151,8 @@ fn volatility_breakout(input: &StrategyInput<'_>) -> Option<StrategySignal> {
             "vol_ratio": input.vol_ratio,
             "bollinger_upper": upper,
             "bollinger_lower": lower,
+            "extension_atr": extension,
+            "max_extension_atr": max_extension,
         }),
     ))
 }
@@ -1171,7 +1200,7 @@ fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     ))
 }
 
-fn factor_trend(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
     if bars.len() < 60 {
         return None;
@@ -1187,6 +1216,9 @@ fn factor_trend(input: &StrategyInput<'_>) -> Option<StrategySignal> {
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(input.atr_pct * 24.0);
     let adx = adx(bars, 14).unwrap_or(15.0);
+    if adx < cfg.f64_of("adx_min", 18.0) {
+        return None;
+    }
     let donchian = donchian_position(bars, 20)?;
     let momentum = input
         .return_24h_pct
@@ -1201,7 +1233,7 @@ fn factor_trend(input: &StrategyInput<'_>) -> Option<StrategySignal> {
         _ => momentum_score,
     };
     let score = 0.35 * ema_score + 0.25 * momentum_score + 0.20 * donchian + 0.20 * residual_score;
-    if score.abs() < 0.05 {
+    if score.abs() < cfg.f64_of("signal_min_score", 0.15) {
         return None;
     }
     let side = if score > 0.0 { "long" } else { "short" };
@@ -1435,12 +1467,12 @@ fn breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySign
     let long = last.close > high
         && input.vol_ratio >= volume_min
         && adx >= adx_min
-        && input.prior_24h_trend_pct <= cfg.f64_of("trend24_max", 30.0)
+        && input.prior_24h_trend_pct <= cfg.f64_of("trend24_max", 15.0)
         && last_bullish(bars);
     let short = last.close < low
         && input.vol_ratio >= volume_min
         && adx >= adx_min
-        && input.prior_24h_trend_pct >= -cfg.f64_of("trend24_max", 30.0)
+        && input.prior_24h_trend_pct >= -cfg.f64_of("trend24_max", 15.0)
         && last_bearish(bars);
     let side = if long {
         "long"
@@ -1454,8 +1486,13 @@ fn breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySign
     } else {
         (low - last.close).max(0.0)
     } / atr.max(1e-9);
+    // 只接贴近突破位的入场；离突破位越远，追高和插针回撤风险越大。
+    let max_distance = cfg.f64_of("max_distance_atr", 0.8).max(0.1);
+    if distance > max_distance {
+        return None;
+    }
     let score = 0.55
-        + 0.20 * (distance / 1.5).min(1.0)
+        + 0.20 * (1.0 - (distance / max_distance).min(1.0))
         + 0.15 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
         + 0.10 * (adx / 40.0).min(1.0);
     Some(StrategySignal::new(
@@ -1470,6 +1507,7 @@ fn breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySign
             "period": period,
             "donchian_position": position,
             "breakout_distance_atr": distance,
+            "max_distance_atr": max_distance,
             "vol_ratio": input.vol_ratio,
             "adx": adx,
         }),
@@ -2213,6 +2251,7 @@ mod tests {
                 "adx_min": 0.0,
                 "volume_ratio": 1.2,
                 "trend24_max": 30.0,
+                "max_distance_atr": 5.0,
             }),
         };
         let signal = breakout(&input, &cfg).expect("突破应触发");
@@ -2241,7 +2280,15 @@ mod tests {
             Some((closing[closing.len() - 1] / closing[closing.len() - 25] - 1.0) * 100.0);
         input.atr_pct_24h = Some(24.0);
         input.btc_return_24h = Some(2.0);
-        let signal = factor_trend(&input).expect("原模型 trend 因子应触发");
+        let signal = factor_trend(
+            &input,
+            &StrategyCfg {
+                enabled: true,
+                min_score: 0.0,
+                params: json!({"signal_min_score": 0.0, "adx_min": 0.0}),
+            },
+        )
+        .expect("原模型 trend 因子应触发");
         assert_eq!(signal.side, "long");
         assert!(signal.score >= 0.55);
     }
@@ -2385,10 +2432,100 @@ mod tests {
                 .map(|index| 100.0 * 1.004f64.powi(index))
                 .collect::<Vec<_>>(),
         );
-        let signal = regime_switch(&base_input("BTCUSDT", &bars));
+        let signal = regime_switch(
+            &base_input("BTCUSDT", &bars),
+            &StrategyCfg {
+                enabled: true,
+                min_score: 0.0,
+                params: json!({"trend_volume_ratio": 0.0, "trend_adx_min": 0.0}),
+            },
+        );
         let signal = signal.expect("低 CHOP 趋势应触发");
         assert_eq!(signal.side, "long");
         assert_eq!(signal.features["regime"], "trend");
+    }
+
+    #[test]
+    fn regime_switch_trend_rejects_low_volume() {
+        let bars = candles(
+            &(0..120)
+                .map(|index| 100.0 * 1.004f64.powi(index))
+                .collect::<Vec<_>>(),
+        );
+        let mut input = base_input("BTCUSDT", &bars);
+        input.vol_ratio = 0.5;
+        let signal = regime_switch(
+            &input,
+            &StrategyCfg {
+                enabled: true,
+                min_score: 0.0,
+                params: json!({"trend_volume_ratio": 1.2, "trend_adx_min": 0.0}),
+            },
+        );
+        assert!(signal.is_none(), "低量假突破不得开仓");
+    }
+
+    #[test]
+    fn breakout_rejects_overextended_entry() {
+        let mut prices = vec![100.0; 80];
+        prices.push(110.0);
+        let bars = candles(&prices);
+        let mut input = base_input("X", &bars);
+        input.atr_pct = 1.0;
+        input.vol_ratio = 2.0;
+        input.prior_24h_trend_pct = 2.0;
+        let cfg = StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({
+                "period": 20,
+                "adx_min": 0.0,
+                "volume_ratio": 1.2,
+                "trend24_max": 30.0,
+                "max_distance_atr": 0.5,
+            }),
+        };
+        assert!(
+            breakout(&input, &cfg).is_none(),
+            "离突破位超过 0.5 ATR 属于追高，应放弃"
+        );
+    }
+
+    #[test]
+    fn volatility_breakout_rejects_overextended_entry() {
+        let mut prices = vec![100.0; 80];
+        prices.push(104.0);
+        let bars = candles(&prices);
+        let mut input = base_input("ETHUSDT", &bars);
+        input.vol_ratio = 2.0;
+        let cfg = StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({"max_extension_atr": 0.1, "trend24_max": 100.0}),
+        };
+        assert!(volatility_breakout(&input, &cfg).is_none());
+    }
+
+    #[test]
+    fn volatility_breakout_respects_volume_ratio_cfg() {
+        let mut prices = vec![100.0; 80];
+        prices.push(104.0);
+        let bars = candles(&prices);
+        let mut input = base_input("ETHUSDT", &bars);
+        input.vol_ratio = 1.5;
+        let cfg = StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({
+                "volume_ratio": 2.0,
+                "max_extension_atr": 10.0,
+                "trend24_max": 100.0
+            }),
+        };
+        assert!(
+            volatility_breakout(&input, &cfg).is_none(),
+            "量比未达配置门槛应放弃"
+        );
     }
 
     #[test]
@@ -2398,7 +2535,15 @@ mod tests {
         let bars = candles(&prices);
         let mut input = base_input("ETHUSDT", &bars);
         input.vol_ratio = 2.0;
-        let signal = volatility_breakout(&input).expect("压缩后放量突破应触发");
+        let signal = volatility_breakout(
+            &input,
+            &StrategyCfg {
+                enabled: true,
+                min_score: 0.0,
+                params: json!({"max_extension_atr": 10.0, "trend24_max": 100.0}),
+            },
+        )
+        .expect("压缩后放量突破应触发");
         assert_eq!(signal.side, "long");
     }
 

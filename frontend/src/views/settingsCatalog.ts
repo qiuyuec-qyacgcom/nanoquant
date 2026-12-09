@@ -128,6 +128,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       hint: '单仓保证金 = 权益 × margin_pct% × 杠杆；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
       fields: [
         'margin_pct',
+        'trend_max_leverage',
+        'trend_global_stop_mult',
         'min_leverage',
         'max_leverage',
         'local_leverage_base',

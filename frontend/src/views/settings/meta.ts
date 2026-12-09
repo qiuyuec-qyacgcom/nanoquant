@@ -109,6 +109,20 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 100,
     hint: '每笔开仓占用权益的比例；名义额 = 权益 × 该比例 × 杠杆，并受可用余额约束',
   },
+  trend_max_leverage: {
+    label: '趋势/突破杠杆上限',
+    unit: 'x',
+    min: 1,
+    max: 20,
+    hint: '趋势与突破类策略的杠杆上限；压低后 ATR 止损才会先于 15% 资金止损生效',
+  },
+  trend_global_stop_mult: {
+    label: '趋势/突破资金止损倍数',
+    unit: '×',
+    min: 1,
+    max: 4,
+    hint: '趋势/突破仓的资金止损 = global_stop_loss_pct × 该倍数，避免趋势刚起步就被 15% ROI 扫掉',
+  },
   max_leverage: {
     label: '杠杆上限', unit: 'x', max: 100,
     hint: '本地杠杆规则的硬上限；单标的配置也只能收紧不能突破',
