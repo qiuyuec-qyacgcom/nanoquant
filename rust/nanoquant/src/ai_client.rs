@@ -909,6 +909,8 @@ pub struct AiConfig {
     pub provider_order_mode: String,
     /// 提示词上下文档位："full" 注入完整上下文，"slim" 精简 K 线/经验/心法。
     pub prompt_profile: String,
+    /// 复核模式："gate" 结论生效；"shadow" 只记录不执行；"off" 不调用 AI。
+    pub review_mode: String,
     /// 连续失败达到该次数后熔断；0=关闭熔断。
     pub circuit_breaker_failures: i64,
     /// 熔断后跳过该供应商的秒数。
@@ -936,6 +938,7 @@ impl Default for AiConfig {
             review_budget_sec: 20,
             provider_order_mode: "fastest".to_string(),
             prompt_profile: "full".to_string(),
+            review_mode: "gate".to_string(),
             circuit_breaker_failures: 3,
             circuit_breaker_sec: 60,
             use_invalidation_price: false,
@@ -1013,6 +1016,13 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
         cfg.prompt_profile = match item {
             "slim" => "slim".to_string(),
             _ => "full".to_string(),
+        };
+    }
+    if let Some(item) = value.get("review_mode").and_then(Value::as_str) {
+        cfg.review_mode = match item {
+            "off" => "off".to_string(),
+            "shadow" => "shadow".to_string(),
+            _ => "gate".to_string(),
         };
     }
     if let Some(item) = value

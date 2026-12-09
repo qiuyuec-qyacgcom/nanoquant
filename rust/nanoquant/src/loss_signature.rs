@@ -1121,7 +1121,7 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
     let start = std::time::Instant::now();
     let ai = ai_observe(state, &context).await;
     let latency = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    let (features, summary, ai_matched, model, error) = match ai {
+    let (features, summary, _ai_reported, model, error) = match ai {
         Ok(value) => (value.0, value.1, value.2, value.3, String::new()),
         Err(error) => (
             BTreeMap::new(),
@@ -1163,6 +1163,22 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         "",
     );
     let engine_codes: Vec<String> = engine_hits.iter().map(|hit| hit.code.clone()).collect();
+    // AI 侧一致性必须用 AI 自己提取的数值重新比对库条目；
+    // 直接信任模型自报的 existing 列表会把它没提到的命中漏掉。
+    let ai_feature_values: BTreeMap<String, f64> = features
+        .iter()
+        .map(|(key, (value, _, _))| (key.clone(), *value))
+        .collect();
+    let ai_hits = evaluate_library_values_scoped(
+        &active,
+        &LossSignatureOverride::default(),
+        &ai_feature_values,
+        &trade.1,
+        &trade.6,
+        &trade.0,
+        "",
+    );
+    let ai_matched: Vec<String> = ai_hits.iter().map(|hit| hit.code.clone()).collect();
     let engine_set: HashSet<String> = engine_codes.iter().cloned().collect();
     let ai_set: HashSet<String> = ai_matched.iter().cloned().collect();
     let disagreement = engine_set != ai_set;

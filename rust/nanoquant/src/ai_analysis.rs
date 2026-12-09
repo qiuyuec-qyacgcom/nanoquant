@@ -296,8 +296,12 @@ fn decision_system_prompt() -> String {
         "Decision engine (loss-signature veto only). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
      {\"a\":\"L|S|H\",\"gh\":[\"<rubric code>\"],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
      \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
-     \"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
+     \"claims\":[{\"k\":\"<fact key>\",\"v\":1.23}],\"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
      a: L=long S=short H=hold; gh: codes exactly as listed in loss_signature_rubric.items, empty array when none. \
+     The facts object is the only source of numeric truth. Every number you mention in why/risk/f MUST be copied \
+     from facts with the same key and value; claims lists up to 5 decisive numbers you relied on (k = exact fact key, \
+     v = its value). Never invent fact keys, indicator values or thresholds; unknown or missing numbers must be \
+     written as 未提供, not estimated. Do not use vague hedging (感觉/可能/似乎/大概) as the sole evidence. \
      You have exactly one veto power: an active loss-signature item in loss_signature_rubric is hit. \
      If no item is hit, you MUST output L or S as the final direction; do not abstain. \
      H or reject always means no entry (fail-closed); only L/S matching proposal.side can open. \

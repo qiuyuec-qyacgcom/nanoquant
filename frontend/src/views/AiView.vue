@@ -35,6 +35,7 @@ const aiCfg = reactive<any>({
   model_id: 0,
 
   prompt_profile: 'full',
+  review_mode: 'gate',
   max_calls_per_hour: 30,
   inject_news: true,
 })
@@ -386,6 +387,15 @@ onMounted(loadAll)
                 <option value="full">完整上下文</option>
                 <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
               </select>
+            </div>
+            <div class="field">
+              <span class="label">复核模式</span>
+              <select v-model="aiCfg.review_mode" class="select">
+                <option value="gate">gate：AI 结论生效</option>
+                <option value="shadow">shadow：只记录不执行</option>
+                <option value="off">off：不调用 AI</option>
+              </select>
+              <span class="hint">shadow 只把 AI 结论写进审计，不改方向、仓位与止损止盈</span>
             </div>
 
           </div>

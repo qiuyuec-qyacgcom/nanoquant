@@ -268,12 +268,19 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news);
+    // 确定性事实表：复核结论里的每个数字都必须能在这里找到出处，
+    // 解析后由 claim 校验逐项比对，避免 AI 编造指标值。
+    let facts = build_facts(&context);
+    if let Some(object) = context.as_object_mut() {
+        object.insert("facts".to_string(), Value::Object(facts.clone()));
+    }
     let messages = crate::ai_analysis::decision_messages_for_mode(&context);
     let build_call = || {
         let mut call = ChatCall::new(&messages, "engine_review");
         call.max_tokens = Some(16000);
         call.min_max_tokens = true;
-        call.temperature = Some(cfg.temperature);
+        // 复核只做事实判断，温度上限压到 0.2，避免同类信号给出漂移结论。
+        call.temperature = Some(cfg.temperature.clamp(0.0, 0.2));
         call
     };
     let outcome = ai_client::chat_with_fallback(
@@ -327,6 +334,19 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
     // AI 新协议字段照常落在审计里；`use_invalidation_price` / `use_entry_price`
     // 只在消费点（快速风控、限价开仓）决定是否采用，复核出口不得清空。
     let mut reviewed = decision_to_review(&proposal, &decision, &loss_codes)?;
+    let violations = claim_violations(&outcome.text, &facts);
+    if !violations.is_empty() {
+        tracing::warn!(
+            symbol = %proposal.symbol,
+            ?violations,
+            "AI 复核数值引用与事实表不一致，按 fail-closed 拒绝"
+        );
+        reviewed = reject_with(
+            format!("AI 数值依据不实: {}", violations.join("；")),
+            &decision,
+            &[],
+        );
+    }
     reviewed.latency = AiLatency {
         provider_ms: Some(provider_ms),
         parse_ms: Some(parse_ms),
@@ -351,6 +371,118 @@ fn fill_default_valid_bars(mut reviewed: ReviewDecision, strategy_cfg: &Value) -
             .or(Some(VALID_BARS_DEFAULT));
     }
     reviewed
+}
+
+/// 从复核上下文里抽取确定性数值事实：键必须是模型可见、可逐字引用的稳定名称。
+fn build_facts(context: &Value) -> serde_json::Map<String, Value> {
+    let mut facts = serde_json::Map::new();
+    for (key, value) in [
+        ("price", context.get("price")),
+        ("funding", context.get("funding")),
+        ("change_24h", context.get("change_24h")),
+        ("quote_volume", context.get("quote_volume")),
+        ("score", context.get("score")),
+    ] {
+        if let Some(number) = value.and_then(Value::as_f64).filter(|n| n.is_finite()) {
+            facts.insert(key.to_string(), json!(number));
+        }
+    }
+    // 指标类字段以 features 为准；loss_metrics 只补 features 没有的键，
+    // 避免同一键在两份快照里取值不同导致误判。
+    if let Some(object) = context.get("features").and_then(Value::as_object) {
+        for (key, value) in object {
+            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
+                facts.insert(key.clone(), json!(number));
+            }
+        }
+    }
+    if let Some(object) = context.get("loss_metrics").and_then(Value::as_object) {
+        for (key, value) in object {
+            if facts.contains_key(key) {
+                continue;
+            }
+            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
+                facts.insert(key.clone(), json!(number));
+            }
+        }
+    }
+    for source in ["proposal", "quant_signal"] {
+        let Some(object) = context.get(source).and_then(Value::as_object) else {
+            continue;
+        };
+        for key in ["leverage", "stop_price", "take_profit", "mark_price"] {
+            if let Some(number) = object
+                .get(key)
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+            {
+                facts.insert(key.to_string(), json!(number));
+            }
+        }
+    }
+    facts
+}
+
+/// 数值引用容差：价格类 5%，bps 类 20%，资金费率 50%，其余 10%。
+fn claim_tolerance(key: &str) -> f64 {
+    let key = key.trim().to_ascii_lowercase();
+    if key.contains("price") {
+        0.05
+    } else if key.contains("bps") {
+        0.20
+    } else if key.contains("funding") {
+        0.50
+    } else {
+        0.10
+    }
+}
+
+/// 校验模型自报的数值引用：未知键或偏差超容差都算数值依据不实。
+/// 没有 claims 字段时不做判定，避免把「未自报」当成编造。
+fn claim_violations(text: &str, facts: &serde_json::Map<String, Value>) -> Vec<String> {
+    let Ok(data) = ai_client::extract_json(text) else {
+        return Vec::new();
+    };
+    let claims = data
+        .get("claims")
+        .or_else(|| data.get("cl"))
+        .and_then(Value::as_array);
+    let Some(claims) = claims else {
+        return Vec::new();
+    };
+    let mut violations = Vec::new();
+    for claim in claims.iter().take(8) {
+        let Some(key) = claim
+            .get("k")
+            .or_else(|| claim.get("key"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        else {
+            continue;
+        };
+        let Some(value) = claim
+            .get("v")
+            .or_else(|| claim.get("value"))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+        else {
+            continue;
+        };
+        let Some(expected) = facts.get(key).and_then(Value::as_f64) else {
+            violations.push(format!("{key} 不在 facts 中"));
+            continue;
+        };
+        let deviation = if expected.abs() < 1e-9 {
+            value.abs()
+        } else {
+            (value - expected).abs() / expected.abs()
+        };
+        if !deviation.is_finite() || deviation > claim_tolerance(key) {
+            violations.push(format!("{key} 引用 {value}，事实表为 {expected}"));
+        }
+    }
+    violations
 }
 
 fn reject(reason: impl Into<String>) -> ReviewDecision {
@@ -507,6 +639,18 @@ fn decision_to_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_check_flags_unknown_and_deviating_numbers() {
+        let facts = serde_json::json!({"rsi": 42.0, "price": 100.0, "spread_bps": 10.0});
+        let facts = facts.as_object().unwrap().clone();
+        let ok = r#"{"claims":[{"k":"rsi","v":43.0},{"k":"spread_bps","v":11.0}]}"#;
+        assert!(claim_violations(ok, &facts).is_empty());
+        let bad = r#"{"claims":[{"k":"rsi","v":60.0},{"k":"magic","v":1.0}]}"#;
+        let violations = claim_violations(bad, &facts);
+        assert_eq!(violations.len(), 2, "偏差超容差与未知键都要报: {violations:?}");
+        assert!(claim_violations(r#"{"a":"L"}"#, &facts).is_empty());
+    }
 
     fn proposal(side: &str) -> EntryProposal {
         EntryProposal {

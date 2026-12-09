@@ -56,6 +56,8 @@ pub struct AuditSignal {
     pub prompt_profile: Option<String>,
     /// 实际执行复核的供应商；fail-open 未复核时为空。
     pub provider: Option<String>,
+    /// 实际执行复核的模型；fail-open 未复核时为空。
+    pub model: Option<String>,
     /// 区间与策略上下文：旧数据/未判定时为 unknown。
     pub regime: String,
     pub sub_regime: String,
@@ -93,6 +95,7 @@ impl AuditSignal {
             wall_ms: None,
             prompt_profile: None,
             provider: None,
+            model: None,
             regime: "unknown".to_string(),
             sub_regime: "unknown".to_string(),
             strategy_type: "unknown".to_string(),
@@ -197,6 +200,12 @@ impl AuditSignal {
             }
             if let Some(profile) = self.prompt_profile.as_ref() {
                 object.insert("ai_prompt_profile".into(), json!(profile));
+            }
+            if let Some(provider) = self.provider.as_ref() {
+                object.insert("ai_provider".into(), json!(provider));
+            }
+            if let Some(model) = self.model.as_ref() {
+                object.insert("ai_model".into(), json!(model));
             }
             object.insert("regime".into(), json!(&self.regime));
             object.insert("sub_regime".into(), json!(&self.sub_regime));
@@ -371,12 +380,14 @@ const AI_NUMERIC_META_KEYS: [&str; 5] = ["ai_dq", "ai_rr", "ai_vb", "ai_ip", "ai
 /// 按轮次生效的 AI 自评字段：以最新一轮为准，新行缺失时不得残留旧值。
 /// ai_scale 只代表当前轮的下单缩放，跨轮沿用会与 filter_trace.scale 口径不一致；
 /// ai_latency 同理，跨轮沿用会让延迟样本被旧值污染。
-const AI_ROUND_META_KEYS: [&str; 5] = [
+const AI_ROUND_META_KEYS: [&str; 7] = [
     "ai_inv",
     "ai_risk",
     "ai_scale",
     "ai_latency",
     "ai_prompt_profile",
+    "ai_provider",
+    "ai_model",
 ];
 
 /// 写入 signals.features 的 AI 自评字段键（数值 + 按轮次）。

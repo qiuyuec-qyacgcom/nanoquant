@@ -32,9 +32,10 @@ pub(crate) fn liveness_threshold_sec(interval_sec: u64) -> i64 {
     (interval_sec as i64 * 2 + 60).max(MIN_THRESHOLD_SEC)
 }
 
-/// AI 复核固定启用：只受 AI 总开关控制，不再有独立的 require_agreement 开关。
+/// AI 复核是否必须通过：只有 gate 模式才把复核结论作为开仓前置条件。
+/// shadow 模式照常调用并记录，但结论不执行；off 模式完全不调用。
 fn ai_review_required(cfg: &crate::ai_client::AiConfig) -> bool {
-    cfg.enabled
+    cfg.enabled && cfg.review_mode == "gate"
 }
 
 /// Instant 到现在的毫秒数（f64，用于七段延迟样本）。
@@ -346,6 +347,7 @@ impl EntryDraft {
             row.wall_ms = meta.latency.wall_ms;
             row.prompt_profile = meta.prompt_profile.clone();
             row.provider = meta.provider.clone();
+            row.model = meta.model.clone();
         }
         if !self.quant_passed
             && self.preview_side.as_deref() == Some(direction)
@@ -2098,11 +2100,15 @@ impl EngineRuntime {
         drop(conn);
         // AI 总开关开启时，复核固定启用；关闭时量化信号独立开仓，只按 fail-open 系数降仓。
         let ai_required = ai_review_required(&ai_cfg);
-        let reviewer = self.reviewer.as_deref();
+        let reviewer = if ai_cfg.review_mode == "off" {
+            None
+        } else {
+            self.reviewer.as_deref()
+        };
         // 边界：止损、保护单与熔断平仓都已在复核之前完成，
         // AI 只能影响「本轮新开仓」，新发起的复核还受 review_budget_sec 约束。
         let t_review = Instant::now();
-        let reviewed = run_blocking_review(|| {
+        let mut reviewed = run_blocking_review(|| {
             Self::review_drafts(
                 reviewer,
                 drafts,
@@ -2115,6 +2121,10 @@ impl EngineRuntime {
                 crate::now(),
             )
         });
+        if ai_cfg.review_mode == "shadow" {
+            // 影子模式：AI 结论只进审计，不改变方向、仓位、止损止盈与失效价。
+            reviewed = Self::shadow_reviews(reviewed);
+        }
         self.record_phase("review", elapsed_ms(t_review));
 
         let t_apply = Instant::now();
@@ -4471,6 +4481,55 @@ impl EngineRuntime {
         (ttl, concurrency)
     }
 
+    /// 影子模式：保留 AI 审计，但执行参数全部回到量化提案。
+    fn shadow_reviews(reviewed: Vec<ReviewedDraft>) -> Vec<ReviewedDraft> {
+        reviewed
+            .into_iter()
+            .map(|ReviewedDraft { draft, result }| {
+                let proposal = draft.proposal();
+                let Ok(mut entry) = crate::review::apply_review(&proposal, None, false) else {
+                    return ReviewedDraft { draft, result };
+                };
+                // AI 的失效价会提前平仓，影子模式同样不能继承。
+                entry.action = match result {
+                    Ok(ai) => {
+                        entry.reason = format!("影子模式未执行：AI {}；{}", ai.action, ai.reason);
+                        entry.data_quality = ai.data_quality;
+                        entry.rr_target = ai.rr_target;
+                        entry.valid_bars = ai.valid_bars.or(entry.valid_bars);
+                        entry.invalidation_text = ai.invalidation_text;
+                        entry.risk_text = ai.risk_text;
+                        entry.provider = ai.provider;
+                        entry.model = ai.model;
+                        entry.prompt_profile = ai.prompt_profile;
+                        entry.latency = ai.latency;
+                        ai.action
+                    }
+                    Err(error) => {
+                        entry.reason =
+                            format!("影子模式未执行：AI {}；{}", error.action, error.reason);
+                        entry.data_quality = error.data_quality;
+                        entry.rr_target = error.rr_target;
+                        entry.valid_bars = error.valid_bars.or(entry.valid_bars);
+                        entry.invalidation_text = error.invalidation_text;
+                        entry.risk_text = error.risk_text;
+                        entry.provider = error.provider;
+                        entry.model = error.model;
+                        entry.prompt_profile = error.prompt_profile;
+                        entry.latency = error.latency;
+                        error.action
+                    }
+                };
+                entry.reviewed = true;
+                entry.scale = None;
+                ReviewedDraft {
+                    draft,
+                    result: Ok(entry),
+                }
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     fn review_drafts(
         reviewer: Option<&dyn crate::review::AiReviewer>,
@@ -4502,6 +4561,8 @@ impl EngineRuntime {
                 gate_hits: Vec::new(),
                 latency: crate::review::AiLatency::default(),
                 prompt_profile: None,
+                provider: None,
+                model: None,
             })
         };
         let resolve = |draft: &EntryDraft, active: Option<&dyn crate::review::AiReviewer>| {
@@ -11014,6 +11075,68 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
                 error.reason
             );
         }
+    }
+
+    #[test]
+    fn shadow_mode_keeps_audit_but_discards_ai_execution() {
+        let draft = score_draft(0.6);
+        let proposal = draft.proposal();
+        let mut ai = crate::review::apply_review(&proposal, None, false).unwrap();
+        ai.reviewed = true;
+        ai.action = "open_long".to_string();
+        ai.reason = "AI 同意".to_string();
+        ai.provider = Some("deepseek".to_string());
+        ai.model = Some("deepseek-chat".to_string());
+        ai.prompt_profile = Some("full".to_string());
+        ai.scale = Some(0.5);
+        ai.leverage = 3.0;
+        ai.stop_price = 96.0;
+        ai.invalidation_price = Some(97.0);
+        let shadowed = EngineRuntime::shadow_reviews(vec![ReviewedDraft {
+            draft,
+            result: Ok(ai),
+        }]);
+        let entry = shadowed[0].result.as_ref().unwrap();
+        assert_eq!(entry.side, "long");
+        assert_eq!(entry.leverage, 10.0, "影子模式不得改杠杆");
+        assert_eq!(entry.stop_price, 95.0, "影子模式不得改止损");
+        assert_eq!(entry.scale, None, "影子模式不得缩仓");
+        assert_eq!(
+            entry.invalidation_price, None,
+            "影子模式不得继承 AI 失效价"
+        );
+        assert_eq!(entry.provider.as_deref(), Some("deepseek"));
+    }
+
+    #[test]
+    fn shadow_mode_opens_even_when_ai_rejects() {
+        let draft = score_draft(0.6);
+        let error = crate::review::ReviewError {
+            reason: "AI 拒绝".to_string(),
+            action: "reject".to_string(),
+            invalidation_price: None,
+            valid_bars: None,
+            data_quality: None,
+            rr_target: None,
+            entry_price: None,
+            invalidation_text: None,
+            risk_text: None,
+            scale: None,
+            gate_hits: Vec::new(),
+            latency: crate::review::AiLatency::default(),
+            prompt_profile: Some("full".to_string()),
+            provider: Some("deepseek".to_string()),
+            model: Some("deepseek-chat".to_string()),
+        };
+        let shadowed = EngineRuntime::shadow_reviews(vec![ReviewedDraft {
+            draft,
+            result: Err(error),
+        }]);
+        let entry = shadowed[0].result.as_ref().unwrap();
+        assert_eq!(entry.side, "long");
+        assert_eq!(entry.action, "reject", "审计必须保留 AI 结论");
+        assert!(entry.reason.contains("影子模式"));
+        assert_eq!(entry.provider.as_deref(), Some("deepseek"));
     }
 
     #[test]

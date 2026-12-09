@@ -222,6 +222,7 @@
     "temperature": 0.2,
     "provider_order_mode": "fastest",
     "prompt_profile": "full",
+    "review_mode": "gate",
     "circuit_breaker_failures": 3,
     "circuit_breaker_sec": 60,
     "inject_news": true,

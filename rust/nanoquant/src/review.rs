@@ -229,8 +229,8 @@ impl From<&ReviewDecision> for AiMeta {
             scale: value.scale,
             latency: value.latency,
             prompt_profile: value.prompt_profile.clone(),
-            provider: None,
-            model: None,
+            provider: value.provider.clone(),
+            model: value.model.clone(),
         }
     }
 }
@@ -248,8 +248,8 @@ impl From<&ReviewError> for AiMeta {
             scale: value.scale,
             latency: value.latency,
             prompt_profile: value.prompt_profile.clone(),
-            provider: None,
-            model: None,
+            provider: value.provider.clone(),
+            model: value.model.clone(),
         }
     }
 }
@@ -278,6 +278,9 @@ pub(crate) struct ReviewError {
     pub latency: AiLatency,
     /// 本次复核使用的提示词档位。
     pub prompt_profile: Option<String>,
+    /// 实际执行复核的供应商与模型；拒单审计也要能归因。
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 impl ReviewError {
@@ -297,6 +300,8 @@ impl ReviewError {
             gate_hits: Vec::new(),
             latency: AiLatency::default(),
             prompt_profile: None,
+            provider: None,
+            model: None,
         }
     }
 
@@ -317,6 +322,8 @@ impl ReviewError {
         self.gate_hits = decision.gate_hits.clone();
         self.latency = decision.latency;
         self.prompt_profile = meta.prompt_profile;
+        self.provider = meta.provider;
+        self.model = meta.model;
         self
     }
 }
@@ -479,6 +486,8 @@ fn apply_decision(
             gate_hits: decision.gate_hits.clone(),
             latency,
             prompt_profile: meta.prompt_profile.clone(),
+            provider: meta.provider.clone(),
+            model: meta.model.clone(),
         }),
     }
 }
@@ -577,6 +586,32 @@ mod tests {
         assert_eq!(reviewed.action, "open_long");
 
         assert_eq!(reviewed.reason, "AI 同意并降仓");
+    }
+
+    #[test]
+    fn provider_and_model_survive_review_conversion() {
+        let mut approved = decision(ReviewAction::Agree);
+        approved.provider = Some("deepseek".to_string());
+        approved.model = Some("deepseek-chat".to_string());
+        approved.prompt_profile = Some("full".to_string());
+        let reviewed =
+            apply_review(&proposal(), Some(&FakeReviewer(Ok(approved))), true).unwrap();
+        assert_eq!(reviewed.provider.as_deref(), Some("deepseek"));
+        assert_eq!(reviewed.model.as_deref(), Some("deepseek-chat"));
+        let meta = AiEntryMeta::from_reviewed(&reviewed);
+        assert_eq!(meta.provider.as_deref(), Some("deepseek"));
+        assert_eq!(meta.model.as_deref(), Some("deepseek-chat"));
+    }
+
+    #[test]
+    fn rejected_review_keeps_provider_and_model_for_audit() {
+        let mut rejected = decision(ReviewAction::Reject);
+        rejected.reason = "行情不匹配".to_string();
+        rejected.provider = Some("deepseek".to_string());
+        rejected.model = Some("deepseek-chat".to_string());
+        let error = apply_review(&proposal(), Some(&FakeReviewer(Ok(rejected))), true).unwrap_err();
+        assert_eq!(error.provider.as_deref(), Some("deepseek"));
+        assert_eq!(error.model.as_deref(), Some("deepseek-chat"));
     }
 
     #[test]

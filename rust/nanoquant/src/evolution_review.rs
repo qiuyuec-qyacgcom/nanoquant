@@ -137,11 +137,43 @@ struct TradeReview {
     pnl: f64,
     exit_reason: String,
     reviewed: bool,
+    /// 已实现收益率（%）；按 pnl / 开仓名义本金计算。
+    roi_pct: f64,
+    hold_seconds: i64,
+}
+
+impl TradeReview {
+    /// 亏损等级由公式确定，AI 只能解释原因，不得改写等级。
+    fn grade(&self) -> &'static str {
+        if self.roi_pct >= 0.0 {
+            "盈利"
+        } else if self.roi_pct > -10.0 {
+            "小亏"
+        } else if self.roi_pct > -20.0 {
+            "中亏"
+        } else {
+            "大亏"
+        }
+    }
+}
+
+/// 大亏复盘中不允许出现的正面措辞：这些词会把 -20% 以下的亏损说成可接受。
+const FORBIDDEN_CALM_WORDS: [&str; 7] = ["小亏", "可控", "及时", "做得对", "有限", "不大", "符合预期"];
+
+fn calm_word_violations(text: &str) -> Vec<&'static str> {
+    FORBIDDEN_CALM_WORDS
+        .iter()
+        .copied()
+        .filter(|word| text.contains(word))
+        .collect()
 }
 
 fn load_trade(conn: &rusqlite::Connection, id: i64) -> Result<Option<TradeReview>, String> {
     conn.query_row(
-        "SELECT id,symbol,side,pnl,exit_reason,reviewed FROM trades WHERE id=?1",
+        "SELECT id,symbol,side,pnl,exit_reason,reviewed, \
+         CASE WHEN qty*entry_price>0 THEN pnl/(qty*entry_price)*100 ELSE 0 END, \
+         CASE WHEN closed_at>opened_at THEN closed_at-opened_at ELSE 0 END \
+         FROM trades WHERE id=?1",
         [id],
         |row| {
             Ok(TradeReview {
@@ -151,11 +183,23 @@ fn load_trade(conn: &rusqlite::Connection, id: i64) -> Result<Option<TradeReview
                 pnl: row.get(3)?,
                 exit_reason: row.get(4)?,
                 reviewed: row.get::<_, i64>(5)? != 0,
+                roi_pct: row.get(6)?,
+                hold_seconds: row.get(7)?,
             })
         },
     )
     .optional()
     .map_err(|error| error.to_string())
+}
+
+/// AI 复盘的结构化输出：计划执行、主要失误、可验证证据与结论分开，
+/// 避免一整段自由文本把大亏写成「小亏」。
+#[derive(Clone, Default)]
+struct StructuredReview {
+    plan_followed: String,
+    key_mistake: String,
+    evidence: String,
+    summary: String,
 }
 
 async fn review_trade_inner(state: &AiState, trade_id: i64) -> Result<Value, String> {
@@ -171,14 +215,55 @@ async fn review_trade_inner(state: &AiState, trade_id: i64) -> Result<Value, Str
             "trade_id": trade.id,
         }));
     }
-    let ai_note = ai_review_summary(state, &trade).await;
-    let summary = ai_note.unwrap_or_else(|| {
-        format!(
-            "本地台账: {} {} 盈亏 {:.4} USDT，退出原因 {}",
-            trade.symbol, trade.side, trade.pnl, trade.exit_reason
-        )
-    });
-    let note = summary.chars().take(1000).collect::<String>();
+    let ai_note = ai_review_structured(state, &trade).await;
+    let grade = trade.grade();
+    let (plan_followed, key_mistake, evidence, conclusion, violations) = match ai_note {
+        Some(review) => {
+            let combined = format!(
+                "{} {} {}",
+                review.summary, review.key_mistake, review.evidence
+            );
+            let violations = if grade == "大亏" {
+                calm_word_violations(&combined)
+            } else {
+                Vec::new()
+            };
+            (
+                review.plan_followed,
+                review.key_mistake,
+                review.evidence,
+                review.summary,
+                violations,
+            )
+        }
+        None => (
+            "未提供".to_string(),
+            "未提供".to_string(),
+            format!(
+                "本地台账：盈亏 {:.4} USDT，退出原因 {}，持有 {} 分钟",
+                trade.pnl,
+                trade.exit_reason,
+                trade.hold_seconds / 60
+            ),
+            String::new(),
+            Vec::new(),
+        ),
+    };
+    let mut note = format!(
+        "[等级={grade}][ROI={:.2}%][持有{}分钟] 计划执行：{}；主要失误：{}；证据：{}",
+        trade.roi_pct,
+        trade.hold_seconds / 60,
+        plan_followed,
+        key_mistake,
+        evidence
+    );
+    if !conclusion.trim().is_empty() {
+        note.push_str(&format!("；结论：{conclusion}"));
+    }
+    if !violations.is_empty() {
+        note = format!("[措辞违规:{}]{note}", violations.join("、"));
+    }
+    let note = note.chars().take(1000).collect::<String>();
     let conn = state.db.lock();
     conn.execute(
         "UPDATE trades SET reviewed=1, review_note=?1 WHERE id=?2",
@@ -196,7 +281,14 @@ async fn review_trade_inner(state: &AiState, trade_id: i64) -> Result<Value, Str
                 "symbol": trade.symbol,
                 "side": trade.side,
                 "pnl": trade.pnl,
+                "roi_pct": trade.roi_pct,
+                "hold_seconds": trade.hold_seconds,
                 "exit_reason": trade.exit_reason,
+                "grade": grade,
+                "plan_followed": plan_followed,
+                "key_mistake": key_mistake,
+                "evidence": evidence,
+                "wording_violation": violations,
             })
             .to_string(),
         ),
@@ -211,7 +303,7 @@ async fn review_trade_inner(state: &AiState, trade_id: i64) -> Result<Value, Str
     }))
 }
 
-async fn ai_review_summary(state: &AiState, trade: &TradeReview) -> Option<String> {
+async fn ai_review_structured(state: &AiState, trade: &TradeReview) -> Option<StructuredReview> {
     let selected = {
         let conn = state.db.lock();
         conn.query_row(
@@ -238,31 +330,84 @@ async fn ai_review_summary(state: &AiState, trade: &TradeReview) -> Option<Strin
         "symbol": trade.symbol,
         "side": trade.side,
         "pnl_usdt": trade.pnl,
+        "roi_pct": trade.roi_pct,
+        "hold_seconds": trade.hold_seconds,
         "exit_reason": trade.exit_reason,
-        "instruction": "只输出一个 JSON 对象 {\"summary\":\"中文复盘结论<=400字\"}，总结这笔交易做得对/错的地方，不生成规则。"
+        "grade": trade.grade(),
+        "instruction": "只输出一个 JSON 对象 {\"plan_followed\":\"是|部分|否\",\"key_mistake\":\"<=200字\",\"evidence\":\"<=300字\",\"summary\":\"<=200字\"}。\
+亏损等级由系统按 ROI 计算，不得改写；大亏不得描述为小亏/可控/及时/做得对/有限/不大/符合预期。\
+只能引用给定字段，不得编造指标、价格或新闻；没有依据就写「未提供」。"
     });
     let messages = vec![
         ChatMessage::new(
             "system",
-            "你是交易复盘助手。只输出 JSON，不要生成心法或规则。",
+            "你是交易复盘助手。只输出 JSON，不生成心法或规则。",
         ),
         ChatMessage::new("user", &context.to_string()),
     ];
     let mut call = ChatCall::new(&messages, "trade_review");
-    call.temperature = Some(0.2);
-    call.max_tokens = Some(2000);
+    call.temperature = Some(0.1);
+    call.max_tokens = Some(1200);
     let outcome =
         ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
             .await;
     if !outcome.ok {
         return None;
     }
-    ai_client::extract_json(&outcome.text)
-        .ok()
-        .and_then(|data| {
-            data.get("summary")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .filter(|text| !text.trim().is_empty())
+    let data = ai_client::extract_json(&outcome.text).ok()?;
+    let field = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().chars().take(400).collect::<String>())
+            .unwrap_or_default()
+    };
+    let review = StructuredReview {
+        plan_followed: field("plan_followed"),
+        key_mistake: field("key_mistake"),
+        evidence: field("evidence"),
+        summary: field("summary"),
+    };
+    if review.plan_followed.is_empty()
+        && review.key_mistake.is_empty()
+        && review.evidence.is_empty()
+        && review.summary.is_empty()
+    {
+        return None;
+    }
+    Some(review)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trade(roi_pct: f64) -> TradeReview {
+        TradeReview {
+            id: 1,
+            symbol: "BTCUSDT".to_string(),
+            side: "long".to_string(),
+            pnl: -10.0,
+            exit_reason: "stop_loss".to_string(),
+            reviewed: false,
+            roi_pct,
+            hold_seconds: 300,
+        }
+    }
+
+    #[test]
+    fn grade_is_decided_by_roi_not_by_ai_text() {
+        assert_eq!(trade(3.0).grade(), "盈利");
+        assert_eq!(trade(-5.0).grade(), "小亏");
+        assert_eq!(trade(-15.0).grade(), "中亏");
+        assert_eq!(trade(-25.0).grade(), "大亏");
+    }
+
+    #[test]
+    fn big_loss_flags_calm_wording() {
+        assert_eq!(
+            calm_word_violations("这笔大亏整体可控，止损及时"),
+            vec!["可控", "及时"]
+        );
+        assert!(calm_word_violations("止损执行到位，亏损符合计划").is_empty());
+    }
 }

@@ -98,7 +98,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ],
   ai: [
     { title: '复核开关与主模型', fields: ['enabled', 'provider_id'] },
-    { title: '复核行为', hint: 'AI 是唯一复核入口：只按败率特征清单否决，命中即拒；AI 不可用/超时按 fail-closed 不开仓', fields: ['use_invalidation_price', 'use_entry_price', 'review_budget_sec'] },
+    { title: '复核行为', hint: 'gate=结论生效；shadow=只记录不执行；off=不调用 AI。AI 不可用/超时在 gate 下按 fail-closed 不开仓', fields: ['review_mode', 'use_invalidation_price', 'use_entry_price', 'review_budget_sec'] },
     { title: '复核缓存与并发', hint: '结论按标的+方向+评分桶缓存；复核按并发上限并行执行', fields: ['review_cache_ttl_sec', 'review_concurrency'] },
     { title: '供应商熔断', hint: '单个供应商连续失败达到阈值后暂停调用，避免反复打 503/超时', fields: ['circuit_breaker_failures', 'circuit_breaker_sec'] },
     { title: '调用限制', fields: ['max_calls_per_hour', 'timeout_sec', 'temperature'] },
