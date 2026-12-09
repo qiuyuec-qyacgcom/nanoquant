@@ -34,7 +34,6 @@ mod tests {
         for key in [
             "direction",
             "magnitude",
-
             "valid_bars",
             "vetoed_by",
             "action",

@@ -23,9 +23,7 @@ pub fn parse_klines_csv(text: &str) -> Result<Vec<Bar>, String> {
 ///
 /// Binance Data Vision 的 K 线归档带 `taker_buy_volume` 列（第 10 列）；
 /// 缺失该列时 flow 为 None，不影响旧文件导入。
-pub fn parse_klines_csv_with_flow(
-    text: &str,
-) -> Result<Vec<(Bar, Option<(f64, f64)>)>, String> {
+pub fn parse_klines_csv_with_flow(text: &str) -> Result<Vec<(Bar, Option<(f64, f64)>)>, String> {
     let mut bars = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -36,10 +34,8 @@ pub fn parse_klines_csv_with_flow(
         if fields.len() < 7 {
             continue;
         }
-        let (Ok(open_time), Ok(close_time)) = (
-            fields[0].parse::<i64>(),
-            fields[6].parse::<i64>(),
-        ) else {
+        let (Ok(open_time), Ok(close_time)) = (fields[0].parse::<i64>(), fields[6].parse::<i64>())
+        else {
             continue;
         };
         let (Ok(open), Ok(high), Ok(low), Ok(close), Ok(volume)) = (
@@ -89,7 +85,8 @@ pub fn parse_klines_csv_with_flow(
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
     let name = path.to_string_lossy().to_ascii_lowercase();
     if name.ends_with(".gz") {
         let mut decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
@@ -176,7 +173,8 @@ pub fn import_klines(
             written += 1;
         }
     }
-    tx.commit().map_err(|error| format!("提交导入失败: {error}"))?;
+    tx.commit()
+        .map_err(|error| format!("提交导入失败: {error}"))?;
     Ok(written)
 }
 
@@ -199,8 +197,7 @@ pub fn count_klines(path: &Path) -> Result<usize, String> {
 
 /// 只解析 metrics 行数：在内存库跑同一导入流程，不触碰真实数据库。
 pub fn count_metrics(path: &Path, kind: &str) -> Result<usize, String> {
-    let conn = Connection::open_in_memory()
-        .map_err(|error| format!("创建临时库失败: {error}"))?;
+    let conn = Connection::open_in_memory().map_err(|error| format!("创建临时库失败: {error}"))?;
     import_metrics(&conn, "__count__", kind, path)
 }
 
@@ -223,16 +220,23 @@ pub fn import_metrics(
         .map(|field| field.trim().trim_matches('"').to_lowercase())
         .collect();
     let find = |names: &[&str]| -> Option<usize> {
-        header.iter().position(|field| names.contains(&field.as_str()))
+        header
+            .iter()
+            .position(|field| names.contains(&field.as_str()))
     };
-    let ts_index = find(&["calc_time", "calctime", "create_time", "timestamp", "time"]).unwrap_or(0);
+    let ts_index =
+        find(&["calc_time", "calctime", "create_time", "timestamp", "time"]).unwrap_or(0);
     let value_names: &[&str] = if kind == "funding" {
         &["funding_rate", "fundingrate", "last_funding_rate"]
     } else {
         &["sum_open_interest", "open_interest", "openinterest"]
     };
     let value_index = find(value_names).unwrap_or(1);
-    let change_index = find(&["open_interest_change_pct", "sum_open_interest_change", "change_pct"]);
+    let change_index = find(&[
+        "open_interest_change_pct",
+        "sum_open_interest_change",
+        "change_pct",
+    ]);
     let rows: Vec<&str> = if header.iter().any(|field| field.parse::<i64>().is_ok()) {
         // 没有表头：第一行就是数据。
         std::iter::once(first).chain(lines).collect()
@@ -245,9 +249,7 @@ pub fn import_metrics(
     let mut written = 0;
     {
         let mut funding = tx
-            .prepare(
-                "INSERT OR REPLACE INTO funding_history(symbol, ts, rate) VALUES(?1, ?2, ?3)",
-            )
+            .prepare("INSERT OR REPLACE INTO funding_history(symbol, ts, rate) VALUES(?1, ?2, ?3)")
             .map_err(|error| format!("准备 funding 导入失败: {error}"))?;
         let mut oi = tx
             .prepare(
@@ -288,7 +290,8 @@ pub fn import_metrics(
             written += 1;
         }
     }
-    tx.commit().map_err(|error| format!("提交 metrics 导入失败: {error}"))?;
+    tx.commit()
+        .map_err(|error| format!("提交 metrics 导入失败: {error}"))?;
     Ok(written)
 }
 

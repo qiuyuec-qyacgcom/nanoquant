@@ -25,6 +25,8 @@ pub enum StrategyKind {
     QuarterHour,
     NewsEvent,
     LiquidationReversal,
+    /// 8 个内置因子加权合成的独立候选，不修改其他策略的分数。
+    CompositeFactor,
 }
 
 /// 同族策略只保留最高分，避免趋势/突破/均值回归/订单流重复开仓。
@@ -50,7 +52,7 @@ pub enum MarketRegime {
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 15] = [
+    pub const ALL: [StrategyKind; 16] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
         StrategyKind::Tsmom,
@@ -66,6 +68,7 @@ impl StrategyKind {
         StrategyKind::QuarterHour,
         StrategyKind::NewsEvent,
         StrategyKind::LiquidationReversal,
+        StrategyKind::CompositeFactor,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,6 +88,7 @@ impl StrategyKind {
             Self::QuarterHour => "quarter_hour",
             Self::NewsEvent => "news_event",
             Self::LiquidationReversal => "liquidation_reversal",
+            Self::CompositeFactor => "composite_factor",
         }
     }
 
@@ -99,6 +103,7 @@ impl StrategyKind {
             Self::OrderFlow | Self::FlowAbsorption | Self::QuarterHour => StrategyFamily::Flow,
             Self::NewsEvent => StrategyFamily::News,
             Self::LiquidationReversal => StrategyFamily::Liquidation,
+            Self::CompositeFactor => StrategyFamily::Combined,
         }
     }
 
@@ -120,6 +125,8 @@ impl StrategyKind {
             Self::MeanReversion => 40,
             Self::OrderFlow => 35,
             Self::NqQxqy => 30,
+            // 与模型同族；同分时让模型优先，综合因子作为补充候选。
+            Self::CompositeFactor => 29,
         }
     }
 }
@@ -281,6 +288,16 @@ pub struct MarketContextInput {
     pub btc_correlation: Option<f64>,
 }
 
+/// 因子信号：只携带名称与有符号分数，供综合因子候选合成使用。
+///
+/// 正分看多、负分看空；缺失的因子表示本轮没有足够数据或未达阈值。
+/// 这些因子不会修改其他策略的分数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactorSignal {
+    pub name: &'static str,
+    pub score: f64,
+}
+
 pub struct StrategyInput<'a> {
     pub candles: &'a [CandleSnapshot],
     pub candles_4h: &'a [CandleSnapshot],
@@ -311,6 +328,8 @@ pub struct StrategyInput<'a> {
     pub news: Option<NewsInput>,
     pub model_signal: Option<ModelSignalInput>,
     pub context: MarketContextInput,
+    /// 信号模型的 8 个内置因子；只有综合因子候选消费，其他策略不受影响。
+    pub factor_signals: &'a [FactorSignal],
 }
 
 #[derive(Debug, Clone)]
@@ -344,6 +363,63 @@ impl StrategySignal {
     }
 }
 
+/// 综合因子的固定权重；8 个因子先按该权重加权平均，再作为独立候选参与竞争。
+const COMPOSITE_FACTOR_WEIGHTS: [(&str, f64); 8] = [
+    ("trend", 0.20),
+    ("mean_reversion", 0.15),
+    ("cross_section", 0.15),
+    ("breakout", 0.15),
+    ("carry_funding", 0.10),
+    ("flow", 0.10),
+    ("reversal", 0.075),
+    ("volume_vol", 0.075),
+];
+/// 至少覆盖 40% 的因子权重才生成综合候选，避免一两个弱因子决定方向。
+const COMPOSITE_MIN_COVERAGE: f64 = 0.40;
+/// 加权平均绝对值低于该阈值时视为没有方向。
+const COMPOSITE_MIN_SCORE: f64 = 0.15;
+
+/// 把 8 个内置因子加权合成一个独立候选；不修改任何策略的评分。
+fn composite_factor(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+    let mut weighted = 0.0;
+    let mut coverage = 0.0;
+    let mut used = Vec::new();
+    for (name, weight) in COMPOSITE_FACTOR_WEIGHTS {
+        let Some(factor) = input
+            .factor_signals
+            .iter()
+            .find(|factor| factor.name == name)
+        else {
+            continue;
+        };
+        weighted += factor.score * weight;
+        coverage += weight;
+        used.push(json!({
+            "name": name,
+            "score": (factor.score * 100.0).round() / 100.0,
+        }));
+    }
+    if coverage < COMPOSITE_MIN_COVERAGE {
+        return None;
+    }
+    let composite = (weighted / coverage).clamp(-1.0, 1.0);
+    if composite.abs() < COMPOSITE_MIN_SCORE {
+        return None;
+    }
+    let side = if composite > 0.0 { "long" } else { "short" };
+    Some(StrategySignal::new(
+        StrategyKind::CompositeFactor,
+        side,
+        composite.abs(),
+        format!("综合因子 {composite:+.2}（覆盖 {:.0}%）", coverage * 100.0),
+        json!({
+            "composite": (composite * 100.0).round() / 100.0,
+            "coverage": (coverage * 100.0).round() / 100.0,
+            "factors": used,
+        }),
+    ))
+}
+
 /// 评估所有启用的策略；返回分数达到各自 `min_score` 的信号。
 pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<StrategySignal> {
     if !cfg.enabled {
@@ -360,6 +436,11 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
                 format!("nq-qxqy 模型方向 {}", model.side),
                 json!({"source": "nq_qxqy", "model_score": score}),
             ));
+        }
+    }
+    if cfg.active(StrategyKind::CompositeFactor) {
+        if let Some(signal) = composite_factor(input) {
+            out.push(signal);
         }
     }
     if cfg.active(StrategyKind::TrendPullback) {
@@ -1832,6 +1913,7 @@ mod tests {
             news: None,
             model_signal: None,
             context: MarketContextInput::default(),
+            factor_signals: &[],
         }
     }
 
@@ -2162,6 +2244,90 @@ mod tests {
         let signal = factor_trend(&input).expect("原模型 trend 因子应触发");
         assert_eq!(signal.side, "long");
         assert!(signal.score >= 0.55);
+    }
+
+    #[test]
+    fn composite_factor_is_an_independent_candidate() {
+        let bars = candles(&vec![100.0; 80]);
+        let factors = [
+            FactorSignal {
+                name: "trend",
+                score: 0.8,
+            },
+            FactorSignal {
+                name: "mean_reversion",
+                score: -0.8,
+            },
+            FactorSignal {
+                name: "cross_section",
+                score: 0.6,
+            },
+            FactorSignal {
+                name: "breakout",
+                score: 0.7,
+            },
+        ];
+        let mut input = base_input("BTCUSDT", &bars);
+        input.factor_signals = &factors;
+        let mut zero_cfg = cfg();
+        for (_, item) in &mut zero_cfg.strategies {
+            item.min_score = 0.0;
+        }
+        let signal = evaluate(&input, &zero_cfg)
+            .into_iter()
+            .find(|signal| signal.strategy == StrategyKind::CompositeFactor)
+            .expect("综合因子应成为独立候选");
+        assert_eq!(signal.side, "long");
+        assert!(
+            (signal.score - 0.36).abs() < 0.02,
+            "综合分应为加权平均: {}",
+            signal.score
+        );
+    }
+
+    #[test]
+    fn factor_signals_do_not_modify_strategy_scores() {
+        let bars = candles(
+            &(0..80)
+                .map(|index| 100.0 * 1.003f64.powi(index))
+                .collect::<Vec<_>>(),
+        );
+        let closing = closes(&bars);
+        let return_24h = (closing[closing.len() - 1] / closing[closing.len() - 25] - 1.0) * 100.0;
+        let factors = [
+            FactorSignal {
+                name: "trend",
+                score: 0.9,
+            },
+            FactorSignal {
+                name: "volume_vol",
+                score: 0.8,
+            },
+        ];
+        let mut zero_cfg = cfg();
+        for (_, item) in &mut zero_cfg.strategies {
+            item.min_score = 0.0;
+        }
+        let mut plain = base_input("BTCUSDT", &bars);
+        plain.return_24h_pct = Some(return_24h);
+        plain.btc_return_24h = Some(2.0);
+        plain.atr_pct_24h = Some(24.0);
+        let mut with_factors = base_input("BTCUSDT", &bars);
+        with_factors.return_24h_pct = Some(return_24h);
+        with_factors.btc_return_24h = Some(2.0);
+        with_factors.atr_pct_24h = Some(24.0);
+        with_factors.factor_signals = &factors;
+        let score = |input: &StrategyInput<'_>| {
+            evaluate(input, &zero_cfg)
+                .into_iter()
+                .find(|signal| signal.strategy == StrategyKind::Trend)
+                .expect("趋势策略应触发")
+                .score
+        };
+        assert!(
+            (score(&plain) - score(&with_factors)).abs() < 1e-9,
+            "因子只能形成独立候选，不能再修改策略分数"
+        );
     }
 
     #[test]

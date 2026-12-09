@@ -143,7 +143,6 @@ impl AuditSignal {
         self
     }
 
-
     /// 往 features 里补一个字段（例如 client_order_id），不影响已有读数。
     pub fn with_feature(mut self, key: &str, value: Value) -> Self {
         if let Some(object) = self.features.as_object_mut() {
@@ -472,7 +471,8 @@ pub fn record(
                         features_text,
                         row.ai_reason,
                         row.ai_side,
-                        serde_json::to_string(&row.gate_hits).unwrap_or_else(|_| "null".to_string()),
+                        serde_json::to_string(&row.gate_hits)
+                            .unwrap_or_else(|_| "null".to_string()),
                         row.regime,
                         row.sub_regime,
                         row.strategy_type,
@@ -503,13 +503,7 @@ pub fn record(
                 tx.execute(
                     "UPDATE signals SET ts=?1, score=?2, features=?3, ai_reason=?4, \
                      repeats=repeats+1 WHERE id=?5",
-                    rusqlite::params![
-                        ts,
-                        row.score,
-                        features_text,
-                        row.ai_reason,
-                        id,
-                    ],
+                    rusqlite::params![ts, row.score, features_text, row.ai_reason, id,],
                 )
                 .map_err(|error| format!("合并信号审计失败: {error}"))?;
             }
@@ -1176,10 +1170,7 @@ mod tests {
             value["gates"]["none"], 0,
             "闸门分布只统计 rejected；opened/flat 不计入"
         );
-        assert_eq!(
-            value["gates"]["direction_limit"], 0,
-            "窗口外的闸门不应计数"
-        );
+        assert_eq!(value["gates"]["direction_limit"], 0, "窗口外的闸门不应计数");
         assert_eq!(
             value["ai_veto_rate_pct"], 33.33,
             "仅 AI 主动否决计入: 1 / ai_reviewed 3"
@@ -1256,11 +1247,9 @@ mod tests {
         assert_eq!(value["ai_fail_open"], 0, "AI 关闭不是 fail-open");
         assert_eq!(value["ai_reviewed"], 0, "AI 关闭不是复核");
 
-        let mut row = AuditSignal::new("BTCUSDT").with_decision("opened").with_ai(
-            "open_long",
-
-            "AI 复核未启用",
-        );
+        let mut row = AuditSignal::new("BTCUSDT")
+            .with_decision("opened")
+            .with_ai("open_long", "AI 复核未启用");
         row.scale = Some(0.5);
         row.provider = None;
         let features = row.features_with_meta();
@@ -1943,7 +1932,10 @@ mod tests {
         assert_eq!(classify_gate("方向不一致", ""), "ai_direction");
         assert_eq!(classify_gate("AI 方向为 short", ""), "ai_direction");
         assert_eq!(classify_gate("量能不足 0.79 < 0.8", ""), "volume_filter");
-        assert_eq!(classify_gate("波动率过高 5.2% > 4%", ""), "volatility_filter");
+        assert_eq!(
+            classify_gate("波动率过高 5.2% > 4%", ""),
+            "volatility_filter"
+        );
         assert_eq!(classify_gate("量能不足", ""), "volume_filter");
     }
 

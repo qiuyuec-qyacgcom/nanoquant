@@ -9,7 +9,6 @@ pub const MODEL_NAME: &str = "nq-qxqy";
 /// 模型职责：同一职责只允许一个 active 版本。
 pub const MODEL_ROLE_SIGNAL: &str = "signal_generation";
 
-
 pub mod adapter;
 
 pub mod builtin;

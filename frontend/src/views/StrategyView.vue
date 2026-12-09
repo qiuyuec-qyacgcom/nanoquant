@@ -219,10 +219,10 @@ interface Hit {
 const QUICK_LINKS: { label: string; group: string; key: string }[] = [
   { label: '交易间隔', group: 'engine', key: 'cycle_interval_sec' },
   { label: '下单方式', group: 'engine', key: 'order_type' },
-  { label: '最大持仓', group: 'engine', key: 'max_positions' },
+
 
   { label: 'K 线周期', group: 'strategy', key: 'timeframe' },
-  { label: '单仓保证金中枢', group: 'risk', key: 'margin_pct' },
+
   { label: '最大杠杆', group: 'risk', key: 'max_leverage' },
   { label: '本地杠杆基准', group: 'risk', key: 'local_leverage_base' },
   { label: '日亏上限', group: 'risk', key: 'daily_loss_limit_pct' },
@@ -927,8 +927,8 @@ onUnmounted(() => {
 
         <div v-if="current === 'strategy'" class="note">
           这里是<b>机器真正执行的策略参数</b>：周期、准入闸门、止损止盈，改完直接影响下单。
-          想改「AI 怎么分析」的文本指令，去
-          <router-link to="/admin/research/strategies">全局策略</router-link>。
+          想查看每轮各策略与因子的评估结果，去
+          <router-link to="/admin/research/strategy-factors">策略与因子</router-link>。
         </div>
 
         <!-- 风控: 日亏基准（充值/重置资金后必须对齐，否则会算出假 -99%） -->

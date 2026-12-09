@@ -3,8 +3,6 @@
 //! 顺序与 legacy 内核（已退役） `engine/risk.py::global_gates` 一致：权益下限 → 日内亏损 → 最大回撤 →
 //! 连亏冷静期 → 已熔断。先命中者生效，后面的不再看。
 
-use serde_json::Value;
-
 /// 闸门结论。`halt` 非空才写进持久化的熔断状态：冷静期到点自愈，不能持久化，
 /// 否则到期后仍被判熔断，引擎被永久锁死。
 #[derive(Debug, PartialEq)]
@@ -152,36 +150,6 @@ pub fn per_trade_equity_risk_pct(margin_pct: f64, leverage: f64, stop_pct: f64) 
     margin_pct / 100.0 * leverage * stop_pct
 }
 
-/// 按单笔权益风险上限收紧保证金占比。
-///
-/// `risk = margin_pct% × leverage × stop_pct%`；命中上限时返回新的保证金占比。
-/// 任一输入非法或上限 ≤ 0 时保持原值，避免把坏数据放大成拒单。
-pub fn cap_margin_pct_by_risk(
-    margin_pct: f64,
-    leverage: f64,
-    stop_pct: f64,
-    max_risk_pct: f64,
-) -> f64 {
-    if !margin_pct.is_finite() || margin_pct <= 0.0 {
-        return margin_pct;
-    }
-    if !leverage.is_finite()
-        || leverage <= 0.0
-        || !stop_pct.is_finite()
-        || stop_pct <= 0.0
-        || !max_risk_pct.is_finite()
-        || max_risk_pct <= 0.0
-    {
-        return margin_pct;
-    }
-    let max_margin = max_risk_pct / (leverage * stop_pct) * 100.0;
-    if !max_margin.is_finite() || max_margin <= 0.0 {
-        return margin_pct;
-    }
-    margin_pct.min(max_margin)
-}
-
-
 /// 保证金占比 → 名义额 → 数量，返回 `(qty, 说明)`。
 ///
 /// 仓位只由 `margin_pct`（单仓保证金占权益比例）决定：
@@ -251,7 +219,6 @@ pub fn estimate_qty(
     (qty, "ok".into())
 }
 
-
 /// 交易时段。窗口形如 `09:00-12:00`，结束不大于开始视为跨日。空列表表示全天可交易。
 pub fn trading_window_open(windows: &[String], minutes_now: i64) -> bool {
     if windows.is_empty() {
@@ -280,62 +247,9 @@ fn clock_minutes(text: &str) -> Option<i64> {
     Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
 }
 
-/// 时段保证金系数：按 `engine.margin_windows` 的三项配置查当前本地分钟。
-/// 未配置或不在任何窗口时返回 1.0；与 trading_windows 解耦。
-pub fn margin_window_multiplier(windows: &[Value], minutes_now: i64) -> f64 {
-    for window in windows {
-        let Some(start) = window
-            .get("start")
-            .and_then(Value::as_str)
-            .and_then(clock_minutes)
-        else {
-            continue;
-        };
-        let Some(end) = window
-            .get("end")
-            .and_then(Value::as_str)
-            .and_then(clock_minutes)
-        else {
-            continue;
-        };
-        let multiplier = window
-            .get("multiplier")
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .unwrap_or(1.0)
-            .clamp(0.0, 2.0);
-        let open = if start <= end {
-            (start..end).contains(&minutes_now)
-        } else {
-            minutes_now >= start || minutes_now < end
-        };
-        if open {
-            return multiplier;
-        }
-    }
-    1.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn margin_is_capped_when_stop_risk_exceeds_budget() {
-        // 50% 保证金 × 10x × 2% 止损 = 10% 权益风险；上限 8% → 保证金压到 40%。
-        assert!((cap_margin_pct_by_risk(50.0, 10.0, 2.0, 8.0) - 40.0).abs() < 1e-9);
-        // 低风险场景不放大保证金。
-        assert_eq!(cap_margin_pct_by_risk(20.0, 5.0, 1.0, 8.0), 20.0);
-    }
-
-    #[test]
-    fn margin_cap_treats_disabled_and_invalid_inputs_as_noop() {
-        assert_eq!(cap_margin_pct_by_risk(50.0, 10.0, 2.0, 0.0), 50.0);
-        assert_eq!(cap_margin_pct_by_risk(50.0, 10.0, 2.0, f64::NAN), 50.0);
-        assert_eq!(cap_margin_pct_by_risk(50.0, 0.0, 2.0, 8.0), 50.0);
-        assert_eq!(cap_margin_pct_by_risk(50.0, 10.0, 0.0, 8.0), 50.0);
-        assert!(cap_margin_pct_by_risk(f64::NAN, 10.0, 2.0, 8.0).is_nan());
-    }
 
     #[test]
     fn equity_risk_percentage_matches_derived_margin_risk() {

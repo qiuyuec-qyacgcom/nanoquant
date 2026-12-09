@@ -74,7 +74,8 @@ pub fn run_with_cancel(
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     let mut pending: Vec<PendingEntry> = Vec::new();
     let mut trades: Vec<Trade> = Vec::new();
-    let mut equity_curve: Vec<(i64, f64)> = vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
+    let mut equity_curve: Vec<(i64, f64)> =
+        vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
     let mut previous_ts = timeline[0];
 
     for (index, ts) in timeline.iter().copied().enumerate() {
@@ -109,7 +110,10 @@ pub fn run_with_cancel(
             if positions.len() >= config.max_positions {
                 continue;
             }
-            let same_direction = positions.values().filter(|position| position.side == side).count();
+            let same_direction = positions
+                .values()
+                .filter(|position| position.side == side)
+                .count();
             if same_direction >= config.max_same_direction {
                 continue;
             }
@@ -250,8 +254,12 @@ pub fn run_with_cancel(
                 let gross = (exit_price - position.entry) * position.qty * position.side.sign();
                 let pnl = gross - position.entry_fee - exit_fee - position.funding;
                 wallet += gross - exit_fee - position.funding;
-                let mfe_pct = ((peak - position.entry) / position.entry * position.side.sign() * 100.0).max(0.0);
-                let mae_pct = ((trough - position.entry) / position.entry * position.side.sign() * 100.0).min(0.0);
+                let mfe_pct =
+                    ((peak - position.entry) / position.entry * position.side.sign() * 100.0)
+                        .max(0.0);
+                let mae_pct =
+                    ((trough - position.entry) / position.entry * position.side.sign() * 100.0)
+                        .min(0.0);
                 trades.push(Trade {
                     symbol: position.symbol.clone(),
                     side: position.side,
@@ -264,8 +272,16 @@ pub fn run_with_cancel(
                     leverage: config.leverage.max(1.0),
                     margin: position.margin,
                     pnl,
-                    pnl_pct: if position.margin > 0.0 { pnl / position.margin * 100.0 } else { 0.0 },
-                    roi_pct: if position.notional > 0.0 { pnl / position.notional * 100.0 } else { 0.0 },
+                    pnl_pct: if position.margin > 0.0 {
+                        pnl / position.margin * 100.0
+                    } else {
+                        0.0
+                    },
+                    roi_pct: if position.notional > 0.0 {
+                        pnl / position.notional * 100.0
+                    } else {
+                        0.0
+                    },
                     fees: position.entry_fee + exit_fee,
                     funding: position.funding,
                     bars: index.saturating_sub(position.entry_index),
@@ -294,7 +310,9 @@ pub fn run_with_cancel(
                 Ok(signals) => {
                     for signal in signals.values() {
                         if positions.contains_key(&signal.symbol)
-                            || pending.iter().any(|entry| entry.signal.symbol == signal.symbol)
+                            || pending
+                                .iter()
+                                .any(|entry| entry.signal.symbol == signal.symbol)
                         {
                             continue;
                         }
@@ -348,8 +366,16 @@ pub fn run_with_cancel(
                 leverage: config.leverage.max(1.0),
                 margin: position.margin,
                 pnl,
-                pnl_pct: if position.margin > 0.0 { pnl / position.margin * 100.0 } else { 0.0 },
-                roi_pct: if position.notional > 0.0 { pnl / position.notional * 100.0 } else { 0.0 },
+                pnl_pct: if position.margin > 0.0 {
+                    pnl / position.margin * 100.0
+                } else {
+                    0.0
+                },
+                roi_pct: if position.notional > 0.0 {
+                    pnl / position.notional * 100.0
+                } else {
+                    0.0
+                },
                 fees: position.entry_fee + exit_fee,
                 funding: position.funding,
                 bars: 0,
@@ -495,7 +521,10 @@ mod tests {
         assert_eq!(first.metrics, second.metrics);
         assert_eq!(first.trades, second.trades);
         assert!(first.equity_curve.last().unwrap().1.is_finite());
-        assert_eq!(first.equity_curve.len(), data.timeline(cfg.start_ts, cfg.end_ts).len() + 1);
+        assert_eq!(
+            first.equity_curve.len(),
+            data.timeline(cfg.start_ts, cfg.end_ts).len() + 1
+        );
     }
 
     #[test]

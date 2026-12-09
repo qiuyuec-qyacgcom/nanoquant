@@ -51,8 +51,10 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('../layouts/WorkspaceLayout.vue'),
         meta: { workspace: 'research' },
         children: [
-          { path: '', redirect: '/admin/research/strategies' },
-{ path: 'strategies', name: 'research-strategies', component: () => import('../views/StrategiesView.vue') },
+          { path: '', redirect: '/admin/research/strategy-factors' },
+          { path: 'strategy-factors', name: 'research-strategy-factors', component: () => import('../views/StrategyFactorView.vue') },
+          // 旧「全局策略」地址兼容到新的策略与因子页。
+          { path: 'strategies', redirect: legacy('/admin/research/strategy-factors') },
           { path: 'backtest', name: 'research-backtest', component: () => import('../views/BacktestView.vue') },
           { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
         ],
@@ -90,7 +92,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'onboarding', redirect: legacy('/admin/overview/onboarding') },
       { path: 'signals', redirect: legacy('/admin/trading/signals') },
       { path: 'symbols', redirect: legacy('/admin/trading/symbols') },
-      { path: 'strategies', redirect: legacy('/admin/research/strategies') },
+      { path: 'strategies', redirect: legacy('/admin/research/strategy-factors') },
 { path: 'backtest', redirect: legacy('/admin/research/backtest') },
 
       { path: 'news', redirect: legacy('/admin/research/news') },

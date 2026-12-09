@@ -94,7 +94,6 @@ describe('参数配置目录', () => {
   it('保留实盘常用参数', () => {
     const required = [
       'cycle_interval_sec',
-      'max_positions',
       'trading_windows',
       'order_type',
       'timeframe',
@@ -105,12 +104,9 @@ describe('参数配置目录', () => {
       'roi_table',
       'roi_min_r',
 
-      'margin_pct',
       'min_leverage',
       'max_leverage',
-      'max_exposure_pct',
       'min_equity_usdt',
-      'category_exposure_limit_pct',
       'auto_protect_external',
       'daily_loss_limit_pct',
       'max_drawdown_pct',

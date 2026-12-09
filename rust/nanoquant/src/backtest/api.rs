@@ -27,11 +27,17 @@ use crate::db::Db;
 type ApiError = (StatusCode, Json<Value>);
 
 fn bad(message: impl std::fmt::Display) -> ApiError {
-    (StatusCode::BAD_REQUEST, Json(json!({"detail": message.to_string()})))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"detail": message.to_string()})),
+    )
 }
 
 fn internal(message: impl std::fmt::Display) -> ApiError {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail": message.to_string()})))
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"detail": message.to_string()})),
+    )
 }
 
 pub fn routes() -> Router<Db> {
@@ -88,15 +94,33 @@ struct RunRequest {
     trials: usize,
 }
 
-fn default_timeframe() -> String { "1h".into() }
-fn default_equity() -> f64 { 10_000.0 }
-fn default_margin() -> f64 { 20.0 }
-fn default_leverage() -> f64 { 3.0 }
-fn default_positions() -> usize { 3 }
-fn default_same() -> usize { 2 }
-fn default_model_version() -> String { "nq-qxqy-1.0.0".into() }
-fn default_decision_interval() -> usize { 1 }
-fn default_trials() -> usize { 1 }
+fn default_timeframe() -> String {
+    "1h".into()
+}
+fn default_equity() -> f64 {
+    10_000.0
+}
+fn default_margin() -> f64 {
+    20.0
+}
+fn default_leverage() -> f64 {
+    3.0
+}
+fn default_positions() -> usize {
+    3
+}
+fn default_same() -> usize {
+    2
+}
+fn default_model_version() -> String {
+    "nq-qxqy-1.0.0".into()
+}
+fn default_decision_interval() -> usize {
+    1
+}
+fn default_trials() -> usize {
+    1
+}
 
 fn allowed_timeframes() -> &'static [&'static str] {
     &["5m", "15m", "30m", "1h", "4h", "1d"]
@@ -228,11 +252,13 @@ pub(crate) fn load_dataset(
         let points: Vec<crate::backtest::data::FlowPoint> =
             crate::market_store::load_flow(conn, symbol, timeframe, start_ts, end_ts)
                 .into_iter()
-                .map(|(ts, buy_volume, sell_volume)| crate::backtest::data::FlowPoint {
-                    ts,
-                    buy_volume,
-                    sell_volume,
-                })
+                .map(
+                    |(ts, buy_volume, sell_volume)| crate::backtest::data::FlowPoint {
+                        ts,
+                        buy_volume,
+                        sell_volume,
+                    },
+                )
                 .collect();
         if !points.is_empty() {
             flow.insert(symbol.clone(), points);
@@ -274,7 +300,11 @@ fn run_id_for(client: Option<&str>, prefix: &str, data_hash: &str) -> Result<Str
         }
         return Ok(id.to_string());
     }
-    Ok(format!("{prefix}-{}-{}", crate::now_millis(), &data_hash[..8]))
+    Ok(format!(
+        "{prefix}-{}-{}",
+        crate::now_millis(),
+        &data_hash[..8]
+    ))
 }
 
 fn cancel_registry() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
@@ -356,8 +386,14 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
     let config = config_from(request, symbols.clone());
     let dataset = {
         let conn = db.lock();
-        load_dataset(&conn, &symbols, &config.timeframe, config.start_ts, config.end_ts)
-            .map_err(bad)?
+        load_dataset(
+            &conn,
+            &symbols,
+            &config.timeframe,
+            config.start_ts,
+            config.end_ts,
+        )
+        .map_err(bad)?
     };
     Ok((dataset, config))
 }
@@ -398,7 +434,10 @@ where
     });
 }
 
-async fn run(State(db): State<Db>, Json(request): Json<RunRequest>) -> Result<(StatusCode, Json<Value>), ApiError> {
+async fn run(
+    State(db): State<Db>,
+    Json(request): Json<RunRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (dataset, config) = prepare(&db, &request)?;
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.client_run_id.as_deref(), "bt", &data_hash)?;
@@ -456,8 +495,8 @@ async fn walkforward(
     };
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.base.client_run_id.as_deref(), "wf", &data_hash)?;
-    let config_json = serde_json::to_string(&json!({"run": config, "walkforward": wf}))
-        .map_err(internal)?;
+    let config_json =
+        serde_json::to_string(&json!({"run": config, "walkforward": wf})).map_err(internal)?;
     {
         let conn = db.lock();
         crate::backtest::store::insert_running(
@@ -493,14 +532,17 @@ fn default_max_combos() -> usize {
     64
 }
 
-async fn grid(State(db): State<Db>, Json(request): Json<GridRequest>) -> Result<(StatusCode, Json<Value>), ApiError> {
+async fn grid(
+    State(db): State<Db>,
+    Json(request): Json<GridRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (dataset, config) = prepare(&db, &request.base)?;
     let data_hash = dataset.hash();
     let run_id = run_id_for(request.base.client_run_id.as_deref(), "grid", &data_hash)?;
     let grid_spec = request.grid;
     let max_combos = request.max_combos;
-    let config_json = serde_json::to_string(&json!({"run": config, "grid": &grid_spec}))
-        .map_err(internal)?;
+    let config_json =
+        serde_json::to_string(&json!({"run": config, "grid": &grid_spec})).map_err(internal)?;
     {
         let conn = db.lock();
         crate::backtest::store::insert_running(
@@ -528,7 +570,10 @@ struct ListQuery {
     limit: Option<usize>,
 }
 
-async fn list(State(db): State<Db>, Query(query): Query<ListQuery>) -> Result<Json<Value>, ApiError> {
+async fn list(
+    State(db): State<Db>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
     let conn = db.lock();
     let runs = crate::backtest::store::list(&conn, query.limit.unwrap_or(30)).map_err(internal)?;
     Ok(Json(json!({"runs": runs})))
@@ -537,8 +582,12 @@ async fn list(State(db): State<Db>, Query(query): Query<ListQuery>) -> Result<Js
 async fn get_one(State(db): State<Db>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let conn = db.lock();
     let run = crate::backtest::store::get(&conn, &id).map_err(internal)?;
-    run.map(Json)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"detail": format!("回测 {id} 不存在")}))))
+    run.map(Json).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": format!("回测 {id} 不存在")})),
+        )
+    })
 }
 
 async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response, ApiError> {
@@ -569,7 +618,6 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
             trade["bars"].as_u64().unwrap_or(0),
             trade["exit_reason"].as_str().unwrap_or(""),
             trade["model_version"].as_str().unwrap_or(""),
-
         ));
     }
     Response::builder()
@@ -585,7 +633,9 @@ async fn export(State(db): State<Db>, Path(id): Path<String>) -> Result<Response
 
 async fn cancel(State(_db): State<Db>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let flag = {
-        let map = cancel_registry().lock().map_err(|_| internal("取消注册表锁不可用"))?;
+        let map = cancel_registry()
+            .lock()
+            .map_err(|_| internal("取消注册表锁不可用"))?;
         map.get(&id).cloned()
     };
     let flag = flag.ok_or_else(|| {
@@ -618,7 +668,9 @@ async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {
         })
         .map_err(internal)?;
     let items: Vec<Value> = rows.filter_map(Result::ok).collect();
-    Ok(Json(json!({"datasets": items, "model_versions": ["nq-qxqy-1.0.0"]})))
+    Ok(Json(
+        json!({"datasets": items, "model_versions": ["nq-qxqy-1.0.0"]}),
+    ))
 }
 
 /// 让 clippy 知道时间单位常量被有意保留给后续 walk-forward。

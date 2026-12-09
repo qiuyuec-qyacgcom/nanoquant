@@ -161,7 +161,9 @@ pub fn signals_at(
             median_spread_bps: Some(config.costs.spread_bps),
         },
     };
-    frame.validate().map_err(|error| format!("回测特征帧非法: {error}"))?;
+    frame
+        .validate()
+        .map_err(|error| format!("回测特征帧非法: {error}"))?;
     let batch = evaluate_model(&config.model_version, &frame, &config.model_params)
         .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
     batch
@@ -237,6 +239,8 @@ mod tests {
             symbols: vec!["BTCUSDT".into()],
             ..RunConfig::default()
         };
-        assert!(signals_at(&dataset, &config, 10 * 3_600_000).unwrap().is_empty());
+        assert!(signals_at(&dataset, &config, 10 * 3_600_000)
+            .unwrap()
+            .is_empty());
     }
 }

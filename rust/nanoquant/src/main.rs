@@ -100,7 +100,7 @@ mod signal_model_api;
 
 mod user_stream;
 
-mod strategies;
+mod strategy_eval;
 mod submit;
 mod symbol_scan;
 mod symbols;
@@ -541,7 +541,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
 
         api = api.merge(backtest::api::routes().with_state(database.clone()));
         api = api.merge(backup::routes().with_state(state.clone()));
-        api = api.merge(strategies::routes().with_state(database.clone()));
+        api = api.merge(strategy_eval::routes().with_state(database.clone()));
 
         let ai_state = ai_providers::AiState::new(
             database.clone(),

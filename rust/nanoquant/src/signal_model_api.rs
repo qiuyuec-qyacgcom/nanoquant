@@ -54,18 +54,26 @@ pub fn routes(state: SignalModelState) -> Router {
         .route("/signal-model/versions/{id}/export", get(export))
         .route("/signal-model/versions/{id}", delete(delete_version))
         .route("/signal-model/versions/{id}/build", post(build))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 4096))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_UPLOAD_BYTES + 4096,
+        ))
         .with_state(state)
 }
 
 type ApiError = (StatusCode, Json<Value>);
 
 fn bad_request(message: impl Into<String>) -> ApiError {
-    (StatusCode::BAD_REQUEST, Json(json!({"detail": message.into()})))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"detail": message.into()})),
+    )
 }
 
 fn not_found(message: impl Into<String>) -> ApiError {
-    (StatusCode::NOT_FOUND, Json(json!({"detail": message.into()})))
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"detail": message.into()})),
+    )
 }
 
 fn internal(message: impl Into<String>) -> ApiError {
@@ -79,7 +87,6 @@ fn internal(message: impl Into<String>) -> ApiError {
 struct ListQuery {
     #[serde(default)]
     model_name: Option<String>,
-
 }
 
 #[derive(Deserialize)]
@@ -310,10 +317,9 @@ async fn upload(
             }
             let parsed: Value = serde_json::from_str(&text)
                 .map_err(|error| bad_request(format!("manifest.json 非法 JSON: {error}")))?;
-            let parsed_manifest: nanoquant_model_sdk::ModelManifest = serde_json::from_value(
-                parsed.clone(),
-            )
-            .map_err(|error| bad_request(format!("manifest.json 字段不完整: {error}")))?;
+            let parsed_manifest: nanoquant_model_sdk::ModelManifest =
+                serde_json::from_value(parsed.clone())
+                    .map_err(|error| bad_request(format!("manifest.json 字段不完整: {error}")))?;
             parsed_manifest
                 .validate()
                 .map_err(|error| bad_request(format!("manifest.json 校验失败: {error}")))?;
@@ -324,7 +330,6 @@ async fn upload(
                 )));
             }
             manifest = Some(parsed);
-
         }
     }
     let manifest = manifest.ok_or_else(|| bad_request("源码包缺少 manifest.json"))?;
@@ -406,8 +411,8 @@ async fn export(
             .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?
     };
     let path = ensure_within(&state.models_root, Path::new(&version.source_path))?;
-    let bytes = std::fs::read(&path)
-        .map_err(|error| internal(format!("读取源码包失败: {error}")))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| internal(format!("读取源码包失败: {error}")))?;
     let filename = format!("{}-{}-source.tar.gz", version.model_name, version.version);
     Response::builder()
         .status(StatusCode::OK)
@@ -439,13 +444,8 @@ async fn activate(
             version.version
         )));
     }
-    let activation = registry::activate(
-        &conn,
-        &version.model_name,
-        id,
-        &trigger,
-    )
-    .map_err(bad_request)?;
+    let activation =
+        registry::activate(&conn, &version.model_name, id, &trigger).map_err(bad_request)?;
     Ok(Json(json!({
         "model_name": activation.model_name,
         "active_version_id": activation.version_id,
@@ -471,13 +471,8 @@ async fn rollback(
     let version = registry::get(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?;
-    let activation = registry::rollback(
-        &conn,
-        &version.model_name,
-        &reason,
-        &trigger,
-    )
-    .map_err(bad_request)?;
+    let activation =
+        registry::rollback(&conn, &version.model_name, &reason, &trigger).map_err(bad_request)?;
     Ok(Json(json!({
         "model_name": activation.model_name,
         "active_version_id": activation.version_id,
@@ -525,21 +520,16 @@ async fn build(
             .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?
     };
     let full_version = format!("{}-{}", version.model_name, version.version);
-    if let Err(error) = crate::signal_model::forge::contract_check(
-        Path::new(&version.binary_path),
-        &full_version,
-    )
-    .await
+    if let Err(error) =
+        crate::signal_model::forge::contract_check(Path::new(&version.binary_path), &full_version)
+            .await
     {
         let conn = state.db.lock();
         let _ = registry::mark_failed(&conn, id, &format!("契约失败: {error}"));
         let _ = conn.execute(
             "INSERT INTO engine_events(ts, level, category, message, payload) \
              VALUES(?1, 'error', 'signal_model', '模型契约测试失败', ?2)",
-            rusqlite::params![
-                crate::now(),
-                json!({"id": id, "error": error}).to_string()
-            ],
+            rusqlite::params![crate::now(), json!({"id": id, "error": error}).to_string()],
         );
         return Err(bad_request(format!("契约测试失败: {error}")));
     }

@@ -145,6 +145,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_position_context(conn)?;
         crate::shadow_backtest::ensure_table(conn)?;
         crate::loss_signature::ensure_tables(conn)?;
+        crate::strategy_eval::ensure_tables(conn)?;
 
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
@@ -186,11 +187,9 @@ pub(crate) fn ensure_ai_provider_models(conn: &Connection) -> Result<(), String>
 /// 优先保留 `ai.provider_id` 指向且仍启用的供应商，否则取优先级最高的一家。
 pub(crate) fn ensure_ai_single_provider(conn: &Connection) -> Result<(), String> {
     let raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_settings WHERE key='ai'",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT value FROM app_settings WHERE key='ai'", [], |row| {
+            row.get(0)
+        })
         .ok();
     let configured = raw
         .as_deref()
@@ -347,11 +346,15 @@ fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
         "tuning_records",
         "model_role_active",
         "ai_role_models",
+        // 全局策略页已移除；文本策略不再注入 AI 复核。
+        "strategy_profiles",
     ] {
         conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))
             .map_err(|error| format!("删除旧表 {table} 失败: {error}"))?;
     }
     let _ = conn.execute_batch("DROP INDEX IF EXISTS ix_trades_ai_tuning_set_id;");
+    // 旧全局策略的「最近应用」状态一并清掉，避免面板或备份继续引用。
+    let _ = conn.execute("DELETE FROM engine_state WHERE key='strategy_applied'", []);
     for (table, column) in [
         ("signals", "ai_confidence"),
         ("trades", "ai_confidence"),
@@ -520,9 +523,9 @@ mod tests {
     fn migrate_on_empty_database_creates_all_tables() {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 29);
+        assert_eq!(report.created_tables.len(), 28);
         // 基线表 + 迁移期内部表；AI 模型表一并计数。
-        assert_eq!(table_count(&conn), 34);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]
@@ -533,7 +536,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 34);
+        assert_eq!(table_count(&conn), 35);
     }
 
     #[test]

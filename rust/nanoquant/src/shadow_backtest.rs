@@ -87,12 +87,7 @@ struct Candidate {
     ts: i64,
 }
 
-fn load_candidates(
-    conn: &Connection,
-    start: i64,
-    end: i64,
-
-) -> Result<Vec<Candidate>, String> {
+fn load_candidates(conn: &Connection, start: i64, end: i64) -> Result<Vec<Candidate>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT symbol, direction, decision, reject_reason, features, ts FROM signals \
@@ -165,7 +160,11 @@ fn replay(
     entry_price: f64,
     horizon_bars: usize,
 ) -> Option<(String, f64, f64, f64)> {
-    let dir = if candidate.direction == "long" { 1.0 } else { -1.0 };
+    let dir = if candidate.direction == "long" {
+        1.0
+    } else {
+        -1.0
+    };
     let tp_pct = (take_profit_mult.max(0.1) * candidate.atr_pct).clamp(0.1, 50.0);
     let tp = entry_price * (1.0 + dir * tp_pct / 100.0);
     let sl = entry_price * (1.0 - dir * stop_pct / 100.0);
@@ -218,12 +217,7 @@ fn replay(
     }
     let last = window.last()?;
     let price_pct = (last.close - entry_price) / entry_price * 100.0 * dir;
-    Some((
-        "timeout".to_string(),
-        price_pct * leverage,
-        mae,
-        mfe,
-    ))
+    Some(("timeout".to_string(), price_pct * leverage, mae, mfe))
 }
 
 /// 锁内阶段：只读取候选与所需 K 线，不在持锁期间做回放计算。
@@ -258,9 +252,11 @@ fn prepare_for_date(
     end: i64,
 ) -> Result<Vec<PreparedCandidate>, String> {
     let strategy: Value = conn
-        .query_row("SELECT value FROM app_settings WHERE key='strategy'", [], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='strategy'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
         .optional()
         .ok()
         .flatten()
@@ -401,10 +397,7 @@ pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
         if last.as_deref() == Some(trade_date.as_str()) {
             return Ok(0);
         }
-        (
-            prepare_for_date(&conn, today - 86_400, today)?,
-            trade_date,
-        )
+        (prepare_for_date(&conn, today - 86_400, today)?, trade_date)
     };
     let rows = compute_rows(&prepared);
     let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
@@ -683,7 +676,16 @@ mod tests {
             "INSERT INTO shadow_records(id,ts,trade_date,symbol,direction,source,gate_hits,\
              leverage,horizon_bars,outcome,roi,atr_pct,tp_pct,sl_pct,params_hash,method_version) \
              VALUES(?1,?2,'2026-12-05',?3,?4,'candidate','[]',?5,24,?6,?7,1.0,2.5,2.0,?8,2)",
-            params![id, ts, symbol, direction, leverage, outcome, roi, params_hash],
+            params![
+                id,
+                ts,
+                symbol,
+                direction,
+                leverage,
+                outcome,
+                roi,
+                params_hash
+            ],
         )
         .unwrap();
     }
@@ -693,13 +695,83 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         ensure_table(&conn).unwrap();
         // 同一信号：重复写入只保留 MIN(id)，非 canonical 止损/杠杆不参与汇总。
-        insert_record(&conn, 1, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl2.00", "win", 10.0);
-        insert_record(&conn, 2, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl2.00", "win", 99.0);
-        insert_record(&conn, 3, "AAAUSDT", "long", 0, 16.0, "1h_tp2.50_sl2.00", "loss", -99.0);
-        insert_record(&conn, 4, "AAAUSDT", "long", 0, 8.0, "1h_tp2.50_sl1.60", "loss", -99.0);
-        insert_record(&conn, 5, "BBBUSDT", "short", 1, 8.0, "1h_tp2.50_sl2.00", "timeout", 2.0);
-        insert_record(&conn, 6, "CCCUSDT", "short", 2, 8.0, "1h_tp2.50_sl2.00", "loss", -5.0);
-        insert_record(&conn, 7, "DDDUSDT", "long", 3, 8.0, "1h_tp2.50_sl2.00", "ambiguous", 0.0);
+        insert_record(
+            &conn,
+            1,
+            "AAAUSDT",
+            "long",
+            0,
+            8.0,
+            "1h_tp2.50_sl2.00",
+            "win",
+            10.0,
+        );
+        insert_record(
+            &conn,
+            2,
+            "AAAUSDT",
+            "long",
+            0,
+            8.0,
+            "1h_tp2.50_sl2.00",
+            "win",
+            99.0,
+        );
+        insert_record(
+            &conn,
+            3,
+            "AAAUSDT",
+            "long",
+            0,
+            16.0,
+            "1h_tp2.50_sl2.00",
+            "loss",
+            -99.0,
+        );
+        insert_record(
+            &conn,
+            4,
+            "AAAUSDT",
+            "long",
+            0,
+            8.0,
+            "1h_tp2.50_sl1.60",
+            "loss",
+            -99.0,
+        );
+        insert_record(
+            &conn,
+            5,
+            "BBBUSDT",
+            "short",
+            1,
+            8.0,
+            "1h_tp2.50_sl2.00",
+            "timeout",
+            2.0,
+        );
+        insert_record(
+            &conn,
+            6,
+            "CCCUSDT",
+            "short",
+            2,
+            8.0,
+            "1h_tp2.50_sl2.00",
+            "loss",
+            -5.0,
+        );
+        insert_record(
+            &conn,
+            7,
+            "DDDUSDT",
+            "long",
+            3,
+            8.0,
+            "1h_tp2.50_sl2.00",
+            "ambiguous",
+            0.0,
+        );
 
         let items = summary_items(&conn, 0).unwrap();
         assert_eq!(items.len(), 1, "同一 source/session 应聚合成一行");

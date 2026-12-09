@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::signal_model::policy::{admit, RejectReason, UniverseCandidate, UniversePolicy};
 
-
 /// 一条 universe 快照记录。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UniverseRow {
@@ -70,9 +69,16 @@ pub fn build_rows(
                 return None;
             }
             let trading = crate::symbols::valid_contract(row, symbol);
-            let quote_volume_24h = tickers.get(symbol).copied().filter(|value| value.is_finite());
+            let quote_volume_24h = tickers
+                .get(symbol)
+                .copied()
+                .filter(|value| value.is_finite());
             let spread_bps = books.get(symbol).copied().filter(|value| value.is_finite());
-            let depth_usd = depths.get(symbol).copied().flatten().filter(|value| value.is_finite());
+            let depth_usd = depths
+                .get(symbol)
+                .copied()
+                .flatten()
+                .filter(|value| value.is_finite());
             let candidate = UniverseCandidate {
                 symbol: symbol.to_string(),
                 trading,
@@ -314,7 +320,11 @@ mod tests {
         let missing = rows.iter().find(|row| row.symbol == "NODATA0USDT").unwrap();
         assert_eq!(
             missing.reasons,
-            vec![RejectReason::LowVolume, RejectReason::WideSpread, RejectReason::ThinDepth]
+            vec![
+                RejectReason::LowVolume,
+                RejectReason::WideSpread,
+                RejectReason::ThinDepth
+            ]
         );
         assert!(missing.depth_usd.is_none(), "缺失深度不得写 0");
     }
@@ -337,7 +347,9 @@ mod tests {
         persist(&conn, AS_OF, "live", &rows).unwrap();
         persist(&conn, AS_OF, "live", &rows).unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM universe_snapshots", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM universe_snapshots", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(prune(&conn, AS_OF + 1).unwrap(), 1);

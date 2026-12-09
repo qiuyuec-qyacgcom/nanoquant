@@ -161,7 +161,6 @@ mod tests {
             min_24h_quote_volume: 3e6,
             spread_bps_max: 8.0,
             funding_veto_bps: 0.0,
-
         }
     }
 

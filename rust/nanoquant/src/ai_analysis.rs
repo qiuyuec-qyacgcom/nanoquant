@@ -30,8 +30,7 @@ fn ema(values: &[f64], period: usize) -> Option<f64> {
 }
 
 pub fn routes() -> Router<AiState> {
-    Router::new()
-        .route("/ai/analyze", post(analyze))
+    Router::new().route("/ai/analyze", post(analyze))
 }
 
 #[derive(Deserialize)]
@@ -51,7 +50,6 @@ fn default_interval() -> String {
 fn default_true() -> bool {
     true
 }
-
 
 fn bad_request(detail: impl Into<String>) -> (StatusCode, Json<Value>) {
     (
@@ -250,8 +248,6 @@ pub(crate) fn recent_bars(candles: &[CandleSnapshot], limit: usize) -> Vec<Value
         .collect()
 }
 
-
-
 fn strategy_config(state: &AiState) -> Value {
     state
         .db
@@ -322,7 +318,6 @@ fn decision_system_prompt() -> String {
     .concat()
 }
 
-
 /// 按开关移除上下文中不应注入的资讯字段；字段缺失时保持原样。
 pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool) {
     let Some(map) = context.as_object_mut() else {
@@ -336,7 +331,6 @@ pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool) {
 pub(crate) fn news_digest(state: &AiState, symbol: Option<&str>, limit: i64) -> Vec<Value> {
     crate::news::digest_rows(&state.db, symbol, limit)
 }
-
 
 async fn analyze(
     State(state): State<AiState>,
@@ -488,13 +482,7 @@ mod tests {
             spread_bps: 1.0,
             candles,
         };
-        let features = feature_snapshot(
-            &market,
-            "15m",
-            14,
-            14,
-            EmaPeriods { fast: 9, slow: 21 },
-        );
+        let features = feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 9, slow: 21 });
         for key in [
             "macd_dif",
             "macd_dea",
@@ -542,20 +530,9 @@ mod tests {
             spread_bps: 1.0,
             candles,
         };
-        let default_ema = feature_snapshot(
-            &market,
-            "15m",
-            14,
-            14,
-            EmaPeriods { fast: 9, slow: 21 },
-        );
-        let short_ema = feature_snapshot(
-            &market,
-            "15m",
-            14,
-            14,
-            EmaPeriods { fast: 5, slow: 11 },
-        );
+        let default_ema =
+            feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 9, slow: 21 });
+        let short_ema = feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 5, slow: 11 });
         assert_ne!(
             default_ema["ema_fast"], short_ema["ema_fast"],
             "EMA 周期必须真的影响特征：{default_ema} vs {short_ema}"
@@ -657,7 +634,6 @@ mod tests {
             );
         }
         assert!(system.contains("\"a\""), "动作仍是必需字段");
-
     }
 
     #[test]
@@ -697,7 +673,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn inject_news_gates_context_fields() {
         let mut context = json!({
@@ -705,10 +680,7 @@ mod tests {
             "symbol": "BTCUSDT",
         });
         gate_injected_context(&mut context, false);
-        assert!(
-            context.get("news").is_none(),
-            "关闭后 context 不含 news"
-        );
+        assert!(context.get("news").is_none(), "关闭后 context 不含 news");
         assert_eq!(context["symbol"], json!("BTCUSDT"));
 
         let mut kept = json!({
@@ -747,9 +719,9 @@ mod tests {
                     funding_rate: 0.0001,
                     open_interest: 1000.0,
                     open_interest_change_pct: 1.5,
-            open_interest_change_4h_pct: None,
-            top_position_ratio: None,
-            top_position_ratio_pct: None,
+                    open_interest_change_4h_pct: None,
+                    top_position_ratio: None,
+                    top_position_ratio_pct: None,
                     bid: 100.0,
                     ask: 100.01,
                     spread_bps: 1.0,
@@ -829,8 +801,7 @@ mod tests {
             ""
         };
         let data = format!(
-            "INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{{\"symbols\":[\"BTCUSDT\"],\"side\":\"long\"}}',1,1); \
-             INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"max_calls_per_hour\":30,\"temperature\":0.2,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
+            "INSERT INTO app_settings VALUES('ai','{{\"enabled\":true,\"mode\":\"single\",\"provider_id\":1,\"fallback_provider_ids\":[],\"max_calls_per_hour\":30,\"temperature\":0.2,\"timeout_sec\":5,\"decision_schema_version\":2}}',0); \
              INSERT INTO app_settings VALUES('risk','{{\"max_leverage\":20}}',0); \
              INSERT INTO app_settings VALUES('strategy','{{\"timeframe\":\"15m\"}}',0); \
              {provider_sql}"
@@ -930,5 +901,4 @@ mod tests {
         assert!(body["detail"].as_str().unwrap().contains("行情不可用"));
         let _ = std::fs::remove_file(&path);
     }
-
 }

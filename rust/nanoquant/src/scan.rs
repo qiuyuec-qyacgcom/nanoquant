@@ -418,7 +418,11 @@ mod tests {
         let ctx = with_indicators(context("long", 1.0, 0.5, false), Some(19.9), None);
         assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None);
         let ctx = with_indicators(context("long", 1.0, 0.5, false), None, None);
-        assert_eq!(entry_context_veto(&ctx, &guard_cfg()), None, "数据缺失必须放行");
+        assert_eq!(
+            entry_context_veto(&ctx, &guard_cfg()),
+            None,
+            "数据缺失必须放行"
+        );
         let mut cfg = guard_cfg();
         cfg.oi_surge_guard_enabled = false;
         let ctx = with_indicators(context("long", 1.0, 0.5, false), Some(50.0), None);

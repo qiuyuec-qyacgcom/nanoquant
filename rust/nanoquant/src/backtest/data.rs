@@ -92,7 +92,11 @@ impl Dataset {
         }
     }
 
-    pub fn with_periods(mut self, bars_4h: BTreeMap<String, Vec<Bar>>, bars_1d: BTreeMap<String, Vec<Bar>>) -> Self {
+    pub fn with_periods(
+        mut self,
+        bars_4h: BTreeMap<String, Vec<Bar>>,
+        bars_1d: BTreeMap<String, Vec<Bar>>,
+    ) -> Self {
         self.bars_4h = bars_4h;
         self.bars_1d = bars_1d;
         self
@@ -143,15 +147,23 @@ impl Dataset {
         }
         let mut issues = Vec::new();
         for symbol in &config.symbols {
-            let bars = self.bars.get(symbol).ok_or_else(|| format!("缺少 {symbol} 的 K 线"))?;
+            let bars = self
+                .bars
+                .get(symbol)
+                .ok_or_else(|| format!("缺少 {symbol} 的 K 线"))?;
             if bars.is_empty() {
                 return Err(format!("{symbol} 没有可用 K 线"));
             }
             for index in 0..bars.len() {
                 let bar = &bars[index];
-                if bar.close_time <= bar.open_time || bar.open <= 0.0 || bar.close <= 0.0
+                if bar.close_time <= bar.open_time
+                    || bar.open <= 0.0
+                    || bar.close <= 0.0
                     || bar.high < bar.low
-                    || !(bar.open.is_finite() && bar.high.is_finite() && bar.low.is_finite() && bar.close.is_finite())
+                    || !(bar.open.is_finite()
+                        && bar.high.is_finite()
+                        && bar.low.is_finite()
+                        && bar.close.is_finite())
                     || !bar.volume.is_finite()
                     || bar.volume < 0.0
                 {
@@ -264,7 +276,13 @@ impl Dataset {
         }
     }
 
-    pub fn build_meta(exchange: &str, timeframe: &str, start_ts: i64, end_ts: i64, source: &str) -> DatasetMeta {
+    pub fn build_meta(
+        exchange: &str,
+        timeframe: &str,
+        start_ts: i64,
+        end_ts: i64,
+        source: &str,
+    ) -> DatasetMeta {
         DatasetMeta {
             exchange: exchange.into(),
             timeframe: timeframe.into(),
@@ -273,10 +291,14 @@ impl Dataset {
             source: source.into(),
         }
     }
-
 }
 
-fn window_or_empty(map: &BTreeMap<String, Vec<Bar>>, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+fn window_or_empty(
+    map: &BTreeMap<String, Vec<Bar>>,
+    symbol: &str,
+    as_of: i64,
+    lookback: usize,
+) -> Vec<Bar> {
     let Some(bars) = map.get(symbol) else {
         return Vec::new();
     };
@@ -333,8 +355,14 @@ mod tests {
     #[test]
     fn validation_rejects_unsorted_bars() {
         let mut bars = BTreeMap::new();
-        bars.insert("BTCUSDT".to_string(), vec![bar(2_000, 100.0), bar(1_000, 101.0)]);
-        let data = Dataset::new(Dataset::build_meta("binance", "1m", 0, 10_000, "test"), bars);
+        bars.insert(
+            "BTCUSDT".to_string(),
+            vec![bar(2_000, 100.0), bar(1_000, 101.0)],
+        );
+        let data = Dataset::new(
+            Dataset::build_meta("binance", "1m", 0, 10_000, "test"),
+            bars,
+        );
         let config = RunConfig {
             symbols: vec!["BTCUSDT".into()],
             ..RunConfig::default()

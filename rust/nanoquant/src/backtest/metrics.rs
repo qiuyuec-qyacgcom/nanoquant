@@ -15,7 +15,10 @@ pub fn compute(
     initial_equity: f64,
     trials: usize,
 ) -> Value {
-    let final_equity = equity.last().map(|(_, value)| *value).unwrap_or(initial_equity);
+    let final_equity = equity
+        .last()
+        .map(|(_, value)| *value)
+        .unwrap_or(initial_equity);
     let total_return_pct = if initial_equity > 0.0 {
         (final_equity / initial_equity - 1.0) * 100.0
     } else {
@@ -34,8 +37,16 @@ pub fn compute(
     let trade_returns: Vec<f64> = trades.iter().map(|trade| trade.pnl_pct).collect();
     let wins = trades.iter().filter(|trade| trade.pnl > 0.0).count();
     let losses = trades.iter().filter(|trade| trade.pnl <= 0.0).count();
-    let gross_win: f64 = trades.iter().filter(|trade| trade.pnl > 0.0).map(|trade| trade.pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|trade| trade.pnl <= 0.0).map(|trade| trade.pnl.abs()).sum();
+    let gross_win: f64 = trades
+        .iter()
+        .filter(|trade| trade.pnl > 0.0)
+        .map(|trade| trade.pnl)
+        .sum();
+    let gross_loss: f64 = trades
+        .iter()
+        .filter(|trade| trade.pnl <= 0.0)
+        .map(|trade| trade.pnl.abs())
+        .sum();
     let profit_factor = if gross_loss > 0.0 {
         gross_win / gross_loss
     } else if gross_win > 0.0 {
@@ -51,11 +62,19 @@ pub fn compute(
     let sqn = if trade_returns.len() >= 2 {
         let mean = trade_returns.iter().sum::<f64>() / trade_returns.len() as f64;
         let sd = standard_deviation(&trade_returns);
-        if sd > 0.0 { mean / sd * (trade_returns.len() as f64).sqrt() } else { 0.0 }
+        if sd > 0.0 {
+            mean / sd * (trade_returns.len() as f64).sqrt()
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
-    let win_rate = if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 };
+    let win_rate = if trades.is_empty() {
+        0.0
+    } else {
+        wins as f64 / trades.len() as f64
+    };
     let avg_bars = if trades.is_empty() {
         0.0
     } else {
@@ -151,9 +170,17 @@ fn ratio(returns: &[f64], periods_per_year: f64, downside: bool) -> f64 {
     }
     let mean = returns.iter().sum::<f64>() / returns.len() as f64;
     let denominator = if downside {
-        let squares: f64 = returns.iter().filter(|value| **value < 0.0).map(|value| value * value).sum();
+        let squares: f64 = returns
+            .iter()
+            .filter(|value| **value < 0.0)
+            .map(|value| value * value)
+            .sum();
         let count = returns.iter().filter(|value| **value < 0.0).count();
-        if count == 0 { 0.0 } else { (squares / count as f64).sqrt() }
+        if count == 0 {
+            0.0
+        } else {
+            (squares / count as f64).sqrt()
+        }
     } else {
         standard_deviation(returns)
     };
@@ -169,7 +196,11 @@ fn standard_deviation(values: &[f64]) -> f64 {
         return 0.0;
     }
     let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / (values.len() - 1) as f64;
+    let variance = values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / (values.len() - 1) as f64;
     variance.sqrt()
 }
 
@@ -220,7 +251,12 @@ fn skewness(values: &[f64]) -> f64 {
         return 0.0;
     }
     let n = values.len() as f64;
-    values.iter().map(|value| ((value - mean) / sd).powi(3)).sum::<f64>() * n / ((n - 1.0) * (n - 2.0))
+    values
+        .iter()
+        .map(|value| ((value - mean) / sd).powi(3))
+        .sum::<f64>()
+        * n
+        / ((n - 1.0) * (n - 2.0))
 }
 
 fn kurtosis(values: &[f64]) -> f64 {
@@ -233,7 +269,11 @@ fn kurtosis(values: &[f64]) -> f64 {
         return 3.0;
     }
     let n = values.len() as f64;
-    values.iter().map(|value| ((value - mean) / sd).powi(4)).sum::<f64>() / n
+    values
+        .iter()
+        .map(|value| ((value - mean) / sd).powi(4))
+        .sum::<f64>()
+        / n
 }
 
 /// Bailey & López de Prado 的 Deflated Sharpe 近似。
@@ -261,10 +301,11 @@ fn erf(value: f64) -> f64 {
     let sign = if value < 0.0 { -1.0 } else { 1.0 };
     let x = value.abs();
     let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let y = 1.0 - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
-        + 0.254_829_592)
-        * t
-        * (-x * x).exp();
+    let y = 1.0
+        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
+            + 0.254_829_592)
+            * t
+            * (-x * x).exp();
     sign * y
 }
 

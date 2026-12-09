@@ -73,7 +73,6 @@ pub enum RejectReason {
     ThinDepth,
 }
 
-
 /// 准入结果；保留全部拒绝原因便于审计。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Admission {
@@ -120,7 +119,6 @@ pub fn admit(policy: &UniversePolicy, candidate: &UniverseCandidate) -> Admissio
     }
     Admission { reasons }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -355,5 +353,4 @@ mod tests {
         candidate.depth_usd = 0.0;
         assert!(admit(&policy, &candidate).admitted());
     }
-
 }

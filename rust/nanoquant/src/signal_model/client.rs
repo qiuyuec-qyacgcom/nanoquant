@@ -101,13 +101,8 @@ impl ModelClient {
 
     /// 请求一帧信号；超时/崩溃/非法输出都返回结构化错误。
     pub async fn evaluate(&mut self, frame: &FeatureFrame) -> Result<SignalBatch, ModelError> {
-        let batch = evaluate_io(
-            &mut self.io.stdin,
-            &mut self.io.stdout,
-            frame,
-            self.timeout,
-        )
-        .await?;
+        let batch =
+            evaluate_io(&mut self.io.stdin, &mut self.io.stdout, frame, self.timeout).await?;
         batch.validate(frame.as_of, &self.version)?;
         Ok(batch)
     }
@@ -187,10 +182,7 @@ mod tests {
     async fn evaluate_io_rejects_malformed_reply() {
         let (mut client_writer, _server_reader) = tokio::io::duplex(4096);
         let (mut server_writer, mut client_reader) = tokio::io::duplex(4096);
-        server_writer
-            .write_all(&5u32.to_be_bytes())
-            .await
-            .unwrap();
+        server_writer.write_all(&5u32.to_be_bytes()).await.unwrap();
         server_writer.write_all(b"nope!").await.unwrap();
         let error = evaluate_io(
             &mut client_writer,
@@ -232,6 +224,5 @@ mod tests {
         server_reader.read_exact(&mut length).await.unwrap();
         let mut payload = vec![0u8; u32::from_be_bytes(length) as usize];
         server_reader.read_exact(&mut payload).await.unwrap();
-
     }
 }

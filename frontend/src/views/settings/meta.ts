@@ -5,13 +5,8 @@ export const PLAIN_HINTS: Record<string, string> = {
   cycle_interval_sec: '多久扫描一次行情；15 秒以上，间隔越短越耗交易所额度',
   max_symbols_per_cycle: '每轮最多检查几个标的（按标的池顺序）',
   scan_concurrency: '同时拉几路 K 线；只影响信号新旧，不增加请求数',
-  max_positions: '最多同时持有几个仓位',
-
-  margin_pct: '单仓保证金中心值；引擎按 ATR 波动率在 0.25–2 倍内缩放，AI 只缩下单数量',
   local_leverage_base: '波动与评分都中性时的杠杆；实际值再按 ATR 与评分加减并夹在上下限内',
   local_leverage_score_weight: '评分每高出中性值 1.0 就多加这么多倍杠杆；0=评分不影响杠杆',
-  max_exposure_pct: '所有持仓名义额合计最多是权益的几倍',
-  max_same_direction: '同一方向最多同时持有几个仓；0=不限制',
   daily_loss_limit_pct: '当天亏到这个比例就停止开新仓',
   max_drawdown_pct: '权益从最高点回撤到这个比例就停机',
 
@@ -26,7 +21,6 @@ export const PLAIN_HINTS: Record<string, string> = {
 
 export const BASE_META: Record<string, FieldMeta> = {
 
-  category_exposure_limit_pct: { label: '相关性组敞口', unit: '%', hint: 'BTC/ETH/主流/山寨 各组名义额占权益上限；山寨彼此高度相关，0=关闭' },
   auto_protect_external: {
     label: '自动补挂保护单',
     hint: '发现没有止损/止盈的外部（手动）仓位时，自动按 ATR 挂保护单；默认关，先告警由人决定更稳',
@@ -40,16 +34,10 @@ export const BASE_META: Record<string, FieldMeta> = {
   },
   max_symbols_per_cycle: { label: '每轮扫描标的', unit: '个', hint: '按信号分从标的池取前 N 个' },
   scan_concurrency: { label: '扫描并发', unit: '路', hint: '串行时 12 个标的约 2.2s；并发只降延迟，不增加权重' },
-  max_positions: { label: '最大同时持仓', unit: '个', hint: '同时持有的最大仓位数；与「同向持仓上限」同时生效，取更小值' },
   trading_windows: {
     label: '交易时段',
     widget: 'time-windows',
     hint: '只在时段内开新仓，持仓管理不受限；勾选「全天」即 00:00-24:00，支持跨夜与多段',
-  },
-  margin_windows: {
-    label: '时段保证金系数',
-    widget: 'json',
-    hint: '按北京时间配置三项：12:00-18:00=1.0，其余时段=0.5；只调保证金大小，不禁止开仓',
   },
   loss_signature: {
     label: '败率特征门禁',
@@ -98,16 +86,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   recv_window_ms: { label: '签名有效窗口', unit: 'ms', hint: '建议 5000，系统时钟漂移时调大' },
   close_on_halt: { label: '熔断时平仓', hint: '关闭则只锁新开仓，不动已有持仓' },
 
-  margin_pct: {
-    label: '单仓保证金中枢',
-    unit: '%',
-    hint: '中心值 = 权益 × 该比例；引擎按 ATR 波动率在 0.25–2 倍内缩放，最终仍受可用余额与最小名义额约束；AI 只能缩下单数量',
-  },
-  max_trade_risk_pct: {
-    label: '单笔风险上限',
-    unit: '%',
-    hint: '按「保证金占比 × 杠杆 × 止损距离」估算的单笔权益风险；超过该值时自动压缩保证金，0=关闭',
-  },
   tradfi_entry_enabled: {
     label: '允许 TradFi 开仓',
     hint: '股票/商品类永续开关；关闭时只交易加密标的，换池扫描也会把 TradFi 替换掉',
@@ -140,11 +118,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '单仓资金止盈',
     unit: '%',
     hint: '按保证金收益率止盈：该仓位盈利达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
-  },
-  correlation_clusters: {
-    label: '同标的相关组',
-    widget: 'json',
-    hint: '同一标的的杠杆/反向 ETF 组合，例如 [["SOXL","SOXS"]]；组内禁止同时持仓',
   },
   local_leverage_base: {
     label: '本地杠杆基准',
@@ -245,22 +218,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '最长持仓小时',
     unit: 'h',
     hint: '持仓超过该时长仍未止盈/止损时直接市价离场，避免水下仓位长期占用；0=关闭',
-  },
-  max_exposure_pct: { label: '总敞口上限', unit: '%', hint: '所有持仓名义额 / 权益' },
-  max_same_direction: {
-    label: '同向持仓上限',
-    unit: '个',
-    hint: '0=不限制；与「最大持仓」同时生效，取更小值；币种高度相关，小资金建议设 1',
-  },
-  correlation_limit: {
-    label: '高相关同向上限',
-    unit: '个',
-    hint: '同向高相关币种最多几个；BTC/ETH/SOL 视为同一簇，其余按基础资产归组；1–5',
-  },
-  direction_exposure_limit_pct: {
-    label: '同向敞口上限',
-    unit: '%',
-    hint: '同一方向持仓名义额（含本次）/ 权益；与总敞口上限同时生效，取更小值',
   },
   daily_loss_limit_pct: { label: '日内亏损上限', unit: '%', hint: '触发后当日停止开新仓' },
   max_drawdown_pct: { label: '最大回撤', unit: '%', hint: '基于权益峰值' },

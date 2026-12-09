@@ -94,10 +94,7 @@ fn wait_for_lock<T>(
     }
 }
 
-async fn review_entry(
-    state: AiState,
-    proposal: EntryProposal,
-) -> Result<ReviewDecision, String> {
+async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewDecision, String> {
     let strategy_cfg = match state.db.setting("strategy") {
         Ok(value) => value.unwrap_or(Value::Null),
         Err(error) => {
@@ -110,18 +107,6 @@ async fn review_entry(
         .and_then(Value::as_str)
         .unwrap_or("15m")
         .to_string();
-    let profile = {
-        let conn = state
-            .db
-            .conn
-            .lock()
-            .map_err(|_| "数据库锁不可用".to_string())?;
-        let profile = crate::strategies::profile_for(&conn, &proposal.symbol);
-        if let Some(profile) = &profile {
-            crate::strategies::mark_applied(&conn, profile);
-        }
-        profile
-    };
     let snapshot = state
         .market
         .snapshot(&proposal.symbol, &interval)
@@ -157,10 +142,6 @@ async fn review_entry(
     }
     // 瘦身档位只压缩注入上下文，不改 prompt 文本与输出上限。
     let slim = cfg.prompt_profile == "slim";
-    let st = profile
-        .as_ref()
-        .map(crate::strategies::compact)
-        .unwrap_or(Value::Null);
     let news = if cfg.inject_news {
         crate::news::digest_rows(&state.db, Some(&proposal.symbol), if slim { 4 } else { 8 })
     } else {
@@ -230,12 +211,10 @@ async fn review_entry(
             "mark_price": proposal.mark_price,
         })
     });
-    let margin_base = risk
-        .get("margin_pct")
-        .and_then(Value::as_f64)
-        .unwrap_or(20.0);
-    let margin_min = (margin_base - 5.0).max(0.0);
-    let margin_max = (margin_base + 5.0).min(100.0);
+    // 单仓全仓：保证金固定 100%，AI 不再收到可调保证金区间。
+    let margin_base = 100.0;
+    let margin_min = 100.0;
+    let margin_max = 100.0;
     let mut context = json!({
         "analysis_order": [
             "loss_signature",
@@ -244,8 +223,6 @@ async fn review_entry(
             "news_sentiment",
             "quant_signal"
         ],
-        "strategy": profile,
-        "st": st,
         "loss_signature_rubric": loss_signature_rubric,
         "loss_metrics": proposal.loss_values,
         "symbol": proposal.symbol,
@@ -347,15 +324,9 @@ async fn review_entry(
             (retry, decision)
         }
     };
-    let side_lock = profile
-        .as_ref()
-        .and_then(|profile| profile.get("filters"))
-        .and_then(|filters| filters.get("side"))
-        .and_then(Value::as_str)
-        .unwrap_or("any");
     // AI 新协议字段照常落在审计里；`use_invalidation_price` / `use_entry_price`
     // 只在消费点（快速风控、限价开仓）决定是否采用，复核出口不得清空。
-    let mut reviewed = decision_to_review(&proposal, side_lock, &decision, &loss_codes)?;
+    let mut reviewed = decision_to_review(&proposal, &decision, &loss_codes)?;
     reviewed.latency = AiLatency {
         provider_ms: Some(provider_ms),
         parse_ms: Some(parse_ms),
@@ -381,7 +352,6 @@ fn fill_default_valid_bars(mut reviewed: ReviewDecision, strategy_cfg: &Value) -
     }
     reviewed
 }
-
 
 fn reject(reason: impl Into<String>) -> ReviewDecision {
     ReviewDecision {
@@ -449,7 +419,6 @@ fn reject_with(
 /// - hold/reject/空动作 → 拒绝（fail-closed）。
 fn decision_to_review(
     proposal: &EntryProposal,
-    side_lock: &str,
     decision: &ai_client::Decision,
     allowed_codes: &[String],
 ) -> Result<ReviewDecision, String> {
@@ -488,7 +457,10 @@ fn decision_to_review(
     };
     let Some(side) = action_side else {
         let reason = if decision.reason.trim().is_empty() {
-            format!("AI 未批准开仓（{}），按 fail-closed 不开仓", decision.action)
+            format!(
+                "AI 未批准开仓（{}），按 fail-closed 不开仓",
+                decision.action
+            )
         } else {
             format!(
                 "AI 未批准开仓（{}），按 fail-closed 不开仓：{}",
@@ -506,12 +478,6 @@ fn decision_to_review(
             decision,
             &[],
         ));
-    }
-    if side_lock == "long" && side == "short" {
-        return Ok(reject_with("策略只允许做多，AI 方向相反", decision, &[]));
-    }
-    if side_lock == "short" && side == "long" {
-        return Ok(reject_with("策略只允许做空，AI 方向相反", decision, &[]));
     }
     let (invalidation_text, risk_text) = text_fields(decision);
     Ok(ReviewDecision {
@@ -590,15 +556,12 @@ mod tests {
         }
     }
 
-    /// 兼容旧测试的 4 参数写法：第四参数（原 min_entry_rr）已无消费者。
     fn decision_to_review(
         proposal: &EntryProposal,
-        side_lock: &str,
         decision: &ai_client::Decision,
-        _legacy_min_entry_rr: f64,
     ) -> Result<ReviewDecision, String> {
         let codes: Vec<String> = (1..=8).map(|index| format!("S{index}")).collect();
-        super::decision_to_review(proposal, side_lock, decision, &codes)
+        super::decision_to_review(proposal, decision, &codes)
     }
 
     #[test]
@@ -606,7 +569,7 @@ mod tests {
         let mut item = decision("hold", 0.9);
         item.invalidation = "   ".to_string();
         item.risk_flags = vec!["  ".to_string()];
-        let hold = decision_to_review(&proposal("long"), "any", &item, 0.8).unwrap();
+        let hold = decision_to_review(&proposal("long"), &item).unwrap();
         assert_eq!(
             hold.action,
             ReviewAction::Reject,
@@ -620,7 +583,7 @@ mod tests {
         opened.data_quality = Some(0.1);
         opened.invalidation = "\t ".to_string();
         opened.risk_flags = vec![" ".to_string(), String::new()];
-        let opened = decision_to_review(&proposal("long"), "any", &opened, 0.8).unwrap();
+        let opened = decision_to_review(&proposal("long"), &opened).unwrap();
         assert_eq!(opened.action, ReviewAction::Agree);
         assert_eq!(
             opened.invalidation_text, None,
@@ -631,7 +594,7 @@ mod tests {
         let mut mixed = decision("hold", 0.9);
         mixed.invalidation = " 跌破 EMA ".to_string();
         mixed.risk_flags = vec![" ".to_string(), " 上方套牢 ".to_string(), String::new()];
-        let mixed = decision_to_review(&proposal("long"), "any", &mixed, 0.8).unwrap();
+        let mixed = decision_to_review(&proposal("long"), &mixed).unwrap();
         assert_eq!(
             mixed.invalidation_text.as_deref(),
             Some("跌破 EMA"),
@@ -648,7 +611,7 @@ mod tests {
     fn gate_hits_reject_even_when_ai_opens() {
         let mut item = decision("open_long", 0.9);
         item.gate_hits = vec!["S1".to_string(), "S3".to_string()];
-        let result = decision_to_review(&proposal("long"), "any", &item, 0.8).unwrap();
+        let result = decision_to_review(&proposal("long"), &item).unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(result.reason.contains("AI 命中败率特征拒"));
         assert!(result.reason.contains("S1"));
@@ -657,13 +620,9 @@ mod tests {
 
     #[test]
     fn ai_cannot_change_direction() {
-        let result = decision_to_review(
-            &proposal("long"),
-            "any",
-            &decision("open_short", 0.9),
-            0.8,
-        )
-        .unwrap();
+        let result =
+            decision_to_review(&proposal("long"), &decision("open_short", 0.9))
+                .unwrap();
         assert_eq!(result.action, ReviewAction::Reject);
         assert!(
             result.reason.contains("不一致"),
@@ -673,52 +632,17 @@ mod tests {
     }
 
     #[test]
-    fn long_side_lock_rejects_opposite_ai_entry() {
-        let result = decision_to_review(
-            &proposal("short"),
-            "long",
-            &decision("open_short", 0.8),
-            0.8,
-        )
-        .unwrap();
-        assert_eq!(result.action, ReviewAction::Reject);
-        assert!(result.reason.contains("只允许做多"));
-    }
-
-    #[test]
-    fn short_side_lock_rejects_opposite_ai_entry() {
-        let result = decision_to_review(
-            &proposal("long"),
-            "short",
-            &decision("open_long", 0.8),
-            0.8,
-        )
-        .unwrap();
-        assert_eq!(result.action, ReviewAction::Reject);
-        assert!(result.reason.contains("只允许做空"));
-    }
-
-    #[test]
     fn matching_ai_entry_is_approved() {
-        let result = decision_to_review(
-            &proposal("long"),
-            "long",
-            &decision("open_long", 0.8),
-            0.8,
-        )
-        .unwrap();
+        let result =
+            decision_to_review(&proposal("long"), &decision("open_long", 0.8))
+                .unwrap();
         assert_eq!(result.action, ReviewAction::Agree);
     }
 
     #[test]
     fn hold_without_gate_hits_is_rejected() {
-        let hold = decision_to_review(
-            &proposal("long"),
-            "any",
-            &decision("hold", 0.9),
-            0.8,
-        )
-        .unwrap();
+        let hold =
+            decision_to_review(&proposal("long"), &decision("hold", 0.9)).unwrap();
         assert_eq!(hold.action, ReviewAction::Reject);
         assert!(hold.reason.contains("未批准开仓"), "{}", hold.reason);
     }
@@ -728,7 +652,7 @@ mod tests {
         let mut item = decision("open_long", 0.9);
         item.data_quality = Some(0.1);
         item.rr_target = Some(0.1);
-        let result = decision_to_review(&proposal("long"), "long", &item, 0.8).unwrap();
+        let result = decision_to_review(&proposal("long"), &item).unwrap();
         assert_eq!(result.action, ReviewAction::Agree, "dq/rr 不再拥有否决权");
         assert_eq!(result.data_quality, Some(0.1), "自评分仍落审计");
         assert_eq!(result.rr_target, Some(0.1), "自估盈亏比仍落审计");
@@ -742,8 +666,6 @@ mod tests {
             r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5,"decision_schema_version":2}',0);
                INSERT INTO app_settings VALUES('risk','{"max_leverage":20}',0);
                INSERT INTO app_settings VALUES('strategy','{"timeframe":"15m"}',0);
-               INSERT INTO strategy_profiles VALUES(1,'突破追多','','放量突破后等回踩再进',1,10,'{"symbols":["BTCUSDT"],"side":"long"}',1,1);
-
 
                INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1','','deepseek-v4',0.2,1024,'auto',5,1,1,10,'primary','{}',1,1);"#,
         ).unwrap();
@@ -977,15 +899,12 @@ mod tests {
         let reviewer = EngineAiReviewer::new(state, None);
         let reviewed = reviewer.review(&proposal("long")).unwrap();
         assert_eq!(reviewed.action, ReviewAction::Agree);
-        let applied: String = db
+        // 复核结束后数据库锁必须可再次获取：证明复核没有在事务里长时间持锁。
+        let locked: i64 = db
             .lock()
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='strategy_applied'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT 1", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(applied, "突破追多");
+        assert_eq!(locked, 1);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1038,9 +957,8 @@ mod tests {
     #[test]
     fn ai_cannot_change_side_leverage_margin_stop_or_take_profit() {
         let ai = decision("open_long", 0.9);
-        let reviewed = decision_to_review(&proposal("long"), "any", &ai, 0.8).unwrap();
+        let reviewed = decision_to_review(&proposal("long"), &ai).unwrap();
         assert_eq!(reviewed.action, ReviewAction::Agree);
-
 
         struct Fixed(ReviewDecision);
         impl crate::review::AiReviewer for Fixed {
@@ -1063,13 +981,7 @@ mod tests {
     #[test]
     fn hold_and_close_without_gate_hits_are_rejected() {
         for action in ["hold", "close"] {
-            let result = decision_to_review(
-                &proposal("long"),
-                "any",
-                &decision(action, 0.9),
-                0.8,
-            )
-            .unwrap();
+            let result = decision_to_review(&proposal("long"), &decision(action, 0.9)).unwrap();
             assert_eq!(
                 result.action,
                 ReviewAction::Reject,
@@ -1078,7 +990,6 @@ mod tests {
             assert_eq!(result.scale, None);
         }
     }
-
 
     struct CapturingTransport {
         bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
@@ -1118,10 +1029,7 @@ mod tests {
         }
     }
 
-    async fn review_with_profile(
-        profile: Option<&str>,
-        tag: &str,
-    ) -> (ReviewDecision, Value) {
+    async fn review_with_profile(profile: Option<&str>, tag: &str) -> (ReviewDecision, Value) {
         let path = std::env::temp_dir().join(format!("nq-ai-review-inject-{tag}.db"));
         let db = fixture(&path);
         let mut ai_value = json!({
@@ -1170,7 +1078,6 @@ mod tests {
                 .unwrap();
         (reviewed, context)
     }
-
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slim_profile_limits_klines() {

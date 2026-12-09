@@ -96,8 +96,7 @@ pub fn build_frame(
     // 24h 收益按主周期 bar 数换算；1h 周期等价于原来的 24 根窗口。
     let interval_ms = crate::history::interval_ms(timeframe).unwrap_or(3_600_000);
     for market in markets {
-        if let Some(value) =
-            return_24h(primary_candles(market, timeframe, candles_1h), interval_ms)
+        if let Some(value) = return_24h(primary_candles(market, timeframe, candles_1h), interval_ms)
         {
             returns.insert(market.symbol.clone(), value);
         }
@@ -131,7 +130,6 @@ pub fn build_frame(
     };
     feature_store::build_frame(as_of_ms, mode, inputs, context)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -193,12 +191,16 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             "range",
-
             &extras,
         )
         .unwrap();
         assert_eq!(build.frame.symbols.len(), 2);
-        let aaa: &SymbolFeatures = build.frame.symbols.iter().find(|s| s.symbol == "AAAUSDT").unwrap();
+        let aaa: &SymbolFeatures = build
+            .frame
+            .symbols
+            .iter()
+            .find(|s| s.symbol == "AAAUSDT")
+            .unwrap();
         assert_eq!(aaa.candles_1h.len(), 120);
         assert!(aaa.cross_section_rank.is_some(), "全市场截面排名必须写入");
         assert_eq!(aaa.listing_age_days, Some(400));
@@ -226,7 +228,6 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 "range",
-
                 &extras,
             )
             .unwrap();
@@ -278,7 +279,6 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             "unknown",
-
             &SymbolExtras::default(),
         )
         .unwrap();

@@ -137,8 +137,7 @@ pub fn build_frame(
         let (candles_1h, dropped_1h) = closed_bars(&to_bars(&input.candles_1h, HOUR_MS), as_of_ms);
         let (candles_4h, dropped_4h) =
             closed_bars(&to_bars(&input.candles_4h, FOUR_HOURS_MS), as_of_ms);
-        let (candles_1d, dropped_1d) =
-            closed_bars(&to_bars(&input.candles_1d, DAY_MS), as_of_ms);
+        let (candles_1d, dropped_1d) = closed_bars(&to_bars(&input.candles_1d, DAY_MS), as_of_ms);
         dropped_future_bars += dropped_1h + dropped_4h + dropped_1d;
         symbols.push(SymbolFeatures {
             symbol: input.symbol,
@@ -336,12 +335,18 @@ mod tests {
     fn frame_hash_is_stable_for_same_as_of() {
         let left = build_frame(AS_OF_MS, "live", vec![input()], market()).unwrap();
         let right = build_frame(AS_OF_MS, "live", vec![input()], market()).unwrap();
-        assert_eq!(frame_hash(&left.frame).unwrap(), frame_hash(&right.frame).unwrap());
+        assert_eq!(
+            frame_hash(&left.frame).unwrap(),
+            frame_hash(&right.frame).unwrap()
+        );
 
         let mut changed_input = input();
         changed_input.candles_1h[1].close = 101.5;
         let changed = build_frame(AS_OF_MS, "live", vec![changed_input], market()).unwrap();
-        assert_ne!(frame_hash(&left.frame).unwrap(), frame_hash(&changed.frame).unwrap());
+        assert_ne!(
+            frame_hash(&left.frame).unwrap(),
+            frame_hash(&changed.frame).unwrap()
+        );
     }
 
     #[test]
@@ -410,7 +415,9 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM feature_frames", [], |row| row.get(0))
             .unwrap();
         let snapshots: i64 = conn
-            .query_row("SELECT COUNT(*) FROM feature_snapshots", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM feature_snapshots", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(frames, 1);
         assert_eq!(snapshots, 1);

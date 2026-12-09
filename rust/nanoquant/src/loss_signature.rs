@@ -164,8 +164,8 @@ impl LossSignature {
         symbol: &str,
         timeframe: &str,
     ) -> bool {
-        let side_ok = self.scope_side.trim().is_empty()
-            || self.scope_side.eq_ignore_ascii_case(side.trim());
+        let side_ok =
+            self.scope_side.trim().is_empty() || self.scope_side.eq_ignore_ascii_case(side.trim());
         let regime_ok = self.scope_regime.trim().is_empty()
             || self.scope_regime.eq_ignore_ascii_case(regime.trim());
         let symbol_ok = self.scope_symbol.trim().is_empty()
@@ -222,8 +222,10 @@ fn ensure_column(
         .any(|name| name == column);
     drop(stmt);
     if !exists {
-        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition};"))
-            .map_err(|error| format!("给 {table} 补列 {column} 失败: {error}"))?;
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))
+        .map_err(|error| format!("给 {table} 补列 {column} 失败: {error}"))?;
     }
     Ok(())
 }
@@ -295,7 +297,12 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS ix_loss_signature_candidates_status ON loss_signature_candidates(status, ts);",
     )
     .map_err(|error| format!("建表 loss_signatures 失败: {error}"))?;
-    ensure_column(conn, "loss_signatures", "operator", "TEXT NOT NULL DEFAULT 'gt'")?;
+    ensure_column(
+        conn,
+        "loss_signatures",
+        "operator",
+        "TEXT NOT NULL DEFAULT 'gt'",
+    )?;
     ensure_column(
         conn,
         "loss_signatures",
@@ -358,14 +365,98 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
 }
 
 /// 种子只是初始库数据，后续新增/删除特征不需要改代码。
-fn seed_rows() -> [(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, f64, f64, f64, i64, &'static str); 6] {
+fn seed_rows() -> [(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    f64,
+    f64,
+    f64,
+    i64,
+    &'static str,
+); 6] {
     [
-        ("S1", "入场波动不足", "atr_pct", OPERATOR_LT, "volatility", "pct", 1.47, 83.3, 38.8, 72, "ATR 低于 1.47% 的低波动样本历史亏损率 83.3%；阈值需按当前 ATR 周期重标"),
-        ("S2", "信号边际过薄", "expected_edge_bps", OPERATOR_LT, "edge", "bps", 56.0, 67.4, 22.9, 86, "expected_edge_bps 不高于 56 的样本亏损率 67.4%"),
-        ("S3", "追价（贴区间不利端）", "chase_distance_pct", OPERATOR_LT, "position", "pct", 0.73, 58.6, 14.1, 70, "离 24h 不利端距离不高于 0.73% 的追价样本；待生产口径重新标定"),
-        ("S4", "逆势进场", "trend_consistency", OPERATOR_LT, "trend", "ratio", 0.42, 57.8, 13.3, 83, "近 12 根 bar 同向占比不高于 0.42 的逆势样本亏损率 57.8%"),
-        ("S5", "流动性差", "spread_bps", OPERATOR_GT, "liquidity", "bps", 6.36, 52.9, 8.3, 70, "spread_bps 不低于 6.36；三种 TP/SL 结构下复算为负提升，转 active 前必须重标"),
-        ("S6", "缩量进场", "volume_impact", OPERATOR_LT, "volume", "ratio", 0.72, 51.0, 6.5, 104, "入场 bar 量能冲击不高于 0.72 的缩量样本亏损率 51.0%"),
+        (
+            "S1",
+            "入场波动不足",
+            "atr_pct",
+            OPERATOR_LT,
+            "volatility",
+            "pct",
+            1.47,
+            83.3,
+            38.8,
+            72,
+            "ATR 低于 1.47% 的低波动样本历史亏损率 83.3%；阈值需按当前 ATR 周期重标",
+        ),
+        (
+            "S2",
+            "信号边际过薄",
+            "expected_edge_bps",
+            OPERATOR_LT,
+            "edge",
+            "bps",
+            56.0,
+            67.4,
+            22.9,
+            86,
+            "expected_edge_bps 不高于 56 的样本亏损率 67.4%",
+        ),
+        (
+            "S3",
+            "追价（贴区间不利端）",
+            "chase_distance_pct",
+            OPERATOR_LT,
+            "position",
+            "pct",
+            0.73,
+            58.6,
+            14.1,
+            70,
+            "离 24h 不利端距离不高于 0.73% 的追价样本；待生产口径重新标定",
+        ),
+        (
+            "S4",
+            "逆势进场",
+            "trend_consistency",
+            OPERATOR_LT,
+            "trend",
+            "ratio",
+            0.42,
+            57.8,
+            13.3,
+            83,
+            "近 12 根 bar 同向占比不高于 0.42 的逆势样本亏损率 57.8%",
+        ),
+        (
+            "S5",
+            "流动性差",
+            "spread_bps",
+            OPERATOR_GT,
+            "liquidity",
+            "bps",
+            6.36,
+            52.9,
+            8.3,
+            70,
+            "spread_bps 不低于 6.36；三种 TP/SL 结构下复算为负提升，转 active 前必须重标",
+        ),
+        (
+            "S6",
+            "缩量进场",
+            "volume_impact",
+            OPERATOR_LT,
+            "volume",
+            "ratio",
+            0.72,
+            51.0,
+            6.5,
+            104,
+            "入场 bar 量能冲击不高于 0.72 的缩量样本亏损率 51.0%",
+        ),
     ]
 }
 
@@ -389,8 +480,19 @@ fn migrate_seed_rows_v2(conn: &Connection) -> Result<(), String> {
         return Ok(());
     }
     let now = crate::now();
-    for (code, _name, feature_key, operator, _category, _unit, threshold, _loss, _lift, _n, description) in
-        seed_rows()
+    for (
+        code,
+        _name,
+        feature_key,
+        operator,
+        _category,
+        _unit,
+        threshold,
+        _loss,
+        _lift,
+        _n,
+        description,
+    ) in seed_rows()
     {
         conn.execute(
             "UPDATE loss_signatures SET rule_kind=?1, operator=?2, threshold=?3, description=?4, \
@@ -447,7 +549,20 @@ fn remove_seed_s7_v3(conn: &Connection) -> Result<(), String> {
 
 pub(crate) fn seed(conn: &Connection) -> Result<(), String> {
     let now = crate::now();
-    for (code, name, feature_key, operator, category, unit, threshold, loss_rate, lift_pp, n, description) in seed_rows() {
+    for (
+        code,
+        name,
+        feature_key,
+        operator,
+        category,
+        unit,
+        threshold,
+        loss_rate,
+        lift_pp,
+        n,
+        description,
+    ) in seed_rows()
+    {
         let evidence = json!({
             "n": n,
             "loss_rate": loss_rate,
@@ -827,9 +942,11 @@ impl Default for ObservationConfig {
 
 pub(crate) fn observation_config(conn: &Connection) -> ObservationConfig {
     let value: Option<String> = conn
-        .query_row("SELECT value FROM app_settings WHERE key='loss_signature'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='loss_signature'",
+            [],
+            |row| row.get(0),
+        )
         .optional()
         .ok()
         .flatten();
@@ -1006,7 +1123,13 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
     let latency = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let (features, summary, ai_matched, model, error) = match ai {
         Ok(value) => (value.0, value.1, value.2, value.3, String::new()),
-        Err(error) => (BTreeMap::new(), String::new(), Vec::new(), String::new(), error),
+        Err(error) => (
+            BTreeMap::new(),
+            String::new(),
+            Vec::new(),
+            String::new(),
+            error,
+        ),
     };
     // AI 可能返回同义键、结果泄漏键或无法回测的键；
     // 只保留入场时可得、已归一化的键，并且必须能在 entry 中计算或已被库使用。
@@ -1014,8 +1137,7 @@ pub(crate) async fn observe_loss(state: &AiState, trade_id: i64) -> Result<(), S
         .into_iter()
         .filter(|(key, _)| {
             entry_feature_allowed(key)
-                && (measurable.contains(key)
-                    || active.iter().any(|s| s.feature_key == *key))
+                && (measurable.contains(key) || active.iter().any(|s| s.feature_key == *key))
         })
         .map(|(key, (value, note, operator))| {
             let operator = loss_operator_for(&key, &operator);
@@ -1115,14 +1237,20 @@ async fn ai_observe(
 > {
     let selected = {
         let conn = state.db.lock();
-        conn.query_row("SELECT value FROM app_settings WHERE key='evolution'", [], |row| {
-            row.get::<_, String>(0)
-        })
+        conn.query_row(
+            "SELECT value FROM app_settings WHERE key='evolution'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
         .optional()
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|cfg| cfg.get("model_id").and_then(Value::as_str).map(str::to_string))
+        .and_then(|cfg| {
+            cfg.get("model_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "auto".to_string())
     };
     let (cfg, chain) = provider_chain_for_model(state, &selected);
@@ -1130,7 +1258,10 @@ async fn ai_observe(
         return Err("未配置可用的 AI 模型".to_string());
     }
     let messages = vec![
-        ChatMessage::new("system", "你是交易亏损归因助手。只输出 JSON，不生成规则、不建议放宽风控。"),
+        ChatMessage::new(
+            "system",
+            "你是交易亏损归因助手。只输出 JSON，不生成规则、不建议放宽风控。",
+        ),
         ChatMessage::new("user", &context.to_string()),
     ];
     let mut call = ChatCall::new(&messages, "loss_signature_observe");
@@ -1158,7 +1289,11 @@ async fn ai_observe(
             if !value.is_finite() {
                 continue;
             }
-            let note = item.get("note").and_then(Value::as_str).unwrap_or("").to_string();
+            let note = item
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let operator = item
                 .get("operator")
                 .and_then(Value::as_str)
@@ -1168,7 +1303,11 @@ async fn ai_observe(
             features.insert(key.to_string(), (value, note, operator));
         }
     }
-    let summary = data.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
+    let summary = data
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let existing = json_keys(&json!(data.get("existing").cloned().unwrap_or(Value::Null)));
     Ok((features, summary, existing, outcome.model))
 }
@@ -1184,10 +1323,7 @@ fn seed_candidates(
         if !entry_feature_allowed(key) {
             continue;
         }
-        if active
-            .iter()
-            .any(|signature| signature.feature_key == *key)
-        {
+        if active.iter().any(|signature| signature.feature_key == *key) {
             continue;
         }
         let existing: Option<(i64, String, i64, String, f64, String)> = conn
@@ -1221,12 +1357,8 @@ fn seed_candidates(
             // 6 条时先做一次 lift 早停：命中组亏率不比对照组高 3pp 的假设
             // 继续等 10 条只会浪费观察名额。
             if sample_n >= 6 && sample_n < min_samples {
-                let stats = candidate_control_stats(
-                    conn,
-                    key.as_str(),
-                    fixed_operator.as_str(),
-                    threshold,
-                );
+                let stats =
+                    candidate_control_stats(conn, key.as_str(), fixed_operator.as_str(), threshold);
                 let control_n = stats["control_n"].as_i64().unwrap_or(0);
                 let lift = stats["lift_pp"].as_f64().unwrap_or(0.0);
                 if control_n >= 10 && lift < 3.0 {
@@ -1361,8 +1493,7 @@ pub(crate) fn refresh_evidence_from_shadow(conn: &Connection) -> Result<(), Stri
         // 影子证据必须非退化：命中/对照组样本足够，且对照组不是几乎全亏/全赢。
         // 退化数据不据此判断 lift；但 active 规则若已积累足够样本仍退化，会自动停用。
         let valid = hit_n >= 20 && other_n >= 50 && (5.0..=95.0).contains(&other_rate);
-        let degenerate =
-            hit_n >= 20 && other_n >= 50 && !(5.0..=95.0).contains(&other_rate);
+        let degenerate = hit_n >= 20 && other_n >= 50 && !(5.0..=95.0).contains(&other_rate);
         let stale = valid && other_n >= 20 && lift < 3.0;
         let mut evidence = signature.evidence.clone();
         if let Some(object) = evidence.as_object_mut() {
@@ -1387,12 +1518,7 @@ pub(crate) fn refresh_evidence_from_shadow(conn: &Connection) -> Result<(), Stri
             "UPDATE loss_signatures SET evidence_json=?1, updated_at=?2, \
              status=CASE WHEN ?3 THEN 'stale' ELSE status END, \
              enabled=CASE WHEN ?3 THEN 0 ELSE enabled END WHERE id=?4",
-            params![
-                evidence.to_string(),
-                crate::now(),
-                auto_stale,
-                signature.id
-            ],
+            params![evidence.to_string(), crate::now(), auto_stale, signature.id],
         )
         .map_err(|error| format!("刷新败率签名证据失败: {error}"))?;
         if auto_stale {
@@ -1454,9 +1580,9 @@ pub(crate) fn candidate_control_stats(
         "lift_pp": null,
     });
     let cutoff = crate::now() - 30 * 86_400;
-    let mut stmt = match conn.prepare(
-        "SELECT pnl, features FROM trades WHERE closed_at>=?1 AND features IS NOT NULL",
-    ) {
+    let mut stmt = match conn
+        .prepare("SELECT pnl, features FROM trades WHERE closed_at>=?1 AND features IS NOT NULL")
+    {
         Ok(stmt) => stmt,
         Err(_) => return empty,
     };
@@ -1592,10 +1718,17 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .unwrap();
-        assert_eq!(scopes, (String::new(), String::new(), String::new(), String::new()));
+        assert_eq!(
+            scopes,
+            (String::new(), String::new(), String::new(), String::new())
+        );
         let loaded = load_all(&conn).unwrap();
         assert_eq!(
-            loaded.iter().find(|rule| rule.code == "SX").unwrap().scope_side,
+            loaded
+                .iter()
+                .find(|rule| rule.code == "SX")
+                .unwrap()
+                .scope_side,
             ""
         );
     }
@@ -1755,11 +1888,8 @@ mod tests {
                 row
             })
             .collect();
-        let hits = evaluate_library_values(
-            &signatures,
-            &LossSignatureOverride::default(),
-            &values(),
-        );
+        let hits =
+            evaluate_library_values(&signatures, &LossSignatureOverride::default(), &values());
         assert!(
             hits.is_empty(),
             "{:?}",
@@ -1785,12 +1915,10 @@ mod tests {
             1
         );
         let below = signature("X2", "custom_metric", OPERATOR_LT, 10.0);
-        assert!(evaluate_library_values(
-            &[below],
-            &LossSignatureOverride::default(),
-            &sample
-        )
-        .is_empty());
+        assert!(
+            evaluate_library_values(&[below], &LossSignatureOverride::default(), &sample)
+                .is_empty()
+        );
         sample.insert("custom_metric".to_string(), 8.0);
         assert_eq!(
             evaluate_library_values(
@@ -1863,11 +1991,8 @@ mod tests {
             ("volume_impact".to_string(), 0.3),
             ("vol_ratio".to_string(), 1.5),
         ]);
-        let hits = evaluate_library_values(
-            &signatures,
-            &LossSignatureOverride::default(),
-            &extreme,
-        );
+        let hits =
+            evaluate_library_values(&signatures, &LossSignatureOverride::default(), &extreme);
         let codes: HashSet<String> = hits.iter().map(|hit| hit.code.clone()).collect();
         for code in ["S1", "S2", "S3", "S4", "S5", "S6"] {
             assert!(codes.contains(code), "种子 {code} 应被命中");
@@ -1881,7 +2006,8 @@ mod tests {
         let all = load_all(&conn).unwrap();
         assert_eq!(all.len(), 6);
         assert!(
-            all.iter().all(|row| row.status == "pending" && !row.enabled),
+            all.iter()
+                .all(|row| row.status == "pending" && !row.enabled),
             "标定完成前种子不得自动生效"
         );
         let s1 = all.iter().find(|row| row.code == "S1").unwrap();
@@ -1949,10 +2075,8 @@ mod tests {
 
     #[test]
     fn historical_opened_samples_match_recorded_hits() {
-        let samples: Vec<Value> = serde_json::from_str(include_str!(
-            "../tests/fixtures/opened_samples.json"
-        ))
-        .unwrap();
+        let samples: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/opened_samples.json")).unwrap();
         assert_eq!(samples.len(), 22, "回归夹具必须是 22 条真实 opened 样本");
         let conn = Connection::open_in_memory().unwrap();
         ensure_tables(&conn).unwrap();
@@ -1972,11 +2096,8 @@ mod tests {
                 .iter()
                 .filter_map(|(key, value)| value.as_f64().map(|value| (key.clone(), value)))
                 .collect();
-            let hits = evaluate_library_values(
-                &signatures,
-                &LossSignatureOverride::default(),
-                &values,
-            );
+            let hits =
+                evaluate_library_values(&signatures, &LossSignatureOverride::default(), &values);
             let mut actual: Vec<&str> = hits.iter().map(|hit| hit.code.as_str()).collect();
             actual.sort_unstable();
             let mut expected: Vec<&str> = sample["expected"]
@@ -2058,7 +2179,10 @@ mod tests {
             .unwrap();
         assert_eq!(code, "S7");
         let ids: Value = serde_json::from_str(&ids).unwrap();
-        assert_eq!(ids.as_array().unwrap().len(), MIN_CANDIDATE_SAMPLES as usize);
+        assert_eq!(
+            ids.as_array().unwrap().len(),
+            MIN_CANDIDATE_SAMPLES as usize
+        );
         assert!(note.contains("达到最少证据门槛"));
         assert!(
             !load_active(&conn)
@@ -2311,7 +2435,16 @@ mod tests {
             &sample,
         );
         assert_eq!(hits.len(), 1);
-        record_hits(&conn, None, "BTCUSDT", "long", "gate", "test-decision", &hits).unwrap();
+        record_hits(
+            &conn,
+            None,
+            "BTCUSDT",
+            "long",
+            "gate",
+            "test-decision",
+            &hits,
+        )
+        .unwrap();
         let (code, phase, value, threshold): (String, String, f64, f64) = conn
             .query_row(
                 "SELECT code,phase,actual_value,threshold FROM loss_signature_hits LIMIT 1",
@@ -2338,12 +2471,16 @@ mod tests {
         record_hits(&conn, None, "BTCUSDT", "long", "gate", "d1", &hits).unwrap();
         record_hits(&conn, None, "BTCUSDT", "long", "gate", "d1", &hits).unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM loss_signature_hits", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM loss_signature_hits", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(count, 1, "同一 decision_id 只应记一次");
         record_hits(&conn, None, "BTCUSDT", "long", "gate", "d2", &hits).unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM loss_signature_hits", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM loss_signature_hits", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(count, 2, "不同 decision_id 应分别计数");
     }

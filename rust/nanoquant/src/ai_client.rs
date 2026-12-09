@@ -902,8 +902,6 @@ pub struct AiConfig {
     pub temperature: f64,
     pub inject_news: bool,
 
-
-
     /// 一轮周期里 AI 复核的派发预算（秒）：耗尽后不再发起新请求，
     /// 剩余候选直接按 fail-closed 拒绝；在途请求仍受 `timeout_sec` 约束。
     pub review_budget_sec: i64,
@@ -918,7 +916,6 @@ pub struct AiConfig {
     // AI 新协议字段：是否在复核出口透传失效价与入场价，默认关闭以保持旧行为。
     pub use_invalidation_price: bool,
     pub use_entry_price: bool,
-
 }
 
 impl Default for AiConfig {
@@ -936,9 +933,6 @@ impl Default for AiConfig {
             temperature: 0.2,
             inject_news: true,
 
-
-
-
             review_budget_sec: 20,
             provider_order_mode: "fastest".to_string(),
             prompt_profile: "full".to_string(),
@@ -946,7 +940,6 @@ impl Default for AiConfig {
             circuit_breaker_sec: 60,
             use_invalidation_price: false,
             use_entry_price: false,
-
         }
     }
 }
@@ -999,9 +992,6 @@ pub fn read_ai_config_conn(conn: &rusqlite::Connection) -> AiConfig {
     if let Some(item) = value.get("inject_news").and_then(Value::as_bool) {
         cfg.inject_news = item;
     }
-
-
-
 
     if let Some(item) = value.get("review_budget_sec").and_then(Value::as_i64) {
         // 预算下限 1 秒，避免 0 把当轮所有复核都跳过；上限沿用 review_timeout 的量级。
@@ -1146,7 +1136,6 @@ const NUMBER_LABELS: [(&str, &str); 17] = [
     ("score", "评分"),
 ];
 
-
 // v2 自由文本与扩展数值字段的解析边界，normalized/localize/parse_decision 共用。
 const TEXT_BUDGET: usize = 2000;
 const WHY_MAX: usize = 800;
@@ -1214,7 +1203,6 @@ impl Decision {
             _ => "hold".to_string(),
         };
 
-
         self.reason = self.reason.chars().take(TEXT_BUDGET).collect();
         self.risk_flags.truncate(6);
         self.invalidation = self.invalidation.chars().take(INV_MAX).collect();
@@ -1274,11 +1262,7 @@ pub fn parse_decision(text: &str, ctx: Option<&Value>) -> Result<Decision, Strin
                 Value::Number(_) | Value::String(_) => vec![value.clone()],
                 _ => Vec::new(),
             };
-            items
-                .iter()
-                .filter_map(gate_code)
-                .take(32)
-                .collect()
+            items.iter().filter_map(gate_code).take(32).collect()
         })
         .unwrap_or_default();
     Ok(Decision {
@@ -1402,10 +1386,8 @@ pub fn localize(data: &Map<String, Value>, ctx: Option<&Value>) -> Map<String, V
         inv_text
     };
 
-
     let mut out = Map::new();
     out.insert("action".to_string(), json!(action));
-
 
     out.insert(
         "reason".to_string(),
@@ -1919,8 +1901,7 @@ mod tests {
         let decision = parse_decision(v1, None).unwrap();
         assert_eq!(decision.action, "open_long");
 
-        let v2 =
-            r#"{"a":"S","r":[1,9],"k":[16],"x":2,"n":{"rsi":71.25},"f":"fade rally"}"#;
+        let v2 = r#"{"a":"S","r":[1,9],"k":[16],"x":2,"n":{"rsi":71.25},"f":"fade rally"}"#;
         let decision = parse_decision(v2, None).unwrap();
         assert_eq!(decision.action, "open_short");
         assert!(decision.reason.contains("趋势结构与信号方向一致"));

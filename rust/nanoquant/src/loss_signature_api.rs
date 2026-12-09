@@ -1,4 +1,4 @@
-﻿//! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
+//! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -17,7 +17,10 @@ use crate::loss_signature::{
 type ApiError = (StatusCode, Json<Value>);
 
 fn bad(message: impl Into<String>) -> ApiError {
-    (StatusCode::BAD_REQUEST, Json(json!({"detail": message.into()})))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"detail": message.into()})),
+    )
 }
 
 fn internal(message: impl Into<String>) -> ApiError {
@@ -28,13 +31,15 @@ fn internal(message: impl Into<String>) -> ApiError {
 }
 
 fn not_found(message: impl Into<String>) -> ApiError {
-    (StatusCode::NOT_FOUND, Json(json!({"detail": message.into()})))
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"detail": message.into()})),
+    )
 }
 
 pub fn routes() -> Router<Db> {
     Router::new()
         .route("/loss-signatures", get(list).post(create))
-
         .route("/loss-signatures/candidates", get(candidates))
         .route(
             "/loss-signatures/candidates/{id}/approve",
@@ -46,7 +51,10 @@ pub fn routes() -> Router<Db> {
         )
         .route("/loss-signatures/hits", get(hits))
         .route("/loss-signatures/observations", get(observations))
-        .route("/loss-signatures/{id}", get(detail).delete(delete_signature))
+        .route(
+            "/loss-signatures/{id}",
+            get(detail).delete(delete_signature),
+        )
         .route("/loss-signatures/{id}/threshold", post(update_threshold))
         .route("/loss-signatures/{id}/status", post(update_status))
 }
@@ -157,10 +165,7 @@ struct CreateIn {
 }
 
 /// 人工新增任意特征条目；feature_key 直接对应候选 features 中的数值键。
-async fn create(
-    State(db): State<Db>,
-    Json(body): Json<CreateIn>,
-) -> Result<Json<Value>, ApiError> {
+async fn create(State(db): State<Db>, Json(body): Json<CreateIn>) -> Result<Json<Value>, ApiError> {
     let code = body.code.trim();
     if code.is_empty() {
         return Err(bad("必须填写 code"));
@@ -172,8 +177,8 @@ async fn create(
     if !entry_feature_allowed(feature_key) {
         return Err(bad("该特征不适合作为入场判据（结果泄漏或未归一化）"));
     }
-    let operator = normalize_operator(&body.operator)
-        .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
+    let operator =
+        normalize_operator(&body.operator).ok_or_else(|| bad("operator 只能是 gt/lt"))?;
     if !body.threshold.is_finite() {
         return Err(bad("threshold 必须是有限数值"));
     }
@@ -279,14 +284,12 @@ async fn create(
     let created = load_by_id(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| internal("新增后读取失败"))?;
-    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &created)})))
+    Ok(Json(
+        json!({"ok": true, "signature": signature_json(&conn, &created)}),
+    ))
 }
 
-
-async fn detail(
-    State(db): State<Db>,
-    Path(id): Path<i64>,
-) -> Result<Json<Value>, ApiError> {
+async fn detail(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     let conn = db.lock();
     let signature = load_by_id(&conn, id)
         .map_err(internal)?
@@ -368,7 +371,9 @@ async fn update_threshold(
     let updated = load_by_id(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found("败率特征不存在"))?;
-    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
+    Ok(Json(
+        json!({"ok": true, "signature": signature_json(&conn, &updated)}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -425,7 +430,9 @@ async fn update_status(
     let updated = load_by_id(&conn, id)
         .map_err(internal)?
         .ok_or_else(|| not_found("败率特征不存在"))?;
-    Ok(Json(json!({"ok": true, "signature": signature_json(&conn, &updated)})))
+    Ok(Json(
+        json!({"ok": true, "signature": signature_json(&conn, &updated)}),
+    ))
 }
 
 /// 删除（退役）一条败率特征：保留审计历史，但立即从门禁查询中移除。
@@ -448,11 +455,12 @@ async fn delete_signature(
          VALUES(?1,'info','risk','败率特征已删除并退出硬门禁',?2)",
         rusqlite::params![
             crate::now(),
-            json!({"id": id, "code": signature.code, "action": "delete"})
-                .to_string()
+            json!({"id": id, "code": signature.code, "action": "delete"}).to_string()
         ],
     );
-    Ok(Json(json!({"ok": true, "id": id, "code": signature.code, "deleted": true})))
+    Ok(Json(
+        json!({"ok": true, "id": id, "code": signature.code, "deleted": true}),
+    ))
 }
 
 fn candidate_control_stats(
@@ -526,7 +534,10 @@ async fn candidates(
             .and_then(Value::as_str)
             .unwrap_or("gt")
             .to_string();
-        let threshold = object.get("threshold").and_then(Value::as_f64).unwrap_or(0.0);
+        let threshold = object
+            .get("threshold")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
         let stats = candidate_control_stats(&conn, &feature_key, &operator, threshold);
         if let Some(stats) = stats.as_object() {
             for (key, value) in stats {
@@ -601,8 +612,8 @@ async fn approve_candidate(
     if !entry_feature_allowed(feature_key) {
         return Err(bad("该特征不适合作为入场判据（结果泄漏或未归一化）"));
     }
-    let operator = normalize_operator(&body.operator)
-        .ok_or_else(|| bad("operator 只能是 gt/lt"))?;
+    let operator =
+        normalize_operator(&body.operator).ok_or_else(|| bad("operator 只能是 gt/lt"))?;
     if !body.threshold.is_finite() {
         return Err(bad("批准时必须填写有限 threshold"));
     }
@@ -880,7 +891,9 @@ async fn observations(
         .map_err(|error| internal(error.to_string()))?;
     let mut verdicts = serde_json::Map::new();
     for row in stats_stmt
-        .query_map([cutoff], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+        .query_map([cutoff], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
         .map_err(|error| internal(error.to_string()))?
         .flatten()
     {

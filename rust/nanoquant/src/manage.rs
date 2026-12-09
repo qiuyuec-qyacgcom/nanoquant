@@ -219,7 +219,6 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     ManageAction::Hold
 }
 
-
 /// 时间阶梯累计止盈目标：取所有 `分钟 <= 当前持仓` 档位里最大的时间档。
 pub(crate) fn roi_target(table: &[(f64, f64)], minutes: f64) -> Option<f64> {
     table

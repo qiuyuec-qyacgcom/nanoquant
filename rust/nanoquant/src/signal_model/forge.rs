@@ -3,12 +3,12 @@
 //! 构建在模型版本目录内完成，target 目录独立，避免占用主程序增量构建；
 //! 模型源码只允许依赖 SDK、serde、serde_json，禁止 build.rs / git / 自定义 target。
 
-
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use nanoquant_model_sdk::{FeatureFrame, MarketContext, ModelErrorCode, ModelManifest, SymbolFeatures};
-
+use nanoquant_model_sdk::{
+    FeatureFrame, MarketContext, ModelErrorCode, ModelManifest, SymbolFeatures,
+};
 
 use crate::db::Db;
 use crate::signal_model::client::{ModelClient, DEFAULT_TIMEOUT};
@@ -122,8 +122,7 @@ fn dependency_whitelist(cargo_toml: &str) -> Result<(), String> {
         if !ALLOWED_DEPENDENCIES.contains(&key) {
             return Err(format!("依赖不在白名单: {key}"));
         }
-        if trimmed.contains("git =") || trimmed.contains("branch =") || trimmed.contains("rev =")
-        {
+        if trimmed.contains("git =") || trimmed.contains("branch =") || trimmed.contains("rev =") {
             return Err(format!("依赖 {key} 不允许 git 源"));
         }
     }
@@ -195,11 +194,7 @@ fn prepend_path(dir: &Path) -> std::ffi::OsString {
 }
 
 /// 同步执行解压与 cargo build；调用方应放在 blocking 线程里。
-pub fn build_version(
-    db: &Db,
-    models_root: &Path,
-    version_id: i64,
-) -> Result<BuildOutcome, String> {
+pub fn build_version(db: &Db, models_root: &Path, version_id: i64) -> Result<BuildOutcome, String> {
     let version = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
         registry::get(&conn, version_id)
@@ -233,10 +228,8 @@ pub fn build_version(
         std::fs::remove_dir_all(&src_dir)
             .map_err(|error| format!("清理旧源码目录失败: {error}"))?;
     }
-    std::fs::create_dir_all(&src_dir)
-        .map_err(|error| format!("创建源码目录失败: {error}"))?;
-    let file = std::fs::File::open(&source)
-        .map_err(|error| format!("打开源码包失败: {error}"))?;
+    std::fs::create_dir_all(&src_dir).map_err(|error| format!("创建源码目录失败: {error}"))?;
+    let file = std::fs::File::open(&source).map_err(|error| format!("打开源码包失败: {error}"))?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     let entries = archive
@@ -399,11 +392,9 @@ pub fn build_version(
     }
     let binary = PathBuf::from(&version.binary_path);
     if let Some(parent) = binary.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("创建二进制目录失败: {error}"))?;
+        std::fs::create_dir_all(parent).map_err(|error| format!("创建二进制目录失败: {error}"))?;
     }
-    std::fs::copy(&built, &binary)
-        .map_err(|error| format!("复制模型二进制失败: {error}"))?;
+    std::fs::copy(&built, &binary).map_err(|error| format!("复制模型二进制失败: {error}"))?;
     Ok(BuildOutcome {
         version_id,
         model_name: version.model_name,
@@ -415,8 +406,7 @@ pub fn build_version(
 
 /// 契约测试：正常帧必须返回合法批次，未来 bar 必须返回结构化 InvalidFrame。
 pub async fn contract_check(binary: &Path, model_version: &str) -> Result<(), String> {
-    let mut client =
-        ModelClient::spawn(binary, model_version, DEFAULT_TIMEOUT, None)
+    let mut client = ModelClient::spawn(binary, model_version, DEFAULT_TIMEOUT, None)
         .map_err(|error| error.to_string())?;
     let frame = contract_frame(crate::now_millis());
     let batch = client
@@ -508,7 +498,10 @@ fn append_dir<W: std::io::Write>(
 fn rewrite_model_version(text: &str, model_version: &str) -> String {
     text.lines()
         .map(|line| {
-            if line.trim_start().starts_with("pub const MODEL_VERSION: &str =") {
+            if line
+                .trim_start()
+                .starts_with("pub const MODEL_VERSION: &str =")
+            {
                 format!("pub const MODEL_VERSION: &str = \"nq-qxqy-{model_version}\";")
             } else {
                 line.to_string()
@@ -528,8 +521,7 @@ fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Resul
             .map_err(|error| format!("完成源码包失败: {error}"))?;
     }
     use std::io::Write;
-    let mut encoder =
-        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder
         .write_all(&tar_bytes)
         .map_err(|error| format!("压缩源码包失败: {error}"))?;
@@ -537,8 +529,6 @@ fn package_source(dir: &Path, manifest_text: &str, model_version: &str) -> Resul
         .finish()
         .map_err(|error| format!("完成压缩源码包失败: {error}"))
 }
-
-
 
 /// 基于在线学习生成候选参数：样本不足或无有效变化时不生成版本；
 /// 回测门禁不通过时登记 failed 并保留原 active 版本。
@@ -601,12 +591,8 @@ pub async fn generate_and_activate(
             Err(reason)
         }
         GateDecision::Rejected(reason) => {
-            let (source_path, binary_path, source_sha256) = materialize_source(
-                &template,
-                &manifest_text,
-                &next_version,
-                &models_root,
-            )?;
+            let (source_path, binary_path, source_sha256) =
+                materialize_source(&template, &manifest_text, &next_version, &models_root)?;
             let id = register_candidate_version(
                 &db,
                 &next_version,
@@ -643,12 +629,8 @@ pub async fn generate_and_activate(
             })
         }
         GateDecision::Pass(baseline_metrics, candidate_metrics) => {
-            let (source_path, binary_path, source_sha256) = materialize_source(
-                &template,
-                &manifest_text,
-                &next_version,
-                &models_root,
-            )?;
+            let (source_path, binary_path, source_sha256) =
+                materialize_source(&template, &manifest_text, &next_version, &models_root)?;
             let id = register_candidate_version(
                 &db,
                 &next_version,
@@ -669,19 +651,13 @@ pub async fn generate_and_activate(
             }
             let version = {
                 let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-                registry::get(&conn, id)?
-                    .ok_or_else(|| format!("生成版本 {id} 不存在"))?
+                registry::get(&conn, id)?.ok_or_else(|| format!("生成版本 {id} 不存在"))?
             };
             let full_version = format!("{}-{}", version.model_name, version.version);
             contract_check(Path::new(&version.binary_path), &full_version).await?;
             {
                 let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-                registry::activate(
-                    &conn,
-                    crate::signal_model::MODEL_NAME,
-                    id,
-                    &trigger,
-                )?;
+                registry::activate(&conn, crate::signal_model::MODEL_NAME, id, &trigger)?;
                 let _ = conn.execute(
                     "INSERT INTO engine_events(ts, level, category, message, payload) \
                      VALUES(?1, 'info', 'signal_model', '模型自主进化并激活', ?2)",
@@ -792,12 +768,11 @@ async fn run_candidate_gate(
         }
         let end = crate::now_millis();
         let start = end.saturating_sub(365 * 86_400_000);
-        let dataset = match crate::backtest::api::load_dataset(
-            &conn, &symbols, &timeframe, start, end,
-        ) {
-            Ok(dataset) => dataset,
-            Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
-        };
+        let dataset =
+            match crate::backtest::api::load_dataset(&conn, &symbols, &timeframe, start, end) {
+                Ok(dataset) => dataset,
+                Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
+            };
         let baseline_cfg = crate::backtest::RunConfig {
             symbols,
             start_ts: start,
@@ -897,7 +872,11 @@ pub(crate) fn record_tuning_event(
     payload: serde_json::Value,
 ) {
     if let Ok(conn) = db.conn.lock() {
-        let category = if domain == "system" { "system" } else { "model" };
+        let category = if domain == "system" {
+            "system"
+        } else {
+            "model"
+        };
         let now = crate::now();
         // 恢复实时事件流：调参结果同时进入 engine_events，后台事件列表立即可见。
         let event_level = match level {
@@ -944,7 +923,8 @@ mod tests {
 
     #[test]
     fn sdk_path_is_rewritten_to_isolated_copy() {
-        let text = "[dependencies]\nnanoquant-model-sdk = { path = \"../../../nanoquant-model-sdk\" }\n";
+        let text =
+            "[dependencies]\nnanoquant-model-sdk = { path = \"../../../nanoquant-model-sdk\" }\n";
         let rewritten = rewrite_sdk_dependency(text);
         assert!(rewritten.contains("path = \"../nanoquant-model-sdk\""));
         assert!(!rewritten.contains("../../../nanoquant-model-sdk"));
@@ -1000,8 +980,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         let root = std::env::temp_dir().join(format!("nq-forge-drill-{}", std::process::id()));
-        let source_dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
+        let source_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/nq-qxqy/1.0.0");
         let version_dir = root.join("nq-qxqy").join("1.0.0");
         std::fs::create_dir_all(&version_dir).unwrap();
         let manifest_text = std::fs::read_to_string(source_dir.join("manifest.json")).unwrap();

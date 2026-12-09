@@ -507,11 +507,9 @@ fn build_pool_row(raw: &Value, leverage_cap: i64) -> Option<Value> {
     let min_notional = filter_value(raw, "MIN_NOTIONAL", "notional", "5")
         .parse::<f64>()
         .ok()?;
-    Some(
-        json!({"symbol":symbol,"name":base,"tier":tier,
+    Some(json!({"symbol":symbol,"name":base,"tier":tier,
         "max_leverage":leverage_cap.clamp(1, 100),"precision":decimal_precision(&step),"tick_sz":tick,
-        "min_sz":min_qty,"min_notional":min_notional,"ct_val":1.0}),
-    )
+        "min_sz":min_qty,"min_notional":min_notional,"ct_val":1.0}))
 }
 
 /// 单标的杠杆上限跟随全局风控，legacy 内核（已退役） 基线是 `max(1, min(risk.max_leverage, 100))`。

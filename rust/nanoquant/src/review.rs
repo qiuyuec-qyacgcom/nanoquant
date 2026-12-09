@@ -405,7 +405,10 @@ pub(crate) fn apply_review(
         });
     };
     let decision = reviewer.review(proposal).map_err(|error| {
-        ReviewError::new(format!("AI 不可用：复核失败（fail-closed）: {error}"), "error")
+        ReviewError::new(
+            format!("AI 不可用：复核失败（fail-closed）: {error}"),
+            "error",
+        )
     })?;
     apply_decision(proposal, decision)
 }
@@ -416,7 +419,6 @@ fn apply_decision(
     proposal: &EntryProposal,
     decision: ReviewDecision,
 ) -> Result<ReviewedEntry, ReviewError> {
-
     let meta = AiMeta::from(&decision);
     let latency = decision.latency;
     let scale = decision
@@ -654,8 +656,8 @@ mod tests {
     fn fail_open_branch_also_rejects_missing_take_profit() {
         let mut no_tp = proposal();
         no_tp.take_profit = 0.0;
-        let error = apply_review(&no_tp, None, false)
-            .expect_err("fail-open 分支同样要求止损/止盈方向有效");
+        let error =
+            apply_review(&no_tp, None, false).expect_err("fail-open 分支同样要求止损/止盈方向有效");
         assert_eq!(error.action, "reject");
     }
 

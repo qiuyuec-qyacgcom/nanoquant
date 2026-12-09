@@ -186,11 +186,8 @@ impl NewsClient {
         })
     }
 
-
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let request = self
-            .http
-            .request(method, format!("{}{}", self.base, path));
+        let request = self.http.request(method, format!("{}{}", self.base, path));
         match self.key.as_deref() {
             Some(key) if !key.is_empty() => request.bearer_auth(key),
             _ => request,
@@ -274,11 +271,9 @@ impl NewsClient {
     }
 
     pub async fn digests(&self, limit: usize) -> Result<Vec<Digest>, ClientError> {
-        let value: Value = self.get(
-            "/v1/digests",
-            &[("limit", limit.clamp(1, 72).to_string())],
-        )
-        .await?;
+        let value: Value = self
+            .get("/v1/digests", &[("limit", limit.clamp(1, 72).to_string())])
+            .await?;
         serde_json::from_value(value).map_err(|error| ClientError {
             status: 200,
             code: "parse".into(),
@@ -367,7 +362,10 @@ async fn decode<T: serde::de::DeserializeOwned>(
         let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         return Err(ClientError {
             status,
-            code: value["error"]["code"].as_str().unwrap_or("http").to_string(),
+            code: value["error"]["code"]
+                .as_str()
+                .unwrap_or("http")
+                .to_string(),
             message: value["error"]["message"]
                 .as_str()
                 .map(str::to_string)

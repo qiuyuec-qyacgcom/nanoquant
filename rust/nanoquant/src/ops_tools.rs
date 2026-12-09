@@ -1339,7 +1339,6 @@ mod tests {
         assert!(allowlisted
             .iter()
             .any(|key| key == "risk_disclaimer_accepted"));
-
     }
 
     #[test]

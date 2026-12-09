@@ -64,18 +64,10 @@ pub(crate) fn attribute_exit(
         let algo = trade_algo_order(trade, venue_algo_orders);
         let reason = local_purposes
             .get(&order_id)
-            .or_else(|| {
-                algo.and_then(|order| local_purposes.get(&id_text(&order["algoId"])))
-            })
+            .or_else(|| algo.and_then(|order| local_purposes.get(&id_text(&order["algoId"]))))
             .cloned()
             .unwrap_or_else(|| "venue_sync".to_string());
-        return Some(attribution(
-            trade,
-            &reason,
-            venue_orders,
-            algo,
-            &order_id,
-        ));
+        return Some(attribution(trade, &reason, venue_orders, algo, &order_id));
     }
 
     // ② 交易所订单类型：条件单触发、强平都能直接从 type 判断。
@@ -343,7 +335,8 @@ mod tests {
             "algoId": 4000, "actualOrderId": 777, "orderType": "STOP_MARKET",
             "algoStatus": "FINISHED", "side": "SELL", "closePosition": true
         })];
-        let exit = attribute_exit("long", 1_000, &trades, &orders, &algos, &BTreeMap::new()).unwrap();
+        let exit =
+            attribute_exit("long", 1_000, &trades, &orders, &algos, &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "stop_loss");
         assert_eq!(exit.evidence["algo_order"]["algoId"], "4000");
         assert_eq!(exit.evidence["algo_order"]["actualOrderId"], "777");
@@ -366,7 +359,10 @@ mod tests {
             &purposes(&[("5000", "take_profit")]),
         )
         .unwrap();
-        assert_eq!(exit.reason, "take_profit", "本地 purpose 必须优先于交易所类型");
+        assert_eq!(
+            exit.reason, "take_profit",
+            "本地 purpose 必须优先于交易所类型"
+        );
     }
 
     #[test]

@@ -84,9 +84,7 @@ pub(crate) fn load_flow(
         return Vec::new();
     };
     rows.filter_map(Result::ok)
-        .filter(|(_, buy, sell)| {
-            buy.is_finite() && sell.is_finite() && *buy >= 0.0 && *sell >= 0.0
-        })
+        .filter(|(_, buy, sell)| buy.is_finite() && sell.is_finite() && *buy >= 0.0 && *sell >= 0.0)
         .collect()
 }
 
@@ -300,7 +298,6 @@ pub(crate) fn purge_before(conn: &Connection, cutoff_ms: i64) -> Result<usize, S
     .map_err(|e| format!("清理过期资金费快照失败: {e}"))?;
     Ok(candles + conn.changes() as usize)
 }
-
 
 /// 本地 K 线至少保留一个 regime 分析窗口；1d 周期下 `keep_days=30` 只有 30 根，
 /// 低于 `MIN_BARS_FOR_REGIME + 1`，会把 regime 分析饿死。用户配置的保留期只增不减。

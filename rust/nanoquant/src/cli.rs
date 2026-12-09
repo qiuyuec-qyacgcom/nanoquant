@@ -121,7 +121,6 @@ struct Options {
     episodes: Option<u32>,
     alpha: Option<f64>,
     gamma: Option<f64>,
-
 }
 
 fn parse(argv: &[String], config: &Config) -> Options {
@@ -151,7 +150,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut interval = None;
     let mut symbols = None;
     let mut bars = None;
-
 
     let mut symbol = None;
     let mut orders = None;
@@ -286,7 +284,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 bars = argv.get(index).and_then(|value| value.parse().ok());
             }
-
 
             "--orders" => {
                 index += 1;
@@ -1083,7 +1080,6 @@ where
     .map_err(|_| "异步任务线程异常".to_string())?
 }
 
-
 fn verify_partial_tp(options: &Options) -> Result<(i32, Value), (i32, String)> {
     use crate::manage::{manage, ManageAction, ManagedPosition};
 
@@ -1475,7 +1471,10 @@ fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), (i32, S
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(())
     } else {
-        Err((1, format!("checksum 不匹配: 期望 {expected}, 实际 {actual}")))
+        Err((
+            1,
+            format!("checksum 不匹配: 期望 {expected}, 实际 {actual}"),
+        ))
     }
 }
 
@@ -1497,11 +1496,7 @@ fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, Strin
     if symbol.is_empty() {
         return Err((2, "缺少 --symbols".to_string()));
     }
-    let kind = options
-        .kind
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let kind = options.kind.as_deref().unwrap_or("").to_ascii_lowercase();
     if kind != "funding" && kind != "oi" {
         return Err((2, "--kind 必须是 funding 或 oi".to_string()));
     }
@@ -1514,8 +1509,7 @@ fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, Strin
         verify_checksum(path, expected)?;
     }
     let imported = if options.dry_run {
-        crate::backtest::import::count_metrics(path, &kind)
-            .map_err(|error| (1, error))?
+        crate::backtest::import::count_metrics(path, &kind).map_err(|error| (1, error))?
     } else {
         crate::backtest::import::import_metrics(&conn, &symbol, &kind, path)
             .map_err(|error| (1, error))?
@@ -1537,10 +1531,7 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
         .file
         .as_deref()
         .ok_or_else(|| (2, "缺少 --file".to_string()))?;
-    let interval = options
-        .interval
-        .clone()
-        .unwrap_or_else(|| "1h".to_string());
+    let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let symbol = options
         .symbols
         .clone()
@@ -1580,10 +1571,7 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
 
 fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
-    let interval = options
-        .interval
-        .clone()
-        .unwrap_or_else(|| "1h".to_string());
+    let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let step = crate::history::interval_ms(&interval)
         .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
     let bars = options.bars.unwrap_or(500).clamp(50, 5_000);
@@ -2076,7 +2064,6 @@ mod tests {
             "cleanup-history",
             "config-audit",
             "config-cleanup",
-
             "bench-exec",
             "p99-bench",
             "p99-real",

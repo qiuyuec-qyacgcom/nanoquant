@@ -87,8 +87,12 @@ pub fn run(
         });
     }
     entries.sort_by(|left, right| {
-        let left = left.metrics["total_return_pct"].as_f64().unwrap_or(f64::MIN);
-        let right = right.metrics["total_return_pct"].as_f64().unwrap_or(f64::MIN);
+        let left = left.metrics["total_return_pct"]
+            .as_f64()
+            .unwrap_or(f64::MIN);
+        let right = right.metrics["total_return_pct"]
+            .as_f64()
+            .unwrap_or(f64::MIN);
         right.total_cmp(&left)
     });
     Ok(entries)

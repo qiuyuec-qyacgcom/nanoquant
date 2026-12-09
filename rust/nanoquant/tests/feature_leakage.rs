@@ -81,6 +81,9 @@ fn injected_future_bar_fails_contract_validation() {
 
     let injected = frame(as_of, vec![future]);
     let error = injected.validate().unwrap_err();
-    assert_eq!(error.code, nanoquant_model_sdk::ModelErrorCode::InvalidFrame);
+    assert_eq!(
+        error.code,
+        nanoquant_model_sdk::ModelErrorCode::InvalidFrame
+    );
     assert!(error.message.contains("未来 bar"));
 }

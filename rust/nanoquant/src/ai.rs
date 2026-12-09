@@ -82,13 +82,7 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
         .expect("prepare usage");
     let rows: Vec<(i64, String, i64, i64, i64)> = stmt
         .query_map([since_30d], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-            ))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .expect("query usage")
         .collect::<Result<_, _>>()
@@ -110,9 +104,7 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
         } else {
             provider
         };
-        let p = by_provider
-            .entry(name.to_string())
-            .or_insert((0, 0, 0));
+        let p = by_provider.entry(name.to_string()).or_insert((0, 0, 0));
         p.0 += 1;
         p.1 += i64::from(*ok != 0);
         p.2 += i64::from(*ok == 0);
@@ -137,7 +129,6 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
     })
     .into()
 }
-
 
 fn local_day(conn: &rusqlite::Connection, ts: i64) -> String {
     conn.query_row(

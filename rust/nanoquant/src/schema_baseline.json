@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 29,
-  "model_table_count": 29,
+  "table_count": 28,
+  "model_table_count": 28,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -34,7 +34,6 @@
     "positions",
     "settings_audit",
     "signals",
-    "strategy_profiles",
     "trades",
     "trading_symbols",
     "write_failures",
@@ -1913,127 +1912,6 @@
               "seqno": 0,
               "cid": 2,
               "name": "symbol"
-            }
-          ]
-        }
-      ],
-      "foreign_keys": []
-    },
-    {
-      "name": "strategy_profiles",
-      "sql": "CREATE TABLE strategy_profiles (\n\tid INTEGER NOT NULL, \n\tname VARCHAR(64) NOT NULL, \n\tdescription VARCHAR(200) NOT NULL, \n\trule TEXT NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tpriority INTEGER NOT NULL, \n\tfilters JSON, \n\tcreated_at INTEGER NOT NULL, \n\tupdated_at INTEGER NOT NULL, \n\tPRIMARY KEY (id)\n)",
-      "row_count": 0,
-      "columns": [
-        {
-          "cid": 0,
-          "name": "id",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": true
-        },
-        {
-          "cid": 1,
-          "name": "name",
-          "type": "VARCHAR(64)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 2,
-          "name": "description",
-          "type": "VARCHAR(200)",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 3,
-          "name": "rule",
-          "type": "TEXT",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 4,
-          "name": "enabled",
-          "type": "BOOLEAN",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 5,
-          "name": "priority",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 6,
-          "name": "filters",
-          "type": "JSON",
-          "notnull": false,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 7,
-          "name": "created_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        },
-        {
-          "cid": 8,
-          "name": "updated_at",
-          "type": "INTEGER",
-          "notnull": true,
-          "default": null,
-          "pk": false
-        }
-      ],
-      "indexes": [
-        {
-          "name": "ix_strategy_profiles_enabled",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 4,
-              "name": "enabled"
-            }
-          ]
-        },
-        {
-          "name": "ix_strategy_profiles_priority",
-          "unique": false,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 5,
-              "name": "priority"
-            }
-          ]
-        },
-        {
-          "name": "ix_strategy_profiles_name",
-          "unique": true,
-          "origin": "c",
-          "partial": false,
-          "columns": [
-            {
-              "seqno": 0,
-              "cid": 1,
-              "name": "name"
             }
           ]
         }

@@ -141,7 +141,9 @@ pub fn list(conn: &Connection, model_name: Option<&str>) -> Result<Vec<ModelVers
             Some(name),
         ),
         None => (
-            format!("SELECT {VERSION_COLUMNS} FROM model_versions ORDER BY created_at DESC, id DESC"),
+            format!(
+                "SELECT {VERSION_COLUMNS} FROM model_versions ORDER BY created_at DESC, id DESC"
+            ),
             None,
         ),
     };
@@ -157,9 +159,11 @@ pub fn list(conn: &Connection, model_name: Option<&str>) -> Result<Vec<ModelVers
         .map_err(|error| format!("读取版本列表失败: {error}"))
 }
 
-
 /// 读取 active 版本与 `model_active.previous_version_id`。
-pub fn active(conn: &Connection, model_name: &str) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
+pub fn active(
+    conn: &Connection,
+    model_name: &str,
+) -> Result<Option<(ModelVersion, Option<i64>)>, String> {
     let pointer: Option<(i64, Option<i64>)> = conn
         .query_row(
             "SELECT version_id, previous_version_id FROM model_active WHERE model_name=?1",
@@ -259,12 +263,17 @@ pub fn activate(
         params![model_name, version_id, current, now],
     )
     .map_err(|error| format!("更新 active 指针失败: {error}"))?;
-    write_event(&tx, "info", "模型版本已激活", serde_json::json!({
-        "model_name": model_name,
-        "version_id": version_id,
-        "previous_version_id": current,
-        "trigger": trigger,
-    }));
+    write_event(
+        &tx,
+        "info",
+        "模型版本已激活",
+        serde_json::json!({
+            "model_name": model_name,
+            "version_id": version_id,
+            "previous_version_id": current,
+            "trigger": trigger,
+        }),
+    );
     tx.commit()
         .map_err(|error| format!("提交激活事务失败: {error}"))?;
     Ok(Activation {
@@ -332,13 +341,18 @@ pub fn rollback(
         params![previous, current, now, model_name],
     )
     .map_err(|error| format!("更新回滚指针失败: {error}"))?;
-    write_event(&tx, "warn", "模型版本已回滚", serde_json::json!({
-        "model_name": model_name,
-        "from_version_id": current,
-        "to_version_id": previous,
-        "reason": reason,
-        "trigger": trigger,
-    }));
+    write_event(
+        &tx,
+        "warn",
+        "模型版本已回滚",
+        serde_json::json!({
+            "model_name": model_name,
+            "from_version_id": current,
+            "to_version_id": previous,
+            "reason": reason,
+            "trigger": trigger,
+        }),
+    );
     tx.commit()
         .map_err(|error| format!("提交回滚事务失败: {error}"))?;
     Ok(Activation {
@@ -388,8 +402,7 @@ pub fn delete(
     version_id: i64,
     models_root: &std::path::Path,
 ) -> Result<(), String> {
-    let version = get(conn, version_id)?
-        .ok_or_else(|| format!("版本 {version_id} 不存在"))?;
+    let version = get(conn, version_id)?.ok_or_else(|| format!("版本 {version_id} 不存在"))?;
     if version.model_name != model_name {
         return Err(format!("版本 {version_id} 不属于 {model_name}"));
     }
@@ -439,8 +452,7 @@ pub fn delete(
         )
         .unwrap_or(0);
     if shared_files == 0 && dir != base && dir.starts_with(&base) && dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|error| format!("删除版本目录失败: {error}"))?;
+        std::fs::remove_dir_all(&dir).map_err(|error| format!("删除版本目录失败: {error}"))?;
     }
     conn.execute(
         "DELETE FROM model_versions WHERE id=?1 AND model_name=?2",
@@ -587,5 +599,4 @@ mod tests {
         assert!(delete(&conn, "nq-qxqy", builtin, &root).is_err());
         assert!(get(&conn, builtin).unwrap().is_some());
     }
-
 }

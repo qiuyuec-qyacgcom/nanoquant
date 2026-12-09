@@ -22,7 +22,10 @@ use store::{IngestStats, QueryFilter};
 type ApiError = (StatusCode, Json<Value>);
 
 fn bad(message: impl Into<String>) -> ApiError {
-    (StatusCode::BAD_REQUEST, json!({"detail": message.into()}).into())
+    (
+        StatusCode::BAD_REQUEST,
+        json!({"detail": message.into()}).into(),
+    )
 }
 
 fn internal(message: impl Into<String>) -> ApiError {
@@ -98,7 +101,12 @@ impl NewsCfg {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            request_timeout_sec: number("request_timeout_sec", defaults.request_timeout_sec, 1, 120),
+            request_timeout_sec: number(
+                "request_timeout_sec",
+                defaults.request_timeout_sec,
+                1,
+                120,
+            ),
             poll_interval_sec: number("poll_interval_sec", defaults.poll_interval_sec, 5, 3600),
             hours: number("hours", defaults.hours, 1, 336),
             limit: number("limit", defaults.limit, 1, 200),
@@ -112,12 +120,7 @@ impl NewsCfg {
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.veto_enabled),
             veto_window_min: number("veto_window_min", defaults.veto_window_min, 5, 240),
-            veto_min_importance: number(
-                "veto_min_importance",
-                defaults.veto_min_importance,
-                0,
-                3,
-            ),
+            veto_min_importance: number("veto_min_importance", defaults.veto_min_importance, 0, 3),
             veto_max_items: number("veto_max_items", defaults.veto_max_items, 1, 10),
         }
     }
@@ -215,10 +218,10 @@ async fn list(
         },
     )
     .map_err(internal)?;
-    let next_before_id = items
-        .last()
-        .and_then(|item| item["id"].as_i64());
-    Ok(Json(json!({"items": items, "next_before_id": next_before_id})))
+    let next_before_id = items.last().and_then(|item| item["id"].as_i64());
+    Ok(Json(
+        json!({"items": items, "next_before_id": next_before_id}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -248,7 +251,10 @@ async fn event(
         return Ok(Json(value));
     }
     let client = client_for(&state, &cfg).map_err(bad)?;
-    let remote = client.event(id).await.map_err(|error| bad(error.to_string()))?;
+    let remote = client
+        .event(id)
+        .await
+        .map_err(|error| bad(error.to_string()))?;
     Ok(Json(serde_json::to_value(remote).unwrap_or(Value::Null)))
 }
 
@@ -271,13 +277,18 @@ async fn search(
     let cfg = read_cfg(&state.db);
     let client = client_for(&state, &cfg).map_err(bad)?;
     match client
-        .search(q, query.hours.unwrap_or(336), query.limit.unwrap_or(50) as usize)
+        .search(
+            q,
+            query.hours.unwrap_or(336),
+            query.limit.unwrap_or(50) as usize,
+        )
         .await
     {
         Ok(list) => Ok(Json(json!({"items": list.data, "source": "1ms.news"}))),
         Err(_) => {
             let conn = state.db.lock();
-            let items = store::search_local(&conn, q, query.limit.unwrap_or(50)).map_err(internal)?;
+            let items =
+                store::search_local(&conn, q, query.limit.unwrap_or(50)).map_err(internal)?;
             Ok(Json(json!({"items": items, "source": "local"})))
         }
     }
@@ -286,7 +297,10 @@ async fn search(
 async fn sources(State(state): State<NewsState>) -> Result<Json<Value>, ApiError> {
     let cfg = read_cfg(&state.db);
     let client = client_for(&state, &cfg).map_err(bad)?;
-    let items = client.sources().await.map_err(|error| bad(error.to_string()))?;
+    let items = client
+        .sources()
+        .await
+        .map_err(|error| bad(error.to_string()))?;
     Ok(Json(json!({"items": items})))
 }
 
@@ -324,9 +338,10 @@ async fn refresh(State(state): State<NewsState>) -> Result<Json<Value>, ApiError
 async fn diagnostics(State(state): State<NewsState>) -> Result<Json<Value>, ApiError> {
     let cfg = read_cfg(&state.db);
     let key = cfg.api_key(&state.master_key);
-    let (last_sync_at, last_id, last_error, messages, events, sources) = {
-        let conn = state.db.lock();
-        (
+    let (last_sync_at, last_id, last_error, messages, events, sources) =
+        {
+            let conn = state.db.lock();
+            (
             read_state(&conn, "news.last_sync_at"),
             read_state(&conn, "news.last_id"),
             read_state_text(&conn, "news.last_error"),
@@ -341,7 +356,7 @@ async fn diagnostics(State(state): State<NewsState>) -> Result<Json<Value>, ApiE
             )
             .unwrap_or(0),
         )
-    };
+        };
     let mut me = Value::Null;
     if key.is_some() {
         if let Ok(client) = client_for(&state, &cfg) {
@@ -382,8 +397,12 @@ async fn put_key(
         return Err(bad("1ms.news API key 格式不正确"));
     }
     let cfg = read_cfg(&state.db);
-    let client = NewsClient::new(&cfg.base_url, Some(key.clone()), cfg.request_timeout_sec as u64)
-        .map_err(bad)?;
+    let client = NewsClient::new(
+        &cfg.base_url,
+        Some(key.clone()),
+        cfg.request_timeout_sec as u64,
+    )
+    .map_err(bad)?;
     client
         .me()
         .await
@@ -394,13 +413,18 @@ async fn put_key(
 
 async fn request_key(State(state): State<NewsState>) -> Result<Json<Value>, ApiError> {
     let cfg = read_cfg(&state.db);
-    let client = NewsClient::new(&cfg.base_url, None, cfg.request_timeout_sec as u64).map_err(bad)?;
+    let client =
+        NewsClient::new(&cfg.base_url, None, cfg.request_timeout_sec as u64).map_err(bad)?;
     let key = client
         .request_key()
         .await
         .map_err(|error| bad(format!("申请 1ms.news key 失败: {error}")))?;
-    let verifier = NewsClient::new(&cfg.base_url, Some(key.clone()), cfg.request_timeout_sec as u64)
-        .map_err(bad)?;
+    let verifier = NewsClient::new(
+        &cfg.base_url,
+        Some(key.clone()),
+        cfg.request_timeout_sec as u64,
+    )
+    .map_err(bad)?;
     verifier
         .me()
         .await
@@ -419,8 +443,8 @@ async fn delete_key(State(state): State<NewsState>) -> Result<Json<Value>, ApiEr
 }
 
 fn save_key(state: &NewsState, key: &str) -> Result<(), ApiError> {
-    let master = std::str::from_utf8(&state.master_key)
-        .map_err(|_| internal("主密钥不是 UTF-8"))?;
+    let master =
+        std::str::from_utf8(&state.master_key).map_err(|_| internal("主密钥不是 UTF-8"))?;
     let encrypted = secret::encrypt_secret(master, key).map_err(internal)?;
     set_key_enc(state, &encrypted)
 }
@@ -591,7 +615,6 @@ async fn run_sse(state: NewsState, mut stop: tokio::sync::watch::Receiver<bool>)
                 backoff = 5;
                 if let Err(error) = read_stream(&state, response, &mut stop).await {
                     tracing::warn!(%error, "1ms.news SSE 断开");
-
                 }
                 if *stop.borrow() {
                     return;
@@ -641,8 +664,8 @@ fn handle_sse_event(state: &NewsState, event: &str, data: &str) -> Result<(), St
     let conn = state.db.lock();
     match event {
         "news" => {
-            let item: NewsItem = serde_json::from_str(data)
-                .map_err(|error| format!("SSE 消息解析失败: {error}"))?;
+            let item: NewsItem =
+                serde_json::from_str(data).map_err(|error| format!("SSE 消息解析失败: {error}"))?;
             let stats = store::ingest(&conn, &[item])?;
             write_state(&conn, "news.last_sync_at", crate::now());
             if stats.max_id > 0 {
@@ -650,8 +673,8 @@ fn handle_sse_event(state: &NewsState, event: &str, data: &str) -> Result<(), St
             }
         }
         "event_update" => {
-            let value: Value = serde_json::from_str(data)
-                .map_err(|error| format!("SSE 事件解析失败: {error}"))?;
+            let value: Value =
+                serde_json::from_str(data).map_err(|error| format!("SSE 事件解析失败: {error}"))?;
             store::upsert_event(&conn, &value)?;
             write_state(&conn, "news.last_sync_at", crate::now());
         }
@@ -661,26 +684,31 @@ fn handle_sse_event(state: &NewsState, event: &str, data: &str) -> Result<(), St
     Ok(())
 }
 
-/// 负面资讯否决同向（做多）候选；返回可直接展示的拒绝原因。
+/// 资讯反向否决：做多遇负面、做空遇正面；返回可直接展示的拒绝原因。
 pub(crate) fn veto_reason(
     tx: &rusqlite::Transaction<'_>,
     cfg: &NewsCfg,
     symbol: &str,
     side: &str,
 ) -> Option<String> {
-    if !cfg.veto_enabled || side != "long" {
+    if !cfg.veto_enabled {
         return None;
     }
+    let (expected, label) = match side {
+        "long" => ("down", "负面事件否决"),
+        "short" => ("up", "正面事件否决"),
+        _ => return None,
+    };
     let cutoff = crate::now_millis() - cfg.veto_window_min.max(1) * 60_000;
     let pattern = format!("%\"{}\"%", symbol.to_uppercase());
     let mut stmt = tx
         .prepare(
             "SELECT title,source_name,sentiment,importance FROM news_messages \
-             WHERE sentiment='down' AND ts>=?1 AND symbols LIKE ?2 ORDER BY ts DESC LIMIT 50",
+             WHERE sentiment=?1 AND ts>=?2 AND symbols LIKE ?3 ORDER BY ts DESC LIMIT 50",
         )
         .ok()?;
     let rows = stmt
-        .query_map(rusqlite::params![cutoff, pattern], |row| {
+        .query_map(rusqlite::params![expected, cutoff, pattern], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -692,7 +720,7 @@ pub(crate) fn veto_reason(
     let hits: Vec<(String, Option<String>, i64)> = rows
         .flatten()
         .filter(|(_, _, sentiment, importance)| {
-            sentiment == "down" && importance.unwrap_or(0) >= cfg.veto_min_importance
+            sentiment == expected && importance.unwrap_or(0) >= cfg.veto_min_importance
         })
         .map(|(title, source, _, importance)| (title, source, importance.unwrap_or(0)))
         .collect();
@@ -702,7 +730,7 @@ pub(crate) fn veto_reason(
     let count = hits.len().min(cfg.veto_max_items.max(1) as usize);
     let (title, source, _) = &hits[0];
     Some(format!(
-        "负面事件否决：{title}（来源 {}，命中 {count} 条）",
+        "{label}：{title}（来源 {}，命中 {count} 条）",
         source.as_deref().unwrap_or("1ms.news")
     ))
 }
@@ -725,16 +753,13 @@ pub(crate) fn event_signal(
         )
         .ok()?;
     let rows = stmt
-        .query_map(
-            rusqlite::params![cutoff, min_importance, pattern],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
+        .query_map(rusqlite::params![cutoff, min_importance, pattern], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                row.get::<_, String>(2)?,
+            ))
+        })
         .ok()?;
     let mut up = 0usize;
     let mut down = 0usize;
@@ -743,7 +768,10 @@ pub(crate) fn event_signal(
     for (sentiment, importance, title) in rows.flatten() {
         if sentiment == "up" {
             up += 1;
-            if best_up.as_ref().is_none_or(|(current, _)| importance > *current) {
+            if best_up
+                .as_ref()
+                .is_none_or(|(current, _)| importance > *current)
+            {
                 best_up = Some((importance, title));
             }
         } else if sentiment == "down" {
@@ -815,7 +843,6 @@ pub(crate) fn public_items(db: &Db, limit: i64, source: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,21 +868,32 @@ mod tests {
     }
 
     #[test]
-    fn negative_news_vetoes_long_only() {
+    fn opposite_news_vetoes_both_sides() {
         let state = state();
         let cfg = NewsCfg::default();
         let conn = state.db.lock();
+        let now = crate::now_millis();
         conn.execute(
             "INSERT INTO news_messages(id,ts,title,sentiment,importance,symbols,fetched_at) \
              VALUES(1,?1,'bad','down',3,'[\"BTCUSDT\"]',?1)",
-            [crate::now_millis()],
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO news_messages(id,ts,title,sentiment,importance,symbols,fetched_at) \
+             VALUES(2,?1,'good','up',3,'[\"BTCUSDT\"]',?1)",
+            [now],
         )
         .unwrap();
         let tx = conn.unchecked_transaction().unwrap();
-        let reason = veto_reason(&tx, &cfg, "BTCUSDT", "long");
-        assert!(reason.unwrap().contains("负面事件否决"));
-        assert!(veto_reason(&tx, &cfg, "BTCUSDT", "short").is_none());
+        assert!(veto_reason(&tx, &cfg, "BTCUSDT", "long")
+            .unwrap()
+            .contains("负面事件否决"));
+        assert!(veto_reason(&tx, &cfg, "BTCUSDT", "short")
+            .unwrap()
+            .contains("正面事件否决"));
         assert!(veto_reason(&tx, &cfg, "ETHUSDT", "long").is_none());
+        assert!(veto_reason(&tx, &cfg, "ETHUSDT", "short").is_none());
     }
 
     #[test]

@@ -12,12 +12,11 @@ use crate::db::Db;
 
 pub fn routes() -> Router<Db> {
     Router::new()
-.route("/public/overview", get(home))
+        .route("/public/overview", get(home))
         .route("/public/config", get(config))
         .route("/public/news", get(public_news))
         .route("/public/performance", get(performance))
         .route("/public/pool", get(pool))
-
         .route("/public/klines", get(klines))
         .route("/public/klines/batch", get(klines_batch))
         .route("/public/quotes", get(quotes))

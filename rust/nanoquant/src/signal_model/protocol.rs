@@ -25,11 +25,7 @@ impl ModelReply {
 }
 
 /// 写入一帧任意可序列化 JSON 请求；四类模型共用同一长度前缀协议。
-pub async fn write_json_frame<W, T>(
-    writer: &mut W,
-    value: &T,
-    what: &str,
-) -> Result<(), ModelError>
+pub async fn write_json_frame<W, T>(writer: &mut W, value: &T, what: &str) -> Result<(), ModelError>
 where
     W: AsyncWrite + Unpin,
     T: serde::Serialize,
@@ -166,7 +162,10 @@ mod tests {
 
         let error = serde_json::to_vec(&ModelError::internal("boom")).unwrap();
         let reply: ModelReply = serde_json::from_slice(&error).unwrap();
-        assert_eq!(reply.into_result().unwrap_err().code, ModelErrorCode::Internal);
+        assert_eq!(
+            reply.into_result().unwrap_err().code,
+            ModelErrorCode::Internal
+        );
     }
 
     #[tokio::test]
@@ -204,6 +203,5 @@ mod tests {
     async fn timeout_error_is_structured() {
         let error = timeout_error("模型无响应");
         assert_eq!(error.code, ModelErrorCode::Timeout);
-
     }
 }

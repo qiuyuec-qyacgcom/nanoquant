@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain_for_model, AiState};
 
-
 pub(crate) const BATCH_REVIEW_LIMIT: i64 = 10;
 
 /// 复盘路由已并入 evolution_api，保留空路由以兼容主进程挂载。
@@ -73,9 +72,11 @@ pub(crate) async fn review_trade_and_record(
     let enabled = {
         let conn = state.db.lock();
         let value: Option<String> = conn
-            .query_row("SELECT value FROM app_settings WHERE key='evolution'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='evolution'",
+                [],
+                |row| row.get(0),
+            )
             .optional()
             .ok()
             .flatten();
@@ -213,14 +214,20 @@ async fn review_trade_inner(state: &AiState, trade_id: i64) -> Result<Value, Str
 async fn ai_review_summary(state: &AiState, trade: &TradeReview) -> Option<String> {
     let selected = {
         let conn = state.db.lock();
-        conn.query_row("SELECT value FROM app_settings WHERE key='evolution'", [], |row| {
-            row.get::<_, String>(0)
-        })
+        conn.query_row(
+            "SELECT value FROM app_settings WHERE key='evolution'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
         .optional()
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|cfg| cfg.get("model_id").and_then(Value::as_str).map(str::to_string))
+        .and_then(|cfg| {
+            cfg.get("model_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "auto".to_string())
     };
     let (cfg, chain) = provider_chain_for_model(state, &selected);
@@ -235,7 +242,10 @@ async fn ai_review_summary(state: &AiState, trade: &TradeReview) -> Option<Strin
         "instruction": "只输出一个 JSON 对象 {\"summary\":\"中文复盘结论<=400字\"}，总结这笔交易做得对/错的地方，不生成规则。"
     });
     let messages = vec![
-        ChatMessage::new("system", "你是交易复盘助手。只输出 JSON，不要生成心法或规则。"),
+        ChatMessage::new(
+            "system",
+            "你是交易复盘助手。只输出 JSON，不要生成心法或规则。",
+        ),
         ChatMessage::new("user", &context.to_string()),
     ];
     let mut call = ChatCall::new(&messages, "trade_review");
@@ -249,6 +259,10 @@ async fn ai_review_summary(state: &AiState, trade: &TradeReview) -> Option<Strin
     }
     ai_client::extract_json(&outcome.text)
         .ok()
-        .and_then(|data| data.get("summary").and_then(Value::as_str).map(str::to_string))
+        .and_then(|data| {
+            data.get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .filter(|text| !text.trim().is_empty())
 }

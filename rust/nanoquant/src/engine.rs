@@ -16,7 +16,6 @@ pub fn routes() -> Router<Db> {
         .route("/engine/control", post(control))
         .route("/engine/status", get(status))
         .route("/engine/stats", get(stats))
-
         .route("/engine/positions", get(positions))
         .route("/engine/orders", get(orders))
         .route("/engine/decisions", get(decisions))
@@ -80,7 +79,6 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
     };
     let params = rusqlite::params_from_iter(args.iter());
     let rows = match stmt.query_map(params, |r| {
-
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
             "symbol": r.get::<_, String>(1)?,
@@ -966,7 +964,6 @@ fn cached_value(key: String, ttl_sec: i64, compute: impl FnOnce() -> Value) -> V
     value
 }
 
-
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
@@ -1003,7 +1000,6 @@ fn order_rtt_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
         "max": round2(latencies.last().copied().unwrap_or(0.0)),
     })
 }
-
 
 /// 执行质量视图：延迟读数来自执行内核七段指标（未连接时保持 null，前端显示「—」）。
 fn execution_view(segments: &Value, order_rtt: &Value) -> Value {
@@ -1331,38 +1327,36 @@ fn evaluate_admission(db: &Db) -> Value {
         "#/strategy?group=data",
         "配置当前环境密钥",
     )];
-    let model_step = match crate::signal_model::registry::active(
-        &conn,
-        crate::signal_model::MODEL_NAME,
-    ) {
-        Ok(Some((version, _))) => step(
-            "model",
-            "信号模型",
-            true,
-            format!("已激活 {} {}", version.model_name, version.version),
-            "fail",
-            "#/admin/ai/signal-model",
-            "管理模型版本",
-        ),
-        Ok(None) => step(
-            "model",
-            "信号模型",
-            false,
-            "没有 active 模型版本，引擎会 fail-closed 不开新仓".into(),
-            "fail",
-            "#/admin/ai/signal-model",
-            "上传并激活模型",
-        ),
-        Err(error) => step(
-            "model",
-            "信号模型",
-            false,
-            format!("模型状态读取失败: {error}"),
-            "fail",
-            "#/admin/ai/signal-model",
-            "检查模型目录",
-        ),
-    };
+    let model_step =
+        match crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME) {
+            Ok(Some((version, _))) => step(
+                "model",
+                "信号模型",
+                true,
+                format!("已激活 {} {}", version.model_name, version.version),
+                "fail",
+                "#/admin/ai/signal-model",
+                "管理模型版本",
+            ),
+            Ok(None) => step(
+                "model",
+                "信号模型",
+                false,
+                "没有 active 模型版本，引擎会 fail-closed 不开新仓".into(),
+                "fail",
+                "#/admin/ai/signal-model",
+                "上传并激活模型",
+            ),
+            Err(error) => step(
+                "model",
+                "信号模型",
+                false,
+                format!("模型状态读取失败: {error}"),
+                "fail",
+                "#/admin/ai/signal-model",
+                "检查模型目录",
+            ),
+        };
     steps.push(model_step);
     let ai_enabled = ai["enabled"].as_bool().unwrap_or(false);
     let models: i64 = conn
@@ -1411,26 +1405,14 @@ fn evaluate_admission(db: &Db) -> Value {
         "#/symbols",
         "管理标的池",
     ));
-    let margin_pct = risk["margin_pct"].as_f64().unwrap_or(50.0);
+    // 单仓全仓：保证金固定为权益的 100%，不再读取保证金比例与时段系数。
+    let margin_pct = 100.0;
     let leverage_floor = risk["min_leverage"].as_f64().unwrap_or(1.0).max(1.0);
     let leverage_cap = risk["max_leverage"]
         .as_f64()
         .unwrap_or(100.0)
         .max(leverage_floor);
-    let margin_minutes = {
-        let offset = engine["timezone_offset"]
-            .as_i64()
-            .unwrap_or(8)
-            .clamp(-12, 14);
-        (crate::now() + offset * 3600).rem_euclid(86_400) / 60
-    };
-    let margin_mult = crate::risk::margin_window_multiplier(
-        engine["margin_windows"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]),
-        margin_minutes,
-    );
+    let margin_mult = 1.0;
     let allocatable_low = equity * margin_pct / 100.0 * leverage_floor * margin_mult;
     let allocatable_high = equity * margin_pct / 100.0 * leverage_cap * margin_mult;
     let min_equity = risk["min_equity_usdt"].as_f64().unwrap_or(0.5);
@@ -1477,9 +1459,7 @@ fn evaluate_admission(db: &Db) -> Value {
     let minutes = local.rem_euclid(86_400) / 60;
     let window_ok = crate::risk::trading_window_open(&windows, minutes);
     let consecutive: i64 = state("consecutive_losses").parse().unwrap_or(0);
-    let loss_limit = risk["consecutive_loss_limit"]
-        .as_i64()
-        .unwrap_or(i64::MAX);
+    let loss_limit = risk["consecutive_loss_limit"].as_i64().unwrap_or(i64::MAX);
     let halted = state("halted");
     let halted_on = !halted.is_empty() && halted != "0" && halted != "false";
     // 全局冷却：任何标的亏损平仓后写一条 kind='global' 的 cooldown，冷却内禁止新开仓。
@@ -1645,7 +1625,7 @@ fn evaluate_admission(db: &Db) -> Value {
             "equity": (equity * 1_000_000.0).round() / 1_000_000.0,
             "available": (available * 1_000_000.0).round() / 1_000_000.0,
             "positions": open_count,
-            "max_positions": engine["max_positions"].as_i64().unwrap_or(2),
+            "max_positions": 1,
         },
         "params": {
 
@@ -2333,8 +2313,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO engine_state VALUES('account.live.error',?1)",
-            [json!({"ts": 1, "error": "HTTP 401"})
-                .to_string()],
+            [json!({"ts": 1, "error": "HTTP 401"}).to_string()],
         )
         .unwrap();
         let view = account_view(&conn, "live");

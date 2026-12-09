@@ -163,8 +163,8 @@ pub fn plan_with_listing(
             continue;
         }
         // 模型无方向信号：池内标的直接进入替换；有持仓则保留并说明原因。
-        let no_model_signal = model_directional
-            .is_some_and(|symbols| !symbols.contains(symbol.as_str()));
+        let no_model_signal =
+            model_directional.is_some_and(|symbols| !symbols.contains(symbol.as_str()));
         if no_model_signal {
             plan.model_no_signal.push(symbol.clone());
             if held.contains(symbol) {
@@ -1058,8 +1058,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             depth_symbols.push(ticker.symbol.clone());
         }
     }
-    let mut depth_map: HashMap<String, Option<f64>> =
-        HashMap::with_capacity(depth_symbols.len());
+    let mut depth_map: HashMap<String, Option<f64>> = HashMap::with_capacity(depth_symbols.len());
     if cfg.min_depth_usd > 0.0 {
         let mut queue = depth_symbols.into_iter();
         let mut tasks = tokio::task::JoinSet::new();
@@ -1128,7 +1127,8 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         // 同一轮落 universe 快照：与换池结果同事务，池与快照不会错位。
         crate::signal_model::universe::persist(&tx, now, &mode, &universe_rows)?;
         if cfg.universe_retention_days > 0 {
-            let prune_before = now.saturating_sub(cfg.universe_retention_days.saturating_mul(86_400));
+            let prune_before =
+                now.saturating_sub(cfg.universe_retention_days.saturating_mul(86_400));
             crate::signal_model::universe::prune(&tx, prune_before)?;
         }
         upsert_state(&tx, "symbol_scan.last_run_ts", &now.to_string())?;

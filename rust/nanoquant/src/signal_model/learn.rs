@@ -178,10 +178,7 @@ pub fn learn_params(
             .iter()
             .map(|factor| format!("weight.{row}.{factor}"))
             .collect();
-        let sum: f64 = keys
-            .iter()
-            .filter_map(|key| params.get(key).copied())
-            .sum();
+        let sum: f64 = keys.iter().filter_map(|key| params.get(key).copied()).sum();
         if sum > 0.0 {
             for key in &keys {
                 if let Some(value) = params.get_mut(key) {
@@ -191,13 +188,9 @@ pub fn learn_params(
         }
     }
 
-    let wins = samples
-        .iter()
-        .filter(|sample| sample.roi_pct > 0.0)
-        .count();
+    let wins = samples.iter().filter(|sample| sample.roi_pct > 0.0).count();
     let win_rate = wins as f64 / samples.len() as f64;
-    let avg_roi = samples.iter().map(|sample| sample.roi_pct).sum::<f64>()
-        / samples.len() as f64;
+    let avg_roi = samples.iter().map(|sample| sample.roi_pct).sum::<f64>() / samples.len() as f64;
     if win_rate < 0.45 {
         bump(
             &mut params,
@@ -266,7 +259,10 @@ mod tests {
         let before = current["weight.trend.trend"];
         let proposal = learn_params(&current, &samples).expect("应有参数变化");
         assert!(proposal.params["weight.trend.trend"] > before);
-        assert!(proposal.changes.iter().any(|item| item.contains("weight.trend.trend")));
+        assert!(proposal
+            .changes
+            .iter()
+            .any(|item| item.contains("weight.trend.trend")));
     }
 
     #[test]

@@ -526,14 +526,12 @@ fn record_trade(
         "pnl_pct",
         "roi_pct",
         "fees",
-
         "ai_reason",
         "signal_score",
         "slippage_bps",
         "reviewed",
         "review_note",
         "features",
-
     ]
     .iter()
     .all(|column| columns.iter().any(|name| name == column));
@@ -554,7 +552,11 @@ fn record_trade(
         let ai_reason = ai.reason.clone();
         let entry_slippage_bps = features
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-            .and_then(|value| value.get("entry_slippage_bps").and_then(serde_json::Value::as_f64))
+            .and_then(|value| {
+                value
+                    .get("entry_slippage_bps")
+                    .and_then(serde_json::Value::as_f64)
+            })
             .filter(|value| value.is_finite())
             .unwrap_or(0.0);
         let friction_bps = if notional.is_finite() && notional > 0.0 {
@@ -614,9 +616,14 @@ fn record_trade(
         )
         .map_err(|error| error.to_string())?;
         let trade_id = tx.last_insert_rowid();
-        let friction_full = ["friction_bps", "venue_sl_gap_bps", "funding_paid", "ai_gate"]
-            .iter()
-            .all(|column| columns.iter().any(|name| name == column));
+        let friction_full = [
+            "friction_bps",
+            "venue_sl_gap_bps",
+            "funding_paid",
+            "ai_gate",
+        ]
+        .iter()
+        .all(|column| columns.iter().any(|name| name == column));
         if friction_full {
             let _ = tx.execute(
                 "UPDATE trades SET friction_bps=?1, venue_sl_gap_bps=?2, funding_paid=?3, ai_gate=?4 WHERE id=?5",
@@ -712,7 +719,6 @@ fn write_close(
 ) -> Result<(), String> {
     let remaining = qty_before - qty_closed;
     if remaining <= 1e-12 {
-
         tx.execute(
             "UPDATE positions SET qty=0,status='closed',mark_price=?1,closed_at=?2,exit_price=?1,exit_reason=?3,\
              realized_pnl=COALESCE(realized_pnl,0)+?4,fees=COALESCE(fees,0)+?5 WHERE id=?6",
@@ -823,11 +829,7 @@ fn table_exists(tx: &Transaction<'_>, name: &str) -> bool {
 /// 不能依赖主周期回扫 `closed_at >= now - 2s`：交易所保护单触发走 15 秒对账
 /// 平仓、手动平仓走 EngineControl，都落在主周期事务之外，回扫永远看不到，
 /// 连亏熔断因此不会触发。
-fn register_global_loss_halt(
-    tx: &Transaction<'_>,
-    now: i64,
-    trade_pnl: f64,
-) -> Result<(), String> {
+fn register_global_loss_halt(tx: &Transaction<'_>, now: i64, trade_pnl: f64) -> Result<(), String> {
     let state_ready = table_exists(tx, "engine_state");
     let cooldown_ready = table_exists(tx, "cooldowns");
     if !state_ready && !cooldown_ready {
@@ -1187,7 +1189,15 @@ mod tests {
             .query_row(
                 "SELECT leverage,fees,pnl_pct,roi_pct,ai_reason FROM trades WHERE id=?1",
                 [trade_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .unwrap();
         assert_eq!(leverage, 5.0);
@@ -1202,7 +1212,10 @@ mod tests {
         // 成交继承开仓时的 decision_id，读模型才能从订单一路追到盈亏。
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
-        let _ = conn.execute("ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0",
+            [],
+        );
         conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
@@ -1564,7 +1577,10 @@ mod tests {
     fn closing_trade_inherits_ai_metadata_and_keeps_exit_reason_separate() {
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
-        let _ = conn.execute("ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0",
+            [],
+        );
         conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
@@ -1634,7 +1650,10 @@ mod tests {
     fn closing_trade_inherits_strategy_context() {
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
-        let _ = conn.execute("ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0",
+            [],
+        );
         conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
@@ -1676,7 +1695,10 @@ mod tests {
         // 未复核或旧数据没有 AI 理由时保持为空，不能把 stop_loss 写成 ai_reason。
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&conn).unwrap();
-        let _ = conn.execute("ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE positions ADD COLUMN ai_confidence REAL DEFAULT 0",
+            [],
+        );
         conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\

@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 
 use crate::news::client::NewsItem;
 
-pub const MESSAGE_COLUMNS: &str = "m.id,m.ts,m.time_text,m.title,m.summary,m.sentiment,m.importance,\
+pub const MESSAGE_COLUMNS: &str =
+    "m.id,m.ts,m.time_text,m.title,m.summary,m.sentiment,m.importance,\
 m.symbols,m.source_id,m.source_name,m.source_type,m.url,m.original,m.tags,m.asset,m.category,m.ai,\
 m.original_truncated,e.id,e.sources,e.messages,e.title";
 
@@ -13,7 +14,6 @@ pub struct IngestStats {
     pub inserted: usize,
     pub max_id: i64,
 }
-
 
 pub fn ingest(conn: &Connection, items: &[NewsItem]) -> Result<IngestStats, String> {
     let now = crate::now();
@@ -116,8 +116,10 @@ pub fn upsert_event(conn: &Connection, value: &Value) -> Result<(), String> {
 }
 
 pub fn max_id(conn: &Connection) -> i64 {
-    conn.query_row("SELECT COALESCE(MAX(id),0) FROM news_messages", [], |row| row.get(0))
-        .unwrap_or(0)
+    conn.query_row("SELECT COALESCE(MAX(id),0) FROM news_messages", [], |row| {
+        row.get(0)
+    })
+    .unwrap_or(0)
 }
 
 pub fn purge(conn: &Connection, before_ts: i64) -> Result<usize, String> {
@@ -227,7 +229,6 @@ fn parse_json(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!([]))
 }
 
-
 pub fn search_local(conn: &Connection, q: &str, limit: i64) -> Result<Vec<Value>, String> {
     let pattern = format!("%{}%", q.trim());
     let mut stmt = conn
@@ -283,9 +284,11 @@ pub fn overview(conn: &Connection, hours: i64) -> Result<Value, String> {
         }
     }
     let total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM news_messages WHERE ts>=?1", [since], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM news_messages WHERE ts>=?1",
+            [since],
+            |row| row.get(0),
+        )
         .unwrap_or(0);
     let events: i64 = conn
         .query_row(

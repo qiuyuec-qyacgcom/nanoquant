@@ -221,6 +221,8 @@ struct EntryDraft {
     score: f64,
     mark_price: f64,
     filter: crate::live::SymbolFilter,
+    /// AI 缩放只作用于下单数量，不再参与保证金计算。
+    #[allow(dead_code)]
     scale: f64,
     features_text: String,
 
@@ -1637,6 +1639,15 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 /// 短退避能把 `wait` 段最坏等待从 3.6 秒压到约 1 秒。
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
+/// 空单趋势确认：自身或 BTC 的 24h 收益至少一个跌破死区，才允许做空。
+fn short_downtrend_confirmed(
+    prior_trend_pct: f64,
+    btc_return_24h: Option<f64>,
+    buffer_pct: f64,
+) -> bool {
+    prior_trend_pct <= -buffer_pct || btc_return_24h.is_some_and(|value| value <= -buffer_pct)
+}
+
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
 fn synthesize_strategy_entry(
     symbol: &str,
@@ -2013,6 +2024,34 @@ impl EngineRuntime {
                     .collect()
             })
             .unwrap_or_default();
+        // 因子先算一次，同时供实际交易的综合因子候选与逐轮诊断使用。
+        let timeframe = strategy["timeframe"].as_str().unwrap_or("15m");
+        let factor_signals = match crate::strategy_eval::compute_factor_scores(
+            &tx,
+            snapshot,
+            timeframe,
+            &candles_4h,
+            &funding_percentiles,
+        ) {
+            Ok(signals) => signals,
+            Err(error) => {
+                tracing::warn!(%error, "因子计算失败，本轮不生成综合因子候选");
+                std::collections::HashMap::new()
+            }
+        };
+        // 策略与因子逐轮诊断：只记录展示数据，不改变真实开仓路径。
+        if let Err(error) = crate::strategy_eval::record_round(
+            &tx,
+            mode,
+            snapshot,
+            &metrics,
+            &candles_4h,
+            &funding_percentiles,
+            &factor_signals,
+            &strategy,
+        ) {
+            tracing::warn!(%error, "策略与因子评估记录失败，不影响本轮周期");
+        }
         let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
             self.collect_entries(
                 &tx,
@@ -2023,6 +2062,7 @@ impl EngineRuntime {
                 &strategy_symbols,
                 &candles_4h,
                 &funding_percentiles,
+                &factor_signals,
             )?
         } else {
             Vec::new()
@@ -3460,6 +3500,10 @@ impl EngineRuntime {
         scanned: &[String],
         candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
         funding_percentiles: &std::collections::HashMap<String, f64>,
+        factor_signals: &std::collections::HashMap<
+            String,
+            Vec<crate::entry_strategies::FactorSignal>,
+        >,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
@@ -3794,11 +3838,13 @@ impl EngineRuntime {
                 news,
                 model_signal: model_view,
                 context,
+                factor_signals: factor_signals.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
             };
             let mut signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
             // 跨策略分数校准：只影响“同标的多策略竞争”的排序，胜出后还原原始分，
             // 下游仓位、AI 复核与审计仍使用策略原始评分。
-            let calibration_cfg = crate::score_calibration::CalibrationCfg::from_strategy(&strategy);
+            let calibration_cfg =
+                crate::score_calibration::CalibrationCfg::from_strategy(&strategy);
             if let Ok(mut calibrator) = self.score_calibrator.lock() {
                 calibrator.calibrate(&mut signals, &calibration_cfg);
             } else {
@@ -3999,6 +4045,33 @@ impl EngineRuntime {
                 }
                 continue;
             }
+            // 空单趋势确认：自身或 BTC 的 24h 趋势必须向下，避免在反弹里盲目做空。
+            if signal.side == "short"
+                && !short_downtrend_confirmed(prior_trend_pct, btc_return_24h, trend_buffer_pct)
+            {
+                let reason = format!(
+                    "空单缺少下跌确认：自身 24h {prior_trend_pct:+.1}%，BTC 24h {:+.1}%，死区 {trend_buffer_pct:.1}%",
+                    btc_return_24h.unwrap_or(0.0)
+                );
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction("short")
+                    .with_score(signal.preview_score.unwrap_or(0.0))
+                    .with_stage("evaluate")
+                    .with_strategy_type(strategy_type)
+                    .with_features(serde_json::json!({
+                        "mark_price": price,
+                        "atr_pct": metric.atr_pct,
+                        "prior_24h_trend_pct": prior_trend_pct,
+                        "btc_return_24h": btc_return_24h,
+                        "trend_buffer_pct": trend_buffer_pct,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "空单趋势确认审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
             // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
             // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
             let guard_cfg = crate::scan::EntryGuardCfg {
@@ -4087,8 +4160,7 @@ impl EngineRuntime {
                 .as_f64()
                 .unwrap_or(10.0)
                 .clamp(1.0, 100.0);
-            let guard_capped =
-                guard_enabled && signal.side == "long" && range_pos >= guard_pct;
+            let guard_capped = guard_enabled && signal.side == "long" && range_pos >= guard_pct;
             if guard_capped {
                 signal.leverage = signal.leverage.min(guard_max_leverage);
             }
@@ -4659,37 +4731,10 @@ impl EngineRuntime {
                     }
                 });
             }
-            // 保证金 = 量化中枢 × ATR 波动缩放 × 时段保证金系数；AI 的 scale 只作用于下单数量。
-            let margin_minutes = {
-                let offset = engine["timezone_offset"]
-                    .as_i64()
-                    .unwrap_or(8)
-                    .clamp(-12, 14);
-                (now + offset * 3600).rem_euclid(86_400) / 60
-            };
-            let margin_window_mult = crate::risk::margin_window_multiplier(
-                engine["margin_windows"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
-                margin_minutes,
-            );
-            let raw_margin_pct =
-                (draft.margin_pct * draft.scale.clamp(0.25, 2.0) * margin_window_mult)
-                    .clamp(0.0, 100.0);
-            // 单笔止损风险上限：margin% × leverage × stop%，避免高波动/高杠杆下单笔
-            // 就吃掉过大比例权益；与 max_positions 配合把总风险压在日亏上限内。
-            let stop_pct = if draft.mark_price > 0.0 {
-                (draft.mark_price - stop_price).abs() / draft.mark_price * 100.0
-            } else {
-                0.0
-            };
-            let margin_pct = crate::risk::cap_margin_pct_by_risk(
-                raw_margin_pct,
-                leverage,
-                stop_pct,
-                cfg["max_trade_risk_pct"].as_f64().unwrap_or(8.0),
-            );
+            // 单仓全仓：保证金固定为权益的 100%，不再读取保证金比例与时段系数。
+            let raw_margin_pct = 100.0_f64;
+            // 单仓全仓：不再用单笔风险上限压缩保证金。
+            let margin_pct = raw_margin_pct;
             let mut features_value: Value = serde_json::from_str(&draft.features_text)
                 .unwrap_or_else(|_| serde_json::json!({}));
             let ai_reason = reviewed.reason.clone();
@@ -4774,17 +4819,9 @@ impl EngineRuntime {
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
                 Some("可用余额或风险预算不足，下单量为 0".to_string())
-            } else if let Some(reason) = Self::entry_allowed(
-                tx,
-                mode,
-                engine,
-                &cfg,
-                snapshot,
-                &draft.symbol,
-                &final_side,
-                qty * draft.mark_price,
-                now,
-            )? {
+            } else if let Some(reason) =
+                Self::entry_allowed(tx, mode, snapshot, &draft.symbol, &final_side, now)?
+            {
                 Some(reason)
             } else if position_margin_too_small(
                 qty,
@@ -5177,12 +5214,9 @@ impl EngineRuntime {
     fn entry_allowed(
         tx: &rusqlite::Transaction<'_>,
         mode: &str,
-        engine: &Value,
-        cfg: &Value,
         snapshot: &crate::providers::TradingSnapshot,
         symbol: &str,
         side: &str,
-        notional: f64,
         now: i64,
     ) -> Result<Option<String>, String> {
         let global_cooldown: bool = tx
@@ -5216,111 +5250,20 @@ impl EngineRuntime {
         if side_cooldown {
             return Ok(Some(format!("{symbol} {side} 同向连续失败冷却中")));
         }
-        let category = |symbol: &str| {
-            if symbol.contains("BTC") {
-                0
-            } else if symbol.contains("ETH") {
-                1
-            } else if [
-                "SOL", "BNB", "XRP", "ADA", "DOGE", "LTC", "AVAX", "LINK", "DOT", "TRX", "TON",
-                "SUI", "MATIC", "POL",
-            ]
-            .iter()
-            .any(|base| symbol.contains(base))
-            {
-                2
-            } else {
-                3
-            }
-        };
-        let mut stmt = tx.prepare("SELECT symbol,side,qty,COALESCE(NULLIF(mark_price,0),entry_price) FROM positions WHERE mode=?1 AND status='open'").map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([mode], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, f64>(2)?,
-                    r.get::<_, f64>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let (mut count, mut same, mut correlated, mut same_notional) = (0, 0, 0, notional);
-        let (mut total, mut group) = (notional, notional);
-        let clusters = correlation_clusters(&cfg);
-        for row in rows {
-            let (held, direction, qty, fallback) = row.map_err(|e| e.to_string())?;
-            if held == symbol {
-                return Ok(Some(format!("{symbol} 已有持仓")));
-            }
-            // 同一标的的杠杆/反向 ETF 不能同时持有两条腿：方向看似对冲，
-            // 但两条腿各自带止损，一次插针会把两边同时扫掉（SOXL/SOXS 双杀）。
-            if same_equity_cluster(&held, symbol, &clusters) {
-                return Ok(Some(format!(
-                    "{held} 与 {symbol} 属于同一标的的杠杆/反向组合，禁止同时持有"
-                )));
-            }
-            let price = snapshot
-                .markets
-                .iter()
-                .find(|m| m.symbol == held)
-                .map_or(fallback, |m| m.mark_price);
-            let value = qty * price;
-            if !value.is_finite() || value <= 0.0 {
-                return Ok(Some(format!("{held} 仓位价值异常")));
-            }
-            count += 1;
-            total += value;
-            if direction == side {
-                same += 1;
-                same_notional += value;
-                if correlated_symbols(&held, symbol) {
-                    correlated += 1;
-                }
-            }
-            if category(&held) == category(symbol) {
-                group += value;
-            }
-        }
-        let side_cap = cfg["max_same_direction"].as_i64().unwrap_or(0);
-        let correlation_cap = cfg["correlation_limit"].as_i64().unwrap_or(2);
-        let category_cap = cfg["category_exposure_limit_pct"].as_f64().unwrap_or(500.0);
-        let max_positions = engine["max_positions"].as_i64().unwrap_or(2);
         let equity = snapshot.account.equity;
         if !equity.is_finite() || equity <= 0.0 {
             return Ok(Some("账户权益为 0，无法开仓".to_string()));
         }
-        if count >= max_positions {
-            return Ok(Some(format!("持仓数 {count} 已达上限 {max_positions}")));
-        }
-        if side_cap > 0 && same >= side_cap {
-            return Ok(Some(format!("同向持仓 {same} 达到上限 {side_cap}")));
-        }
-        if correlation_cap > 0 && correlated >= correlation_cap {
-            return Ok(Some(format!(
-                "高相关同向持仓 {correlated} 达到上限 {correlation_cap}"
-            )));
-        }
-        let exposure_pct = total / equity * 100.0;
-        let max_exposure_pct = cfg["max_exposure_pct"].as_f64().unwrap_or(2000.0);
-        if exposure_pct > max_exposure_pct {
-            return Ok(Some(format!(
-                "总敞口 {exposure_pct:.1}% 超过上限 {max_exposure_pct:.1}%"
-            )));
-        }
-        let direction_pct = same_notional / equity * 100.0;
-        let direction_cap = cfg["direction_exposure_limit_pct"]
-            .as_f64()
-            .unwrap_or(200.0);
-        if direction_cap > 0.0 && direction_pct > direction_cap {
-            return Ok(Some(format!(
-                "同向敞口 {direction_pct:.1}% 超过上限 {direction_cap:.1}%"
-            )));
-        }
-        let group_pct = group / equity * 100.0;
-        if category_cap > 0.0 && group_pct > category_cap {
-            return Ok(Some(format!(
-                "同类敞口 {group_pct:.1}% 超过上限 {category_cap:.1}%"
-            )));
+        // 单仓全仓：只允许一个持仓，不再做同向/相关性/敞口上限检查。
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' AND qty>0",
+                [mode],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if count >= 1 {
+            return Ok(Some(format!("持仓数 {count} 已达上限 1")));
         }
         Ok(None)
     }
@@ -8244,20 +8187,6 @@ pub(crate) fn stop_channel() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     watch::channel(false)
 }
 
-/// 同向持仓的相关性判定：三大主流视为同一风险簇，
-/// 其余标的按去掉 USDT 后的基础资产归组。
-fn correlated_symbols(a: &str, b: &str) -> bool {
-    fn major(s: &str) -> bool {
-        s.starts_with("BTC") || s.starts_with("ETH") || s.starts_with("SOL")
-    }
-    if major(a) && major(b) {
-        return true;
-    }
-    let base = |s: &str| s.strip_suffix("USDT").unwrap_or(s).to_string();
-    let (a, b) = (base(a), base(b));
-    !a.is_empty() && a == b
-}
-
 /// 时间阶梯止盈表：[[分钟, 保证金收益率%]]，按分钟升序。
 fn roi_table(value: &Value) -> Vec<(f64, f64)> {
     let mut rows: Vec<(f64, f64)> = value
@@ -8280,47 +8209,6 @@ fn roi_table(value: &Value) -> Vec<(f64, f64)> {
         .unwrap_or_default();
     rows.sort_by(|left, right| left.0.total_cmp(&right.0));
     rows
-}
-
-/// 同一标的的杠杆/反向组合名单来自 risk.correlation_clusters 配置，
-/// 代码只负责匹配，不再内置任何标的。
-fn correlation_clusters(cfg: &Value) -> Vec<Vec<String>> {
-    cfg["correlation_clusters"]
-        .as_array()
-        .map(|clusters| {
-            clusters
-                .iter()
-                .filter_map(|cluster| {
-                    let symbols: Vec<String> = cluster
-                        .as_array()?
-                        .iter()
-                        .filter_map(|symbol| {
-                            symbol.as_str().map(|text| {
-                                let text = text.trim().to_ascii_uppercase();
-                                text.strip_suffix("USDT").unwrap_or(&text).to_string()
-                            })
-                        })
-                        .collect();
-                    (!symbols.is_empty()).then_some(symbols)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// 同一标的的杠杆/反向 ETF 组合。两条腿同时在场等于把两笔仓位绑在同一个
-/// 价格上：方向看似对冲，但各自带止损，一次插针会同时扫掉两边。
-fn same_equity_cluster(a: &str, b: &str, clusters: &[Vec<String>]) -> bool {
-    fn base(symbol: &str) -> &str {
-        symbol.strip_suffix("USDT").unwrap_or(symbol)
-    }
-    let (a, b) = (base(a), base(b));
-    if a == b {
-        return true;
-    }
-    clusters.iter().any(|cluster| {
-        cluster.iter().any(|symbol| symbol == a) && cluster.iter().any(|symbol| symbol == b)
-    })
 }
 
 #[cfg(test)]
@@ -8346,6 +8234,30 @@ mod tests {
         assert_eq!(
             reverse_entry_terms("flat", 100.0, 98.0, 110.0),
             ("flat".to_string(), 98.0, 110.0)
+        );
+    }
+
+    #[test]
+    fn short_requires_own_or_btc_downtrend() {
+        assert!(
+            short_downtrend_confirmed(-1.0, None, 0.5),
+            "自身 24h 下跌应允许做空"
+        );
+        assert!(
+            short_downtrend_confirmed(1.0, Some(-0.8), 0.5),
+            "BTC 24h 下跌应允许做空"
+        );
+        assert!(
+            !short_downtrend_confirmed(0.2, Some(0.3), 0.5),
+            "自身与 BTC 都没有下跌时必须否决"
+        );
+        assert!(
+            !short_downtrend_confirmed(-0.2, Some(-0.1), 0.5),
+            "跌幅未超过死区不算下跌确认"
+        );
+        assert!(
+            !short_downtrend_confirmed(1.0, None, 0.5),
+            "缺少 BTC 数据时只看自身趋势"
         );
     }
 
@@ -9440,7 +9352,8 @@ mod tests {
             .query_row("SELECT COUNT(*),COALESCE(MAX(qty),0),COALESCE(MAX(leverage),0),COALESCE(MAX(sl_price),0),COALESCE(MAX(tp_price),0) FROM positions WHERE mode='demo' AND status='open' AND side='long'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
             .unwrap();
         assert_eq!(count, 1);
-        assert!((qty - 50.0).abs() < 1e-9);
+        // 单仓全仓：可用余额 9,000 × 100% × 5x / 价格 100 = 450。
+        assert!((qty - 450.0).abs() < 1e-9, "qty={qty} leverage={leverage}");
         assert_eq!(leverage, 5.0);
         assert!(sl > 0.0 && sl < 100.0);
         assert!(tp > 100.0, "趋势仓开仓止盈价按 ATR 倍数预置");
@@ -10170,7 +10083,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn demo_entry_rejects_active_cooldown_and_projected_category_limit() {
+    async fn demo_entry_rejects_active_cooldown_and_existing_position() {
         let (db, snapshot) = entry_fixture().await;
         let runtime = test_runtime(&db);
         let now = crate::now();
@@ -10191,14 +10104,9 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(entries(), 0);
-        db.lock().execute_batch("UPDATE cooldowns SET until_ts=0; UPDATE app_settings SET value=json_set(value,'$.category_exposure_limit_pct',60) WHERE key='risk'; INSERT INTO positions(symbol,side,qty,entry_price,mark_price,mode,status) VALUES('BTCDOMUSDT','short',20,100,100,'demo','open');").unwrap();
+        db.lock().execute_batch("UPDATE cooldowns SET until_ts=0; INSERT INTO positions(symbol,side,qty,entry_price,mark_price,mode,status) VALUES('BTCDOMUSDT','short',20,100,100,'demo','open');").unwrap();
         runtime.persist_snapshot("demo", &snapshot).unwrap();
-        assert_eq!(entries(), 0);
-        db.lock()
-            .execute("UPDATE positions SET symbol='ETHUSDT'", [])
-            .unwrap();
-        runtime.persist_snapshot("demo", &snapshot).unwrap();
-        assert_eq!(entries(), 1);
+        assert_eq!(entries(), 0, "单仓模式下已有持仓必须拒绝新仓");
     }
 
     struct RejectReviewer;
@@ -11249,18 +11157,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
-    async fn quant_scale_affects_margin() {
+    async fn margin_is_fixed_full_equity() {
         let (_base_db, base_qty, base_features) = entry_with_scales(1.0, 0.0).await;
         let (_boost_db, boost_qty, boost_features) = entry_with_scales(1.0, 1e9).await;
         assert_eq!(
             base_features["ai_review"]["margin_pct"],
-            serde_json::json!(10.0),
-            "draft.scale=1 时保证金等于量化中枢"
+            serde_json::json!(100.0),
+            "单仓全仓：保证金固定为权益的 100%"
         );
         assert_eq!(
             boost_features["ai_review"]["margin_pct"],
-            serde_json::json!(10.0),
-            "ATR 波动缩放已删除，保证金不再随 vol_target 放大"
+            serde_json::json!(100.0),
+            "保证金不再随 vol_target 或量化中枢放大"
         );
         assert_eq!(boost_qty, base_qty, "量化波动缩放不再改变下单数量");
     }
@@ -11276,12 +11184,12 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
         assert_eq!(
             full_features["ai_review"]["margin_pct"],
-            serde_json::json!(10.0),
-            "保证金来自量化中枢 × ATR 缩放"
+            serde_json::json!(100.0),
+            "单仓全仓：保证金固定 100%"
         );
         assert_eq!(
             half_features["ai_review"]["margin_pct"],
-            serde_json::json!(10.0),
+            serde_json::json!(100.0),
             "AI scale 不得作用于 margin_pct"
         );
         assert_eq!(half_features["ai_review"]["scale"], serde_json::json!(0.5));
@@ -12663,135 +12571,22 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         }
     }
 
-    fn combo_check(
-        db: &Db,
-        cfg: serde_json::Value,
-        symbol: &str,
-        side: &str,
-        notional: f64,
-    ) -> Result<Option<String>, String> {
+    fn combo_check(db: &Db, symbol: &str, side: &str) -> Result<Option<String>, String> {
         let mut conn = db.lock();
         let tx = conn.transaction().unwrap();
-        EngineRuntime::entry_allowed(
-            &tx,
-            "demo",
-            &serde_json::json!({"max_positions": 10}),
-            &cfg,
-            &combo_snapshot(),
-            symbol,
-            side,
-            notional,
-            1_000,
-        )
+        EngineRuntime::entry_allowed(&tx, "demo", &combo_snapshot(), symbol, side, 1_000)
     }
 
     #[test]
-    fn same_direction_limit_rejects_third_long() {
-        let db = combo_db(&[
-            ("ETHUSDT", "long", 1.0, 1_000.0),
-            ("XRPUSDT", "long", 1.0, 100.0),
-        ]);
-        let cfg = serde_json::json!({
-            "max_same_direction": 2,
-            "correlation_limit": 5,
-            "direction_exposure_limit_pct": 1000.0,
-            "max_exposure_pct": 10000.0,
-            "category_exposure_limit_pct": 0.0,
-        });
-        let reason = combo_check(&db, cfg, "BTCUSDT", "long", 100.0).unwrap();
-        assert!(
-            reason.as_deref().unwrap_or("").contains("同向持仓"),
-            "第三个多单必须被同向上限挡下: {reason:?}"
-        );
-    }
-
-    #[test]
-    fn correlation_limit_rejects_second_major() {
-        let db = combo_db(&[("ETHUSDT", "long", 1.0, 1_000.0)]);
-        let cfg = serde_json::json!({
-            "max_same_direction": 0,
-            "correlation_limit": 1,
-            "direction_exposure_limit_pct": 1000.0,
-            "max_exposure_pct": 10000.0,
-            "category_exposure_limit_pct": 0.0,
-        });
-        let reason = combo_check(&db, cfg, "BTCUSDT", "long", 100.0).unwrap();
-        assert!(
-            reason.as_deref().unwrap_or("").contains("高相关"),
-            "同向第二个主流币必须被相关性上限挡下: {reason:?}"
-        );
-    }
-
-    #[test]
-    fn reverse_side_not_affected() {
+    fn single_position_limit_rejects_reverse_side_when_full() {
         let db = combo_db(&[
             ("ETHUSDT", "long", 1.0, 1_000.0),
             ("BTCUSDT", "long", 1.0, 1_000.0),
         ]);
-        let cfg = serde_json::json!({
-            "max_same_direction": 2,
-            "correlation_limit": 1,
-            "direction_exposure_limit_pct": 100.0,
-            "max_exposure_pct": 10000.0,
-            "category_exposure_limit_pct": 0.0,
-        });
-        let reason = combo_check(&db, cfg, "SOLUSDT", "short", 100.0).unwrap();
-        assert_eq!(reason, None, "反向开仓不受同向与相关性限制: {reason:?}");
-    }
-
-    #[test]
-    fn inverse_etf_symbols_share_one_cluster() {
-        let cfg = serde_json::json!({
-            "correlation_clusters": [
-                ["SOXL", "SOXS"],
-                ["TQQQ", "SQQQ"],
-                ["SKHYNIX", "CSOPSKHYNIX2L"]
-            ]
-        });
-        let clusters = correlation_clusters(&cfg);
-        assert!(same_equity_cluster("SOXLUSDT", "SOXSUSDT", &clusters));
-        assert!(same_equity_cluster("TQQQUSDT", "SQQQUSDT", &clusters));
-        assert!(same_equity_cluster(
-            "SKHYNIXUSDT",
-            "CSOPSKHYNIX2LUSDT",
-            &clusters
-        ));
-        assert!(same_equity_cluster("SOXLUSDT", "SOXLUSDT", &clusters));
-        assert!(!same_equity_cluster("SOXLUSDT", "BTCUSDT", &clusters));
-    }
-
-    #[test]
-    fn inverse_etf_pair_is_rejected_regardless_of_side() {
-        let db = combo_db(&[("SOXLUSDT", "long", 1.0, 100.0)]);
-        let cfg = serde_json::json!({
-            "max_same_direction": 0,
-            "correlation_limit": 0,
-            "direction_exposure_limit_pct": 1000.0,
-            "max_exposure_pct": 10000.0,
-            "category_exposure_limit_pct": 0.0,
-            "correlation_clusters": [["SOXL", "SOXS"]],
-        });
-        let reason = combo_check(&db, cfg, "SOXSUSDT", "short", 100.0).unwrap();
+        let reason = combo_check(&db, "SOLUSDT", "short").unwrap();
         assert!(
-            reason.unwrap_or_default().contains("同一标的"),
-            "反向 ETF 的另一条腿必须被拒绝"
-        );
-    }
-
-    #[test]
-    fn direction_exposure_limit_rejects_oversized_side() {
-        let db = combo_db(&[("BTCUSDT", "long", 100.0, 100.0)]);
-        let cfg = serde_json::json!({
-            "max_same_direction": 0,
-            "correlation_limit": 5,
-            "direction_exposure_limit_pct": 200.0,
-            "max_exposure_pct": 10000.0,
-            "category_exposure_limit_pct": 0.0,
-        });
-        let reason = combo_check(&db, cfg, "ETHUSDT", "long", 10_001.0).unwrap();
-        assert!(
-            reason.as_deref().unwrap_or("").contains("同向敞口"),
-            "同向名义额超过权益 200% 必须被挡下: {reason:?}"
+            reason.unwrap_or_default().contains("持仓数"),
+            "单仓模式下已有持仓时必须拒绝新仓"
         );
     }
 

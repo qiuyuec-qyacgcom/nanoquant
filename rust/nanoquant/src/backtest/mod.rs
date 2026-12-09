@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-
 /// 方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,7 +32,6 @@ impl Side {
             Self::Short => -1.0,
         }
     }
-
 }
 
 /// 执行时点。`NextOpen` 为默认；`CheatOnOpen` 仅用于研究并会在结果中标注。

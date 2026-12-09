@@ -74,7 +74,10 @@ pub fn run(
         if cancel.load(Ordering::Relaxed) {
             return Err("walk-forward 已取消".into());
         }
-        if wf.max_folds.is_some_and(|limit| folds.len() >= limit.max(1)) {
+        if wf
+            .max_folds
+            .is_some_and(|limit| folds.len() >= limit.max(1))
+        {
             break;
         }
         let test_start = cursor;
@@ -94,9 +97,8 @@ pub fn run(
             train_config.start_ts = train_start;
             train_config.end_ts = train_end;
             train_config.initial_equity = running_equity;
-            let entries =
-                crate::backtest::grid::run(dataset, &train_config, spec, cancel, 64)
-                    .map_err(|error| format!("第 {} 折训练段选参失败: {error}", folds.len() + 1))?;
+            let entries = crate::backtest::grid::run(dataset, &train_config, spec, cancel, 64)
+                .map_err(|error| format!("第 {} 折训练段选参失败: {error}", folds.len() + 1))?;
             trials_total += entries.len();
             if let Some(best) = entries.first() {
                 let params = &best.params;
@@ -140,7 +142,10 @@ pub fn run(
     if folds.is_empty() {
         return Err("没有生成任何 walk-forward 折，检查区间与窗口长度".into());
     }
-    let start_ts = folds.first().map(|fold| fold.test_start).unwrap_or(base.start_ts);
+    let start_ts = folds
+        .first()
+        .map(|fold| fold.test_start)
+        .unwrap_or(base.start_ts);
     let end_ts = last_test_end.unwrap_or(base.end_ts);
     let metrics = metrics::compute(
         &combined_equity,

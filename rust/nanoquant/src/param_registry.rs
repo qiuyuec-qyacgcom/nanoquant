@@ -43,8 +43,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "data_stale_mult"),
 ];
 
-
-
 /// 软参数：只有配置默认值/审计展示语义，不参与特征或信号计算。
 ///
 /// 注册表里的整数策略参数都必须在「生效证据」里出现；软参数在此显式登记豁免，
@@ -70,7 +68,6 @@ pub(crate) fn integer_strategy_params() -> impl Iterator<Item = &'static str> {
 
 pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("engine", "cycle_interval_sec", 15.0, 3600.0, 1.0),
-    ("engine", "max_positions", 1.0, 50.0, 1.0),
     ("engine", "max_symbols_per_cycle", 1.0, 100.0, 1.0),
     ("engine", "scan_concurrency", 1.0, 20.0, 1.0),
     ("engine", "timezone_offset", -12.0, 14.0, 1.0),
@@ -78,41 +75,26 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_leverage", 1.0, 100.0, 1.0),
     ("risk", "min_leverage", 1.0, 100.0, 1.0),
     ("risk", "local_leverage_base", 1.0, 25.0, 1.0),
-
     ("risk", "local_leverage_score_weight", 0.0, 20.0, 1.0),
     // ATR 动态杠杆：allowed = 100 / (stop_atr_mult × ATR% + buffer%)。
     ("risk", "atr_leverage_buffer_pct", 0.0, 10.0, 0.1),
     ("risk", "atr_leverage_min", 1.0, 50.0, 1.0),
     ("risk", "atr_leverage_max", 1.0, 100.0, 1.0),
-    ("risk", "margin_pct", 1.0, 100.0, 1.0),
-    // 单笔止损权益风险上限：margin% × leverage × stop%；0=关闭。
-    ("risk", "max_trade_risk_pct", 0.0, 100.0, 0.5),
-    ("risk", "max_exposure_pct", 1.0, 10000.0, 10.0),
-    ("risk", "max_same_direction", 0.0, 100.0, 1.0),
-    ("risk", "correlation_limit", 1.0, 5.0, 1.0),
-    ("risk", "direction_exposure_limit_pct", 100.0, 1000.0, 10.0),
-    ("risk", "category_exposure_limit_pct", 0.0, 10000.0, 10.0),
-
     ("risk", "daily_loss_limit_pct", 0.01, 100.0, 1.0),
     ("risk", "max_drawdown_pct", 0.0, 100.0, 1.0),
     ("risk", "consecutive_loss_limit", 1.0, 100.0, 1.0),
     ("risk", "cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "symbol_cooldown_minutes", 0.0, 1440.0, 1.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
-
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
     // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。
     ("risk", "min_reward_risk_ratio", 1.0, 10.0, 0.05),
-
     ("risk", "min_equity_usdt", 0.0, 100000.0, 0.1),
     ("risk", "fee_rate_taker", 0.0, 0.01, 0.0001),
     ("risk", "fee_rate_maker", 0.0, 0.01, 0.0001),
-
     // 下单 RTT 超过该阈值时暂停开仓（不阻塞平仓），单位毫秒。
     ("risk", "max_order_rtt_ms", 100.0, 60000.0, 100.0),
-
-
     ("strategy", "ema_fast", 1.0, 400.0, 1.0),
     ("strategy", "ema_slow", 2.0, 400.0, 1.0),
     ("strategy", "rsi_period", 2.0, 200.0, 1.0),
@@ -122,13 +104,25 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "atr_pct_min", 0.0, 10.0, 0.01),
     ("strategy", "atr_pct_max", 0.1, 20.0, 0.01),
     ("strategy", "volume_ratio_min", 0.0, 10.0, 0.1),
-    ("strategy", "min_24h_quote_volume", 0.0, 1_000_000_000.0, 100_000.0),
+    (
+        "strategy",
+        "min_24h_quote_volume",
+        0.0,
+        1_000_000_000.0,
+        100_000.0,
+    ),
     ("strategy", "max_spread_bps", 0.0, 100.0, 0.1),
     ("strategy", "funding_veto_bps", 0.0, 100.0, 0.1),
     ("strategy", "max_data_gaps", 0.0, 20.0, 1.0),
     ("strategy", "data_stale_mult", 1.0, 20.0, 0.1),
     ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
-    ("strategy", "entry_position_guard_max_leverage", 1.0, 100.0, 1.0),
+    (
+        "strategy",
+        "entry_position_guard_max_leverage",
+        1.0,
+        100.0,
+        1.0,
+    ),
     // |24h 涨跌| 达到该值暂停追单；0=关闭。
     ("strategy", "entry_extreme_move_pct", 0.0, 100.0, 0.5),
     // 高位追多：区间位置 ≥ 阈值且 24h 涨幅 ≥ 阈值时拒单。
@@ -141,7 +135,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "top_ratio_long_high_pct", 0.0, 1.0, 0.01),
     // 最长持仓小时数；0=关闭。
     ("strategy", "max_hold_hours", 0.0, 168.0, 0.5),
-
     // 止盈价差 = 该倍数 × ATR%，与杠杆无关。
     ("strategy", "take_profit_atr_mult", 0.5, 10.0, 0.1),
     ("strategy", "trailing_pct", 0.0, 200.0, 0.1),
@@ -151,8 +144,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "partial_tp_ratio", 0.0, 1.0, 0.01),
     // 时间阶梯止盈的 R 门槛；0 表示不设门槛。
     ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
-
-
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
     ("rl_exec", "epsilon", 0.0, 0.5, 0.01),
     ("rl_exec", "max_wait_ms", 0.0, 10000.0, 500.0),
@@ -164,13 +155,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
-
-
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
-
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
-
     ("ai", "review_cache_ttl_sec", 0.0, 600.0, 1.0),
     ("ai", "review_concurrency", 1.0, 16.0, 1.0),
     ("ai", "review_budget_sec", 5.0, 120.0, 1.0),
@@ -180,11 +167,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("data", "ticker_ttl_sec", 1.0, 3600.0, 1.0),
     ("data", "kline_ttl_sec", 1.0, 3600.0, 1.0),
     ("data", "keep_days", 1.0, 3650.0, 1.0),
-
     ("data", "max_pool_size", 1.0, 500.0, 1.0),
     ("data", "book_stale_ms", 500.0, 30000.0, 500.0),
-
-
     ("backup", "retention", 1.0, 200.0, 1.0),
     ("system", "event_retention_days", 1.0, 3650.0, 1.0),
     ("system", "signal_retention_days", 1.0, 3650.0, 1.0),
@@ -192,12 +176,16 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("system", "alert_cooldown_sec", 0.0, 86400.0, 1.0),
     ("system", "alert_digest_minutes", 1.0, 1440.0, 1.0),
     ("system", "api_rate_limit_per_min", 0.0, 100000.0, 1.0),
-
     ("loss_signature", "observe_daily_budget", 0.0, 10000.0, 1.0),
-    ("loss_signature", "observe_min_evidence_n", 1.0, 10000.0, 1.0),
+    (
+        "loss_signature",
+        "observe_min_evidence_n",
+        1.0,
+        10000.0,
+        1.0,
+    ),
     ("loss_signature", "observe_cooldown_hours", 0.0, 720.0, 1.0),
 ];
-
 
 static DEFAULTS: OnceLock<Value> = OnceLock::new();
 
@@ -248,7 +236,6 @@ fn is_ai_writable(group: &str, key: &str) -> bool {
     AI_FULL_WRITABLE_GROUPS.contains(&group)
 }
 
-
 pub(crate) fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "bool",
@@ -267,7 +254,6 @@ fn range_of(group: &str, key: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
         .map(|(_, _, min, max, step)| (Some(*min), Some(*max), Some(*step)))
         .unwrap_or((None, None, None))
 }
-
 
 pub(crate) fn catalog() -> Value {
     let mut groups = Map::new();
@@ -333,8 +319,6 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
         ai_writable: is_ai_writable(group, key),
     })
 }
-
-
 
 /// 读取 `strategy` 组里一个注册过的整数参数，并按注册范围校验。
 pub(crate) fn strategy_int(strategy: &Value, key: &str) -> Option<usize> {
@@ -410,7 +394,13 @@ mod tests {
     #[test]
     fn integer_strategy_params_cover_every_step_one_entry() {
         let listed: Vec<&str> = integer_strategy_params().collect();
-        for key in ["rsi_period", "atr_period", "ema_fast", "ema_slow", "valid_bars"] {
+        for key in [
+            "rsi_period",
+            "atr_period",
+            "ema_fast",
+            "ema_slow",
+            "valid_bars",
+        ] {
             assert!(listed.contains(&key), "参数必须重新注册: {key}");
         }
         assert!(listed.contains(&"entry_position_guard_max_leverage"));
@@ -419,7 +409,10 @@ mod tests {
     #[test]
     fn ema_periods_read_config_and_reject_inverted_pairs() {
         assert_eq!(ema_periods(&json!({})), (9, 21));
-        assert_eq!(ema_periods(&json!({"ema_fast": 5, "ema_slow": 30})), (5, 30));
+        assert_eq!(
+            ema_periods(&json!({"ema_fast": 5, "ema_slow": 30})),
+            (5, 30)
+        );
         assert_eq!(
             ema_periods(&json!({"ema_fast": 30, "ema_slow": 5})),
             (9, 21),
@@ -435,7 +428,6 @@ mod tests {
         );
         assert_eq!(find("risk", "max_leverage").unwrap().max, Some(100.0));
         assert_eq!(
-
             find("risk", "daily_loss_limit_pct").unwrap().min,
             Some(0.01)
         );
@@ -489,7 +481,6 @@ mod tests {
     fn ai_cannot_write_its_own_config_or_engine_mode() {
         assert!(!is_ai_writable("ai", "enabled"));
         assert!(!is_ai_writable("engine", "mode"));
-
     }
 
     #[test]
@@ -501,7 +492,6 @@ mod tests {
             "隐藏参数可写"
         );
         assert!(
-
             !find("risk", "max_leverage").unwrap().ai_writable,
             "风控核心不可写"
         );
@@ -527,12 +517,11 @@ mod tests {
                 .ai_writable
         );
         assert!(
-            !crate::param_registry::find("risk", "margin_pct")
+            !crate::param_registry::find("risk", "stop_distance_atr_mult")
                 .unwrap()
                 .ai_writable
         );
         assert!(!is_ai_writable("risk", "future_hidden_field"));
-
     }
 
     #[test]
@@ -544,7 +533,13 @@ mod tests {
             serde_json::json!(true),
             "enabled 应可见"
         );
-        for key in ["interval_hours", "market_limit", "min_listing_days", "min_depth_usd", "universe_retention_days"] {
+        for key in [
+            "interval_hours",
+            "market_limit",
+            "min_listing_days",
+            "min_depth_usd",
+            "universe_retention_days",
+        ] {
             assert_eq!(
                 group["meta"][key]["visible"],
                 serde_json::json!(true),
@@ -591,7 +586,10 @@ mod tests {
         assert_eq!(defaults["symbol_scan"]["market_limit"], json!(300));
         assert_eq!(defaults["symbol_scan"]["min_listing_days"], json!(30));
         assert_eq!(defaults["symbol_scan"]["min_depth_usd"], json!(50000));
-        assert_eq!(defaults["symbol_scan"]["universe_retention_days"], json!(365));
+        assert_eq!(
+            defaults["symbol_scan"]["universe_retention_days"],
+            json!(365)
+        );
         assert!(!is_ai_writable("symbol_scan", "enabled"));
         assert!(!is_ai_writable("symbol_scan", "future_hidden_field"));
     }
@@ -617,7 +615,6 @@ mod tests {
             find("engine", "max_symbols_per_cycle").unwrap().min,
             Some(1.0)
         );
-
     }
 
     #[test]

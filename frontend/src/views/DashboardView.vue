@@ -423,7 +423,7 @@ useSilentRefresh(load, 3000)
       </div>
       <div class="kpi">
         <div class="kpi-label">在仓 / 上限</div>
-        <div class="kpi-value">{{ positions.length }} <span class="muted" style="font-size: 14px">/ {{ app.settings.engine?.max_positions || 3 }}</span></div>
+        <div class="kpi-value">{{ positions.length }} <span class="muted" style="font-size: 14px">/ 1</span></div>
         <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 项</div>
       </div>
       <div class="kpi">

@@ -1036,7 +1036,6 @@ async fn diagnose_provider(
             "latency_ms": latency,
             "hint": if outcome.ok { "" } else { "检查网络/代理、模型名与余额" },
         }));
-
     }
 
     let required = ["凭据", "接口地址", "模型", "基础对话"];
@@ -1181,10 +1180,7 @@ async fn patch_model(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let conn = state.db.lock();
     let Some(mut row) = load_model(&conn, id) else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "模型不存在"})),
-        ));
+        return Err((StatusCode::NOT_FOUND, Json(json!({"detail": "模型不存在"}))));
     };
     if let Some(value) = body.temperature {
         row.temperature = clamp_temperature(Some(value));
@@ -1220,10 +1216,7 @@ async fn delete_model(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let conn = state.db.lock();
     if load_model(&conn, id).is_none() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "模型不存在"})),
-        ));
+        return Err((StatusCode::NOT_FOUND, Json(json!({"detail": "模型不存在"}))));
     }
     conn.execute("DELETE FROM ai_models WHERE id=?1", [id])
         .map_err(|error| bad_request(format!("删除模型失败: {error}")))?;
@@ -1881,5 +1874,4 @@ mod tests {
         assert_eq!(missing[0].model, "flash", "模型不存在时回退通用链");
         let _ = std::fs::remove_file(&path);
     }
-
 }

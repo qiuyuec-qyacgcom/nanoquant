@@ -44,8 +44,8 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
 export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   engine: [
 
-    { title: '扫描与持仓', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
-    { title: '交易时段', hint: '交易时段决定是否允许开仓；保证金时段系数只决定开多大（12-18 全开，其余 50%）', fields: ['trading_windows', 'margin_windows', 'timezone_offset'] },
+    { title: '扫描与持仓', hint: '单仓模式：同一时间只持有一个仓位', fields: ['cycle_interval_sec', 'max_symbols_per_cycle', 'scan_concurrency'] },
+    { title: '交易时段', hint: '交易时段决定是否允许开仓；保证金固定 100%，不再按时段缩放', fields: ['trading_windows', 'timezone_offset'] },
     { title: '下单与保护', fields: ['order_type', 'recv_window_ms', 'close_on_halt'] },
   ],
   strategy: [
@@ -125,10 +125,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   risk: [
     {
       title: '仓位与杠杆',
-      hint: '杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间；单仓保证金是中心值，按 ATR 波动缩放；AI 只能缩下单数量',
+      hint: '单仓全仓：保证金固定 100%，不再配置保证金比例；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
       fields: [
-        'margin_pct',
-        'max_trade_risk_pct',
         'min_leverage',
         'max_leverage',
         'local_leverage_base',
@@ -137,18 +135,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'atr_leverage_buffer_pct',
         'atr_leverage_min',
         'atr_leverage_max',
-      ],
-    },
-    {
-      title: '敞口与相关性',
-      hint: '总敞口、同向敞口与相关性簇同时生效，取最严格的一项',
-      fields: [
-        'max_exposure_pct',
-        'max_same_direction',
-        'correlation_limit',
-        'correlation_clusters',
-        'direction_exposure_limit_pct',
-        'category_exposure_limit_pct',
       ],
     },
     {
