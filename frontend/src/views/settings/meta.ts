@@ -33,6 +33,13 @@ export const BASE_META: Record<string, FieldMeta> = {
     min: 15,
   },
   max_symbols_per_cycle: { label: '每轮扫描标的', unit: '个', hint: '按信号分从标的池取前 N 个' },
+  max_positions: {
+    label: '最大持仓数',
+    unit: '个',
+    hint: '同时允许持有的最大仓位数；1=单仓模式，达到上限后不再开新仓',
+    min: 1,
+    max: 10,
+  },
   scan_concurrency: { label: '扫描并发', unit: '路', hint: '串行时 12 个标的约 2.2s；并发只降延迟，不增加权重' },
   trading_windows: {
     label: '交易时段',
@@ -94,6 +101,13 @@ export const BASE_META: Record<string, FieldMeta> = {
   min_leverage: {
     label: '杠杆下限', unit: 'x', min: 1,
     hint: '本地杠杆规则的下限：算出的杠杆低于该值会抬到此处',
+  },
+  margin_pct: {
+    label: '单仓保证金比例',
+    unit: '%',
+    min: 1,
+    max: 100,
+    hint: '每笔开仓占用权益的比例；名义额 = 权益 × 该比例 × 杠杆，并受可用余额约束',
   },
   max_leverage: {
     label: '杠杆上限', unit: 'x', max: 100,

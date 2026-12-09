@@ -211,10 +211,10 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "mark_price": proposal.mark_price,
         })
     });
-    // 单仓全仓：保证金固定 100%，AI 不再收到可调保证金区间。
-    let margin_base = 100.0;
-    let margin_min = 100.0;
-    let margin_max = 100.0;
+    // 单仓保证金来自量化提案的 risk.margin_pct，AI 不可调整。
+    let margin_base = proposal.margin_pct.clamp(0.0, 100.0);
+    let margin_min = margin_base;
+    let margin_max = margin_base;
     let mut context = json!({
         "analysis_order": [
             "loss_signature",

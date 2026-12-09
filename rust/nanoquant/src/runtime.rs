@@ -4792,9 +4792,8 @@ impl EngineRuntime {
                     }
                 });
             }
-            // 单仓全仓：保证金固定为权益的 100%，不再读取保证金比例与时段系数。
-            let raw_margin_pct = 100.0_f64;
-            // 单仓全仓：不再用单笔风险上限压缩保证金。
+            // 单仓保证金比例来自 risk.margin_pct（量化信号随提案带入）。
+            let raw_margin_pct = draft.margin_pct.clamp(0.0, 100.0);
             let margin_pct = raw_margin_pct;
             let mut features_value: Value = serde_json::from_str(&draft.features_text)
                 .unwrap_or_else(|_| serde_json::json!({}));
@@ -5315,16 +5314,37 @@ impl EngineRuntime {
         if !equity.is_finite() || equity <= 0.0 {
             return Ok(Some("账户权益为 0，无法开仓".to_string()));
         }
-        // 单仓全仓：只允许一个持仓，不再做同向/相关性/敞口上限检查。
-        let count: i64 = tx
+        // 最大持仓数来自 engine.max_positions；1 = 单仓模式。
+        let max_positions: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' AND qty>0",
-                [mode],
-                |row| row.get(0),
+                "SELECT value FROM app_settings WHERE key='engine'",
+                [],
+                |row| row.get::<_, String>(0),
             )
-            .map_err(|error| error.to_string())?;
-        if count >= 1 {
-            return Ok(Some(format!("持仓数 {count} 已达上限 1")));
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| value.get("max_positions").and_then(Value::as_i64))
+            .unwrap_or(2)
+            .clamp(1, 10);
+        let open_symbols: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT symbol FROM positions WHERE mode=?1 AND status='open' AND qty>0",
+                )
+                .map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map([mode], |row| row.get::<_, String>(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+        if open_symbols.iter().any(|held| held == symbol) {
+            return Ok(Some(format!("{symbol} 已有持仓")));
+        }
+        let count = open_symbols.len() as i64;
+        if count >= max_positions {
+            return Ok(Some(format!("持仓数 {count} 已达上限 {max_positions}")));
         }
         Ok(None)
     }
@@ -9413,8 +9433,8 @@ mod tests {
             .query_row("SELECT COUNT(*),COALESCE(MAX(qty),0),COALESCE(MAX(leverage),0),COALESCE(MAX(sl_price),0),COALESCE(MAX(tp_price),0) FROM positions WHERE mode='demo' AND status='open' AND side='long'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
             .unwrap();
         assert_eq!(count, 1);
-        // 单仓全仓：可用余额 9,000 × 100% × 5x / 价格 100 = 450。
-        assert!((qty - 450.0).abs() < 1e-9, "qty={qty} leverage={leverage}");
+        // 单仓保证金 10%：权益 10,000 × 10% × 5x / 价格 100 = 50。
+        assert!((qty - 50.0).abs() < 1e-9, "qty={qty} leverage={leverage}");
         assert_eq!(leverage, 5.0);
         assert!(sl > 0.0 && sl < 100.0);
         assert!(tp > 100.0, "趋势仓开仓止盈价按 ATR 倍数预置");
@@ -11280,18 +11300,18 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[tokio::test]
-    async fn margin_is_fixed_full_equity() {
+    async fn margin_follows_risk_setting() {
         let (_base_db, base_qty, base_features) = entry_with_scales(1.0, 0.0).await;
         let (_boost_db, boost_qty, boost_features) = entry_with_scales(1.0, 1e9).await;
         assert_eq!(
             base_features["ai_review"]["margin_pct"],
-            serde_json::json!(100.0),
-            "单仓全仓：保证金固定为权益的 100%"
+            serde_json::json!(10.0),
+            "保证金比例来自 risk.margin_pct"
         );
         assert_eq!(
             boost_features["ai_review"]["margin_pct"],
-            serde_json::json!(100.0),
-            "保证金不再随 vol_target 或量化中枢放大"
+            serde_json::json!(10.0),
+            "保证金不随 vol_target 或量化中枢放大"
         );
         assert_eq!(boost_qty, base_qty, "量化波动缩放不再改变下单数量");
     }
@@ -11307,12 +11327,12 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         );
         assert_eq!(
             full_features["ai_review"]["margin_pct"],
-            serde_json::json!(100.0),
-            "单仓全仓：保证金固定 100%"
+            serde_json::json!(10.0),
+            "保证金比例来自 risk.margin_pct"
         );
         assert_eq!(
             half_features["ai_review"]["margin_pct"],
-            serde_json::json!(100.0),
+            serde_json::json!(10.0),
             "AI scale 不得作用于 margin_pct"
         );
         assert_eq!(half_features["ai_review"]["scale"], serde_json::json!(0.5));
@@ -11372,7 +11392,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         use crate::providers::{DemoProvider, SnapshotProvider};
         let db = test_db();
         db.lock().execute_batch(
-            r#"            UPDATE app_settings SET value='{"enabled":true,"mode":"demo"}' WHERE key='engine';
+            r#"            UPDATE app_settings SET value='{"enabled":true,"mode":"demo","max_positions":1}' WHERE key='engine';
             UPDATE engine_state SET value='true' WHERE key='enabled';
             ALTER TABLE positions ADD COLUMN ai_reason TEXT NOT NULL DEFAULT '';
             ALTER TABLE positions ADD COLUMN entry_slippage_bps REAL NOT NULL DEFAULT 0;
@@ -12698,6 +12718,24 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let mut conn = db.lock();
         let tx = conn.transaction().unwrap();
         EngineRuntime::entry_allowed(&tx, "demo", &combo_snapshot(), symbol, side, 1_000)
+    }
+
+    #[test]
+    fn entry_allowed_reads_max_positions_from_engine_settings() {
+        let db = combo_db(&[("ETHUSDT", "long", 1.0, 1_000.0)]);
+        db.lock()
+            .execute(
+                "UPDATE app_settings SET value=json_set(value,'$.max_positions',2) WHERE key='engine'",
+                [],
+            )
+            .unwrap();
+        let reason = combo_check(&db, "SOLUSDT", "short").unwrap();
+        assert!(reason.is_none(), "上限 2 时 1 个持仓应放行: {reason:?}");
+        let reason = combo_check(&db, "ETHUSDT", "short").unwrap();
+        assert!(
+            reason.unwrap_or_default().contains("已有持仓"),
+            "同一标的不得重复开仓"
+        );
     }
 
     #[test]

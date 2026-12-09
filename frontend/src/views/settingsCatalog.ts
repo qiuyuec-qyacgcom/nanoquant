@@ -44,8 +44,8 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
 export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   engine: [
 
-    { title: '扫描与持仓', hint: '单仓模式：同一时间只持有一个仓位', fields: ['cycle_interval_sec', 'max_symbols_per_cycle', 'scan_concurrency'] },
-    { title: '交易时段', hint: '交易时段决定是否允许开仓；保证金固定 100%，不再按时段缩放', fields: ['trading_windows', 'timezone_offset'] },
+    { title: '扫描与持仓', hint: '最大持仓数为 1 时即单仓模式；达到上限后不再开新仓', fields: ['cycle_interval_sec', 'max_positions', 'max_symbols_per_cycle', 'scan_concurrency'] },
+    { title: '交易时段', hint: '交易时段决定是否允许开仓', fields: ['trading_windows', 'timezone_offset'] },
     { title: '下单与保护', fields: ['order_type', 'recv_window_ms', 'close_on_halt'] },
   ],
   strategy: [
@@ -125,8 +125,9 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   risk: [
     {
       title: '仓位与杠杆',
-      hint: '单仓全仓：保证金固定 100%，不再配置保证金比例；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
+      hint: '单仓保证金 = 权益 × margin_pct% × 杠杆；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
       fields: [
+        'margin_pct',
         'min_leverage',
         'max_leverage',
         'local_leverage_base',

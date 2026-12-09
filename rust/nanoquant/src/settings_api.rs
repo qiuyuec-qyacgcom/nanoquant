@@ -212,12 +212,23 @@ async fn rollback_parameter_change(
 }
 
 /// 风控预算只读告警：按最大杠杆与 1% ATR 估算，不拒单。
-fn risk_warnings(_conn: &rusqlite::Connection, data: &Value) -> Vec<Value> {
-    let margin = 100.0;
+fn risk_warnings(conn: &rusqlite::Connection, data: &Value) -> Vec<Value> {
+    let margin = data["margin_pct"].as_f64().unwrap_or(100.0);
     let leverage = data["max_leverage"].as_f64().unwrap_or(0.0);
     let stop_mult = data["stop_distance_atr_mult"].as_f64().unwrap_or(0.0);
     let daily_limit = data["daily_loss_limit_pct"].as_f64().unwrap_or(0.0);
-    let max_positions = 1.0;
+    // 最大持仓数与保证金比例是联合风险预算：只按单仓估算会低估最坏情况。
+    let max_positions = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key='engine'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("max_positions").and_then(Value::as_i64))
+        .unwrap_or(2)
+        .clamp(1, 10) as f64;
     let stop_pct = stop_mult * 1.0;
     let per_trade = crate::risk::per_trade_equity_risk_pct(margin, leverage, stop_pct);
     let worst_case = per_trade * max_positions;
@@ -230,7 +241,7 @@ fn risk_warnings(_conn: &rusqlite::Connection, data: &Value) -> Vec<Value> {
         "worst_case_pct": worst_case,
         "daily_limit_pct": daily_limit,
         "message": format!(
-            "按最大杠杆 {leverage:.0}x、1% ATR 估算：单仓权益风险 {per_trade:.2}%，超过日亏上限 {daily_limit:.2}%。建议下调杠杆上限或止损距离。"
+            "按保证金 {margin:.0}%、最大杠杆 {leverage:.0}x、1% ATR、最多 {max_positions:.0} 仓估算：最坏权益风险 {worst_case:.2}%，超过日亏上限 {daily_limit:.2}%。建议下调保证金比例、杠杆上限或最大持仓数。"
         ),
     })]
 }
@@ -937,7 +948,7 @@ mod tests {
             warnings
                 .iter()
                 .any(|warning| warning["code"] == "equity_risk_budget"),
-            "默认 19% 保证金 × 16x × 1.8% 止损 × 4 仓应超过 10% 日亏上限"
+            "默认保证金比例 × 最大杠杆 × 1% ATR × 最大持仓数应超过日亏上限"
         );
     }
 

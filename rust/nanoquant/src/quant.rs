@@ -173,8 +173,12 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
     // ATR 越高，1.8×ATR 止损离强平价越近；用动态上限把杠杆压在爆仓线以内。
     let leverage =
         atr_leverage_cap(input.risk, input.atr_pct).map_or(leverage, |cap| leverage.min(cap));
-    // 单仓全仓：保证金固定使用权益的 100%。
-    let margin_pct = 100.0;
+    // 单仓保证金比例来自 risk.margin_pct：名义额 = 权益 × margin% × 杠杆。
+    let margin_pct = input.risk["margin_pct"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(100.0)
+        .clamp(0.0, 100.0);
     // 止损与止盈同源：SL 价差 = stop_distance_atr_mult × ATR%，不再由模型建议距离决定。
     let stop_mult = input.risk["stop_distance_atr_mult"]
         .as_f64()

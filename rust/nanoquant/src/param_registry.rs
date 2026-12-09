@@ -68,12 +68,14 @@ pub(crate) fn integer_strategy_params() -> impl Iterator<Item = &'static str> {
 
 pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("engine", "cycle_interval_sec", 15.0, 3600.0, 1.0),
+    ("engine", "max_positions", 1.0, 10.0, 1.0),
     ("engine", "max_symbols_per_cycle", 1.0, 100.0, 1.0),
     ("engine", "scan_concurrency", 1.0, 20.0, 1.0),
     ("engine", "timezone_offset", -12.0, 14.0, 1.0),
     ("engine", "recv_window_ms", 1000.0, 60000.0, 1000.0),
     ("risk", "max_leverage", 1.0, 100.0, 1.0),
     ("risk", "min_leverage", 1.0, 100.0, 1.0),
+    ("risk", "margin_pct", 1.0, 100.0, 1.0),
     ("risk", "local_leverage_base", 1.0, 25.0, 1.0),
     ("risk", "local_leverage_score_weight", 0.0, 20.0, 1.0),
     // ATR 动态杠杆：allowed = 100 / (stop_atr_mult × ATR% + buffer%)。

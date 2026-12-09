@@ -3,6 +3,7 @@
     "enabled": false,
     "mode": "demo",
     "cycle_interval_sec": 15,
+    "max_positions": 2,
     "max_symbols_per_cycle": 12,
     "scan_concurrency": 3,
     "trading_windows": [
@@ -25,6 +26,7 @@
     "atr_leverage_buffer_pct": 0.8,
     "atr_leverage_min": 5,
     "atr_leverage_max": 16,
+    "margin_pct": 50.0,
     "tradfi_entry_enabled": false,
 
     "daily_loss_limit_pct": 25.0,

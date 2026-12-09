@@ -1405,8 +1405,16 @@ fn evaluate_admission(db: &Db) -> Value {
         "#/symbols",
         "管理标的池",
     ));
-    // 单仓全仓：保证金固定为权益的 100%，不再读取保证金比例与时段系数。
-    let margin_pct = 100.0;
+    // 单仓保证金比例与最大持仓数来自可配置参数。
+    let margin_pct = risk["margin_pct"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(100.0)
+        .clamp(0.0, 100.0);
+    let max_positions = engine["max_positions"]
+        .as_i64()
+        .unwrap_or(2)
+        .clamp(1, 10);
     let leverage_floor = risk["min_leverage"].as_f64().unwrap_or(1.0).max(1.0);
     let leverage_cap = risk["max_leverage"]
         .as_f64()
@@ -1422,7 +1430,7 @@ fn evaluate_admission(db: &Db) -> Value {
         account_ok && equity >= min_equity && available > 0.0,
         if account_ok {
             format!(
-                "权益 {equity:.4} USDT (下限 {min_equity}), 单笔可分配名义额约 {allocatable_low:.2}–{allocatable_high:.2} USDT（杠杆由 AI 在区间内选择）"
+                "权益 {equity:.4} USDT (下限 {min_equity}), 单笔可分配名义额约 {allocatable_low:.2}–{allocatable_high:.2} USDT（保证金 {margin_pct:.0}%，杠杆由本地规则计算）"
             )
         } else {
             "账户读取失败: 还没有可用的账户快照".into()
@@ -1625,7 +1633,7 @@ fn evaluate_admission(db: &Db) -> Value {
             "equity": (equity * 1_000_000.0).round() / 1_000_000.0,
             "available": (available * 1_000_000.0).round() / 1_000_000.0,
             "positions": open_count,
-            "max_positions": 1,
+            "max_positions": max_positions,
         },
         "params": {
 
