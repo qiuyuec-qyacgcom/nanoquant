@@ -212,8 +212,6 @@ struct EntryDraft {
     margin_pct: f64,
     stop_price: f64,
     take_profit: f64,
-    /// 该草稿来自 range 市的均值回归信号；止损止盈走独立阈值。
-
     /// 区间质量与策略类型：随 signal/position/trade 一起落库。
     regime: String,
     sub_regime: String,
@@ -468,7 +466,7 @@ struct ReviewCache {
 }
 
 /// 中间区复核的缓存代理：TTL 内复用同一 symbol/方向/评分桶的 AI 结论，
-/// 未命中时才调用真实复核器，且只缓存成功结论（失败仍走 fail-open）。
+/// 未命中时才调用真实复核器，且只缓存成功结论（失败按 fail-closed 拒绝）。
 struct CachedReviewer<'a> {
     inner: &'a dyn crate::review::AiReviewer,
     cache: &'a std::sync::Mutex<std::collections::HashMap<String, ReviewCache>>,
@@ -2107,7 +2105,7 @@ impl EngineRuntime {
         };
         tx.commit().map_err(|error| error.to_string())?;
         drop(conn);
-        // AI 总开关开启时，复核固定启用；关闭时量化信号独立开仓，只按 fail-open 系数降仓。
+        // AI 总开关开启且复核模式为 gate 时，复核结论生效；关闭或 off 模式时量化信号独立开仓。
         let ai_required = ai_review_required(&ai_cfg);
         let reviewer = if ai_cfg.review_mode == "off" {
             None
@@ -2458,7 +2456,7 @@ impl EngineRuntime {
     }
 
     fn risk_settings(tx: &rusqlite::Transaction<'_>) -> Result<Value, String> {
-        // 合并默认组：新增的配置键（如 min_reward_risk_ratio / correlation_clusters）
+        // 合并默认组：新增的配置键（如 min_reward_risk_ratio / range_entry_edge）
         // 对存量库立即可见，不需要把阈值或名单写死在代码里。
         Ok(crate::settings_api::group_value_public(tx, "risk"))
     }
@@ -4970,7 +4968,7 @@ impl EngineRuntime {
                 }
             }
             let target_margin = snapshot.account.equity * margin_pct / 100.0;
-            // 先走持仓/冷却/敞口门禁：同标的已有仓位时，直接给出「已有持仓」，
+            // 先走持仓数量/同标的/冷却门禁：同标的已有仓位时，直接给出「已有持仓」，
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
                 Some("可用余额或风险预算不足，下单量为 0".to_string())
@@ -5433,7 +5431,7 @@ impl EngineRuntime {
                 .map_err(|error| error.to_string())?
         };
         if open_symbols.iter().any(|held| held == symbol) {
-            return Ok(Some(format!("{symbol} 已有持仓")));
+            return Ok(Some(format!("已有持仓：{symbol}")));
         }
         let count = open_symbols.len() as i64;
         if count >= max_positions {
@@ -10820,7 +10818,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
             .lock()
             .execute(
                 "INSERT INTO app_settings(key,value,updated_at) \
-                 VALUES('ai','{\"enabled\":true,\"scale_on_confidence\":false,\"fail_open_scale\":0.5}',0) \
+                 VALUES('ai','{\"enabled\":true}',0) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [],
             )
@@ -10835,7 +10833,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         db.lock()
             .execute(
                 "INSERT INTO app_settings(key,value,updated_at) \
-                 VALUES('ai','{\"enabled\":false,\"fail_open_scale\":0.5}',0) \
+                 VALUES('ai','{\"enabled\":false}',0) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [],
             )
@@ -11378,7 +11376,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         db.lock()
             .execute(
                 "INSERT INTO app_settings(key,value,updated_at) \
-                 VALUES('ai','{\"enabled\":true,\"scale_on_confidence\":false,\"fail_open_scale\":0.5}',0) \
+                 VALUES('ai','{\"enabled\":true}',0) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [],
             )
@@ -12850,7 +12848,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
     }
 
     #[test]
-    fn single_position_limit_rejects_reverse_side_when_full() {
+    fn max_positions_limit_rejects_when_full() {
         let db = combo_db(&[
             ("ETHUSDT", "long", 1.0, 1_000.0),
             ("BTCUSDT", "long", 1.0, 1_000.0),
@@ -12858,7 +12856,7 @@ r#"ALTER TABLE positions ADD COLUMN ai_confidence REAL NOT NULL DEFAULT 0;
         let reason = combo_check(&db, "SOLUSDT", "short").unwrap();
         assert!(
             reason.unwrap_or_default().contains("持仓数"),
-            "单仓模式下已有持仓时必须拒绝新仓"
+            "达到最大持仓数时必须拒绝新仓"
         );
     }
 

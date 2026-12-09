@@ -5,7 +5,7 @@
 //! 同一套规则，不会因为取数路径不同而算出两种结论。
 //!
 //! 半 AI 边界：内核只产出「量化结论」，不判断 AI 是否同意；
-//! AI 复核、fail-open 与最终下单由 runtime 在上层处理。
+//! AI 复核与最终下单由 runtime 在上层处理。
 
 use nanoquant_model_sdk::{Action, Signal};
 use serde_json::{json, Value};

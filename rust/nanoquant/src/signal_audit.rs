@@ -307,8 +307,8 @@ fn classify_gate(reason: &str, _stage: &str) -> &'static str {
     const PREFIXES: [(&str, &str); 14] = [
         ("资金费率不利", "funding_veto"),
         ("负面事件否决", "news_veto"),
-        ("同向持仓", "direction_limit"),
-        ("高相关同向持仓", "correlation_limit"),
+        ("持仓数", "position_limit"),
+        ("已有持仓", "position_limit"),
         ("波动率过高", "volatility_filter"),
         ("波动率过低", "volatility_filter"),
         ("量能不足", "volume_filter"),
@@ -637,11 +637,10 @@ fn find_mergeable(
 }
 
 /// 半 AI 运行指标的闸门白名单：顺序与前端展示一致。
-const GATE_KEYS: [&str; 11] = [
+const GATE_KEYS: [&str; 10] = [
     "funding_veto",
     "news_veto",
-    "direction_limit",
-    "correlation_limit",
+    "position_limit",
     "volatility_filter",
     "volume_filter",
     "ai_loss_signature",
@@ -1157,7 +1156,7 @@ mod tests {
             now - 90_000,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"direction_limit"}}"#,
+            r#"{"filter_trace":{"gate":"position_limit"}}"#,
         );
 
         let value = half_ai_stats(&conn, "demo", now, 86_400);
@@ -1181,7 +1180,7 @@ mod tests {
             value["gates"]["none"], 0,
             "闸门分布只统计 rejected；opened/flat 不计入"
         );
-        assert_eq!(value["gates"]["direction_limit"], 0, "窗口外的闸门不应计数");
+        assert_eq!(value["gates"]["position_limit"], 0, "窗口外的闸门不应计数");
         assert_eq!(
             value["ai_veto_rate_pct"], 33.33,
             "仅 AI 主动否决计入: 1 / ai_reviewed 3"
@@ -1349,7 +1348,7 @@ mod tests {
             now - 15,
             "rejected",
             "reject",
-            r#"{"filter_trace":{"gate":"direction_limit"}}"#,
+            r#"{"filter_trace":{"gate":"position_limit"}}"#,
         );
 
         let demo = half_ai_stats(&conn, "demo", now, 86_400);
@@ -1358,13 +1357,13 @@ mod tests {
         assert_eq!(demo["rejected"], 1);
         assert_eq!(demo["gates"]["ai_loss_signature"], 1);
         assert_eq!(
-            demo["gates"]["direction_limit"], 0,
+            demo["gates"]["position_limit"], 0,
             "live 信号不能混进 demo"
         );
 
         let live = half_ai_stats(&conn, "live", now, 86_400);
         assert_eq!(live["signals_total"], 1);
-        assert_eq!(live["gates"]["direction_limit"], 1);
+        assert_eq!(live["gates"]["position_limit"], 1);
         assert_eq!(live["gates"]["none"], 0);
     }
 
@@ -1837,13 +1836,13 @@ mod tests {
     }
 
     #[test]
-    fn filter_trace_classifies_direction_limit() {
+    fn filter_trace_classifies_position_limit() {
         let row = AuditSignal::new("BTCUSDT")
             .with_stage("gate")
             .with_decision("rejected")
-            .with_reject_reason("同向持仓 2 达到上限");
+            .with_reject_reason("持仓数 2 已达上限 2");
         let features = row.features_with_meta();
-        assert_eq!(features["filter_trace"]["gate"], "direction_limit");
+        assert_eq!(features["filter_trace"]["gate"], "position_limit");
     }
 
     #[test]
@@ -1918,11 +1917,8 @@ mod tests {
         assert_eq!(classify_gate("", "gate"), "none");
         assert_eq!(classify_gate("资金费率不利 0.1%", ""), "funding_veto");
 
-        assert_eq!(classify_gate("同向持仓 2 达到上限", ""), "direction_limit");
-        assert_eq!(
-            classify_gate("高相关同向持仓 3 达到上限", ""),
-            "correlation_limit"
-        );
+        assert_eq!(classify_gate("持仓数 2 已达上限 2", ""), "position_limit");
+        assert_eq!(classify_gate("已有持仓：BTCUSDT", ""), "position_limit");
         assert_eq!(
             classify_gate("AI 复核失败，按 fail-open 降仓: x", ""),
             "ai_fail_open"

@@ -23,8 +23,8 @@ impl AiLatency {
     }
 }
 
-/// AI 复核只能给出同意/否决/降仓与审计信息；方向、杠杆、保证金、止损、止盈
-/// 全部来自量化提案，不存在可被 AI 改写的字段。
+/// AI 复核默认只能同意/否决/降仓与补充审计信息；方向与保证金始终来自量化提案。
+/// 只有震荡市允许 AI 下调杠杆并用 ATR 倍数覆盖止损止盈，且由引擎做最终合理性校验。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReviewDecision {
     pub action: ReviewAction,
@@ -123,7 +123,7 @@ pub(crate) struct EntryProposal {
     pub side: String,
     pub quant_side: Option<String>,
     pub quant_score: Option<f64>,
-    /// 量化杠杆；AI 不可改写。
+    /// 量化杠杆；仅震荡市允许 AI 下调。
     pub leverage: f64,
     /// 全局建议保证金比例（量化中枢）；AI 不可改写。
     pub margin_pct: f64,

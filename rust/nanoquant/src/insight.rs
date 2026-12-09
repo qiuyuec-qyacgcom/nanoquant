@@ -8,7 +8,7 @@ pub struct Insight {
     pub magnitude: f64,
     /// 决策有效根数。
     pub valid_bars: Option<u64>,
-    /// 否决方：`ai_veto` / `news_veto` / `funding_veto` / `risk_gate` / `score_split_low` / `ai_fail_open`。
+    /// 否决方：`ai_veto` / `news_veto` / `funding_veto` / `risk_gate` / `ai_fail_open`。
     pub vetoed_by: Option<String>,
     /// 归一化动作：open_long / open_short / hold / reject。
     pub action: String,

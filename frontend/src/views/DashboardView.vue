@@ -185,8 +185,7 @@ const scalp = computed(() => {
 const HALF_AI_GATE_LABELS: Record<string, string> = {
   funding_veto: '资金费率',
   news_veto: '负面资讯',
-  direction_limit: '同向持仓上限',
-  correlation_limit: '相关性上限',
+  position_limit: '持仓数上限',
   volatility_filter: '波动率过滤',
   volume_filter: '量能过滤',
   ai_loss_signature: '败率特征',

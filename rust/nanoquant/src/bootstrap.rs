@@ -423,8 +423,8 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_does_not_override_existing_scale_switch() {
-        let dir = workspace("keep-scale-switch");
+    fn bootstrap_does_not_override_existing_ai_setting() {
+        let dir = workspace("keep-ai-setting");
         let db = dir.join("nanoquant.db");
         let key = dir.join(".master_key");
         initialize(&db, &key, Some("test-password")).unwrap();
@@ -432,7 +432,7 @@ mod tests {
             let conn = Connection::open(&db).unwrap();
             conn.execute(
                 "UPDATE app_settings SET value=?1 WHERE key='ai'",
-                params![r#"{"enabled":true,"scale_on_confidence":false}"#],
+                params![r#"{"enabled":true,"temperature":0.0}"#],
             )
             .unwrap();
         }
@@ -442,6 +442,7 @@ mod tests {
         let ai = stored_group(&conn, "ai");
 
         assert_eq!(ai["enabled"], true);
+        assert_eq!(ai["temperature"], 0.0, "启动初始化不得覆盖已有配置");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

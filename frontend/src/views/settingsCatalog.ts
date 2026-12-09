@@ -29,7 +29,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'symbol_scan', category: 'trade', label: '自动换池', hint: '自动换池、上市天数与盘口深度门槛' },
   { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
   { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
-  { id: 'risk', category: 'trade', label: '仓位与风控', hint: '杠杆、敞口、止损、熔断与执行成本' },
+  { id: 'risk', category: 'trade', label: '仓位与风控', hint: '保证金、杠杆、止损、熔断与执行成本' },
   { id: 'rl_exec', category: 'trade', label: '执行优化', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
   { id: 'news', category: 'trade', label: '资讯与开仓否决', hint: '1ms.news 实时资讯、情绪与负面否决' },
   { id: 'data', category: 'system', label: '交易所接入', hint: '网络、代理与 API 凭证' },

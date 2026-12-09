@@ -107,12 +107,12 @@ if sig.direction == "flat":
 
 ---
 
-## 四、仓位层：单仓全仓
+## 四、仓位层：单仓保证金与最大持仓数
 
-- 同时只允许一个仓位，不再有 `max_positions` 输入项；
-- 单仓保证金固定 100%，不再有 `margin_pct` / `margin_windows` 输入项；
+- `engine.max_positions` 控制同时持仓上限；设为 1 即单仓模式；
+- `risk.margin_pct` 控制单仓保证金占权益比例；名义额 = 权益 × `margin_pct%` × 杠杆；
 - 杠杆由本地规则按 ATR 与评分计算，受全局 `min_leverage / max_leverage` 与交易所上限约束；
-- AI 只复核方向与否决，不再调整杠杆或保证金。
+- 普通行情 AI 只复核同意/否决；震荡市 AI 可用 ATR 倍数决定止损止盈，并把杠杆下调 1–8 倍。
 
 > ⚠️ 数据结论与「高杠杆快翻倍」是冲突的：真实数据里 **3x 是甜点（PF 6.79）**，
 > 5x+ 是亏损源（回撤 62.9%）。若把策略杠杆设到 8-30x，回撤会显著放大，
@@ -165,24 +165,18 @@ if sig.direction == "flat":
 
 | 字段 | 含义 | 常用值 |
 |---|---|---|
-| `mode` | 信号模型 | `meanrev` |
-| `timeframe` | 主周期 | `30m` / `4h` |
-| `ai_review_flat` | 量化无方向时仍送 AI 定性 | `true`（关掉=退回旧行为：一 flat 就静默） |
-| `ai_review_max_per_cycle` | 每轮候选额度（个） | 2（0=不限，受 `ai.max_calls_per_hour` 兜底） |
-| `mr_window` | 布林窗口 | 20 |
-| `mr_z_entry` | 触发偏离（σ） | 2.0（稳）/ 1.5（多信号） |
-| `mr_block_in_trend` | 趋势中禁逆势回归 | `true` |
-| `mr_exhaustion_confirm` | 动能衰竭确认 | `false`（多信号）/ `true`（稳） |
-| `mr_min_risk_reward` | 回归 R:R 底线 | 0.8 |
-| `roi_table` | 时间阶梯止盈 | `[]`（关） |
-| `partial_tp_at_r` | 部分止盈触发 R | 0（关）/ 1.0 |
-| `trailing_pct` | 移动止损回撤% | 1.5-2.0 |
-| `trailing_arm_r` | 移动止损启动 R | 1.0-1.5 |
-| `max_hold_minutes` | 最长持仓 | 720-2880 |
-| `volume_ratio_min` | 量比下限 | 0.8（严）/ 0.1（松） |
-| `atr_pct_max` | 波动率上限 | 4（主流）/ 15（含山寨） |
-| `min_24h_quote_volume` | 24h 成交额下限 | 300万（主流）/ 1万（小山寨） |
-| `leverage_min/max` | 策略杠杆区间 | 见第四节 |
+| `timeframe` | 主周期 | `4h` |
+| `ema_fast` / `ema_slow` | 趋势 EMA 周期 | 9 / 21 |
+| `rsi_period` / `atr_period` | 指标周期 | 14 / 14 |
+| `valid_bars` | 信号有效期 | 6 |
+| `atr_pct_min` / `atr_pct_max` | 波动率准入区间 | 0.05 / 4 |
+| `volume_ratio_min` | 量比下限 | 0.8 |
+| `min_24h_quote_volume` | 24h 成交额下限 | 3000000 |
+| `max_spread_bps` | 点差上限 | 8 |
+| `range_entry_edge` | 震荡市边缘开仓阈值 | 0.30 |
+| `entry_chase_*` | 高位追多门禁 | 见参数页 |
+| `take_profit_atr_mult` | 非震荡市止盈 ATR 倍数 | 2.5 |
+| `max_hold_hours` | 最长持仓 | 12 |
 
 ### engine 分组
 
@@ -191,15 +185,21 @@ if sig.direction == "flat":
 | `enabled` | 引擎总开关 | `true` 才交易 |
 | `mode` | demo/live | 先 `demo` |
 | `cycle_interval_sec` | 轮询间隔 | 15-1000 秒（动态生效） |
+| `max_positions` | 最大持仓数 | 1=单仓；默认 2 |
 | `order_type` | 下单类型 | 见第七节 |
 
 ### risk 分组
 
-> 单仓全仓：保证金固定 100%，不再有 `margin_pct`；同时只持有一个仓位，不再有 `max_positions`。
+> 保证金比例与最大持仓数共同决定风险预算：最坏情况 ≈ `margin_pct% × 杠杆 × 止损% × max_positions`。
 
 | 字段 | 含义 | 常用值 |
 |---|---|---|
+| `margin_pct` | 单仓保证金占权益比例 | 50 |
 | `min_leverage/max_leverage` | **全局**杠杆上下限；开仓杠杆由本地规则计算 | 1/100（项目默认，勿随意改） |
+| `stop_distance_atr_mult` | 非震荡市止损 ATR 倍数 | 2.0 |
+| `min_reward_risk_ratio` | 最低盈亏比 | 1.25 |
+| `symbol_cooldown_minutes` | 单标的止损冷却 | 5 |
+| `range_cooldown_minutes` | 震荡市止损冷却（与前者取较大值） | 15 |
 | `max_drawdown_pct` | 回撤熔断 | 20-50 |
 | `daily_loss_limit_pct` | 日亏限额 | 5-30 |
 | `consecutive_loss_limit` | 连亏暂停 | 4-6 |
