@@ -7,13 +7,18 @@ use nanoquant_model_sdk::{Action, Signal};
 use crate::model::FactorScore;
 
 /// factor顺序与权重矩阵列一一对应。
-pub const FACTOR_ORDER: [&str; 6] = [
+///
+/// `reversal` 与 `volume_vol` 是新增因子，默认权重为 0，因此旧 manifest
+/// 与线上行为保持不变；只有训练器显式给权重后才会参与组合。
+pub const FACTOR_ORDER: [&str; 8] = [
     "trend",
     "mean_reversion",
     "cross_section",
     "breakout",
     "carry_funding",
     "flow",
+    "reversal",
+    "volume_vol",
 ];
 
 /// 权重矩阵行：趋势市、震荡市、其他（混沌/未知）。
@@ -27,6 +32,99 @@ pub const MIN_COVERAGE: f64 = 0.25;
 pub const HORIZON_BARS: i64 = 8;
 pub const MAX_HOLD_MINUTES: i64 = 480;
 
+/// 因子内部参数的默认值；训练器与 manifest 共用同一份口径。
+pub const REVERSAL_SCALE: f64 = 3.0;
+pub const REVERSAL_MIN_SCORE: f64 = 0.02;
+pub const REVERSAL_WEIGHT: f64 = 0.6;
+pub const VOLUME_VOL_ATR_RATIO_SCALE: f64 = 3.0;
+pub const VOLUME_VOL_VOLUME_SCALE: f64 = 0.5;
+pub const VOLUME_VOL_MIN_SCORE: f64 = 0.02;
+pub const VOLUME_VOL_WEIGHT: f64 = 0.6;
+
+/// 一个可训练参数的键、默认值与安全范围。
+#[derive(Debug, Clone, Copy)]
+pub struct ParamSpec {
+    pub key: &'static str,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+macro_rules! spec {
+    ($key:expr, $default:expr, $min:expr, $max:expr) => {
+        ParamSpec {
+            key: $key,
+            default: $default,
+            min: $min,
+            max: $max,
+        }
+    };
+}
+
+/// 全部可训练参数：元组合器 + regime 闸门 + 8 个因子内部系数。
+pub const TRAINABLE_PARAMS: &[ParamSpec] = &[
+    // 元组合器
+    spec!("entry_threshold", ENTRY_THRESHOLD, 0.20, 0.80),
+    spec!("min_coverage", MIN_COVERAGE, 0.05, 0.80),
+    spec!("stop_atr_multiple", 1.2, 0.5, 3.0),
+    spec!("base_horizon_bars", HORIZON_BARS as f64, 1.0, 48.0),
+    spec!("max_hold_minutes", MAX_HOLD_MINUTES as f64, 60.0, 2880.0),
+    // trend 行
+    spec!("weight.trend.trend", 0.35, 0.0, 1.0),
+    spec!("weight.trend.mean_reversion", 0.05, 0.0, 1.0),
+    spec!("weight.trend.cross_section", 0.12, 0.0, 1.0),
+    spec!("weight.trend.breakout", 0.18, 0.0, 1.0),
+    spec!("weight.trend.carry_funding", 0.12, 0.0, 1.0),
+    spec!("weight.trend.flow", 0.18, 0.0, 1.0),
+    spec!("weight.trend.reversal", 0.0, 0.0, 1.0),
+    spec!("weight.trend.volume_vol", 0.0, 0.0, 1.0),
+    // range 行
+    spec!("weight.range.trend", 0.08, 0.0, 1.0),
+    spec!("weight.range.mean_reversion", 0.35, 0.0, 1.0),
+    spec!("weight.range.cross_section", 0.12, 0.0, 1.0),
+    spec!("weight.range.breakout", 0.08, 0.0, 1.0),
+    spec!("weight.range.carry_funding", 0.17, 0.0, 1.0),
+    spec!("weight.range.flow", 0.20, 0.0, 1.0),
+    spec!("weight.range.reversal", 0.0, 0.0, 1.0),
+    spec!("weight.range.volume_vol", 0.0, 0.0, 1.0),
+    // default 行
+    spec!("weight.default.trend", 0.15, 0.0, 1.0),
+    spec!("weight.default.mean_reversion", 0.15, 0.0, 1.0),
+    spec!("weight.default.cross_section", 0.15, 0.0, 1.0),
+    spec!("weight.default.breakout", 0.15, 0.0, 1.0),
+    spec!("weight.default.carry_funding", 0.15, 0.0, 1.0),
+    spec!("weight.default.flow", 0.25, 0.0, 1.0),
+    spec!("weight.default.reversal", 0.0, 0.0, 1.0),
+    spec!("weight.default.volume_vol", 0.0, 0.0, 1.0),
+    // reversal 因子内部系数
+    spec!("reversal.scale", REVERSAL_SCALE, 0.1, 10.0),
+    spec!("reversal.min_score", REVERSAL_MIN_SCORE, 0.0, 1.0),
+    spec!("reversal.weight", REVERSAL_WEIGHT, 0.0, 1.0),
+    // volume_vol 因子内部系数
+    spec!(
+        "volume_vol.atr_ratio_scale",
+        VOLUME_VOL_ATR_RATIO_SCALE,
+        0.1,
+        10.0
+    ),
+    spec!("volume_vol.volume_scale", VOLUME_VOL_VOLUME_SCALE, 0.0, 5.0),
+    spec!("volume_vol.min_score", VOLUME_VOL_MIN_SCORE, 0.0, 1.0),
+    spec!("volume_vol.weight", VOLUME_VOL_WEIGHT, 0.0, 1.0),
+];
+
+/// 是否为新增因子的内部参数键。
+pub fn is_factor_key(key: &str) -> bool {
+    key.starts_with("reversal.") || key.starts_with("volume_vol.")
+}
+
+fn default_factor_param(key: &str) -> f64 {
+    TRAINABLE_PARAMS
+        .iter()
+        .find(|spec| spec.key == key)
+        .map(|spec| spec.default)
+        .unwrap_or(0.0)
+}
+
 /// 可进化参数：阈值、止损倍数、持仓周期与 3 组factor权重。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetaParams {
@@ -37,7 +135,9 @@ pub struct MetaParams {
     pub horizon_bars: i64,
     pub max_hold_minutes: i64,
     /// 行顺序见 `REGIME_ROWS`，列顺序见 `FACTOR_ORDER`。
-    pub weights: [[f64; 6]; 3],
+    pub weights: [[f64; 8]; 3],
+    /// 因子内部系数；缺失时用 `TRAINABLE_PARAMS` 的默认值。
+    pub factors: BTreeMap<String, f64>,
 }
 
 impl Default for MetaParams {
@@ -50,15 +150,24 @@ impl Default for MetaParams {
             horizon_bars: HORIZON_BARS,
             max_hold_minutes: MAX_HOLD_MINUTES,
             weights: [
-                [0.35, 0.05, 0.12, 0.18, 0.12, 0.18],
-                [0.08, 0.35, 0.12, 0.08, 0.17, 0.20],
-                [0.15, 0.15, 0.15, 0.15, 0.15, 0.25],
+                [0.35, 0.05, 0.12, 0.18, 0.12, 0.18, 0.0, 0.0],
+                [0.08, 0.35, 0.12, 0.08, 0.17, 0.20, 0.0, 0.0],
+                [0.15, 0.15, 0.15, 0.15, 0.15, 0.25, 0.0, 0.0],
             ],
+            factors: BTreeMap::new(),
         }
     }
 }
 
 impl MetaParams {
+    /// 读取因子内部参数；未显式设置时使用默认值。
+    pub fn factor(&self, key: &str) -> f64 {
+        self.factors
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| default_factor_param(key))
+    }
+
     /// 从 manifest parameters 构造；缺失键用默认，越界值按安全范围收敛。
     pub fn from_map(map: &BTreeMap<String, f64>) -> Self {
         let mut params = Self::default();
@@ -93,6 +202,16 @@ impl MetaParams {
                 params.weights[row] = Self::default().weights[row];
             }
         }
+        for spec in TRAINABLE_PARAMS {
+            if !is_factor_key(spec.key) {
+                continue;
+            }
+            if let Some(value) = map.get(spec.key) {
+                params
+                    .factors
+                    .insert(spec.key.to_string(), value.clamp(spec.min, spec.max));
+            }
+        }
         params
     }
 
@@ -113,10 +232,16 @@ impl MetaParams {
                 );
             }
         }
+        for spec in TRAINABLE_PARAMS {
+            if !is_factor_key(spec.key) {
+                continue;
+            }
+            map.insert(spec.key.to_string(), self.factor(spec.key));
+        }
         map
     }
 
-    fn weights_for(&self, regime: &str) -> [(&'static str, f64); 6] {
+    fn weights_for(&self, regime: &str) -> [(&'static str, f64); 8] {
         let row = match regime {
             "trend_up" | "trend_down" => 0,
             "range" => 1,
@@ -129,6 +254,8 @@ impl MetaParams {
             ("breakout", self.weights[row][3]),
             ("carry_funding", self.weights[row][4]),
             ("flow", self.weights[row][5]),
+            ("reversal", self.weights[row][6]),
+            ("volume_vol", self.weights[row][7]),
         ]
     }
 }

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use nanoquant_model_sdk::SymbolFeatures;
 
+use crate::meta::MetaParams;
 use crate::indicators::{
     adx, atr_pct, bollinger, closes, donchian_position, ema_last, hurst, returns, rsi_last,
     volume_ratio, vwap, zscore,
@@ -121,9 +122,17 @@ pub fn classify_regime(symbol: &SymbolFeatures, fallback: &str) -> String {
     }
 }
 
-/// 计算六个因子并直接在模型内部组合；不再存在独立factor进程/结构。
+/// 计算八个因子并直接在模型内部组合；不再存在独立factor进程/结构。
 pub fn evaluate_factors(symbol: &SymbolFeatures, context: &Context) -> Vec<FactorScore> {
-    let mut factors = Vec::with_capacity(6);
+    evaluate_factors_with_params(symbol, context, &MetaParams::default())
+}
+
+pub fn evaluate_factors_with_params(
+    symbol: &SymbolFeatures,
+    context: &Context,
+    params: &MetaParams,
+) -> Vec<FactorScore> {
+    let mut factors = Vec::with_capacity(8);
     if let Some(factor) = trend(symbol, context.btc_return_24h) {
         factors.push(factor);
     }
@@ -140,6 +149,12 @@ pub fn evaluate_factors(symbol: &SymbolFeatures, context: &Context) -> Vec<Facto
         factors.push(factor);
     }
     if let Some(factor) = flow(symbol) {
+        factors.push(factor);
+    }
+    if let Some(factor) = reversal(symbol, params) {
+        factors.push(factor);
+    }
+    if let Some(factor) = volume_vol(symbol, params) {
         factors.push(factor);
     }
     factors
@@ -335,4 +350,84 @@ fn flow(symbol: &SymbolFeatures) -> Option<FactorScore> {
         }
     }
     (score.abs() >= 0.05).then(|| FactorScore::new("flow", score, factor_weight))
+}
+
+/// 短周期反转：1/3/6/12/24 根收益取负，按 ATR 归一化后取均值。
+fn reversal(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScore> {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 30 {
+        return None;
+    }
+    let closing = closes(bars);
+    let atr = atr_pct(bars, 14)?;
+    if atr <= 0.0 {
+        return None;
+    }
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for window in [1usize, 3, 6, 12, 24] {
+        if let Some(ret) = returns(&closing, window) {
+            // 正收益给负分（反转动量），负收益给正分。
+            sum += -ret / atr.max(0.2);
+            count += 1.0;
+        }
+    }
+    if count <= 0.0 {
+        return None;
+    }
+    let score = (sum / count * params.factor("reversal.scale")).clamp(-1.0, 1.0);
+    if score.abs() < params.factor("reversal.min_score") {
+        return None;
+    }
+    Some(FactorScore::new(
+        "reversal",
+        score,
+        params.factor("reversal.weight"),
+    ))
+}
+
+/// 波动扩张/收缩：当前 ATR 相对最近 72 根均值，减去 24h/168h 量比。
+fn volume_vol(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScore> {
+    let bars = &symbol.candles_1h;
+    if bars.len() < 80 {
+        return None;
+    }
+    let atr = atr_pct(bars, 14)?;
+    if atr <= 0.0 {
+        return None;
+    }
+    let window = 72.min(bars.len() - 1);
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for index in bars.len() - window..bars.len() {
+        let bar = &bars[index];
+        let previous = bars[index - 1].close;
+        let range = (bar.high - bar.low)
+            .max((bar.high - previous).abs())
+            .max((bar.low - previous).abs());
+        if bar.close > 0.0 && range.is_finite() {
+            sum += range / bar.close * 100.0;
+            count += 1.0;
+        }
+    }
+    if count <= 0.0 {
+        return None;
+    }
+    let atr_avg = sum / count;
+    if atr_avg <= 0.0 {
+        return None;
+    }
+    let atr_ratio = atr / atr_avg - 1.0;
+    let volume_ratio_24h = volume_ratio(bars, 24, 168).unwrap_or(1.0);
+    let score = (atr_ratio * params.factor("volume_vol.atr_ratio_scale")
+        - (volume_ratio_24h - 1.0) * params.factor("volume_vol.volume_scale"))
+        .clamp(-1.0, 1.0);
+    if score.abs() < params.factor("volume_vol.min_score") {
+        return None;
+    }
+    Some(FactorScore::new(
+        "volume_vol",
+        score,
+        params.factor("volume_vol.weight"),
+    ))
 }

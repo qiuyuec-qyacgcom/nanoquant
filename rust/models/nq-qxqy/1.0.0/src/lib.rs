@@ -55,7 +55,7 @@ pub fn evaluate_frame_with_params(
         if close <= 0.0 {
             continue;
         }
-        let factors = model::evaluate_factors(symbol, &context);
+        let factors = model::evaluate_factors_with_params(symbol, &context, &symbol_params);
         if let Some(decision) =
             meta::combine_with(&symbol_params, &regime, &factors, atr, close)
         {
@@ -182,6 +182,57 @@ mod tests {
         for signal in &batch.signals {
             assert!(signal.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn eight_factors_are_optional_and_default_off() {
+        let mut prices: Vec<f64> = (0..120)
+            .map(|index| 100.0 * 1.003f64.powi(index))
+            .collect();
+        let peak = prices[95];
+        for index in 96..120 {
+            prices[index] = peak * 0.995f64.powi((index - 95) as i32);
+        }
+        let mut sym = symbol("BTCUSDT", &prices);
+        // 放大最后 14 根波动，让 volume_vol 产生信号。
+        for bar in sym.candles_1h.iter_mut().rev().take(14) {
+            bar.high = bar.close * 1.05;
+            bar.low = bar.close * 0.95;
+        }
+        let frame = frame(vec![sym]);
+        let context = model::Context::build(&frame.symbols, frame.market.btc_return_24h);
+        let defaults = meta::MetaParams::default();
+        assert_eq!(defaults.weights[2][6], 0.0);
+        assert_eq!(defaults.weights[2][7], 0.0);
+        let factors =
+            model::evaluate_factors_with_params(&frame.symbols[0], &context, &defaults);
+        assert!(factors.iter().any(|factor| factor.name == "reversal"));
+        assert!(factors.iter().any(|factor| factor.name == "volume_vol"));
+
+        let mut map = std::collections::BTreeMap::new();
+        for spec in meta::TRAINABLE_PARAMS {
+            if spec.key.starts_with("weight.default.") {
+                map.insert(spec.key.to_string(), 0.0);
+            }
+        }
+        map.insert("weight.default.reversal".into(), 1.0);
+        map.insert("weight.default.volume_vol".into(), 1.0);
+        let params = meta::MetaParams::from_map(&map);
+        assert!(params.weights[2][6] > 0.0);
+        assert!(params.weights[2][7] > 0.0);
+        let factors =
+            model::evaluate_factors_with_params(&frame.symbols[0], &context, &params);
+        let decision =
+            meta::combine_with(&params, "default", &factors, 1.0, *prices.last().unwrap())
+                .expect("启用新因子后应能组合出信号");
+        assert!(decision
+            .factors
+            .iter()
+            .any(|(name, _)| name == "reversal"));
+        assert!(decision
+            .factors
+            .iter()
+            .any(|(name, _)| name == "volume_vol"));
     }
 
     #[test]
