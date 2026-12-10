@@ -23,99 +23,36 @@ fn reverse_entry_terms_mirror_stop_and_take_profit() {
 }
 
 #[test]
-fn short_requires_own_or_btc_downtrend() {
-    assert!(
-        short_downtrend_confirmed(-1.0, None, 0.5),
-        "自身 24h 下跌应允许做空"
-    );
-    assert!(
-        short_downtrend_confirmed(1.0, Some(-0.8), 0.5),
-        "BTC 24h 下跌应允许做空"
-    );
-    assert!(
-        !short_downtrend_confirmed(0.2, Some(0.3), 0.5),
-        "自身与 BTC 都没有下跌时必须否决"
-    );
-    assert!(
-        !short_downtrend_confirmed(-0.2, Some(-0.1), 0.5),
-        "跌幅未超过死区不算下跌确认"
-    );
-    assert!(
-        !short_downtrend_confirmed(1.0, None, 0.5),
-        "缺少 BTC 数据时只看自身趋势"
-    );
-}
-
-#[test]
-fn direction_guard_keeps_trend_strategies_in_trend() {
+fn direction_guard_only_blocks_counter_regime_trend_trades() {
     use crate::entry_strategies::MarketRegime;
-    let buffer = 0.5;
     assert!(
-        direction_guard_reject(
-            "short",
-            "trend",
-            0.3,
-            2.0,
-            Some(3.0),
-            buffer,
-            MarketRegime::RiskOn,
-            true,
-            true
-        )
-        .is_some(),
-        "上涨趋势里的趋势类空单必须拒绝"
+        direction_guard_reject("short", "trend", MarketRegime::RiskOn, true, true).is_some(),
+        "RiskOn 强趋势禁止趋势类做空"
     );
     assert!(
-        direction_guard_reject(
-            "long",
-            "trend",
-            0.3,
-            2.0,
-            Some(3.0),
-            buffer,
-            MarketRegime::RiskOn,
-            true,
-            true
-        )
-        .is_none(),
-        "RiskOn 里顺势多单应放行"
-    );
-    assert!(
-        direction_guard_reject(
-            "long",
-            "trend",
-            -0.3,
-            -2.0,
-            Some(-3.0),
-            buffer,
-            MarketRegime::Neutral,
-            true,
-            true
-        )
-        .is_some(),
-        "模型看空且 24h 下跌时多单属于逆势，必须拒绝"
-    );
-    assert!(
-        direction_guard_reject(
-            "long",
-            "breakout",
-            0.3,
-            -2.0,
-            Some(-3.0),
-            buffer,
-            MarketRegime::RiskOff,
-            true,
-            true
-        )
-        .is_some(),
+        direction_guard_reject("long", "trend", MarketRegime::RiskOff, true, true).is_some(),
         "RiskOff 强趋势禁止趋势类做多"
+    );
+    for (side, regime) in [
+        ("short", MarketRegime::RiskOff),
+        ("short", MarketRegime::Neutral),
+        ("long", MarketRegime::RiskOn),
+        ("long", MarketRegime::Neutral),
+    ] {
+        assert!(
+            direction_guard_reject(side, "trend", regime, true, true).is_none(),
+            "{side} 在 {regime:?} 不应再被 24h 方向门禁拒绝"
+        );
+    }
+    assert!(
+        direction_guard_reject("short", "trend", MarketRegime::RiskOn, true, false).is_none(),
+        "关闭强趋势方向限制后必须放行"
     );
 }
 
 #[test]
 fn reversion_strategies_bypass_direction_guard() {
     use crate::entry_strategies::MarketRegime;
-    let buffer = 0.5;
     for strategy in [
         "mean_reversion",
         "liquidation_reversal",
@@ -125,36 +62,15 @@ fn reversion_strategies_bypass_direction_guard() {
     ] {
         assert!(reversion_like_strategy(strategy));
         assert!(
-            direction_guard_reject(
-                "short",
-                strategy,
-                0.3,
-                2.0,
-                Some(3.0),
-                buffer,
-                MarketRegime::RiskOn,
-                true,
-                true
-            )
-            .is_none(),
-            "反转/事件类空单不应被趋势门禁误杀: {strategy}"
+            direction_guard_reject("short", strategy, MarketRegime::RiskOn, true, true).is_none(),
+            "反转/事件类空单不应被 regime 门禁误杀: {strategy}"
         );
     }
     assert!(!reversion_like_strategy("trend"));
     assert!(
-        direction_guard_reject(
-            "short",
-            "mean_reversion",
-            0.3,
-            2.0,
-            Some(3.0),
-            buffer,
-            MarketRegime::RiskOn,
-            false,
-            true
-        )
-        .is_some(),
-        "关闭豁免后反转类也要走趋势确认"
+        direction_guard_reject("short", "mean_reversion", MarketRegime::RiskOn, false, true)
+            .is_some(),
+        "关闭豁免后反转类也要走 regime 限制"
     );
 }
 

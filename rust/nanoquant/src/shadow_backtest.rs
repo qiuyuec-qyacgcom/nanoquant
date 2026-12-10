@@ -127,7 +127,10 @@ fn load_candidates(conn: &Connection, start: i64, end: i64) -> Result<Vec<Candid
             "candidate"
         } else if reject_reason.starts_with("败率特征门禁拒") {
             "gate_rejected"
-        } else if reject_reason.starts_with("空单逆势") {
+        } else if reject_reason.starts_with("空单逆势")
+            || reject_reason.starts_with("RiskOn 强趋势")
+            || reject_reason.starts_with("RiskOff 强趋势")
+        {
             "trend_veto"
         } else {
             "ai_rejected"

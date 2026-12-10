@@ -66,8 +66,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '方向控制',
-      hint: '趋势类策略必须顺势：空单要求下跌确认，多单禁止在模型看空且 24h 下跌时逆势；反转/事件类策略豁免；已有同向持仓时新同向候选降分',
-      fields: ['direction_guard_enabled', 'direction_buffer_atr_ratio', 'reversion_guard_bypass', 'regime_direction_guard_enabled', 'same_side_score_penalty'],
+      hint: 'RiskOn 强趋势禁止趋势类做空、RiskOff 强趋势禁止趋势类做多；反转/事件类策略豁免；已有同向持仓时新同向候选降分',
+      fields: ['direction_guard_enabled', 'reversion_guard_bypass', 'regime_direction_guard_enabled', 'same_side_score_penalty'],
     },
     {
       title: '多策略独立评估',

@@ -101,7 +101,6 @@
     "range_entry_edge": 0.30,
     "entry_chase_trend_pct": 5.0,
     "direction_guard_enabled": true,
-    "direction_buffer_atr_ratio": 0.25,
     "reversion_guard_bypass": true,
     "regime_direction_guard_enabled": true,
     "same_side_score_penalty": 0.85,

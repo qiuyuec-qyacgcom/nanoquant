@@ -1646,15 +1646,6 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 /// 短退避能把 `wait` 段最坏等待从 3.6 秒压到约 1 秒。
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
-/// 空单趋势确认：自身或 BTC 的 24h 收益至少一个跌破死区，才允许做空。
-fn short_downtrend_confirmed(
-    prior_trend_pct: f64,
-    btc_return_24h: Option<f64>,
-    buffer_pct: f64,
-) -> bool {
-    prior_trend_pct <= -buffer_pct || btc_return_24h.is_some_and(|value| value <= -buffer_pct)
-}
-
 /// 逆势/事件型策略：方向由反转或事件驱动，不做趋势方向的二次确认。
 /// 这些策略本来就是"上涨中抓回调做空、下跌中抓反弹做多"，
 /// 用趋势门禁压制它们会把做空供给全部掐掉。
@@ -1672,16 +1663,16 @@ fn reversion_like_strategy(strategy_type: &str) -> bool {
     )
 }
 
-/// 方向确认门禁：趋势类策略必须顺势，逆势/事件类策略豁免。
+/// 方向确认门禁：只保留 regime 级约束——RiskOn 强趋势禁止趋势类做空，
+/// RiskOff 强趋势禁止趋势类做多；反转/事件类策略豁免。
+///
+/// 24h 涨跌不再作为「方向会延续」的证据：线上已平仓样本里，方向与 24h
+/// 同向的子集胜率与盈亏都最差，因子研究也显示 24h 动量更像反转特征。
+/// 方向交由策略与模型自身判断。
 /// 返回 Some(原因) 表示拒绝；None 表示放行。
-#[allow(clippy::too_many_arguments)]
 fn direction_guard_reject(
     side: &str,
     strategy_type: &str,
-    model_trend: f64,
-    prior_trend_pct: f64,
-    btc_return_24h: Option<f64>,
-    buffer_pct: f64,
     regime: crate::entry_strategies::MarketRegime,
     reversion_bypass: bool,
     regime_guard: bool,
@@ -1690,34 +1681,14 @@ fn direction_guard_reject(
     if reversion_bypass && reversion_like_strategy(strategy_type) {
         return None;
     }
-    if side == "short" {
-        if model_trend >= 0.10 && prior_trend_pct >= buffer_pct {
-            return Some(format!(
-                "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {buffer_pct:.1}%"
-            ));
-        }
-        if regime_guard && regime == MarketRegime::RiskOn {
-            return Some("RiskOn 强趋势：趋势类策略禁止做空".to_string());
-        }
-        if !short_downtrend_confirmed(prior_trend_pct, btc_return_24h, buffer_pct) {
-            return Some(format!(
-                "空单缺少下跌确认：自身 24h {prior_trend_pct:+.1}%，BTC 24h {:+.1}%，死区 {buffer_pct:.1}%",
-                btc_return_24h.unwrap_or(0.0)
-            ));
-        }
+    if !regime_guard {
         return None;
     }
-    if side == "long" {
-        if model_trend <= -0.10 && prior_trend_pct <= -buffer_pct {
-            return Some(format!(
-                "多单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≤ -{buffer_pct:.1}%"
-            ));
-        }
-        if regime_guard && regime == MarketRegime::RiskOff {
-            return Some("RiskOff 强趋势：趋势类策略禁止做多".to_string());
-        }
+    match (side, regime) {
+        ("short", MarketRegime::RiskOn) => Some("RiskOn 强趋势：趋势类策略禁止做空".to_string()),
+        ("long", MarketRegime::RiskOff) => Some("RiskOff 强趋势：趋势类策略禁止做多".to_string()),
+        _ => None,
     }
-    None
 }
 
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
@@ -4537,9 +4508,8 @@ impl EngineRuntime {
                     }
                 }
             }
-            // 方向确认门禁（对称）：趋势类策略必须顺势——空单要求下跌确认，
-            // 多单禁止在模型看空且 24h 下跌时逆势；反转/事件类策略豁免，
-            // 否则上涨行情里做空供给会被全部掐掉，只剩盲目开多。
+            // 方向确认门禁：只按 regime 限制趋势类策略的反向开仓，
+            // 24h 涨跌不再作为方向延续证据；反转/事件类策略豁免。
             let model_trend = model_signal
                 .and_then(|signal| {
                     signal
@@ -4556,19 +4526,10 @@ impl EngineRuntime {
             let regime_guard = strategy["regime_direction_guard_enabled"]
                 .as_bool()
                 .unwrap_or(true);
-            let buffer_ratio = strategy["direction_buffer_atr_ratio"]
-                .as_f64()
-                .unwrap_or(0.25)
-                .clamp(0.05, 1.0);
-            let trend_buffer_pct = (metric.atr_pct * buffer_ratio).clamp(0.2, 1.5);
             if direction_guard {
                 if let Some(reason) = direction_guard_reject(
                     &signal.side,
                     strategy_type,
-                    model_trend,
-                    prior_trend_pct,
-                    btc_return_24h,
-                    trend_buffer_pct,
                     market_regime,
                     reversion_bypass,
                     regime_guard,
@@ -4585,7 +4546,6 @@ impl EngineRuntime {
                             "model_trend_factor": model_trend,
                             "prior_24h_trend_pct": prior_trend_pct,
                             "btc_return_24h": btc_return_24h,
-                            "trend_buffer_pct": trend_buffer_pct,
                             "reversion_like": reversion_like_strategy(strategy_type),
                             "market_regime": format!("{market_regime:?}"),
                         }))

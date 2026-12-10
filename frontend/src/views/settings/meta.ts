@@ -211,12 +211,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   },
   direction_guard_enabled: {
     label: '方向确认门禁',
-    hint: '开启后，趋势类策略必须顺势：空单要求下跌确认，多单禁止在模型看空且 24h 下跌时逆势',
-  },
-  direction_buffer_atr_ratio: {
-    label: '方向死区 ATR 比例',
-    unit: '×ATR',
-    hint: '24h 趋势需超过该 ATR 比例才视为顺势，避免零轴噪声误杀；默认 0.25',
+    hint: '开启后，RiskOn 强趋势禁止趋势类策略做空，RiskOff 强趋势禁止趋势类策略做多；24h 涨跌不再作为方向门禁',
   },
   reversion_guard_bypass: {
     label: '反转类豁免方向门禁',

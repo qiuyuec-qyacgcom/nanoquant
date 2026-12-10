@@ -43,7 +43,6 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "data_stale_mult"),
     // 方向确认与方向集中度由人工维护，AI 不得放宽或关闭以避免自我豁免。
     ("strategy", "direction_guard_enabled"),
-    ("strategy", "direction_buffer_atr_ratio"),
     ("strategy", "reversion_guard_bypass"),
     ("strategy", "regime_direction_guard_enabled"),
     ("strategy", "same_side_score_penalty"),
@@ -168,8 +167,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "partial_tp_ratio", 0.0, 1.0, 0.01),
     // 时间阶梯止盈的 R 门槛；0 表示不设门槛。
     ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
-    // 方向确认死区：24h 趋势需超过该 ATR 比例才算顺势。
-    ("strategy", "direction_buffer_atr_ratio", 0.05, 1.0, 0.05),
     // 已有同向持仓时新同向候选的降分系数；1=关闭。
     ("strategy", "same_side_score_penalty", 0.5, 1.0, 0.01),
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
