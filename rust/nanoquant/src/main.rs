@@ -105,6 +105,7 @@ mod strategy_eval;
 mod strategy_scoreboard;
 mod submit;
 mod symbol_scan;
+mod symbol_speed;
 mod symbols;
 mod system;
 

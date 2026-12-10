@@ -447,6 +447,21 @@ onMounted(loadPool)
           <span class="tag tag-warn">将替换 {{ scanPlan.delete?.length || 0 }} 个</span>
           <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
           <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
+          <span v-if="scanPlan.pending_confirm?.length" class="tag tag-dim">待确认 {{ scanPlan.pending_confirm.length }} 个</span>
+          <span v-if="scanPlan.relaxed" class="tag tag-warn">速度达标不足，已按速度补位</span>
+        </div>
+
+        <div class="scan-row">
+          <div class="scan-row-hd">候选速度（{{ scanPlan.candidate_metrics?.length || 0 }}）</div>
+          <div v-if="scanPlan.candidate_metrics?.length" class="scan-list">
+            <span v-for="metric in scanPlan.candidate_metrics" :key="metric.symbol" class="scan-item">
+              <b class="mono">{{ metric.symbol }}</b>
+              <span class="scan-reason">
+                速度 {{ Number(metric.speed_score ?? 0).toFixed(2) }} · TP {{ (Number(metric.tp_rate ?? 0) * 100).toFixed(0) }}% · 中位 {{ Number(metric.median_bars_to_tp ?? 0).toFixed(1) }} 根 · 超时 {{ (Number(metric.timeout_rate ?? 0) * 100).toFixed(0) }}%
+              </span>
+            </span>
+          </div>
+          <div v-else class="hint">无</div>
         </div>
 
         <div class="scan-row">

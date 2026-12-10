@@ -5,7 +5,7 @@
     "cycle_interval_sec": 15,
     "max_positions": 2,
     "max_symbols_per_cycle": 12,
-    "scan_concurrency": 3,
+    "scan_concurrency": 8,
     "trading_windows": [
       "00:00-24:00"
     ],
@@ -421,10 +421,18 @@
   "symbol_scan": {
     "enabled": true,
     "interval_hours": 3,
-    "market_limit": 300,
+    "max_scan_symbols": 0,
     "min_listing_days": 30,
     "min_depth_usd": 50000,
-    "universe_retention_days": 365
+    "universe_retention_days": 365,
+    "min_resolved_samples": 20,
+    "min_tp_hits": 5,
+    "min_tp_hit_rate": 0.0,
+    "max_timeout_rate": 0.6,
+    "rotation_margin": 0.1,
+    "confirm_rounds": 2,
+    "grace_hours": 24,
+    "cooldown_days": 7
   },
   "ai": {
     "enabled": true,

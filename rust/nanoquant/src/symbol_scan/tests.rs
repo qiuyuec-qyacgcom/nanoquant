@@ -104,6 +104,7 @@ fn apply_plan_keeps_held_symbols_and_replaces_the_rest() {
         candidates: vec!["CCCUSDT".into()],
         delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
         blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+        ..ScanPlan::default()
     };
     let contracts = vec![contract("CCCUSDT")];
     let applied = apply_plan(&conn, "live", &plan, &contracts).unwrap();
@@ -174,6 +175,7 @@ fn apply_plan_skips_existing_symbols_without_overwrite() {
         candidates: vec!["CCCUSDT".into()],
         delete_reasons: vec![],
         blocked: vec![],
+        ..ScanPlan::default()
     };
     let applied = apply_plan(&conn, "live", &plan, &[contract("CCCUSDT")]).unwrap();
     assert!(applied.added.is_empty(), "已存在的标的不能重复写入");
@@ -215,6 +217,7 @@ fn apply_plan_skips_delete_when_position_is_open() {
         candidates: vec![],
         delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
         blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+        ..ScanPlan::default()
     };
     let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
     assert!(applied.deleted.is_empty(), "有持仓的标的实际未删除");
@@ -259,6 +262,7 @@ fn apply_plan_skips_disabled_and_missing_symbols_on_delete() {
             ("AAAUSDT".into(), "量能不足".into()),
             ("MISSINGUSDT".into(), "缺少行情数据".into()),
         ],
+        ..ScanPlan::default()
     };
     let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
     assert!(
@@ -302,6 +306,7 @@ fn merge_applied_result_aligns_reasons_and_keeps_skipped() {
             ("AAAUSDT".into(), "量能不足".into()),
             ("DDDUSDT".into(), "缺少行情数据".into()),
         ],
+        ..ScanPlan::default()
     };
     let applied = AppliedPlan {
         deleted: vec!["AAAUSDT".into()],
@@ -396,7 +401,7 @@ fn suspended_is_limited_to_current_pool() {
 }
 
 #[test]
-fn rank_candidates_excludes_suspended_even_with_top_volume() {
+fn eligible_tickers_filters_untradable_suspended_and_thin() {
     let tickers = vec![
         crate::providers::ExchangeTicker {
             symbol: "NVDAUSDT".into(),
@@ -413,15 +418,35 @@ fn rank_candidates_excludes_suspended_even_with_top_volume() {
             quote_volume: 3e8,
             price_change_pct: 0.0,
         },
+        crate::providers::ExchangeTicker {
+            symbol: "THINUSDT".into(),
+            quote_volume: 1e6,
+            price_change_pct: 0.0,
+        },
     ];
-    let tradable: HashSet<String> = ["NVDAUSDT", "AAAUSDT"]
+    let tradable: HashSet<String> = ["NVDAUSDT", "AAAUSDT", "THINUSDT"]
         .into_iter()
         .map(String::from)
         .collect();
     let suspended: HashSet<String> = ["NVDAUSDT"].into_iter().map(String::from).collect();
-
-    let ranked = rank_candidates(&tickers, &tradable, &suspended, 10);
-    assert_eq!(ranked.len(), 1, "休市与不可交易标的不进候选");
+    let books: HashMap<String, f64> = ["NVDAUSDT", "AAAUSDT", "THINUSDT"]
+        .into_iter()
+        .map(|symbol| (symbol.to_string(), 2.0))
+        .collect();
+    let empty = HashSet::new();
+    let rules = Eligibility {
+        tradable: &tradable,
+        suspended: &suspended,
+        listing_short: &empty,
+        blocked: &empty,
+        tradfi: &empty,
+        skip_tradfi: false,
+        gates: &gates(),
+        books: &books,
+        max_scan: 10,
+    };
+    let ranked = eligible_tickers(&tickers, &rules);
+    assert_eq!(ranked.len(), 1, "休市、不可交易与成交额不足都不进候选");
     assert_eq!(
         ranked[0].symbol, "AAAUSDT",
         "休市标的即使成交额最高也不能被新增进池"
@@ -455,11 +480,18 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     let cfg = load_config(&db).unwrap();
     assert!(cfg.enabled);
     assert_eq!(cfg.interval_hours, 3);
-    assert_eq!(cfg.market_limit, 300);
+    assert_eq!(cfg.max_scan_symbols, 0, "默认全市场扫描");
     assert_eq!(cfg.target, 12);
-    assert_eq!(cfg.concurrency, 3);
+    assert_eq!(cfg.concurrency, 8);
     assert_eq!(cfg.kline_limit, 200);
     assert_eq!(cfg.atr_period, 14);
+    assert_eq!(cfg.speed.take_profit_mult, 2.5);
+    assert_eq!(cfg.speed.stop_mult, 2.0);
+    assert_eq!(cfg.speed.max_hold_bars, 3, "4h 周期下 12h 上限 = 3 根");
+    assert_eq!(cfg.speed.stale_bars, 2, "8h 时间止损 = 2 根");
+    assert_eq!(cfg.floors.min_resolved, 20);
+    assert_eq!(cfg.floors.min_tp_hits, 5);
+    assert_eq!(cfg.rules.confirm_rounds, 2);
     assert_eq!(cfg.gates.spread_bps_max, 8.0);
     assert_eq!(cfg.base_url, "https://testnet.binancefuture.com");
 }
@@ -469,7 +501,17 @@ fn load_config_clamps_and_follows_mode() {
     let db = memory_db(&[
         (
             "symbol_scan",
-            json!({"enabled": false, "interval_hours": 99, "market_limit": 10}),
+            json!({
+                "enabled": false,
+                "interval_hours": 99,
+                "max_scan_symbols": 999,
+                "min_tp_hit_rate": 2.0,
+                "max_timeout_rate": -1.0,
+                "rotation_margin": 5.0,
+                "confirm_rounds": 99,
+                "grace_hours": 9999,
+                "cooldown_days": -5,
+            }),
         ),
         (
             "engine",
@@ -487,7 +529,13 @@ fn load_config_clamps_and_follows_mode() {
     let cfg = load_config(&db).unwrap();
     assert!(!cfg.enabled);
     assert_eq!(cfg.interval_hours, 24);
-    assert_eq!(cfg.market_limit, 50);
+    assert_eq!(cfg.max_scan_symbols, 800);
+    assert_eq!(cfg.floors.min_tp_rate, 1.0);
+    assert_eq!(cfg.floors.max_timeout_rate, 0.0);
+    assert_eq!(cfg.rules.margin, 0.9);
+    assert_eq!(cfg.rules.confirm_rounds, 10);
+    assert_eq!(cfg.rules.grace_sec, 168 * 3600);
+    assert_eq!(cfg.rules.cooldown_sec, 0, "负数冷却期按 0 处理");
     assert_eq!(cfg.target, 20, "目标池大小必须受缺省标的池上限约束");
     assert_eq!(cfg.concurrency, 1);
     assert_eq!(cfg.kline_limit, 500);
@@ -643,6 +691,22 @@ fn gates() -> ScanGates {
     crate::test_support::scan_gates(0.05, 4.0, 0.8, 3_000_000.0, 8.0, 0.0)
 }
 
+fn speed_with(score: f64, median: f64) -> crate::symbol_speed::TpSpeed {
+    crate::symbol_speed::TpSpeed {
+        tp_hits: 10,
+        sl_hits: 5,
+        breakeven_hits: 0,
+        timeouts: 5,
+        resolved: 20,
+        tp_rate: 0.5,
+        timeout_rate: 0.25,
+        median_bars_to_tp: median,
+        speed_score: score,
+        efficiency_ratio: 0.5,
+        wick_ratio: 0.3,
+    }
+}
+
 fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
     ScannedSymbol {
         symbol: symbol.to_string(),
@@ -652,89 +716,20 @@ fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
         quote_volume: 1e8,
         spread_bps: 2.0,
         change_24h_pct: 0.0,
+        speed: Some(speed_with(vol, 1.0)),
     }
+}
+
+fn scanned_with_speed(symbol: &str, score: f64, median: f64) -> ScannedSymbol {
+    let mut row = scanned(symbol, 1.0);
+    row.speed = Some(speed_with(score, median));
+    row
 }
 
 fn scanned_with_change(symbol: &str, change: f64) -> ScannedSymbol {
-    ScannedSymbol {
-        symbol: symbol.to_string(),
-        data_ok: true,
-        vol_ratio: 1.0,
-        atr_pct: 1.0,
-        quote_volume: 1e8,
-        spread_bps: 2.0,
-        change_24h_pct: change,
-    }
-}
-
-#[test]
-fn order_candidates_interleaves_both_change_rank_ends() {
-    let rows = [
-        scanned_with_change("UP1", 10.0),
-        scanned_with_change("UP2", 8.0),
-        scanned_with_change("MID", 1.0),
-        scanned_with_change("DOWN1", -6.0),
-        scanned_with_change("DOWN2", -9.0),
-        scanned_with_change("DOWN3", -15.0),
-    ];
-    let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs, false, false);
-    let picked: Vec<&str> = ordered.iter().map(|row| row.symbol.as_str()).collect();
-    assert_eq!(
-        picked,
-        vec!["UP1", "DOWN3", "UP2", "DOWN2", "MID", "DOWN1"],
-        "两侧应从各自第 1 名开始交替：涨幅第 1、跌幅第 1、涨幅第 2、跌幅第 2……"
-    );
-}
-
-#[test]
-fn order_candidates_puts_both_leaders_before_second_places() {
-    let rows = [
-        scanned_with_change("UP1", 10.0),
-        scanned_with_change("UP2", 8.0),
-        scanned_with_change("UP3", 6.0),
-        scanned_with_change("DOWN1", -6.0),
-        scanned_with_change("DOWN2", -9.0),
-    ];
-    let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs, false, false);
-    let picked: Vec<&str> = ordered
-        .iter()
-        .take(3)
-        .map(|row| row.symbol.as_str())
-        .collect();
-    assert_eq!(
-        picked,
-        vec!["UP1", "DOWN2", "UP2"],
-        "涨幅榜首、跌幅榜首必须先于各自第 2 名"
-    );
-    assert_eq!(ordered.len(), rows.len(), "剩余候选仍保留在末尾");
-}
-
-#[test]
-fn order_candidates_randomizes_side_whose_leader_is_in_pool() {
-    let rows = [
-        scanned_with_change("UP1", 10.0),
-        scanned_with_change("UP2", 8.0),
-        scanned_with_change("UP3", 6.0),
-        scanned_with_change("UP4", 4.0),
-        scanned_with_change("DOWN1", -6.0),
-    ];
-    // 涨幅榜第 1 名已在池、不参与候选：涨幅侧应从其余候选随机补位。
-    let candidates: Vec<&ScannedSymbol> = rows[1..].iter().collect();
-    let mut first_picks = HashSet::new();
-    for _ in 0..60 {
-        let ordered = order_candidates_by_change(candidates.clone(), true, false);
-        first_picks.insert(ordered[0].symbol.clone());
-    }
-    assert!(
-        first_picks.len() > 1,
-        "榜首在池时涨幅侧不能固定顺延到第 2 名: {first_picks:?}"
-    );
-    assert!(
-        first_picks.iter().all(|symbol| symbol != "UP1"),
-        "已在池的榜首不能重新进入候选"
-    );
+    let mut row = scanned(symbol, 1.0);
+    row.change_24h_pct = change;
+    row
 }
 
 fn owned(items: &[&str]) -> Vec<String> {
@@ -1137,10 +1132,268 @@ fn empty_input_and_zero_target_are_handled() {
     assert!(plan.add.is_empty());
 }
 
+fn plan_custom(
+    current: &[String],
+    scanned: &[ScannedSymbol],
+    target: usize,
+    floors: &SpeedFloors,
+    rotation: &RotationState,
+    rules: &RotationRules,
+    depth_ok: Option<&HashSet<String>>,
+    now: i64,
+) -> ScanPlan {
+    let gates = gates();
+    let held = HashSet::new();
+    let suspended = HashSet::new();
+    let listing_short = HashSet::new();
+    plan_with_speed(&PlanInput {
+        current,
+        held: &held,
+        suspended: &suspended,
+        scanned,
+        gates: &gates,
+        target,
+        listing_short: &listing_short,
+        min_listing_days: 0,
+        floors,
+        depth_ok,
+        rotation,
+        rules,
+        now,
+    })
+}
+
 #[test]
-fn scan_and_depth_budgets_are_capped_by_target_pool() {
-    assert_eq!(scan_budget(300, 12), 120);
-    assert_eq!(depth_budget(300, 12), 60);
-    assert_eq!(scan_budget(50, 12), 50);
-    assert_eq!(depth_budget(10, 12), 10);
+fn candidates_are_ranked_by_speed_not_change() {
+    let current = owned(&["AAAUSDT"]);
+    let rows = vec![
+        scanned("AAAUSDT", 1.0),
+        {
+            let mut row = scanned_with_change("CCCUSDT", -50.0);
+            row.speed = Some(speed_with(0.9, 1.0));
+            row
+        },
+        {
+            let mut row = scanned_with_change("BBBUSDT", 50.0);
+            row.speed = Some(speed_with(0.4, 3.0));
+            row
+        },
+    ];
+    let plan = plan(
+        &current,
+        &HashSet::new(),
+        &HashSet::new(),
+        &rows,
+        &gates(),
+        4,
+    );
+    assert_eq!(
+        plan.candidates,
+        owned(&["CCCUSDT", "BBBUSDT"]),
+        "候选必须按速度分排序，24h 涨跌幅不参与"
+    );
+    assert_eq!(plan.add, owned(&["CCCUSDT", "BBBUSDT"]));
+}
+
+#[test]
+fn missing_depth_candidate_is_skipped() {
+    let floors = SpeedFloors::default();
+    let rotation = RotationState::default();
+    let rules = RotationRules::default();
+    let depth_ok: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
+    let rows = vec![
+        scanned_with_speed("AAAUSDT", 0.5, 1.0),
+        scanned_with_speed("BBBUSDT", 1.0, 1.0),
+    ];
+    let plan = plan_custom(
+        &[],
+        &rows,
+        1,
+        &floors,
+        &rotation,
+        &rules,
+        Some(&depth_ok),
+        0,
+    );
+    assert_eq!(
+        plan.candidates,
+        owned(&["AAAUSDT"]),
+        "深度不达标的候选不能进池"
+    );
+    assert_eq!(plan.add, owned(&["AAAUSDT"]));
+}
+
+#[test]
+fn slower_candidate_cannot_replace_incumbent() {
+    let current = owned(&["AAAUSDT"]);
+    let rows = vec![
+        scanned("AAAUSDT", 0.5),
+        scanned_with_speed("BBBUSDT", 1.0, 3.0),
+    ];
+    let rules = RotationRules {
+        margin: 0.1,
+        ..RotationRules::default()
+    };
+    let plan = plan_custom(
+        &current,
+        &rows,
+        1,
+        &SpeedFloors::default(),
+        &RotationState::default(),
+        &rules,
+        None,
+        0,
+    );
+    assert!(plan.delete.is_empty(), "慢于主仓的候选不能换入");
+    assert!(plan.add.is_empty());
+    assert_eq!(plan.keep, owned(&["AAAUSDT"]));
+}
+
+#[test]
+fn candidate_must_confirm_for_two_rounds() {
+    let current = owned(&["AAAUSDT"]);
+    let rows = vec![
+        scanned("AAAUSDT", 0.5),
+        scanned_with_speed("BBBUSDT", 1.0, 1.0),
+    ];
+    let rules = RotationRules {
+        confirm_rounds: 2,
+        ..RotationRules::default()
+    };
+    let first = plan_custom(
+        &current,
+        &rows,
+        1,
+        &SpeedFloors::default(),
+        &RotationState::default(),
+        &rules,
+        None,
+        0,
+    );
+    assert!(first.delete.is_empty(), "首轮只登记确认，不能立即换入");
+    assert_eq!(first.pending_confirm, vec![("BBBUSDT".to_string(), 1, 2)]);
+    assert_eq!(first.streak_updates, vec![("BBBUSDT".to_string(), 1)]);
+
+    let mut rotation = RotationState::default();
+    rotation.candidate_streak.insert("BBBUSDT".to_string(), 1);
+    let second = plan_custom(
+        &current,
+        &rows,
+        1,
+        &SpeedFloors::default(),
+        &rotation,
+        &rules,
+        None,
+        0,
+    );
+    assert_eq!(second.delete, owned(&["AAAUSDT"]));
+    assert_eq!(second.add, owned(&["BBBUSDT"]));
+}
+
+#[test]
+fn grace_period_keeps_new_symbol() {
+    let now = 1_800_000_000;
+    let current = owned(&["AAAUSDT"]);
+    let rows = vec![
+        scanned("AAAUSDT", 0.5),
+        scanned_with_speed("BBBUSDT", 1.0, 1.0),
+    ];
+    let rules = RotationRules {
+        grace_sec: 24 * 3600,
+        ..RotationRules::default()
+    };
+    let mut rotation = RotationState::default();
+    rotation.added_at.insert("AAAUSDT".to_string(), now - 3600);
+    let plan = plan_custom(
+        &current,
+        &rows,
+        1,
+        &SpeedFloors::default(),
+        &rotation,
+        &rules,
+        None,
+        now,
+    );
+    assert_eq!(plan.keep, owned(&["AAAUSDT"]));
+    assert!(plan.delete.is_empty(), "保护期内不因速度下滑被换出");
+    assert!(plan
+        .blocked
+        .iter()
+        .any(|(symbol, reason)| symbol == "AAAUSDT" && reason.contains("新入池保护期")));
+}
+
+#[test]
+fn removed_symbol_cannot_reenter_during_cooldown() {
+    let now = 1_800_000_000;
+    let mut rotation = RotationState::default();
+    rotation
+        .removed_until
+        .insert("BBBUSDT".to_string(), now + 60);
+    let rows = vec![scanned_with_speed("BBBUSDT", 1.0, 1.0)];
+    let plan = plan_custom(
+        &[],
+        &rows,
+        1,
+        &SpeedFloors::default(),
+        &rotation,
+        &RotationRules::default(),
+        None,
+        now,
+    );
+    assert!(plan.candidates.is_empty(), "冷却期内的标的不进候选");
+    assert!(plan.add.is_empty());
+}
+
+#[test]
+fn relaxed_fills_when_strict_floors_fail() {
+    let mut row = scanned_with_speed("BBBUSDT", 1.0, 1.0);
+    row.speed = Some(crate::symbol_speed::TpSpeed {
+        tp_rate: 0.01,
+        timeout_rate: 0.99,
+        ..speed_with(1.0, 1.0)
+    });
+    let floors = SpeedFloors {
+        min_resolved: 20,
+        min_tp_hits: 5,
+        min_tp_rate: 0.5,
+        max_timeout_rate: 0.5,
+    };
+    let plan = plan_custom(
+        &[],
+        &[row],
+        1,
+        &floors,
+        &RotationState::default(),
+        &RotationRules::default(),
+        None,
+        0,
+    );
+    assert_eq!(plan.add, owned(&["BBBUSDT"]), "达标不足时按速度补位");
+    assert!(plan.relaxed, "补位必须标记 relaxed");
+}
+
+#[test]
+fn replacement_prefers_slowest_incumbent() {
+    let current = owned(&["AAAUSDT", "BBBUSDT"]);
+    let rows = vec![
+        scanned_with_speed("AAAUSDT", 0.1, 3.0),
+        scanned_with_speed("BBBUSDT", 0.1, 2.0),
+        scanned_with_speed("CCCUSDT", 0.5, 1.0),
+    ];
+    let mut rows = rows;
+    rows[0].vol_ratio = 0.5;
+    rows[1].vol_ratio = 0.5;
+    let plan = plan_custom(
+        &current,
+        &rows,
+        2,
+        &SpeedFloors::default(),
+        &RotationState::default(),
+        &RotationRules::default(),
+        None,
+        0,
+    );
+    assert_eq!(plan.delete, owned(&["AAAUSDT"]), "最慢的原池标的优先被替换");
+    assert_eq!(plan.add, owned(&["CCCUSDT"]));
+    assert_eq!(plan.keep, owned(&["BBBUSDT"]));
 }

@@ -1651,7 +1651,7 @@ mod tests {
                 data: serde_json::to_vec(&json!({
                     "enabled": true,
                     "interval_hours": 3,
-                    "market_limit": 300,
+                    "max_scan_symbols": 0,
                 }))
                 .unwrap(),
             },
@@ -1690,7 +1690,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(saved.contains("market_limit"), "合法组应写入");
+        assert!(saved.contains("max_scan_symbols"), "合法组应写入");
         let evil: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM app_settings WHERE key='evil_group'",

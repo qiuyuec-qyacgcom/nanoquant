@@ -134,14 +134,22 @@ describe('参数配置目录', () => {
   })
 
 
-  it('自动换池分组覆盖六个字段', () => {
+  it('自动换池分组覆盖全市场扫描、速度门槛与换池滞后字段', () => {
     const keys = [...explicitKeys('symbol_scan')].sort()
     expect(keys).toEqual([
+      'confirm_rounds',
+      'cooldown_days',
       'enabled',
+      'grace_hours',
       'interval_hours',
-      'market_limit',
+      'max_scan_symbols',
+      'max_timeout_rate',
       'min_depth_usd',
       'min_listing_days',
+      'min_resolved_samples',
+      'min_tp_hit_rate',
+      'min_tp_hits',
+      'rotation_margin',
       'universe_retention_days',
     ])
   })

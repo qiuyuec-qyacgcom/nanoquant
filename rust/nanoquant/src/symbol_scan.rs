@@ -1,17 +1,17 @@
-//! 自动换池：纯函数替换计划 + 行情扫描执行。
+//! 自动换池：全市场扫描 + TP 速度评分 + 换池滞后。
 //!
-//! `plan` 根据当前池、持仓、扫描特征与闸门，输出「保留 / 删除 / 新增 / 持仓 / 候选」，
-//! 不访问外部资源；`run` 负责拉取合约表与行情，并在单事务内落库。
+//! `plan_with_speed` 根据当前池、持仓、扫描特征与闸门，输出「保留 / 删除 / 新增 / 持仓 / 候选」，
+//! 不访问外部资源；`run` 负责拉取合约表、行情、K 线与深度，并在单事务内落库。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
-use rand::seq::SliceRandom;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::scan::{risk_gate, Candidate, ScanGates};
+use crate::symbol_speed::{SpeedParams, TpSpeed};
 
 /// 全进程扫描防重入。手动 API 与后台调度可能并发触发同一轮扫描。
 static SCAN_BUSY: AtomicBool = AtomicBool::new(false);
@@ -43,8 +43,10 @@ pub struct ScannedSymbol {
     pub atr_pct: f64,
     pub quote_volume: f64,
     pub spread_bps: f64,
-    /// 24h 涨跌幅百分比；换池按涨跌幅榜各取一半。
+    /// 24h 涨跌幅百分比；只作诊断，不再参与候选排序。
     pub change_24h_pct: f64,
+    /// 按当前 TP/SL 几何回放得到的持仓速度；缺失表示无法回放。
+    pub speed: Option<TpSpeed>,
 }
 
 /// 一轮换池的计划。
@@ -65,6 +67,120 @@ pub struct ScanPlan {
     /// 有持仓的标的会带「持仓保留；」前缀：它们不参与替换，但要让面板能看到
     /// 为什么信号审计说量能不足、换池扫描却仍把它留在池里。
     pub blocked: Vec<(String, String)>,
+    /// 候选速度明细，供面板展示与审计。
+    pub candidate_metrics: Vec<CandidateMetric>,
+    /// 等待下一轮确认的候选：(symbol, 已有连续通过轮数, 需要轮数)。
+    pub pending_confirm: Vec<(String, i64, i64)>,
+    /// 本轮是否因为达标候选不足而放宽了速度死线。
+    pub relaxed: bool,
+    /// 需要写回 `candidate_streak` 的候选及新连续轮数。
+    pub streak_updates: Vec<(String, i64)>,
+}
+
+/// 候选的速度明细。
+#[derive(Debug, Clone, Default)]
+pub struct CandidateMetric {
+    pub symbol: String,
+    /// 24h 涨跌幅只作诊断，不参与排序。
+    pub change_24h_pct: f64,
+    pub speed_score: f64,
+    pub tp_rate: f64,
+    pub median_bars_to_tp: f64,
+    pub timeout_rate: f64,
+    pub resolved: usize,
+}
+
+/// 入池速度死线。
+#[derive(Debug, Clone)]
+pub struct SpeedFloors {
+    pub min_resolved: usize,
+    pub min_tp_hits: usize,
+    pub min_tp_rate: f64,
+    pub max_timeout_rate: f64,
+}
+
+impl Default for SpeedFloors {
+    fn default() -> Self {
+        Self {
+            min_resolved: 1,
+            min_tp_hits: 0,
+            min_tp_rate: 0.0,
+            max_timeout_rate: 1.0,
+        }
+    }
+}
+
+impl SpeedFloors {
+    /// 返回拒绝原因；空串表示通过。
+    fn check(&self, row: &ScannedSymbol) -> String {
+        let Some(speed) = row.speed.as_ref() else {
+            return "缺少 TP 速度回放数据".to_string();
+        };
+        if speed.resolved < self.min_resolved {
+            return format!("速度样本不足 {}/{}", speed.resolved, self.min_resolved);
+        }
+        if speed.tp_hits < self.min_tp_hits {
+            return format!("TP 命中次数不足 {}/{}", speed.tp_hits, self.min_tp_hits);
+        }
+        if speed.tp_rate < self.min_tp_rate {
+            return format!(
+                "TP 命中率偏低 {:.2} < {:.2}",
+                speed.tp_rate, self.min_tp_rate
+            );
+        }
+        if speed.timeout_rate > self.max_timeout_rate {
+            return format!(
+                "超时率偏高 {:.2} > {:.2}",
+                speed.timeout_rate, self.max_timeout_rate
+            );
+        }
+        String::new()
+    }
+}
+
+/// 换池滞后状态：跨轮保存在 engine_state。
+#[derive(Debug, Clone, Default)]
+pub struct RotationState {
+    pub candidate_streak: HashMap<String, i64>,
+    pub removed_until: HashMap<String, i64>,
+    pub added_at: HashMap<String, i64>,
+}
+
+/// 换池滞后规则。
+#[derive(Debug, Clone)]
+pub struct RotationRules {
+    pub confirm_rounds: i64,
+    pub margin: f64,
+    pub grace_sec: i64,
+    pub cooldown_sec: i64,
+}
+
+impl Default for RotationRules {
+    fn default() -> Self {
+        Self {
+            confirm_rounds: 1,
+            margin: 0.0,
+            grace_sec: 0,
+            cooldown_sec: 0,
+        }
+    }
+}
+
+/// 换池计划输入。字段较多，用结构体避免函数参数膨胀。
+pub struct PlanInput<'a> {
+    pub current: &'a [String],
+    pub held: &'a HashSet<String>,
+    pub suspended: &'a HashSet<String>,
+    pub scanned: &'a [ScannedSymbol],
+    pub gates: &'a ScanGates,
+    pub target: usize,
+    pub listing_short: &'a HashSet<String>,
+    pub min_listing_days: i64,
+    pub floors: &'a SpeedFloors,
+    pub depth_ok: Option<&'a HashSet<String>>,
+    pub rotation: &'a RotationState,
+    pub rules: &'a RotationRules,
+    pub now: i64,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -81,6 +197,269 @@ fn as_candidate(row: &ScannedSymbol) -> Candidate {
         strength: row.vol_ratio,
         preview_side: None,
     }
+}
+
+fn median_bars(row: &ScannedSymbol) -> f64 {
+    row.speed
+        .as_ref()
+        .map(|speed| speed.median_bars_to_tp)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(f64::INFINITY)
+}
+
+fn speed_score(row: &ScannedSymbol) -> f64 {
+    row.speed
+        .as_ref()
+        .map(|speed| speed.speed_score)
+        .unwrap_or(0.0)
+}
+
+/// 候选是否比被替换者快出 `margin` 比例。
+fn faster_than(candidate: &ScannedSymbol, incumbent_median: f64, margin: f64) -> bool {
+    let candidate_median = median_bars(candidate);
+    if !candidate_median.is_finite() {
+        return false;
+    }
+    if !incumbent_median.is_finite() {
+        return true;
+    }
+    candidate_median <= incumbent_median * (1.0 - margin.clamp(0.0, 0.9))
+}
+
+/// 计算一轮换池计划。纯函数，不产生副作用。
+pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
+    // `HashMap::collect` 对重复 symbol 保留最后一条扫描记录；原池判定与候选生成共用它，
+    // 避免同一标的在两处采用不同行。如需首条优先，应在扫描层先去重。
+    let by_symbol: HashMap<&str, &ScannedSymbol> = input
+        .scanned
+        .iter()
+        .map(|s| (s.symbol.as_str(), s))
+        .collect();
+
+    // 原池输入可能重复（例如上游拼接了多个来源），按首次出现顺序去重，
+    // 否则同一标的会重复进入 keep / delete / delete_reasons。
+    let mut seen: HashSet<&str> = HashSet::new();
+    let current_unique: Vec<&String> = input
+        .current
+        .iter()
+        .filter(|symbol| seen.insert(symbol.as_str()))
+        .collect();
+    let current_set: HashSet<&str> = current_unique.iter().map(|s| s.as_str()).collect();
+
+    let mut plan = ScanPlan::default();
+    // (symbol, reason, 中位 TP 耗时)，按最慢优先替换。
+    let mut to_replace: Vec<(String, String, f64)> = Vec::new();
+
+    for symbol in current_unique.iter().copied() {
+        // 休市优先于持仓：没有行情是预期状态，保留且只记一次。
+        if input.suspended.contains(symbol) {
+            plan.keep.push(symbol.clone());
+            plan.suspended.push(symbol.clone());
+            continue;
+        }
+        if input.listing_short.contains(symbol.as_str()) {
+            let reason = format!("上线未满 {} 天", input.min_listing_days);
+            if input.held.contains(symbol) {
+                plan.keep.push(symbol.clone());
+                plan.held.push(symbol.clone());
+                plan.blocked
+                    .push((symbol.clone(), format!("持仓保留；{reason}")));
+            } else {
+                plan.blocked.push((symbol.clone(), reason.clone()));
+                to_replace.push((symbol.clone(), reason, f64::INFINITY));
+            }
+            continue;
+        }
+        let Some(row) = by_symbol.get(symbol.as_str()).copied() else {
+            let reason = "缺少行情数据".to_string();
+            if input.held.contains(symbol) {
+                plan.keep.push(symbol.clone());
+                plan.held.push(symbol.clone());
+                plan.blocked
+                    .push((symbol.clone(), format!("持仓保留；{reason}")));
+            } else {
+                plan.blocked.push((symbol.clone(), reason.clone()));
+                to_replace.push((symbol.clone(), reason, f64::INFINITY));
+            }
+            continue;
+        };
+        // 闸门对持仓标的也照算：持仓不参与替换，但原因要留给面板解释。
+        let gate_reason = risk_gate(&as_candidate(row), input.gates);
+        let speed_reason = input.floors.check(row);
+        let reason = if !gate_reason.is_empty() {
+            gate_reason
+        } else {
+            speed_reason
+        };
+        if input.held.contains(symbol) {
+            plan.keep.push(symbol.clone());
+            plan.held.push(symbol.clone());
+            if !reason.is_empty() {
+                plan.blocked
+                    .push((symbol.clone(), format!("持仓保留；{reason}")));
+            }
+            continue;
+        }
+        if reason.is_empty() {
+            plan.keep.push(symbol.clone());
+            continue;
+        }
+        // 新入池保护期：速度排名下滑不立即换出，但缺少行情等硬失败仍然替换。
+        let grace_active = input.rules.grace_sec > 0
+            && input
+                .rotation
+                .added_at
+                .get(symbol)
+                .is_some_and(|ts| input.now.saturating_sub(*ts) < input.rules.grace_sec);
+        if grace_active {
+            plan.keep.push(symbol.clone());
+            plan.blocked
+                .push((symbol.clone(), format!("新入池保护期；{reason}")));
+        } else {
+            plan.blocked.push((symbol.clone(), reason.clone()));
+            to_replace.push((symbol.clone(), reason, median_bars(row)));
+        }
+    }
+
+    // 候选：不在原池、未禁用、未在冷却期、通过硬闸门与深度检查。
+    // strict 通过速度死线；loose 只通过硬闸门，用于达标候选不足时补位。
+    let mut strict: Vec<&ScannedSymbol> = Vec::new();
+    let mut loose: Vec<&ScannedSymbol> = Vec::new();
+    for row in by_symbol.values().copied() {
+        if current_set.contains(row.symbol.as_str()) {
+            continue;
+        }
+        if input.listing_short.contains(row.symbol.as_str()) {
+            continue;
+        }
+        if let Some(ok) = input.depth_ok {
+            if !ok.contains(&row.symbol) {
+                continue;
+            }
+        }
+        if input
+            .rotation
+            .removed_until
+            .get(&row.symbol)
+            .is_some_and(|until| *until > input.now)
+        {
+            continue;
+        }
+        if !risk_gate(&as_candidate(row), input.gates).is_empty() {
+            continue;
+        }
+        if row.speed.is_none() {
+            continue;
+        }
+        loose.push(row);
+        if input.floors.check(row).is_empty() {
+            strict.push(row);
+        }
+    }
+    let sort_rows = |rows: &mut Vec<&ScannedSymbol>| {
+        rows.sort_by(|left, right| {
+            speed_score(right)
+                .total_cmp(&speed_score(left))
+                .then(right.quote_volume.total_cmp(&left.quote_volume))
+                .then(left.symbol.cmp(&right.symbol))
+        });
+    };
+    sort_rows(&mut strict);
+    sort_rows(&mut loose);
+    let strict_set: HashSet<&str> = strict.iter().map(|row| row.symbol.as_str()).collect();
+    let mut ordered: Vec<&ScannedSymbol> = strict.clone();
+    ordered.extend(
+        loose
+            .iter()
+            .copied()
+            .filter(|row| !strict_set.contains(row.symbol.as_str())),
+    );
+    plan.candidates = ordered.iter().map(|row| row.symbol.clone()).collect();
+    plan.candidate_metrics = ordered
+        .iter()
+        .filter_map(|row| {
+            row.speed.as_ref().map(|speed| CandidateMetric {
+                symbol: row.symbol.clone(),
+                change_24h_pct: row.change_24h_pct,
+                speed_score: speed.speed_score,
+                tp_rate: speed.tp_rate,
+                median_bars_to_tp: speed.median_bars_to_tp,
+                timeout_rate: speed.timeout_rate,
+                resolved: speed.resolved,
+            })
+        })
+        .collect();
+
+    // 最慢的原池标的优先被替换。
+    to_replace.sort_by(|left, right| right.2.total_cmp(&left.2));
+    let confirm_rounds = input.rules.confirm_rounds.max(1);
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut replaced = 0usize;
+    for row in &ordered {
+        if replaced >= to_replace.len() {
+            break;
+        }
+        let incumbent = &to_replace[replaced];
+        if !faster_than(row, incumbent.2, input.rules.margin) {
+            continue;
+        }
+        let is_strict = strict_set.contains(row.symbol.as_str());
+        let prior = input
+            .rotation
+            .candidate_streak
+            .get(&row.symbol)
+            .copied()
+            .unwrap_or(0);
+        let streak = prior + 1;
+        if is_strict && streak < confirm_rounds {
+            plan.pending_confirm
+                .push((row.symbol.clone(), streak, confirm_rounds));
+            plan.streak_updates.push((row.symbol.clone(), streak));
+            // 最快的候选还没确认时，不跳过去换更慢的候选，避免质量让位给轮次。
+            break;
+        }
+        plan.delete.push(incumbent.0.clone());
+        plan.delete_reasons
+            .push((incumbent.0.clone(), incumbent.1.clone()));
+        plan.add.push(row.symbol.clone());
+        used.insert(row.symbol.as_str());
+        replaced += 1;
+        if !is_strict {
+            plan.relaxed = true;
+        }
+    }
+
+    // 空位 = 目标池 - 合格 keep - 待替换/待保留的原池标的。
+    // 每个不达标标的无论最终被替换还是留在池里都占一个名额，不能只减 replaced，
+    // 否则换入保证金拒绝替换时会把池子补到超过目标。
+    let slots = input
+        .target
+        .saturating_sub(plan.keep.len() + to_replace.len());
+    let mut filled = 0usize;
+    for row in &ordered {
+        if filled >= slots {
+            break;
+        }
+        if used.contains(row.symbol.as_str()) {
+            continue;
+        }
+        plan.add.push(row.symbol.clone());
+        used.insert(row.symbol.as_str());
+        filled += 1;
+        if !strict_set.contains(row.symbol.as_str()) {
+            plan.relaxed = true;
+        }
+    }
+
+    // 候选不足时未替换成功的不达标标的实际留在池里，必须计入 keep，避免下游误删。
+    plan.keep.extend(
+        to_replace
+            .iter()
+            .skip(replaced)
+            .map(|(symbol, _, _)| symbol.clone()),
+    );
+
+    plan
 }
 
 /// 计算一轮换池计划。纯函数，不产生副作用。
@@ -105,9 +484,8 @@ pub fn plan(
     )
 }
 
-/// 在 `plan` 基础上增加「合约上线未满 N 天」规则。
-/// 当前池中上线未满且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
-/// 模型信号不参与换池：池内标的每轮都会进入信号模型参与竞争。
+/// 测试辅助：带上线天数规则，使用宽松速度死线与无滞后状态。
+#[cfg(test)]
 pub fn plan_with_listing(
     current: &[String],
     held: &HashSet<String>,
@@ -118,181 +496,25 @@ pub fn plan_with_listing(
     listing_short: &HashSet<String>,
     min_listing_days: i64,
 ) -> ScanPlan {
-    // `HashMap::collect` 对重复 symbol 保留最后一条扫描记录；原池判定与候选生成共用它，
-    // 避免同一标的在两处采用不同行。如需首条优先，应在扫描层先去重。
-    let by_symbol: HashMap<&str, &ScannedSymbol> =
-        scanned.iter().map(|s| (s.symbol.as_str(), s)).collect();
-
-    // 原池输入可能重复（例如上游拼接了多个来源），按首次出现顺序去重，
-    // 否则同一标的会重复进入 keep / delete / delete_reasons。
-    let mut seen: HashSet<&str> = HashSet::new();
-    let current_unique: Vec<&String> = current
-        .iter()
-        .filter(|symbol| seen.insert(symbol.as_str()))
-        .collect();
-    let current_set: HashSet<&str> = current_unique.iter().map(|s| s.as_str()).collect();
-
-    let mut plan = ScanPlan::default();
-    let mut to_replace: Vec<(String, String)> = Vec::new();
-
-    for symbol in current_unique.iter().copied() {
-        // 休市优先于持仓：没有行情是预期状态，保留且只记一次。
-        if suspended.contains(symbol) {
-            plan.keep.push(symbol.clone());
-            plan.suspended.push(symbol.clone());
-            continue;
-        }
-        if listing_short.contains(symbol.as_str()) {
-            let reason = format!("上线未满 {min_listing_days} 天");
-            if held.contains(symbol) {
-                plan.keep.push(symbol.clone());
-                plan.held.push(symbol.clone());
-                plan.blocked
-                    .push((symbol.clone(), format!("持仓保留；{reason}")));
-            } else {
-                plan.blocked.push((symbol.clone(), reason.clone()));
-                to_replace.push((symbol.clone(), reason));
-            }
-            continue;
-        }
-        // 闸门对持仓标的也照算：持仓不参与替换，但原因要留给面板解释。
-        let reason = by_symbol
-            .get(symbol.as_str())
-            .map(|row| risk_gate(&as_candidate(row), gates))
-            .unwrap_or_else(|| "缺少行情数据".to_string());
-        if held.contains(symbol) {
-            plan.keep.push(symbol.clone());
-            plan.held.push(symbol.clone());
-            if !reason.is_empty() {
-                plan.blocked
-                    .push((symbol.clone(), format!("持仓保留；{reason}")));
-            }
-            continue;
-        }
-        if reason.is_empty() {
-            plan.keep.push(symbol.clone());
-        } else {
-            plan.blocked.push((symbol.clone(), reason.clone()));
-            to_replace.push((symbol.clone(), reason));
-        }
-    }
-
-    // 从 `by_symbol` 生成候选：同一 symbol 天然只出现一次，避免 `scanned` 重复导致重复入池。
-    let candidates: Vec<&ScannedSymbol> = by_symbol
-        .values()
-        .copied()
-        .filter(|s| !current_set.contains(s.symbol.as_str()))
-        .filter(|s| !listing_short.contains(s.symbol.as_str()))
-        .filter(|s| risk_gate(&as_candidate(s), gates).is_empty())
-        .collect();
-    // 榜单第 1 名已在池时，该侧无法再补入榜首，改为从本侧其余候选随机抽，
-    // 避免固定顺延到第 2 名造成每轮都换同一只。
-    let gainers_leader_in_pool = scanned
-        .iter()
-        .filter(|row| row.change_24h_pct > 0.0)
-        .max_by(|left, right| left.change_24h_pct.total_cmp(&right.change_24h_pct))
-        .is_some_and(|row| current_set.contains(row.symbol.as_str()));
-    let losers_leader_in_pool = scanned
-        .iter()
-        .filter(|row| row.change_24h_pct < 0.0)
-        .min_by(|left, right| left.change_24h_pct.total_cmp(&right.change_24h_pct))
-        .is_some_and(|row| current_set.contains(row.symbol.as_str()));
-    // 涨跌幅榜两侧交替：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
-    // 替换名额少时也能保证两个榜首同时进入候选。
-    let candidates =
-        order_candidates_by_change(candidates, gainers_leader_in_pool, losers_leader_in_pool);
-    plan.candidates = candidates.iter().map(|s| s.symbol.clone()).collect();
-
-    let replace_count = to_replace.len().min(candidates.len());
-    for (symbol, reason) in to_replace.iter().take(replace_count) {
-        plan.delete.push(symbol.clone());
-        plan.delete_reasons.push((symbol.clone(), reason.clone()));
-    }
-    plan.add.extend(
-        candidates
-            .iter()
-            .take(replace_count)
-            .map(|s| s.symbol.clone()),
-    );
-
-    // 先按「合格 keep + 已替换数量」算空位，再把未被替换的标的并入 keep，
-    // 否则剩余标的会先撑大 keep，导致 target 补足算少。
-    // leftover（未替换的原池标的）与剩余候选互斥，所以 leftover 必须在 slots 计算之后并入 keep。
-    let slots = target.saturating_sub(plan.keep.len() + replace_count);
-    let fill = candidates.len().saturating_sub(replace_count).min(slots);
-    plan.add.extend(
-        candidates
-            .iter()
-            .skip(replace_count)
-            .take(fill)
-            .map(|s| s.symbol.clone()),
-    );
-
-    // 候选不足时未替换成功的不达标标的实际留在池里，必须计入 keep，避免下游误删。
-    plan.keep.extend(
-        to_replace
-            .iter()
-            .skip(replace_count)
-            .map(|(symbol, _)| symbol.clone()),
-    );
-
-    plan
+    let floors = SpeedFloors::default();
+    let rotation = RotationState::default();
+    let rules = RotationRules::default();
+    plan_with_speed(&PlanInput {
+        current,
+        held,
+        suspended,
+        scanned,
+        gates,
+        target,
+        listing_short,
+        min_listing_days,
+        floors: &floors,
+        depth_ok: None,
+        rotation: &rotation,
+        rules: &rules,
+        now: 0,
+    })
 }
-
-/// 按涨跌幅榜交替排序候选：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
-/// 一侧取完后由另一侧按名次补足；0% 的中性标的排在最后。
-/// `gainers_leader_in_pool` / `losers_leader_in_pool` 为真表示该侧第 1 名已在池，
-/// 此时该侧候选改为随机顺序，从其余标的里补位。
-fn order_candidates_by_change(
-    mut candidates: Vec<&ScannedSymbol>,
-    gainers_leader_in_pool: bool,
-    losers_leader_in_pool: bool,
-) -> Vec<&ScannedSymbol> {
-    candidates.sort_by(|left, right| {
-        right
-            .change_24h_pct
-            .total_cmp(&left.change_24h_pct)
-            .then(right.vol_ratio.total_cmp(&left.vol_ratio))
-            .then(left.symbol.cmp(&right.symbol))
-    });
-    let mut gainers: Vec<&ScannedSymbol> = Vec::new();
-    let mut losers: Vec<&ScannedSymbol> = Vec::new();
-    let mut neutral: Vec<&ScannedSymbol> = Vec::new();
-    for row in &candidates {
-        if row.change_24h_pct > 0.0 {
-            gainers.push(*row);
-        } else if row.change_24h_pct < 0.0 {
-            losers.push(*row);
-        } else {
-            neutral.push(*row);
-        }
-    }
-    // 涨幅榜按降序已经是从第 1 名开始；跌幅榜要反向，让跌得最多的排第 1。
-    losers.reverse();
-    let mut rng = rand::rng();
-    if gainers_leader_in_pool {
-        gainers.shuffle(&mut rng);
-    }
-    if losers_leader_in_pool {
-        losers.shuffle(&mut rng);
-    }
-    let mut picked = Vec::with_capacity(candidates.len());
-    let mut gainer_index = 0;
-    let mut loser_index = 0;
-    while gainer_index < gainers.len() || loser_index < losers.len() {
-        if gainer_index < gainers.len() {
-            picked.push(gainers[gainer_index]);
-            gainer_index += 1;
-        }
-        if loser_index < losers.len() {
-            picked.push(losers[loser_index]);
-            loser_index += 1;
-        }
-    }
-    picked.extend(neutral);
-    picked
-}
-
 /// 当前可交易（含休市）的 USDT 永续合约。规则与标的池写入共用 `symbols::valid_contract`，
 /// 避免扫描层与写入层各有一套口径。
 pub(crate) fn tradable_symbols(contracts: &[Value]) -> HashSet<String> {
@@ -364,27 +586,51 @@ fn suspended_in_pool(contracts: &[Value], current: &HashSet<String>) -> Vec<Stri
     suspended
 }
 
-/// 按 24h 成交额排序候选，剔除不可交易、全市场休市（BREAK）、零成交额的标的。
-/// 休市标的不能新增进池，即使成交额最高也一样；原池休市保留由 `plan` 处理。
-fn rank_candidates<'a>(
-    tickers: &'a [crate::providers::ExchangeTicker],
-    tradable: &HashSet<String>,
-    suspended: &HashSet<String>,
-    limit: usize,
-) -> Vec<&'a crate::providers::ExchangeTicker> {
-    let mut ranked: Vec<&crate::providers::ExchangeTicker> = tickers
-        .iter()
-        .filter(|ticker| {
-            tradable.contains(&ticker.symbol)
-                && !suspended.contains(&ticker.symbol)
-                && ticker.quote_volume > 0.0
-        })
-        .collect();
-    ranked.sort_by(|a, b| b.quote_volume.total_cmp(&a.quote_volume));
-    ranked.truncate(limit);
-    ranked
+/// 全市场资格过滤参数。
+pub(crate) struct Eligibility<'a> {
+    pub tradable: &'a HashSet<String>,
+    pub suspended: &'a HashSet<String>,
+    pub listing_short: &'a HashSet<String>,
+    pub blocked: &'a HashSet<String>,
+    pub tradfi: &'a HashSet<String>,
+    pub skip_tradfi: bool,
+    pub gates: &'a ScanGates,
+    pub books: &'a HashMap<String, f64>,
+    /// 0 = 不限制；>0 时按 24h 成交额截断，仅作为请求保护。
+    pub max_scan: usize,
 }
 
+/// 从全市场 ticker 里筛出可扫描的合约，不再默认截 TopN。
+/// 成交额/点差在这里先做便宜过滤；ATR/量比/深度仍交给后续闸门。
+pub(crate) fn eligible_tickers<'a>(
+    tickers: &'a [crate::providers::ExchangeTicker],
+    rules: &Eligibility<'a>,
+) -> Vec<&'a crate::providers::ExchangeTicker> {
+    let mut eligible: Vec<&crate::providers::ExchangeTicker> = tickers
+        .iter()
+        .filter(|ticker| {
+            let spread = rules
+                .books
+                .get(&ticker.symbol)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            rules.tradable.contains(&ticker.symbol)
+                && !rules.suspended.contains(&ticker.symbol)
+                && !rules.listing_short.contains(&ticker.symbol)
+                && !rules.blocked.contains(&ticker.symbol)
+                && !(rules.skip_tradfi && rules.tradfi.contains(&ticker.symbol))
+                && ticker.quote_volume > 0.0
+                && ticker.quote_volume >= rules.gates.min_24h_quote_volume
+                && spread.is_finite()
+                && spread <= rules.gates.spread_bps_max
+        })
+        .collect();
+    if rules.max_scan > 0 {
+        eligible.sort_by(|left, right| right.quote_volume.total_cmp(&left.quote_volume));
+        eligible.truncate(rules.max_scan);
+    }
+    eligible
+}
 /// 剔除用户手动禁用（enabled=0）的标的。它们仍在池表里，若进入候选会在新增时主键冲突。
 pub(crate) fn exclude_blocked(
     scanned: Vec<ScannedSymbol>,
@@ -401,7 +647,8 @@ pub(crate) fn exclude_blocked(
 struct Config {
     enabled: bool,
     interval_hours: i64,
-    market_limit: usize,
+    /// 0 = 全市场扫描；>0 时按成交额截断，仅作为请求保护。
+    max_scan_symbols: usize,
     min_listing_days: i64,
     /// universe 快照的盘口 ±1% 最低深度（USD）；0=关闭。
     min_depth_usd: f64,
@@ -413,6 +660,12 @@ struct Config {
     atr_period: usize,
     timeframe: String,
     gates: ScanGates,
+    /// TP 速度回放参数。
+    speed: SpeedParams,
+    /// 入池速度死线。
+    floors: SpeedFloors,
+    /// 换池滞后规则。
+    rules: RotationRules,
     /// 是否允许股票/商品类永续进入标的池；默认关闭，只保留加密标的。
     tradfi_entry_enabled: bool,
     base_url: String,
@@ -445,16 +698,6 @@ impl std::fmt::Debug for ScanGates {
             .field("funding_veto_bps", &self.funding_veto_bps)
             .finish()
     }
-}
-
-/// 每轮实际拉 K 线的候选预算：目标池 × 10，至少 48，且不超过用户配置的 market_limit。
-fn scan_budget(market_limit: usize, target: usize) -> usize {
-    market_limit.min(target.saturating_mul(10).max(48))
-}
-
-/// 每轮实际拉深度的候选预算：目标池 × 5，至少 24，且不超过 market_limit。
-fn depth_budget(market_limit: usize, target: usize) -> usize {
-    market_limit.min(target.saturating_mul(5).max(24))
 }
 
 /// 读取一个配置组；组缺失或不是对象时按空对象处理，让默认值接管。
@@ -519,10 +762,60 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         .min(pool_max)
         .max(1);
 
+    // TP 速度回放沿用实盘出场几何：TP/SL 倍数、最长持仓与时间止损都从现有配置读。
+    let timeframe_hours = crate::history::interval_ms(&timeframe)
+        .map(|ms| ms.max(1) as f64 / 3_600_000.0)
+        .unwrap_or(4.0);
+    let atr_period = crate::ai_analysis::atr_period_of(&strategy);
+    let max_hold_hours = strategy["max_hold_hours"].as_f64().unwrap_or(12.0);
+    let max_hold_bars = if max_hold_hours > 0.0 {
+        (max_hold_hours / timeframe_hours).ceil().max(1.0) as usize
+    } else {
+        24
+    };
+    let stale_exit_hours = strategy["stale_exit_hours"].as_f64().unwrap_or(8.0);
+    let stale_bars = if stale_exit_hours > 0.0 {
+        (stale_exit_hours / timeframe_hours).ceil().max(1.0) as usize
+    } else {
+        0
+    };
+    let speed = SpeedParams {
+        atr_period,
+        take_profit_mult: strategy["take_profit_atr_mult"].as_f64().unwrap_or(2.5),
+        stop_mult: risk["stop_distance_atr_mult"].as_f64().unwrap_or(2.0),
+        max_hold_bars,
+        stale_bars,
+    };
+    let floors = SpeedFloors {
+        min_resolved: scan["min_resolved_samples"]
+            .as_i64()
+            .unwrap_or(20)
+            .clamp(1, 500) as usize,
+        min_tp_hits: scan["min_tp_hits"].as_i64().unwrap_or(5).clamp(0, 500) as usize,
+        min_tp_rate: scan["min_tp_hit_rate"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
+        max_timeout_rate: scan["max_timeout_rate"]
+            .as_f64()
+            .unwrap_or(0.6)
+            .clamp(0.0, 1.0),
+    };
+    let rules = RotationRules {
+        confirm_rounds: scan["confirm_rounds"].as_i64().unwrap_or(2).clamp(1, 10),
+        margin: scan["rotation_margin"]
+            .as_f64()
+            .unwrap_or(0.1)
+            .clamp(0.0, 0.9),
+        grace_sec: scan["grace_hours"].as_i64().unwrap_or(24).clamp(0, 168) * 3600,
+        cooldown_sec: scan["cooldown_days"].as_i64().unwrap_or(7).clamp(0, 90) * 86_400,
+    };
+
     Ok(Config {
         enabled: scan["enabled"].as_bool().unwrap_or(true),
         interval_hours: scan["interval_hours"].as_i64().unwrap_or(3).clamp(1, 24),
-        market_limit: scan["market_limit"].as_i64().unwrap_or(300).clamp(50, 500) as usize,
+        // 0=全市场；默认不截断，广度和请求保护由成交额/点差门槛控制。
+        max_scan_symbols: scan["max_scan_symbols"].as_i64().unwrap_or(0).clamp(0, 800) as usize,
         // 0=不限制；默认 30 天，避免把新上线合约的高波动当成可交易机会。
         min_listing_days: scan["min_listing_days"]
             .as_i64()
@@ -541,13 +834,16 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         target,
         concurrency: engine["scan_concurrency"]
             .as_i64()
-            .unwrap_or(3)
+            .unwrap_or(8)
             .clamp(1, 20) as usize,
         kline_limit: data["kline_limit"].as_i64().unwrap_or(200).clamp(20, 500) as usize,
         // ATR 周期与实盘扫描、特征快照、回测同源：范围取注册表，非法值回退 14。
-        atr_period: crate::ai_analysis::atr_period_of(&strategy),
+        atr_period,
         timeframe,
         gates,
+        speed,
+        floors,
+        rules,
         tradfi_entry_enabled: risk["tradfi_entry_enabled"].as_bool().unwrap_or(false),
         base_url: data[endpoint]
             .as_str()
@@ -736,10 +1032,108 @@ fn upsert_state(conn: &Connection, key: &str, value: &str) -> Result<(), String>
     .map_err(|error| format!("写入 engine_state.{key} 失败: {error}"))
 }
 
+const STREAK_KEY: &str = "symbol_scan.candidate_streak";
+const REMOVED_KEY: &str = "symbol_scan.removed_until";
+const ADDED_KEY: &str = "symbol_scan.added_at";
+
+fn load_int_map(db: &crate::db::Db, key: &str) -> Result<HashMap<String, i64>, String> {
+    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取 {key} 失败: {error}"))?;
+    Ok(raw
+        .and_then(|value| serde_json::from_str::<HashMap<String, i64>>(&value).ok())
+        .unwrap_or_default())
+}
+
+fn load_rotation_state(db: &crate::db::Db) -> Result<RotationState, String> {
+    Ok(RotationState {
+        candidate_streak: load_int_map(db, STREAK_KEY)?,
+        removed_until: load_int_map(db, REMOVED_KEY)?,
+        added_at: load_int_map(db, ADDED_KEY)?,
+    })
+}
+
+fn save_rotation_state(conn: &Connection, state: &RotationState) -> Result<(), String> {
+    for (key, map) in [
+        (STREAK_KEY, &state.candidate_streak),
+        (REMOVED_KEY, &state.removed_until),
+        (ADDED_KEY, &state.added_at),
+    ] {
+        let payload =
+            serde_json::to_string(map).map_err(|error| format!("序列化 {key} 失败: {error}"))?;
+        upsert_state(conn, key, &payload)?;
+    }
+    Ok(())
+}
+
+/// 根据本轮实际执行结果推进滞后状态。
+///
+/// 只有真正替换成功的标的才进入冷却；删除被持仓保护跳过时不进入冷却。
+/// 确认轮次只记录本轮仍在等待的候选，选中的候选从 streak 中移除。
+fn next_rotation_state(
+    previous: &RotationState,
+    plan: &ScanPlan,
+    applied: &AppliedPlan,
+    rules: &RotationRules,
+    now: i64,
+    final_pool: &HashSet<String>,
+) -> RotationState {
+    let mut state = RotationState::default();
+    for (symbol, streak) in &plan.streak_updates {
+        if *streak > 0 && !final_pool.contains(symbol) {
+            state.candidate_streak.insert(symbol.clone(), *streak);
+        }
+    }
+    let mut removed = previous.removed_until.clone();
+    removed.retain(|_, until| *until > now);
+    for symbol in &applied.deleted {
+        removed.insert(symbol.clone(), now.saturating_add(rules.cooldown_sec));
+    }
+    removed.retain(|symbol, _| !final_pool.contains(symbol));
+    state.removed_until = removed;
+
+    let mut added = previous.added_at.clone();
+    added.retain(|symbol, _| final_pool.contains(symbol));
+    for symbol in &applied.added {
+        added.insert(symbol.clone(), now);
+    }
+    state.added_at = added;
+    state
+}
+
 fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
     json!({
         "scanned": scanned,
         "candidates": plan.candidates.clone(),
+        "candidate_metrics": plan
+            .candidate_metrics
+            .iter()
+            .map(|metric| json!({
+                "symbol": metric.symbol,
+                "change_24h_pct": metric.change_24h_pct,
+                "speed_score": metric.speed_score,
+                "tp_rate": metric.tp_rate,
+                "median_bars_to_tp": metric.median_bars_to_tp,
+                "timeout_rate": metric.timeout_rate,
+                "resolved": metric.resolved,
+            }))
+            .collect::<Vec<_>>(),
+        "pending_confirm": plan
+            .pending_confirm
+            .iter()
+            .map(|(symbol, streak, required)| json!({
+                "symbol": symbol,
+                "streak": streak,
+                "required": required,
+            }))
+            .collect::<Vec<_>>(),
+        "relaxed": plan.relaxed,
         "keep": plan.keep.clone(),
         "held": plan.held.clone(),
         "suspended": plan.suspended.clone(),
@@ -918,29 +1312,45 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         .await
         .map_err(|error| format!("读取盘口失败: {error:?}"))?;
 
-    // 与标的池写入共用同一套可交易规则。
-    let tradable = tradable_symbols(&contracts);
-    // 候选必须同时满足可交易与上线满 N 天。
-    let eligible: HashSet<String> = tradable.difference(&listing_short).cloned().collect();
-    // 全市场 BREAK 集合：候选不得新增休市标的；原池休市保留由 plan 负责。
-    let all_suspended = suspended_symbols(&contracts);
-    let ranked = rank_candidates(&tickers, &eligible, &all_suspended, cfg.market_limit);
+    let ticker_map: HashMap<String, f64> = tickers
+        .iter()
+        .map(|ticker| (ticker.symbol.clone(), ticker.quote_volume))
+        .collect();
+    let ticker_change_map: HashMap<String, f64> = tickers
+        .iter()
+        .map(|ticker| (ticker.symbol.clone(), ticker.price_change_pct))
+        .collect();
+    let book_map: HashMap<String, f64> = books
+        .iter()
+        .map(|book| (book.symbol.clone(), book.spread_bps))
+        .collect();
 
-    // 原池标的即使跌出 Top N 也要扫描，否则会被当作缺行情误删；
-    // 但本轮休市标的没有 K 线，入队只会白跑请求，直接跳过。
-    // 只对「目标池 × 10」以内的候选拉 K 线，避免 market_limit=300 时
-    // 一次扫描打出数百个 K 线请求；原池标的始终保留。
-    let scan_budget = scan_budget(cfg.market_limit, cfg.target);
-    let mut scan_symbols: Vec<String> = Vec::with_capacity(scan_budget + current.len());
+    // 全市场资格过滤：不再按成交额截 TopN，成交额/点差只做便宜门槛。
+    let tradable = tradable_symbols(&contracts);
+    let all_suspended = suspended_symbols(&contracts);
+    let eligible = eligible_tickers(
+        &tickers,
+        &Eligibility {
+            tradable: &tradable,
+            suspended: &all_suspended,
+            listing_short: &listing_short,
+            blocked: &blocked,
+            tradfi: &tradfi,
+            skip_tradfi,
+            gates: &cfg.gates,
+            books: &book_map,
+            max_scan: cfg.max_scan_symbols,
+        },
+    );
+
+    let mut scan_symbols: Vec<String> = Vec::with_capacity(eligible.len() + current.len());
     let mut seen: HashSet<String> = HashSet::new();
-    for ticker in ranked.iter().take(scan_budget) {
-        if skip_tradfi && tradfi.contains(&ticker.symbol) {
-            continue;
-        }
+    for ticker in &eligible {
         if seen.insert(ticker.symbol.clone()) {
             scan_symbols.push(ticker.symbol.clone());
         }
     }
+    // 原池标的即使暂时跌出全市场门槛也要扫描，否则会被当作缺行情误删。
     for symbol in &current {
         if suspended.contains(symbol) {
             continue;
@@ -957,19 +1367,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         }
     }
 
-    let ticker_map: HashMap<String, f64> = tickers
-        .iter()
-        .map(|ticker| (ticker.symbol.clone(), ticker.quote_volume))
-        .collect();
-    let ticker_change_map: HashMap<String, f64> = tickers
-        .iter()
-        .map(|ticker| (ticker.symbol.clone(), ticker.price_change_pct))
-        .collect();
-    let book_map: HashMap<String, f64> = books
-        .iter()
-        .map(|book| (book.symbol.clone(), book.spread_bps))
-        .collect();
-
     let mut scanned: Vec<ScannedSymbol> = Vec::with_capacity(scan_symbols.len());
     let mut queue = scan_symbols.into_iter();
     let mut set = tokio::task::JoinSet::new();
@@ -979,6 +1376,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             let provider = provider.clone();
             let kline_limit = cfg.kline_limit;
             let atr_period = cfg.atr_period;
+            let speed_params = cfg.speed.clone();
             let quote_volume = ticker_map.get(&symbol).copied().unwrap_or(0.0);
             let spread_bps = book_map.get(&symbol).copied().unwrap_or(f64::INFINITY);
             let change_24h_pct = ticker_change_map.get(&symbol).copied().unwrap_or(0.0);
@@ -991,23 +1389,29 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                     spread_bps,
                     atr_period,
                     change_24h_pct,
+                    speed_params,
                 )
             });
         }
         let Some(joined) = set.join_next().await else {
             break;
         };
-        let (symbol, klines, quote_volume, spread_bps, atr_period, change_24h_pct) = match joined {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(%error, "扫描任务异常退出");
-                continue;
-            }
-        };
+        let (symbol, klines, quote_volume, spread_bps, atr_period, change_24h_pct, speed_params) =
+            match joined {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(%error, "扫描任务异常退出");
+                    continue;
+                }
+            };
         // 单只标的失败不中断整轮，按缺数据处理后交给闸门。
-        let metrics = klines
-            .ok()
-            .and_then(|rows| crate::providers::candle_metrics(&rows, atr_period));
+        let (metrics, speed) = match klines {
+            Ok(rows) => (
+                crate::providers::candle_metrics(&rows, atr_period),
+                crate::symbol_speed::metrics(&rows, &speed_params),
+            ),
+            Err(_) => (None, None),
+        };
         scanned.push(match metrics {
             Some(metrics) => ScannedSymbol {
                 symbol,
@@ -1017,6 +1421,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 quote_volume,
                 spread_bps,
                 change_24h_pct,
+                speed,
             },
             None => ScannedSymbol {
                 symbol,
@@ -1026,43 +1431,29 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 quote_volume,
                 spread_bps,
                 change_24h_pct,
+                speed: None,
             },
         });
     }
 
     let scanned = exclude_blocked(scanned, &blocked);
 
-    let plan = plan_with_listing(
-        &current,
-        &held,
-        &suspended,
-        &scanned,
-        &cfg.gates,
-        cfg.target,
-        &listing_short,
-        cfg.min_listing_days,
-    );
-
-    let now = crate::now();
-    if !apply {
-        return Ok(plan_result(&plan, scanned.len(), false));
-    }
-    // 用最新合约表回填池内 TradFi 标记；开仓语境门禁依赖 note 判定类别。
-    {
-        if let Ok(conn) = db.conn.lock() {
-            if let Err(error) = crate::symbols::refresh_pool_notes(&conn, &contracts) {
-                tracing::warn!(%error, "刷新交易池 TradFi 备注失败");
-            }
-        }
-    }
-
-    // 深度只在真正落库的轮次采集：dry-run 不写快照，省掉上百次 REST 请求。
-    // 深度请求只覆盖原池 + 目标池 × 5 以内的候选，避免 depth 权重随 market_limit 放大。
-    let depth_budget = depth_budget(cfg.market_limit, cfg.target);
+    // 深度只覆盖原池 + 速度排名靠前的候选；dry-run 也取，保证预览与实际一致。
     let mut depth_symbols: Vec<String> = current.clone();
-    for ticker in ranked.iter().take(depth_budget) {
-        if !depth_symbols.iter().any(|symbol| symbol == &ticker.symbol) {
-            depth_symbols.push(ticker.symbol.clone());
+    let mut speed_ranked: Vec<&ScannedSymbol> = scanned
+        .iter()
+        .filter(|row| row.data_ok && row.speed.is_some() && !current_set.contains(&row.symbol))
+        .collect();
+    speed_ranked.sort_by(|left, right| {
+        speed_score(right)
+            .total_cmp(&speed_score(left))
+            .then(right.quote_volume.total_cmp(&left.quote_volume))
+            .then(left.symbol.cmp(&right.symbol))
+    });
+    let depth_limit = cfg.target.saturating_mul(4).max(24);
+    for row in speed_ranked.iter().take(depth_limit) {
+        if !depth_symbols.contains(&row.symbol) {
+            depth_symbols.push(row.symbol.clone());
         }
     }
     let mut depth_map: HashMap<String, Option<f64>> = HashMap::with_capacity(depth_symbols.len());
@@ -1083,6 +1474,50 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             };
             if let Ok((symbol, depth)) = joined {
                 depth_map.insert(symbol, depth);
+            }
+        }
+    }
+    let depth_ok: Option<HashSet<String>> = if cfg.min_depth_usd > 0.0 {
+        Some(
+            depth_map
+                .iter()
+                .filter_map(|(symbol, depth)| {
+                    depth
+                        .filter(|value| value.is_finite() && *value >= cfg.min_depth_usd)
+                        .map(|_| symbol.clone())
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+
+    let now = crate::now();
+    let rotation = load_rotation_state(db)?;
+    let plan = plan_with_speed(&PlanInput {
+        current: &current,
+        held: &held,
+        suspended: &suspended,
+        scanned: &scanned,
+        gates: &cfg.gates,
+        target: cfg.target,
+        listing_short: &listing_short,
+        min_listing_days: cfg.min_listing_days,
+        floors: &cfg.floors,
+        depth_ok: depth_ok.as_ref(),
+        rotation: &rotation,
+        rules: &cfg.rules,
+        now,
+    });
+
+    if !apply {
+        return Ok(plan_result(&plan, scanned.len(), false));
+    }
+    // 用最新合约表回填池内 TradFi 标记；开仓语境门禁依赖 note 判定类别。
+    {
+        if let Ok(conn) = db.conn.lock() {
+            if let Err(error) = crate::symbols::refresh_pool_notes(&conn, &contracts) {
+                tracing::warn!(%error, "刷新交易池 TradFi 备注失败");
             }
         }
     }
@@ -1109,10 +1544,23 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             .map_err(|error| format!("开启换池事务失败: {error}"))?;
         // 二次持仓检查可能跳过删除，对外结果以实际执行列表为准。
         let applied = apply_plan(&tx, &mode, &plan, &contracts)?;
+        let mut final_pool: HashSet<String> = plan.keep.iter().cloned().collect();
+        final_pool.extend(applied.skipped.iter().cloned());
+        final_pool.extend(applied.added.iter().cloned());
+        let next_state =
+            next_rotation_state(&rotation, &plan, &applied, &cfg.rules, now, &final_pool);
+        save_rotation_state(&tx, &next_state)?;
         let replaced = applied.deleted.len();
         let added = applied.added.len();
         let result = merge_applied_result(plan_result(&plan, scanned.len(), true), &plan, &applied);
-        let message = format!("自动换池：替换 {replaced} 个，新增 {added} 个");
+        let level = if plan.relaxed { "warn" } else { "info" };
+        let message = if plan.relaxed {
+            format!(
+                "自动换池：替换 {replaced} 个，新增 {added} 个（TP 速度达标不足，已按速度补位）"
+            )
+        } else {
+            format!("自动换池：替换 {replaced} 个，新增 {added} 个")
+        };
         // last_result 保留完整结果供前端读取；事件表只存精简版，避免候选数组累积膨胀。
         let payload = result.to_string();
         let mut event_payload = result.clone();
@@ -1130,6 +1578,18 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             map.insert("blocked_count".into(), json!(blocked_count));
+            let metric_count = map
+                .remove("candidate_metrics")
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            map.insert("candidate_metric_count".into(), json!(metric_count));
+            let pending_count = map
+                .remove("pending_confirm")
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            map.insert("pending_confirm_count".into(), json!(pending_count));
         }
         // 同一轮落 universe 快照：与换池结果同事务，池与快照不会错位。
         crate::signal_model::universe::persist(&tx, now, &mode, &universe_rows)?;
@@ -1141,8 +1601,8 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         upsert_state(&tx, "symbol_scan.last_run_ts", &now.to_string())?;
         upsert_state(&tx, "symbol_scan.last_result", &payload)?;
         tx.execute(
-            "INSERT INTO engine_events(ts,level,category,message,payload) VALUES(?1,'info','symbol_scan',?2,?3)",
-            (now, message, event_payload.to_string()),
+            "INSERT INTO engine_events(ts,level,category,message,payload) VALUES(?1,?2,'symbol_scan',?3,?4)",
+            (now, level, message, event_payload.to_string()),
         )
         .map_err(|error| format!("写入换池事件失败: {error}"))?;
         tx.commit()
