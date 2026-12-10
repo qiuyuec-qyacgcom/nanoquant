@@ -785,7 +785,7 @@ fn dedup_by_family_keeps_only_the_best_signal() {
 }
 
 #[test]
-fn market_regime_penalizes_counter_trend_signals() {
+fn market_regime_does_not_penalize_direction() {
     let bars = candles(
         &(0..80)
             .map(|index| 100.0 + index as f64 * 0.1)
@@ -802,7 +802,7 @@ fn market_regime_penalizes_counter_trend_signals() {
         .iter()
         .find(|signal| signal.strategy == StrategyKind::NqQxqy)
         .expect("模型信号应保留");
-    assert!(model.score < 0.7, "risk-off 必须压低多单分数");
+    assert_eq!(model.score, 0.7, "regime 不再对方向评分做顺势加减分");
     assert_eq!(model.features["market_context"]["regime"], "riskoff");
 }
 

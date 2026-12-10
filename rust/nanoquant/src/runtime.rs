@@ -1646,51 +1646,6 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 /// 短退避能把 `wait` 段最坏等待从 3.6 秒压到约 1 秒。
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
-/// 逆势/事件型策略：方向由反转或事件驱动，不做趋势方向的二次确认。
-/// 这些策略本来就是"上涨中抓回调做空、下跌中抓反弹做多"，
-/// 用趋势门禁压制它们会把做空供给全部掐掉。
-pub(crate) fn reversion_like_strategy(strategy_type: &str) -> bool {
-    matches!(
-        strategy_type,
-        "mean_reversion"
-            | "liquidation_reversal"
-            | "news_event"
-            | "flow_absorption"
-            | "order_flow"
-            | "quarter_hour"
-            | "carry_funding"
-            | "cross_section"
-    )
-}
-
-/// 方向确认门禁：只保留 regime 级约束——RiskOn 强趋势禁止趋势类做空，
-/// RiskOff 强趋势禁止趋势类做多；反转/事件类策略豁免。
-///
-/// 24h 涨跌不再作为「方向会延续」的证据：线上已平仓样本里，方向与 24h
-/// 同向的子集胜率与盈亏都最差，因子研究也显示 24h 动量更像反转特征。
-/// 方向交由策略与模型自身判断。
-/// 返回 Some(原因) 表示拒绝；None 表示放行。
-pub(crate) fn direction_guard_reject(
-    side: &str,
-    strategy_type: &str,
-    regime: crate::entry_strategies::MarketRegime,
-    reversion_bypass: bool,
-    regime_guard: bool,
-) -> Option<String> {
-    use crate::entry_strategies::MarketRegime;
-    if reversion_bypass && reversion_like_strategy(strategy_type) {
-        return None;
-    }
-    if !regime_guard {
-        return None;
-    }
-    match (side, regime) {
-        ("short", MarketRegime::RiskOn) => Some("RiskOn 强趋势：趋势类策略禁止做空".to_string()),
-        ("long", MarketRegime::RiskOff) => Some("RiskOff 强趋势：趋势类策略禁止做多".to_string()),
-        _ => None,
-    }
-}
-
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
 fn synthesize_strategy_entry(
     symbol: &str,
@@ -4508,56 +4463,7 @@ impl EngineRuntime {
                     }
                 }
             }
-            // 方向确认门禁：只按 regime 限制趋势类策略的反向开仓，
-            // 24h 涨跌不再作为方向延续证据；反转/事件类策略豁免。
-            let model_trend = model_signal
-                .and_then(|signal| {
-                    signal
-                        .factor_scores
-                        .iter()
-                        .find(|(name, _)| name == "trend")
-                        .map(|(_, score)| *score)
-                })
-                .unwrap_or(0.0);
-            let direction_guard = strategy["direction_guard_enabled"]
-                .as_bool()
-                .unwrap_or(true);
-            let reversion_bypass = strategy["reversion_guard_bypass"].as_bool().unwrap_or(true);
-            let regime_guard = strategy["regime_direction_guard_enabled"]
-                .as_bool()
-                .unwrap_or(true);
-            if direction_guard {
-                if let Some(reason) = direction_guard_reject(
-                    &signal.side,
-                    strategy_type,
-                    market_regime,
-                    reversion_bypass,
-                    regime_guard,
-                ) {
-                    let row = crate::signal_audit::AuditSignal::new(symbol)
-                        .with_direction(&signal.side)
-                        .with_score(signal.preview_score.unwrap_or(0.0))
-                        .with_stage("evaluate")
-                        .with_strategy_type(strategy_type)
-                        .with_features(serde_json::json!({
-                            "mark_price": price,
-                            "atr_pct": metric.atr_pct,
-                            "vol_ratio": metric.vol_ratio,
-                            "model_trend_factor": model_trend,
-                            "prior_24h_trend_pct": prior_trend_pct,
-                            "btc_return_24h": btc_return_24h,
-                            "reversion_like": reversion_like_strategy(strategy_type),
-                            "market_regime": format!("{market_regime:?}"),
-                        }))
-                        .with_decision("rejected")
-                        .with_reject_reason(&reason);
-                    if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row])
-                    {
-                        tracing::warn!(%error, "方向确认审计写入失败，不影响本轮周期");
-                    }
-                    continue;
-                }
-            }
+            // 不再使用 24h 涨跌或 regime 做方向门禁：方向由策略与模型自行判断。
             // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
             // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
             let guard_cfg = crate::scan::EntryGuardCfg {

@@ -41,10 +41,7 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "funding_veto_bps"),
     ("strategy", "max_data_gaps"),
     ("strategy", "data_stale_mult"),
-    // 方向确认与方向集中度由人工维护，AI 不得放宽或关闭以避免自我豁免。
-    ("strategy", "direction_guard_enabled"),
-    ("strategy", "reversion_guard_bypass"),
-    ("strategy", "regime_direction_guard_enabled"),
+    // 方向集中度由人工维护，AI 不得放宽或关闭以避免自我豁免。
     ("strategy", "same_side_score_penalty"),
 ];
 

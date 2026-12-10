@@ -23,58 +23,6 @@ fn reverse_entry_terms_mirror_stop_and_take_profit() {
 }
 
 #[test]
-fn direction_guard_only_blocks_counter_regime_trend_trades() {
-    use crate::entry_strategies::MarketRegime;
-    assert!(
-        direction_guard_reject("short", "trend", MarketRegime::RiskOn, true, true).is_some(),
-        "RiskOn 强趋势禁止趋势类做空"
-    );
-    assert!(
-        direction_guard_reject("long", "trend", MarketRegime::RiskOff, true, true).is_some(),
-        "RiskOff 强趋势禁止趋势类做多"
-    );
-    for (side, regime) in [
-        ("short", MarketRegime::RiskOff),
-        ("short", MarketRegime::Neutral),
-        ("long", MarketRegime::RiskOn),
-        ("long", MarketRegime::Neutral),
-    ] {
-        assert!(
-            direction_guard_reject(side, "trend", regime, true, true).is_none(),
-            "{side} 在 {regime:?} 不应再被 24h 方向门禁拒绝"
-        );
-    }
-    assert!(
-        direction_guard_reject("short", "trend", MarketRegime::RiskOn, true, false).is_none(),
-        "关闭强趋势方向限制后必须放行"
-    );
-}
-
-#[test]
-fn reversion_strategies_bypass_direction_guard() {
-    use crate::entry_strategies::MarketRegime;
-    for strategy in [
-        "mean_reversion",
-        "liquidation_reversal",
-        "news_event",
-        "order_flow",
-        "carry_funding",
-    ] {
-        assert!(reversion_like_strategy(strategy));
-        assert!(
-            direction_guard_reject("short", strategy, MarketRegime::RiskOn, true, true).is_none(),
-            "反转/事件类空单不应被 regime 门禁误杀: {strategy}"
-        );
-    }
-    assert!(!reversion_like_strategy("trend"));
-    assert!(
-        direction_guard_reject("short", "mean_reversion", MarketRegime::RiskOn, false, true)
-            .is_some(),
-        "关闭豁免后反转类也要走 regime 限制"
-    );
-}
-
-#[test]
 fn ai_review_is_always_required_when_enabled() {
     let cfg = crate::ai_client::AiConfig {
         enabled: true,

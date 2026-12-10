@@ -65,9 +65,9 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'range_entry_edge', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct'],
     },
     {
-      title: '方向控制',
-      hint: 'RiskOn 强趋势禁止趋势类做空、RiskOff 强趋势禁止趋势类做多；反转/事件类策略豁免；已有同向持仓时新同向候选降分',
-      fields: ['direction_guard_enabled', 'reversion_guard_bypass', 'regime_direction_guard_enabled', 'same_side_score_penalty'],
+      title: '方向集中度',
+      hint: '不再使用 24h 涨跌或 regime 做方向门禁；已有同向持仓时，新同向候选按系数降分',
+      fields: ['same_side_score_penalty'],
     },
     {
       title: '多策略独立评估',

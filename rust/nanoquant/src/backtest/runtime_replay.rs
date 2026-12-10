@@ -331,15 +331,6 @@ pub(crate) fn signals_at(
         return Ok(BTreeMap::new());
     }
     let calibration_cfg = CalibrationCfg::from_strategy(&strategy_cfg);
-    let direction_guard = strategy_cfg["direction_guard_enabled"]
-        .as_bool()
-        .unwrap_or(true);
-    let reversion_bypass = strategy_cfg["reversion_guard_bypass"]
-        .as_bool()
-        .unwrap_or(true);
-    let regime_guard = strategy_cfg["regime_direction_guard_enabled"]
-        .as_bool()
-        .unwrap_or(true);
     let scan_gates = crate::scan::ScanGates {
         atr_pct_min: crate::scan::ATR_PCT_MIN,
         atr_pct_max: crate::scan::ATR_PCT_MAX,
@@ -537,18 +528,6 @@ pub(crate) fn signals_at(
             .and_then(Value::as_f64)
         {
             winner.score = raw;
-        }
-        if direction_guard
-            && crate::runtime::direction_guard_reject(
-                &winner.side,
-                winner.strategy.name(),
-                market_regime,
-                reversion_bypass,
-                regime_guard,
-            )
-            .is_some()
-        {
-            continue;
         }
         let preview_side = model.map(|signal| signal.action.as_str());
         let candidate = crate::scan::Candidate {

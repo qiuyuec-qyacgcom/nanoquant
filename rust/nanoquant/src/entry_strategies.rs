@@ -547,15 +547,8 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             out.push(signal);
         }
     }
-    // 行情上下文修正：risk-off 压制多单、risk-on 压制空单；极端波动降置信度。
-    // 所有系数与阈值都从 ensemble 根节点读取，缺省值保持原有行为。
-    let regime_multiplier = |side: &str| -> f64 {
-        match input.market_regime {
-            MarketRegime::RiskOff if side == "long" => cfg.global_f64("regime_risk_off_mult", 0.80),
-            MarketRegime::RiskOn if side == "short" => cfg.global_f64("regime_risk_on_mult", 0.80),
-            _ => 1.0,
-        }
-    };
+    // 行情上下文修正：极端波动降置信度。regime 只作为策略输入与诊断字段，
+    // 不再按 24h 方向对多空评分做顺势加减分。
     let atr_pctile = input.atr_percentile.unwrap_or(0.5);
     let bb_pctile = input.bb_width_percentile.unwrap_or(0.5);
     // 两个波动指标只取较高者做一次修正，避免重复惩罚。
@@ -667,7 +660,6 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     };
     for signal in &mut out {
         signal.score = (signal.score
-            * regime_multiplier(signal.side)
             * volatility_multiplier
             * fear_greed_multiplier(signal.side)
             * crowd_multiplier(signal.side)

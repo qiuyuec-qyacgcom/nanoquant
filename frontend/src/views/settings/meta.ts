@@ -209,18 +209,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '前 24h 涨幅达到该值且处于区间高位时，多头直接拒单',
   },
-  direction_guard_enabled: {
-    label: '方向确认门禁',
-    hint: '开启后，RiskOn 强趋势禁止趋势类策略做空，RiskOff 强趋势禁止趋势类策略做多；24h 涨跌不再作为方向门禁',
-  },
-  reversion_guard_bypass: {
-    label: '反转类豁免方向门禁',
-    hint: '开启后，均值回归、清算反转、新闻事件、订单流等逆势策略不受趋势方向门禁限制',
-  },
-  regime_direction_guard_enabled: {
-    label: '强趋势方向限制',
-    hint: 'RiskOn 强趋势时禁止趋势类做空，RiskOff 时禁止趋势类做多；反转类策略不受影响',
-  },
   same_side_score_penalty: {
     label: '同向持仓降分系数',
     unit: '×',
