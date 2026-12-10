@@ -19,8 +19,12 @@ export default defineConfig({
     chunkSizeWarningLimit: 1600,
     rollupOptions: {
       output: {
-        manualChunks: {
-          echarts: ['echarts'],
+        // 按模块路径分组，而不是把 `echarts` 整包列进 manualChunks：
+        // 后者会强制引入未使用的图表类型，让按需引入白做。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('klinecharts')) return 'klinecharts'
+          if (/(vue|pinia)[\\/]/.test(id)) return 'vendor'
         },
       },
     },

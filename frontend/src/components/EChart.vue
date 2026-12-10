@@ -3,13 +3,10 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 // 按需引入：整包 echarts 1.0MB(gzip 343KB)，这里只用到折线/柱状/K 线与少量组件，
 // 全量引入会把首屏体积的一半浪费在永远不会渲染的图表类型上。
 import * as echarts from 'echarts/core'
-import { BarChart, CandlestickChart, LineChart } from 'echarts/charts'
+import { BarChart, LineChart } from 'echarts/charts'
 import {
   AxisPointerComponent,
-  DataZoomComponent,
   GridComponent,
-  LegendComponent,
-  TitleComponent,
   TooltipComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
@@ -18,13 +15,9 @@ import type { EChartsType } from 'echarts/core'
 echarts.use([
   LineChart,
   BarChart,
-  CandlestickChart,
   GridComponent,
   TooltipComponent,
   AxisPointerComponent,
-  DataZoomComponent,
-  TitleComponent,
-  LegendComponent,
   CanvasRenderer,
 ])
 
