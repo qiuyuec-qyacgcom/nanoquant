@@ -487,7 +487,6 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     assert_eq!(cfg.speed.stale_bars, 2, "8h 时间止损 = 2 根");
     assert_eq!(cfg.floors.min_resolved, 20);
     assert_eq!(cfg.floors.min_tp_hits, 5);
-    assert_eq!(cfg.rules.confirm_rounds, 2);
     assert_eq!(cfg.gates.spread_bps_max, 8.0);
     assert_eq!(cfg.base_url, "https://testnet.binancefuture.com");
 }
@@ -503,10 +502,6 @@ fn load_config_clamps_and_follows_mode() {
                 "max_scan_symbols": 999,
                 "min_tp_hit_rate": 2.0,
                 "max_timeout_rate": -1.0,
-                "rotation_margin": 5.0,
-                "confirm_rounds": 99,
-                "grace_hours": 9999,
-                "cooldown_days": -5,
             }),
         ),
         (
@@ -528,10 +523,6 @@ fn load_config_clamps_and_follows_mode() {
     assert_eq!(cfg.max_scan_symbols, 800);
     assert_eq!(cfg.floors.min_tp_rate, 1.0);
     assert_eq!(cfg.floors.max_timeout_rate, 0.0);
-    assert_eq!(cfg.rules.margin, 0.9);
-    assert_eq!(cfg.rules.confirm_rounds, 10);
-    assert_eq!(cfg.rules.grace_sec, 168 * 3600);
-    assert_eq!(cfg.rules.cooldown_sec, 0, "负数冷却期按 0 处理");
     assert_eq!(cfg.target, 20, "目标池大小必须受缺省标的池上限约束");
     assert_eq!(cfg.concurrency, 1);
     assert_eq!(cfg.kline_limit, 500);
@@ -1126,10 +1117,7 @@ fn plan_custom(
     scanned: &[ScannedSymbol],
     target: usize,
     floors: &SpeedFloors,
-    rotation: &RotationState,
-    rules: &RotationRules,
     depth_ok: Option<&HashSet<String>>,
-    now: i64,
 ) -> ScanPlan {
     let gates = gates();
     let held = HashSet::new();
@@ -1146,9 +1134,6 @@ fn plan_custom(
         min_listing_days: 0,
         floors,
         depth_ok,
-        rotation,
-        rules,
-        now,
     })
 }
 
@@ -1179,150 +1164,18 @@ fn candidates_are_ranked_by_speed() {
 #[test]
 fn missing_depth_candidate_is_skipped() {
     let floors = SpeedFloors::default();
-    let rotation = RotationState::default();
-    let rules = RotationRules::default();
     let depth_ok: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
     let rows = vec![
         scanned_with_speed("AAAUSDT", 0.5, 1.0),
         scanned_with_speed("BBBUSDT", 1.0, 1.0),
     ];
-    let plan = plan_custom(
-        &[],
-        &rows,
-        1,
-        &floors,
-        &rotation,
-        &rules,
-        Some(&depth_ok),
-        0,
-    );
+    let plan = plan_custom(&[], &rows, 1, &floors, Some(&depth_ok));
     assert_eq!(
         plan.candidates,
         owned(&["AAAUSDT"]),
         "深度不达标的候选不能进池"
     );
     assert_eq!(plan.add, owned(&["AAAUSDT"]));
-}
-
-#[test]
-fn slower_candidate_cannot_replace_incumbent() {
-    let current = owned(&["AAAUSDT"]);
-    let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned_with_speed("BBBUSDT", 1.0, 3.0),
-    ];
-    let rules = RotationRules {
-        margin: 0.1,
-        ..RotationRules::default()
-    };
-    let plan = plan_custom(
-        &current,
-        &rows,
-        1,
-        &SpeedFloors::default(),
-        &RotationState::default(),
-        &rules,
-        None,
-        0,
-    );
-    assert!(plan.delete.is_empty(), "慢于主仓的候选不能换入");
-    assert!(plan.add.is_empty());
-    assert_eq!(plan.keep, owned(&["AAAUSDT"]));
-}
-
-#[test]
-fn candidate_must_confirm_for_two_rounds() {
-    let current = owned(&["AAAUSDT"]);
-    let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned_with_speed("BBBUSDT", 1.0, 1.0),
-    ];
-    let rules = RotationRules {
-        confirm_rounds: 2,
-        ..RotationRules::default()
-    };
-    let first = plan_custom(
-        &current,
-        &rows,
-        1,
-        &SpeedFloors::default(),
-        &RotationState::default(),
-        &rules,
-        None,
-        0,
-    );
-    assert!(first.delete.is_empty(), "首轮只登记确认，不能立即换入");
-    assert_eq!(first.pending_confirm, vec![("BBBUSDT".to_string(), 1, 2)]);
-    assert_eq!(first.streak_updates, vec![("BBBUSDT".to_string(), 1)]);
-
-    let mut rotation = RotationState::default();
-    rotation.candidate_streak.insert("BBBUSDT".to_string(), 1);
-    let second = plan_custom(
-        &current,
-        &rows,
-        1,
-        &SpeedFloors::default(),
-        &rotation,
-        &rules,
-        None,
-        0,
-    );
-    assert_eq!(second.delete, owned(&["AAAUSDT"]));
-    assert_eq!(second.add, owned(&["BBBUSDT"]));
-}
-
-#[test]
-fn grace_period_keeps_new_symbol() {
-    let now = 1_800_000_000;
-    let current = owned(&["AAAUSDT"]);
-    let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned_with_speed("BBBUSDT", 1.0, 1.0),
-    ];
-    let rules = RotationRules {
-        grace_sec: 24 * 3600,
-        ..RotationRules::default()
-    };
-    let mut rotation = RotationState::default();
-    rotation.added_at.insert("AAAUSDT".to_string(), now - 3600);
-    let plan = plan_custom(
-        &current,
-        &rows,
-        1,
-        &SpeedFloors::default(),
-        &rotation,
-        &rules,
-        None,
-        now,
-    );
-    assert_eq!(plan.keep, owned(&["AAAUSDT"]));
-    assert!(plan.delete.is_empty(), "保护期内不因速度下滑被换出");
-    assert!(plan
-        .blocked
-        .iter()
-        .any(|(symbol, reason)| symbol == "AAAUSDT" && reason.contains("新入池保护期")));
-}
-
-#[test]
-fn removed_symbol_cannot_reenter_during_cooldown() {
-    let now = 1_800_000_000;
-    let mut rotation = RotationState::default();
-    rotation
-        .removed_until
-        .insert("BBBUSDT".to_string(), now + 60);
-    let rows = vec![scanned_with_speed("BBBUSDT", 1.0, 1.0)];
-    let plan = plan_custom(
-        &[],
-        &rows,
-        1,
-        &SpeedFloors::default(),
-        &rotation,
-        &RotationRules::default(),
-        None,
-        now,
-    );
-    assert!(plan.candidates.is_empty(), "冷却期内的标的不进候选");
-    assert!(plan.add.is_empty());
 }
 
 #[test]
@@ -1339,41 +1192,36 @@ fn relaxed_fills_when_strict_floors_fail() {
         min_tp_rate: 0.5,
         max_timeout_rate: 0.5,
     };
-    let plan = plan_custom(
-        &[],
-        &[row],
-        1,
-        &floors,
-        &RotationState::default(),
-        &RotationRules::default(),
-        None,
-        0,
-    );
+    let plan = plan_custom(&[], &[row], 1, &floors, None);
     assert_eq!(plan.add, owned(&["BBBUSDT"]), "达标不足时按速度补位");
     assert!(plan.relaxed, "补位必须标记 relaxed");
 }
 
 #[test]
-fn replacement_prefers_slowest_incumbent() {
+fn replacement_is_immediate_and_uses_speed_order() {
     let current = owned(&["AAAUSDT", "BBBUSDT"]);
     let rows = vec![
+        scanned("AAAUSDT", 0.5),
+        scanned("BBBUSDT", 0.5),
+        scanned_with_speed("DDDUSDT", 0.5, 1.0),
+        scanned_with_speed("CCCUSDT", 1.0, 1.0),
+    ];
+    let plan = plan_custom(&current, &rows, 2, &SpeedFloors::default(), None);
+    assert_eq!(plan.delete, owned(&["AAAUSDT", "BBBUSDT"]));
+    assert_eq!(plan.add, owned(&["CCCUSDT", "DDDUSDT"]));
+}
+
+#[test]
+fn replacement_prefers_slowest_incumbent() {
+    let current = owned(&["AAAUSDT", "BBBUSDT"]);
+    let mut rows = vec![
         scanned_with_speed("AAAUSDT", 0.1, 3.0),
         scanned_with_speed("BBBUSDT", 0.1, 2.0),
         scanned_with_speed("CCCUSDT", 0.5, 1.0),
     ];
-    let mut rows = rows;
     rows[0].vol_ratio = 0.5;
     rows[1].vol_ratio = 0.5;
-    let plan = plan_custom(
-        &current,
-        &rows,
-        2,
-        &SpeedFloors::default(),
-        &RotationState::default(),
-        &RotationRules::default(),
-        None,
-        0,
-    );
+    let plan = plan_custom(&current, &rows, 2, &SpeedFloors::default(), None);
     assert_eq!(plan.delete, owned(&["AAAUSDT"]), "最慢的原池标的优先被替换");
     assert_eq!(plan.add, owned(&["CCCUSDT"]));
     assert_eq!(plan.keep, owned(&["BBBUSDT"]));

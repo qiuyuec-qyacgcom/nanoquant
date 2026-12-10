@@ -428,11 +428,7 @@
     "min_resolved_samples": 20,
     "min_tp_hits": 5,
     "min_tp_hit_rate": 0.0,
-    "max_timeout_rate": 0.6,
-    "rotation_margin": 0.1,
-    "confirm_rounds": 2,
-    "grace_hours": 24,
-    "cooldown_days": 7
+    "max_timeout_rate": 0.6
   },
   "ai": {
     "enabled": true,

@@ -178,15 +178,11 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
     ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
-    // TP 速度回放与换池滞后。
+    // TP 速度回放。
     ("symbol_scan", "min_resolved_samples", 1.0, 500.0, 1.0),
     ("symbol_scan", "min_tp_hits", 0.0, 500.0, 1.0),
     ("symbol_scan", "min_tp_hit_rate", 0.0, 1.0, 0.01),
     ("symbol_scan", "max_timeout_rate", 0.0, 1.0, 0.01),
-    ("symbol_scan", "rotation_margin", 0.0, 0.9, 0.01),
-    ("symbol_scan", "confirm_rounds", 1.0, 10.0, 1.0),
-    ("symbol_scan", "grace_hours", 0.0, 168.0, 1.0),
-    ("symbol_scan", "cooldown_days", 0.0, 90.0, 1.0),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
@@ -575,10 +571,6 @@ mod tests {
             "min_tp_hits",
             "min_tp_hit_rate",
             "max_timeout_rate",
-            "rotation_margin",
-            "confirm_rounds",
-            "grace_hours",
-            "cooldown_days",
         ] {
             assert_eq!(
                 group["meta"][key]["visible"],
@@ -633,7 +625,6 @@ mod tests {
             defaults["symbol_scan"]["min_resolved_samples"],
             json!(20)
         );
-        assert_eq!(defaults["symbol_scan"]["confirm_rounds"], json!(2));
         assert_eq!(
             defaults["symbol_scan"]["universe_retention_days"],
             json!(365)

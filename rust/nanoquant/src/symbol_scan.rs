@@ -1,4 +1,4 @@
-//! 自动换池：全市场扫描 + TP 速度评分 + 换池滞后。
+//! 自动换池：全市场扫描 + TP 速度评分。
 //!
 //! `plan_with_speed` 根据当前池、持仓、扫描特征与闸门，输出「保留 / 删除 / 新增 / 持仓 / 候选」，
 //! 不访问外部资源；`run` 负责拉取合约表、行情、K 线与深度，并在单事务内落库。
@@ -67,12 +67,8 @@ pub struct ScanPlan {
     pub blocked: Vec<(String, String)>,
     /// 候选速度明细，供面板展示与审计。
     pub candidate_metrics: Vec<CandidateMetric>,
-    /// 等待下一轮确认的候选：(symbol, 已有连续通过轮数, 需要轮数)。
-    pub pending_confirm: Vec<(String, i64, i64)>,
     /// 本轮是否因为达标候选不足而放宽了速度死线。
     pub relaxed: bool,
-    /// 需要写回 `candidate_streak` 的候选及新连续轮数。
-    pub streak_updates: Vec<(String, i64)>,
 }
 
 /// 候选的速度明细。
@@ -134,34 +130,6 @@ impl SpeedFloors {
     }
 }
 
-/// 换池滞后状态：跨轮保存在 engine_state。
-#[derive(Debug, Clone, Default)]
-pub struct RotationState {
-    pub candidate_streak: HashMap<String, i64>,
-    pub removed_until: HashMap<String, i64>,
-    pub added_at: HashMap<String, i64>,
-}
-
-/// 换池滞后规则。
-#[derive(Debug, Clone)]
-pub struct RotationRules {
-    pub confirm_rounds: i64,
-    pub margin: f64,
-    pub grace_sec: i64,
-    pub cooldown_sec: i64,
-}
-
-impl Default for RotationRules {
-    fn default() -> Self {
-        Self {
-            confirm_rounds: 1,
-            margin: 0.0,
-            grace_sec: 0,
-            cooldown_sec: 0,
-        }
-    }
-}
-
 /// 换池计划输入。字段较多，用结构体避免函数参数膨胀。
 pub struct PlanInput<'a> {
     pub current: &'a [String],
@@ -174,9 +142,6 @@ pub struct PlanInput<'a> {
     pub min_listing_days: i64,
     pub floors: &'a SpeedFloors,
     pub depth_ok: Option<&'a HashSet<String>>,
-    pub rotation: &'a RotationState,
-    pub rules: &'a RotationRules,
-    pub now: i64,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -208,18 +173,6 @@ fn speed_score(row: &ScannedSymbol) -> f64 {
         .as_ref()
         .map(|speed| speed.speed_score)
         .unwrap_or(0.0)
-}
-
-/// 候选是否比被替换者快出 `margin` 比例。
-fn faster_than(candidate: &ScannedSymbol, incumbent_median: f64, margin: f64) -> bool {
-    let candidate_median = median_bars(candidate);
-    if !candidate_median.is_finite() {
-        return false;
-    }
-    if !incumbent_median.is_finite() {
-        return true;
-    }
-    candidate_median <= incumbent_median * (1.0 - margin.clamp(0.0, 0.9))
 }
 
 /// 计算一轮换池计划。纯函数，不产生副作用。
@@ -300,24 +253,11 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
             plan.keep.push(symbol.clone());
             continue;
         }
-        // 新入池保护期：速度排名下滑不立即换出，但缺少行情等硬失败仍然替换。
-        let grace_active = input.rules.grace_sec > 0
-            && input
-                .rotation
-                .added_at
-                .get(symbol)
-                .is_some_and(|ts| input.now.saturating_sub(*ts) < input.rules.grace_sec);
-        if grace_active {
-            plan.keep.push(symbol.clone());
-            plan.blocked
-                .push((symbol.clone(), format!("新入池保护期；{reason}")));
-        } else {
-            plan.blocked.push((symbol.clone(), reason.clone()));
-            to_replace.push((symbol.clone(), reason, median_bars(row)));
-        }
+        plan.blocked.push((symbol.clone(), reason.clone()));
+        to_replace.push((symbol.clone(), reason, median_bars(row)));
     }
 
-    // 候选：不在原池、未禁用、未在冷却期、通过硬闸门与深度检查。
+    // 候选：不在原池、未禁用、通过硬闸门与深度检查。
     // strict 通过速度死线；loose 只通过硬闸门，用于达标候选不足时补位。
     let mut strict: Vec<&ScannedSymbol> = Vec::new();
     let mut loose: Vec<&ScannedSymbol> = Vec::new();
@@ -332,14 +272,6 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
             if !ok.contains(&row.symbol) {
                 continue;
             }
-        }
-        if input
-            .rotation
-            .removed_until
-            .get(&row.symbol)
-            .is_some_and(|until| *until > input.now)
-        {
-            continue;
         }
         if !risk_gate(&as_candidate(row), input.gates).is_empty() {
             continue;
@@ -385,9 +317,8 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
         })
         .collect();
 
-    // 最慢的原池标的优先被替换。
+    // 最慢的原池标的优先被替换；候选按速度分从高到低补入。
     to_replace.sort_by(|left, right| right.2.total_cmp(&left.2));
-    let confirm_rounds = input.rules.confirm_rounds.max(1);
     let mut used: HashSet<&str> = HashSet::new();
     let mut replaced = 0usize;
     for row in &ordered {
@@ -395,38 +326,19 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
             break;
         }
         let incumbent = &to_replace[replaced];
-        if !faster_than(row, incumbent.2, input.rules.margin) {
-            continue;
-        }
-        let is_strict = strict_set.contains(row.symbol.as_str());
-        let prior = input
-            .rotation
-            .candidate_streak
-            .get(&row.symbol)
-            .copied()
-            .unwrap_or(0);
-        let streak = prior + 1;
-        if is_strict && streak < confirm_rounds {
-            plan.pending_confirm
-                .push((row.symbol.clone(), streak, confirm_rounds));
-            plan.streak_updates.push((row.symbol.clone(), streak));
-            // 最快的候选还没确认时，不跳过去换更慢的候选，避免质量让位给轮次。
-            break;
-        }
         plan.delete.push(incumbent.0.clone());
         plan.delete_reasons
             .push((incumbent.0.clone(), incumbent.1.clone()));
         plan.add.push(row.symbol.clone());
         used.insert(row.symbol.as_str());
         replaced += 1;
-        if !is_strict {
+        if !strict_set.contains(row.symbol.as_str()) {
             plan.relaxed = true;
         }
     }
 
     // 空位 = 目标池 - 合格 keep - 待替换/待保留的原池标的。
-    // 每个不达标标的无论最终被替换还是留在池里都占一个名额，不能只减 replaced，
-    // 否则换入保证金拒绝替换时会把池子补到超过目标。
+    // 每个不达标标的无论最终被替换还是留在池里都占一个名额。
     let slots = input
         .target
         .saturating_sub(plan.keep.len() + to_replace.len());
@@ -479,7 +391,7 @@ pub fn plan(
     )
 }
 
-/// 测试辅助：带上线天数规则，使用宽松速度死线与无滞后状态。
+/// 测试辅助：带上线天数规则，使用宽松速度死线。
 #[cfg(test)]
 pub fn plan_with_listing(
     current: &[String],
@@ -492,8 +404,6 @@ pub fn plan_with_listing(
     min_listing_days: i64,
 ) -> ScanPlan {
     let floors = SpeedFloors::default();
-    let rotation = RotationState::default();
-    let rules = RotationRules::default();
     plan_with_speed(&PlanInput {
         current,
         held,
@@ -505,9 +415,6 @@ pub fn plan_with_listing(
         min_listing_days,
         floors: &floors,
         depth_ok: None,
-        rotation: &rotation,
-        rules: &rules,
-        now: 0,
     })
 }
 /// 当前可交易（含休市）的 USDT 永续合约。规则与标的池写入共用 `symbols::valid_contract`，
@@ -659,8 +566,6 @@ struct Config {
     speed: SpeedParams,
     /// 入池速度死线。
     floors: SpeedFloors,
-    /// 换池滞后规则。
-    rules: RotationRules,
     /// 是否允许股票/商品类永续进入标的池；默认关闭，只保留加密标的。
     tradfi_entry_enabled: bool,
     base_url: String,
@@ -796,15 +701,6 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .unwrap_or(0.6)
             .clamp(0.0, 1.0),
     };
-    let rules = RotationRules {
-        confirm_rounds: scan["confirm_rounds"].as_i64().unwrap_or(2).clamp(1, 10),
-        margin: scan["rotation_margin"]
-            .as_f64()
-            .unwrap_or(0.1)
-            .clamp(0.0, 0.9),
-        grace_sec: scan["grace_hours"].as_i64().unwrap_or(24).clamp(0, 168) * 3600,
-        cooldown_sec: scan["cooldown_days"].as_i64().unwrap_or(7).clamp(0, 90) * 86_400,
-    };
 
     Ok(Config {
         enabled: scan["enabled"].as_bool().unwrap_or(true),
@@ -838,7 +734,6 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         gates,
         speed,
         floors,
-        rules,
         tradfi_entry_enabled: risk["tradfi_entry_enabled"].as_bool().unwrap_or(false),
         base_url: data[endpoint]
             .as_str()
@@ -1027,81 +922,6 @@ fn upsert_state(conn: &Connection, key: &str, value: &str) -> Result<(), String>
     .map_err(|error| format!("写入 engine_state.{key} 失败: {error}"))
 }
 
-const STREAK_KEY: &str = "symbol_scan.candidate_streak";
-const REMOVED_KEY: &str = "symbol_scan.removed_until";
-const ADDED_KEY: &str = "symbol_scan.added_at";
-
-fn load_int_map(db: &crate::db::Db, key: &str) -> Result<HashMap<String, i64>, String> {
-    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM engine_state WHERE key=?1",
-            [key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| format!("读取 {key} 失败: {error}"))?;
-    Ok(raw
-        .and_then(|value| serde_json::from_str::<HashMap<String, i64>>(&value).ok())
-        .unwrap_or_default())
-}
-
-fn load_rotation_state(db: &crate::db::Db) -> Result<RotationState, String> {
-    Ok(RotationState {
-        candidate_streak: load_int_map(db, STREAK_KEY)?,
-        removed_until: load_int_map(db, REMOVED_KEY)?,
-        added_at: load_int_map(db, ADDED_KEY)?,
-    })
-}
-
-fn save_rotation_state(conn: &Connection, state: &RotationState) -> Result<(), String> {
-    for (key, map) in [
-        (STREAK_KEY, &state.candidate_streak),
-        (REMOVED_KEY, &state.removed_until),
-        (ADDED_KEY, &state.added_at),
-    ] {
-        let payload =
-            serde_json::to_string(map).map_err(|error| format!("序列化 {key} 失败: {error}"))?;
-        upsert_state(conn, key, &payload)?;
-    }
-    Ok(())
-}
-
-/// 根据本轮实际执行结果推进滞后状态。
-///
-/// 只有真正替换成功的标的才进入冷却；删除被持仓保护跳过时不进入冷却。
-/// 确认轮次只记录本轮仍在等待的候选，选中的候选从 streak 中移除。
-fn next_rotation_state(
-    previous: &RotationState,
-    plan: &ScanPlan,
-    applied: &AppliedPlan,
-    rules: &RotationRules,
-    now: i64,
-    final_pool: &HashSet<String>,
-) -> RotationState {
-    let mut state = RotationState::default();
-    for (symbol, streak) in &plan.streak_updates {
-        if *streak > 0 && !final_pool.contains(symbol) {
-            state.candidate_streak.insert(symbol.clone(), *streak);
-        }
-    }
-    let mut removed = previous.removed_until.clone();
-    removed.retain(|_, until| *until > now);
-    for symbol in &applied.deleted {
-        removed.insert(symbol.clone(), now.saturating_add(rules.cooldown_sec));
-    }
-    removed.retain(|symbol, _| !final_pool.contains(symbol));
-    state.removed_until = removed;
-
-    let mut added = previous.added_at.clone();
-    added.retain(|symbol, _| final_pool.contains(symbol));
-    for symbol in &applied.added {
-        added.insert(symbol.clone(), now);
-    }
-    state.added_at = added;
-    state
-}
-
 fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
     json!({
         "scanned": scanned,
@@ -1116,15 +936,6 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
                 "median_bars_to_tp": metric.median_bars_to_tp,
                 "timeout_rate": metric.timeout_rate,
                 "resolved": metric.resolved,
-            }))
-            .collect::<Vec<_>>(),
-        "pending_confirm": plan
-            .pending_confirm
-            .iter()
-            .map(|(symbol, streak, required)| json!({
-                "symbol": symbol,
-                "streak": streak,
-                "required": required,
             }))
             .collect::<Vec<_>>(),
         "relaxed": plan.relaxed,
@@ -1478,7 +1289,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     };
 
     let now = crate::now();
-    let rotation = load_rotation_state(db)?;
     let plan = plan_with_speed(&PlanInput {
         current: &current,
         held: &held,
@@ -1490,9 +1300,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         min_listing_days: cfg.min_listing_days,
         floors: &cfg.floors,
         depth_ok: depth_ok.as_ref(),
-        rotation: &rotation,
-        rules: &cfg.rules,
-        now,
     });
 
     if !apply {
@@ -1529,12 +1336,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             .map_err(|error| format!("开启换池事务失败: {error}"))?;
         // 二次持仓检查可能跳过删除，对外结果以实际执行列表为准。
         let applied = apply_plan(&tx, &mode, &plan, &contracts)?;
-        let mut final_pool: HashSet<String> = plan.keep.iter().cloned().collect();
-        final_pool.extend(applied.skipped.iter().cloned());
-        final_pool.extend(applied.added.iter().cloned());
-        let next_state =
-            next_rotation_state(&rotation, &plan, &applied, &cfg.rules, now, &final_pool);
-        save_rotation_state(&tx, &next_state)?;
         let replaced = applied.deleted.len();
         let added = applied.added.len();
         let result = merge_applied_result(plan_result(&plan, scanned.len(), true), &plan, &applied);
@@ -1569,12 +1370,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             map.insert("candidate_metric_count".into(), json!(metric_count));
-            let pending_count = map
-                .remove("pending_confirm")
-                .as_ref()
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            map.insert("pending_confirm_count".into(), json!(pending_count));
         }
         // 同一轮落 universe 快照：与换池结果同事务，池与快照不会错位。
         crate::signal_model::universe::persist(&tx, now, &mode, &universe_rows)?;

@@ -447,7 +447,6 @@ onMounted(loadPool)
           <span class="tag tag-warn">将替换 {{ scanPlan.delete?.length || 0 }} 个</span>
           <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
           <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
-          <span v-if="scanPlan.pending_confirm?.length" class="tag tag-dim">待确认 {{ scanPlan.pending_confirm.length }} 个</span>
           <span v-if="scanPlan.relaxed" class="tag tag-warn">速度达标不足，已按速度补位</span>
         </div>
 
