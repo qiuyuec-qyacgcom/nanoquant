@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
-use rand::Rng;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -212,9 +211,9 @@ pub fn plan_with_listing(
         .filter(|s| !listing_short.contains(s.symbol.as_str()))
         .filter(|s| risk_gate(&as_candidate(s), gates).is_empty())
         .collect();
-    // 涨跌幅榜各取一半：涨幅榜在前，跌幅榜在后；目标数为奇数时
-    // 从涨幅榜随机补 1 个，避免永远固定取第一名。
-    let candidates = order_candidates_by_change(candidates, target);
+    // 涨跌幅榜两侧交替：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
+    // 替换名额少时也能保证两个榜首同时进入候选。
+    let candidates = order_candidates_by_change(candidates);
     plan.candidates = candidates.iter().map(|s| s.symbol.clone()).collect();
 
     let replace_count = to_replace.len().min(candidates.len());
@@ -253,13 +252,10 @@ pub fn plan_with_listing(
     plan
 }
 
-/// 按涨跌幅榜各取一半排序候选：涨幅榜在前、跌幅榜在后。
-/// 目标数为奇数时，多出的 1 个名额从涨幅榜相对靠前的标的中随机选取；
-/// 某一侧数量不足时由剩余候选按涨跌幅顺序补足，保证顺序稳定可回溯。
-fn order_candidates_by_change(
-    mut candidates: Vec<&ScannedSymbol>,
-    target: usize,
-) -> Vec<&ScannedSymbol> {
+/// 按涨跌幅榜交替排序候选：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
+/// 一侧取完后由另一侧按名次补足；0% 的中性标的排在最后。
+/// 顺序完全由涨跌幅决定，保证可复现。
+fn order_candidates_by_change(mut candidates: Vec<&ScannedSymbol>) -> Vec<&ScannedSymbol> {
     candidates.sort_by(|left, right| {
         right
             .change_24h_pct
@@ -267,49 +263,34 @@ fn order_candidates_by_change(
             .then(right.vol_ratio.total_cmp(&left.vol_ratio))
             .then(left.symbol.cmp(&right.symbol))
     });
-    let len = candidates.len();
-    if len <= 1 {
-        return candidates;
-    }
-    let target = target.clamp(1, len);
-    let half = target / 2;
-    let mut picked: Vec<&ScannedSymbol> = candidates.iter().take(half).copied().collect();
-    // 奇数名额：从涨幅榜相对靠前、尚未入选的标的里随机补 1 个。
-    if target % 2 == 1 {
-        let pool_end = (half + 1).min(len);
-        let pool: Vec<&ScannedSymbol> = candidates
-            .iter()
-            .take(pool_end)
-            .copied()
-            .filter(|row| !picked.iter().any(|chosen| chosen.symbol == row.symbol))
-            .collect();
-        if !pool.is_empty() {
-            let index = rand::rng().random_range(0..pool.len());
-            picked.push(pool[index]);
-        }
-    }
-    // 跌幅榜：从跌得最多的末尾往前取，补足另一半名额。
-    let mut bottom_taken = 0;
-    for row in candidates.iter().rev() {
-        if bottom_taken >= half {
-            break;
-        }
-        if picked.iter().any(|chosen| chosen.symbol == row.symbol) {
-            continue;
-        }
-        picked.push(row);
-        bottom_taken += 1;
-    }
-    // 剩余候选按涨跌幅顺序追加，替换逻辑继续可用。
+    let mut gainers: Vec<&ScannedSymbol> = Vec::new();
+    let mut losers: Vec<&ScannedSymbol> = Vec::new();
+    let mut neutral: Vec<&ScannedSymbol> = Vec::new();
     for row in &candidates {
-        if picked.len() >= len {
-            break;
+        if row.change_24h_pct > 0.0 {
+            gainers.push(*row);
+        } else if row.change_24h_pct < 0.0 {
+            losers.push(*row);
+        } else {
+            neutral.push(*row);
         }
-        if picked.iter().any(|chosen| chosen.symbol == row.symbol) {
-            continue;
-        }
-        picked.push(row);
     }
+    // 涨幅榜按降序已经是从第 1 名开始；跌幅榜要反向，让跌得最多的排第 1。
+    losers.reverse();
+    let mut picked = Vec::with_capacity(candidates.len());
+    let mut gainer_index = 0;
+    let mut loser_index = 0;
+    while gainer_index < gainers.len() || loser_index < losers.len() {
+        if gainer_index < gainers.len() {
+            picked.push(gainers[gainer_index]);
+            gainer_index += 1;
+        }
+        if loser_index < losers.len() {
+            picked.push(losers[loser_index]);
+            loser_index += 1;
+        }
+    }
+    picked.extend(neutral);
     picked
 }
 

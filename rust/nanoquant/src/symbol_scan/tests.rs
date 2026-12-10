@@ -771,7 +771,7 @@ fn scanned_with_change(symbol: &str, change: f64) -> ScannedSymbol {
 }
 
 #[test]
-fn order_candidates_takes_both_change_rank_ends() {
+fn order_candidates_interleaves_both_change_rank_ends() {
     let rows = [
         scanned_with_change("UP1", 10.0),
         scanned_with_change("UP2", 8.0),
@@ -781,22 +781,17 @@ fn order_candidates_takes_both_change_rank_ends() {
         scanned_with_change("DOWN3", -15.0),
     ];
     let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs, 4);
-    let picked: Vec<&str> = ordered
-        .iter()
-        .take(4)
-        .map(|row| row.symbol.as_str())
-        .collect();
+    let ordered = order_candidates_by_change(refs);
+    let picked: Vec<&str> = ordered.iter().map(|row| row.symbol.as_str()).collect();
     assert_eq!(
         picked,
-        vec!["UP1", "UP2", "DOWN3", "DOWN2"],
-        "前两名为涨幅榜、后两名为跌幅榜"
+        vec!["UP1", "DOWN3", "UP2", "DOWN2", "MID", "DOWN1"],
+        "两侧应从各自第 1 名开始交替：涨幅第 1、跌幅第 1、涨幅第 2、跌幅第 2……"
     );
-    assert_eq!(ordered.len(), rows.len(), "剩余候选仍保留在末尾");
 }
 
 #[test]
-fn order_candidates_odd_target_adds_random_top_pick() {
+fn order_candidates_puts_both_leaders_before_second_places() {
     let rows = [
         scanned_with_change("UP1", 10.0),
         scanned_with_change("UP2", 8.0),
@@ -805,18 +800,18 @@ fn order_candidates_odd_target_adds_random_top_pick() {
         scanned_with_change("DOWN2", -9.0),
     ];
     let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs, 3);
+    let ordered = order_candidates_by_change(refs);
     let picked: Vec<&str> = ordered
         .iter()
         .take(3)
         .map(|row| row.symbol.as_str())
         .collect();
-    assert_eq!(picked[0], "UP1", "涨幅榜第一名固定在前");
-    assert_eq!(picked[2], "DOWN2", "跌幅榜取最跌的一个");
-    assert!(
-        ["UP1", "UP2", "UP3"].contains(&picked[1]),
-        "奇数补位必须来自涨幅榜: {picked:?}"
+    assert_eq!(
+        picked,
+        vec!["UP1", "DOWN2", "UP2"],
+        "涨幅榜首、跌幅榜首必须先于各自第 2 名"
     );
+    assert_eq!(ordered.len(), rows.len(), "剩余候选仍保留在末尾");
 }
 
 fn owned(items: &[&str]) -> Vec<String> {
