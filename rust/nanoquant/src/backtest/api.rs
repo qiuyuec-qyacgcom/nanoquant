@@ -79,6 +79,8 @@ struct RunRequest {
     #[serde(default)]
     take_profit_pct: f64,
     #[serde(default)]
+    take_profit_rr: f64,
+    #[serde(default)]
     costs: Option<Costs>,
     #[serde(default)]
     execution: Option<Execution>,
@@ -92,6 +94,41 @@ struct RunRequest {
     signal_shift_bars: usize,
     #[serde(default = "default_trials")]
     trials: usize,
+    #[serde(default)]
+    rescue_enabled: bool,
+    #[serde(default = "default_rescue_trigger")]
+    rescue_trigger_ratio: f64,
+    #[serde(default = "default_rescue_add")]
+    rescue_add_ratio: f64,
+    #[serde(default = "default_rescue_max_adds")]
+    rescue_max_adds: usize,
+    #[serde(default = "default_rescue_max_risk")]
+    rescue_max_risk_pct: f64,
+    #[serde(default)]
+    profit_hedge_enabled: bool,
+    #[serde(default = "default_hedge_trigger")]
+    profit_hedge_trigger_ratio: f64,
+    #[serde(default = "default_hedge_ratio")]
+    profit_hedge_ratio: f64,
+}
+
+fn default_rescue_trigger() -> f64 {
+    0.2
+}
+fn default_rescue_add() -> f64 {
+    0.3
+}
+fn default_rescue_max_adds() -> usize {
+    1
+}
+fn default_rescue_max_risk() -> f64 {
+    1.5
+}
+fn default_hedge_trigger() -> f64 {
+    0.2
+}
+fn default_hedge_ratio() -> f64 {
+    0.5
 }
 
 fn default_timeframe() -> String {
@@ -358,6 +395,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         max_hold_bars: request.max_hold_bars,
         global_stop_pct: request.global_stop_pct,
         take_profit_pct: request.take_profit_pct,
+        take_profit_rr: request.take_profit_rr,
         costs: request.costs.clone().unwrap_or_default(),
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),
@@ -366,6 +404,14 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,
         trials: request.trials.max(1),
+        rescue_enabled: request.rescue_enabled,
+        rescue_trigger_ratio: request.rescue_trigger_ratio,
+        rescue_add_ratio: request.rescue_add_ratio,
+        rescue_max_adds: request.rescue_max_adds,
+        rescue_max_risk_pct: request.rescue_max_risk_pct,
+        profit_hedge_enabled: request.profit_hedge_enabled,
+        profit_hedge_trigger_ratio: request.profit_hedge_trigger_ratio,
+        profit_hedge_ratio: request.profit_hedge_ratio,
     }
 }
 

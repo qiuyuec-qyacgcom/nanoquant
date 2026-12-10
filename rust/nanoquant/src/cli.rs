@@ -105,6 +105,25 @@ struct Options {
     interval: Option<String>,
     symbols: Option<String>,
     bars: Option<i64>,
+    equity: Option<f64>,
+    margin_pct: Option<f64>,
+    leverage: Option<f64>,
+    max_positions: Option<usize>,
+    max_same_direction: Option<usize>,
+    hold_bars: Option<usize>,
+    stop_pct: Option<f64>,
+    tp_pct: Option<f64>,
+    tp_rr: Option<f64>,
+    hedge: bool,
+    hedge_trigger: Option<f64>,
+    hedge_ratio: Option<f64>,
+    start_ts: Option<i64>,
+    end_ts: Option<i64>,
+    rescue: bool,
+    rescue_trigger: Option<f64>,
+    rescue_add: Option<f64>,
+    rescue_max_adds: Option<usize>,
+    rescue_max_risk: Option<f64>,
 
     symbol: Option<String>,
     orders: Option<i64>,
@@ -150,6 +169,25 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut interval = None;
     let mut symbols = None;
     let mut bars = None;
+    let mut equity = None;
+    let mut margin_pct = None;
+    let mut leverage = None;
+    let mut max_positions = None;
+    let mut max_same_direction = None;
+    let mut hold_bars = None;
+    let mut stop_pct = None;
+    let mut tp_pct = None;
+    let mut tp_rr = None;
+    let mut hedge = false;
+    let mut hedge_trigger = None;
+    let mut hedge_ratio = None;
+    let mut start_ts = None;
+    let mut end_ts = None;
+    let mut rescue = false;
+    let mut rescue_trigger = None;
+    let mut rescue_add = None;
+    let mut rescue_max_adds = None;
+    let mut rescue_max_risk = None;
 
     let mut symbol = None;
     let mut orders = None;
@@ -284,6 +322,76 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 bars = argv.get(index).and_then(|value| value.parse().ok());
             }
+            "--equity" => {
+                index += 1;
+                equity = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--margin-pct" => {
+                index += 1;
+                margin_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--leverage" => {
+                index += 1;
+                leverage = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--max-positions" => {
+                index += 1;
+                max_positions = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--max-same-direction" => {
+                index += 1;
+                max_same_direction = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--hold-bars" => {
+                index += 1;
+                hold_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--stop-pct" => {
+                index += 1;
+                stop_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--tp-pct" => {
+                index += 1;
+                tp_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--tp-rr" => {
+                index += 1;
+                tp_rr = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--hedge" => hedge = true,
+            "--hedge-trigger" => {
+                index += 1;
+                hedge_trigger = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--hedge-ratio" => {
+                index += 1;
+                hedge_ratio = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--start-ts" => {
+                index += 1;
+                start_ts = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--end-ts" => {
+                index += 1;
+                end_ts = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--rescue" => rescue = true,
+            "--rescue-trigger" => {
+                index += 1;
+                rescue_trigger = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--rescue-add" => {
+                index += 1;
+                rescue_add = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--rescue-max-adds" => {
+                index += 1;
+                rescue_max_adds = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--rescue-max-risk" => {
+                index += 1;
+                rescue_max_risk = argv.get(index).and_then(|value| value.parse().ok());
+            }
 
             "--orders" => {
                 index += 1;
@@ -368,6 +476,25 @@ fn parse(argv: &[String], config: &Config) -> Options {
         interval,
         symbols,
         bars,
+        equity,
+        margin_pct,
+        leverage,
+        max_positions,
+        max_same_direction,
+        hold_bars,
+        stop_pct,
+        tp_pct,
+        tp_rr,
+        hedge,
+        hedge_trigger,
+        hedge_ratio,
+        start_ts,
+        end_ts,
+        rescue,
+        rescue_trigger,
+        rescue_add,
+        rescue_max_adds,
+        rescue_max_risk,
 
         symbol,
         orders,
@@ -1587,8 +1714,13 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     if symbols.is_empty() {
         return Err((2, "缺少 --symbols".to_string()));
     }
-    let end_ts = crate::now_millis();
-    let start_ts = end_ts - bars * step;
+    let end_ts = options.end_ts.unwrap_or_else(crate::now_millis);
+    let start_ts = options
+        .start_ts
+        .unwrap_or_else(|| end_ts - bars * step);
+    if start_ts >= end_ts {
+        return Err((2, "--start-ts 必须早于 --end-ts".to_string()));
+    }
     let dataset = {
         let conn = db.lock();
         crate::backtest::api::load_dataset(&conn, &symbols, &interval, start_ts, end_ts)
@@ -1599,6 +1731,25 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         start_ts,
         end_ts,
         timeframe: interval,
+        initial_equity: options.equity.unwrap_or(45.0),
+        margin_pct: options.margin_pct.unwrap_or(20.0),
+        leverage: options.leverage.unwrap_or(10.0),
+        max_positions: options.max_positions.unwrap_or(4),
+        max_same_direction: options
+            .max_same_direction
+            .unwrap_or_else(|| options.max_positions.unwrap_or(4)),
+        max_hold_bars: options.hold_bars.unwrap_or(0),
+        global_stop_pct: options.stop_pct.unwrap_or(0.0),
+        take_profit_pct: options.tp_pct.unwrap_or(0.0),
+        take_profit_rr: options.tp_rr.unwrap_or(0.0),
+        rescue_enabled: options.rescue,
+        rescue_trigger_ratio: options.rescue_trigger.unwrap_or(0.2),
+        rescue_add_ratio: options.rescue_add.unwrap_or(0.3),
+        rescue_max_adds: options.rescue_max_adds.unwrap_or(1),
+        rescue_max_risk_pct: options.rescue_max_risk.unwrap_or(1.5),
+        profit_hedge_enabled: options.hedge,
+        profit_hedge_trigger_ratio: options.hedge_trigger.unwrap_or(0.2),
+        profit_hedge_ratio: options.hedge_ratio.unwrap_or(0.5),
         ..crate::backtest::RunConfig::default()
     };
     let result = crate::backtest::run(&dataset, &config).map_err(|error| (1, error))?;

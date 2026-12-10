@@ -312,16 +312,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '比例',
     hint: '对冲腿数量相对主仓的比例',
   },
-  profit_hedge_tp_pct: {
-    label: '对冲腿止盈',
-    unit: '%',
-    hint: '对冲腿自身的止盈价距离开仓价的比例',
-  },
-  profit_hedge_sl_pct: {
-    label: '对冲腿止损',
-    unit: '%',
-    hint: '对冲腿自身的止损价距离开仓价的比例',
-  },
   daily_loss_limit_pct: { label: '日内亏损上限', unit: '%', hint: '触发后当日停止开新仓' },
   max_drawdown_pct: { label: '最大回撤', unit: '%', hint: '基于权益峰值' },
   consecutive_loss_limit: { label: '连亏熔断', unit: '笔', hint: '连续亏损达到该笔数就暂停开新仓' },

@@ -29,6 +29,9 @@ struct Position {
     tp_pct: f64,
     entry_fee: f64,
     funding: f64,
+    rescue_adds: usize,
+    /// 反向对冲腿标记与父仓 key；主仓为 None。
+    parent_key: Option<String>,
 
     model_version: String,
     factor_scores: Vec<(String, f64)>,
@@ -93,7 +96,10 @@ pub fn run_with_cancel(
             let Some(side) = side_of(entry.signal.action) else {
                 continue;
             };
-            if positions.contains_key(&entry.signal.symbol) {
+            if positions
+                .values()
+                .any(|position| position.symbol == entry.signal.symbol && position.parent_key.is_none())
+            {
                 continue;
             }
             let Some(bar) = dataset.bar_at(&entry.signal.symbol, ts) else {
@@ -107,12 +113,17 @@ pub fn run_with_cancel(
             if opening_price <= 0.0 {
                 continue;
             }
-            if positions.len() >= config.max_positions {
+            if positions
+                .values()
+                .filter(|position| position.parent_key.is_none())
+                .count()
+                >= config.max_positions
+            {
                 continue;
             }
             let same_direction = positions
                 .values()
-                .filter(|position| position.side == side)
+                .filter(|position| position.parent_key.is_none() && position.side == side)
                 .count();
             if same_direction >= config.max_same_direction {
                 continue;
@@ -140,7 +151,10 @@ pub fn run_with_cancel(
                 Side::Long => opening_price * (1.0 - stop_pct / 100.0),
                 Side::Short => opening_price * (1.0 + stop_pct / 100.0),
             };
-            let tp_pct = config.take_profit_pct.max(0.0);
+            let mut tp_pct = config.take_profit_pct.max(0.0);
+            if tp_pct <= 0.0 && config.take_profit_rr > 0.0 {
+                tp_pct = stop_pct * config.take_profit_rr;
+            }
             let tp_price = if tp_pct > 0.0 {
                 match side {
                     Side::Long => opening_price * (1.0 + tp_pct / 100.0),
@@ -168,6 +182,8 @@ pub fn run_with_cancel(
                     tp_pct,
                     entry_fee,
                     funding: 0.0,
+                    rescue_adds: 0,
+                    parent_key: None,
 
                     model_version: config.model_version.clone(),
                     factor_scores: entry.signal.factor_scores.clone(),
@@ -188,12 +204,13 @@ pub fn run_with_cancel(
             }
         }
 
-        let symbols: Vec<String> = positions.keys().cloned().collect();
-        for symbol in symbols {
-            let Some(bar) = dataset.bar_at(&symbol, ts) else {
+        let keys: Vec<String> = positions.keys().cloned().collect();
+        for key in keys {
+            let Some(position) = positions.get(&key) else {
                 continue;
             };
-            let Some(position) = positions.get(&symbol) else {
+            let symbol = position.symbol.clone();
+            let Some(bar) = dataset.bar_at(&symbol, ts) else {
                 continue;
             };
             let mut peak = position.peak;
@@ -246,57 +263,74 @@ pub fn run_with_cancel(
             }
 
             if let Some((price, reason)) = exit {
-                let Some(position) = positions.remove(&symbol) else {
+                let Some(position) = positions.remove(&key) else {
                     continue;
                 };
-                let exit_price = costs::fill_price(price, position.side, false, &config.costs);
-                let exit_fee = costs::fee(position.qty * exit_price, config.costs.taker_bps);
-                let gross = (exit_price - position.entry) * position.qty * position.side.sign();
-                let pnl = gross - position.entry_fee - exit_fee - position.funding;
-                wallet += gross - exit_fee - position.funding;
-                let mfe_pct =
-                    ((peak - position.entry) / position.entry * position.side.sign() * 100.0)
-                        .max(0.0);
-                let mae_pct =
-                    ((trough - position.entry) / position.entry * position.side.sign() * 100.0)
-                        .min(0.0);
-                trades.push(Trade {
-                    symbol: position.symbol.clone(),
-                    side: position.side,
-                    entry_ts: position.entry_ts,
-                    exit_ts: ts,
-                    entry: position.entry,
-                    exit: exit_price,
-                    qty: position.qty,
-                    notional: position.notional,
-                    leverage: config.leverage.max(1.0),
-                    margin: position.margin,
-                    pnl,
-                    pnl_pct: if position.margin > 0.0 {
-                        pnl / position.margin * 100.0
-                    } else {
-                        0.0
-                    },
-                    roi_pct: if position.notional > 0.0 {
-                        pnl / position.notional * 100.0
-                    } else {
-                        0.0
-                    },
-                    fees: position.entry_fee + exit_fee,
-                    funding: position.funding,
-                    bars: index.saturating_sub(position.entry_index),
-                    exit_reason: reason.into(),
-                    stop_pct: position.stop_pct,
-                    tp_pct: position.tp_pct,
-                    model_version: position.model_version.clone(),
-
-                    factor_scores: position.factor_scores.clone(),
-                    mfe_pct,
-                    mae_pct,
-                });
-            } else if let Some(position) = positions.get_mut(&symbol) {
-                position.peak = peak;
-                position.trough = trough;
+                let is_main = position.parent_key.is_none();
+                let bars = index.saturating_sub(position.entry_index);
+                let (trade, cash) = settle(position, price, ts, bars, reason, peak, trough, config);
+                wallet += cash;
+                trades.push(trade);
+                // 主仓离场后，反向对冲腿立即按同一价格离场，避免裸反向仓。
+                if is_main {
+                    let hedge_keys: Vec<String> = positions
+                        .iter()
+                        .filter(|(_, other)| other.parent_key.as_deref() == Some(key.as_str()))
+                        .map(|(hedge_key, _)| hedge_key.clone())
+                        .collect();
+                    for hedge_key in hedge_keys {
+                        let Some(hedge) = positions.remove(&hedge_key) else {
+                            continue;
+                        };
+                        let bars = index.saturating_sub(hedge.entry_index);
+                        let (trade, cash) = settle(
+                            hedge,
+                            price,
+                            ts,
+                            bars,
+                            "hedge_orphan",
+                            peak,
+                            trough,
+                            config,
+                        );
+                        wallet += cash;
+                        trades.push(trade);
+                    }
+                }
+            } else {
+                let other_margin: f64 = positions
+                    .iter()
+                    .filter(|(other, _)| other.as_str() != key.as_str())
+                    .map(|(_, position)| position.margin)
+                    .sum();
+                let has_hedge = positions
+                    .values()
+                    .any(|other| other.parent_key.as_deref() == Some(key.as_str()));
+                let mut hedge: Option<Position> = None;
+                if let Some(position) = positions.get_mut(&key) {
+                    if position.parent_key.is_none() {
+                        // 救援腿：接近止损但尚未触发时同向加仓，合并均价并守住原止损。
+                        let rescue_fee =
+                            maybe_add_rescue(position, bar, config, wallet, other_margin);
+                        wallet -= rescue_fee;
+                        if !has_hedge {
+                            hedge = maybe_open_hedge(
+                                position,
+                                bar,
+                                config,
+                                wallet,
+                                other_margin,
+                                index,
+                            );
+                        }
+                    }
+                    position.peak = peak;
+                    position.trough = trough;
+                }
+                if let Some(position) = hedge {
+                    wallet -= position.entry_fee;
+                    positions.insert(format!("{key}#hedge"), position);
+                }
             }
         }
 
@@ -308,8 +342,19 @@ pub fn run_with_cancel(
             let signal_as_of = timeline[signal_index];
             match crate::backtest::strategy::signals_at(dataset, config, signal_as_of) {
                 Ok(signals) => {
-                    for signal in signals.values() {
-                        if positions.contains_key(&signal.symbol)
+                    // 所有标的参与竞争：按模型评分从高到低排队，分数相同按标的名稳定排序。
+                    let mut ranked: Vec<&Signal> = signals.values().collect();
+                    ranked.sort_by(|left, right| {
+                        right
+                            .score
+                            .total_cmp(&left.score)
+                            .then_with(|| left.symbol.cmp(&right.symbol))
+                    });
+                    for signal in ranked {
+                        let has_main = positions.values().any(|position| {
+                            position.parent_key.is_none() && position.symbol == signal.symbol
+                        });
+                        if has_main
                             || pending
                                 .iter()
                                 .any(|entry| entry.signal.symbol == signal.symbol)
@@ -341,53 +386,31 @@ pub fn run_with_cancel(
 
     // 强制平掉未平仓，避免“回测结束仍有浮盈”的虚假收益。
     if let Some(last_ts) = timeline.last().copied() {
-        let symbols: Vec<String> = positions.keys().cloned().collect();
-        for symbol in symbols {
-            let Some(bar) = dataset.bar_at(&symbol, last_ts) else {
+        let keys: Vec<String> = positions.keys().cloned().collect();
+        let last_index = timeline.len().saturating_sub(1);
+        for key in keys {
+            let Some(position) = positions.get(&key) else {
                 continue;
             };
-            let Some(position) = positions.remove(&symbol) else {
+            let Some(bar) = dataset.bar_at(&position.symbol, last_ts) else {
                 continue;
             };
-            let exit_price = costs::fill_price(bar.close, position.side, false, &config.costs);
-            let exit_fee = costs::fee(position.qty * exit_price, config.costs.taker_bps);
-            let gross = (exit_price - position.entry) * position.qty * position.side.sign();
-            let pnl = gross - position.entry_fee - exit_fee - position.funding;
-            wallet += gross - exit_fee - position.funding;
-            trades.push(Trade {
-                symbol: position.symbol.clone(),
-                side: position.side,
-                entry_ts: position.entry_ts,
-                exit_ts: last_ts,
-                entry: position.entry,
-                exit: exit_price,
-                qty: position.qty,
-                notional: position.notional,
-                leverage: config.leverage.max(1.0),
-                margin: position.margin,
-                pnl,
-                pnl_pct: if position.margin > 0.0 {
-                    pnl / position.margin * 100.0
-                } else {
-                    0.0
-                },
-                roi_pct: if position.notional > 0.0 {
-                    pnl / position.notional * 100.0
-                } else {
-                    0.0
-                },
-                fees: position.entry_fee + exit_fee,
-                funding: position.funding,
-                bars: 0,
-                exit_reason: "end_of_backtest".into(),
-                stop_pct: position.stop_pct,
-                tp_pct: position.tp_pct,
-                model_version: position.model_version.clone(),
-
-                factor_scores: position.factor_scores.clone(),
-                mfe_pct: 0.0,
-                mae_pct: 0.0,
-            });
+            let Some(position) = positions.remove(&key) else {
+                continue;
+            };
+            let bars = last_index.saturating_sub(position.entry_index);
+            let (trade, cash) = settle(
+                position,
+                bar.close,
+                last_ts,
+                bars,
+                "end_of_backtest",
+                bar.high,
+                bar.low,
+                config,
+            );
+            wallet += cash;
+            trades.push(trade);
         }
     }
 
@@ -430,6 +453,248 @@ fn gap_price(open: f64, trigger: f64, side: Side, adverse: bool) -> f64 {
     }
 }
 
+/// 按给定价格结算仓位，返回成交记录与应回补到钱包的现金。
+fn settle(
+    position: Position,
+    price: f64,
+    ts: i64,
+    bars: usize,
+    reason: &str,
+    peak: f64,
+    trough: f64,
+    config: &RunConfig,
+) -> (Trade, f64) {
+    let exit_price = costs::fill_price(price, position.side, false, &config.costs);
+    let exit_fee = costs::fee(position.qty * exit_price, config.costs.taker_bps);
+    let gross = (exit_price - position.entry) * position.qty * position.side.sign();
+    let pnl = gross - position.entry_fee - exit_fee - position.funding;
+    let mfe_pct =
+        ((peak - position.entry) / position.entry * position.side.sign() * 100.0).max(0.0);
+    let mae_pct =
+        ((trough - position.entry) / position.entry * position.side.sign() * 100.0).min(0.0);
+    let hedge_leg = position.parent_key.is_some();
+    let trade = Trade {
+        symbol: position.symbol.clone(),
+        side: position.side,
+        entry_ts: position.entry_ts,
+        exit_ts: ts,
+        entry: position.entry,
+        exit: exit_price,
+        qty: position.qty,
+        notional: position.notional,
+        leverage: config.leverage.max(1.0),
+        margin: position.margin,
+        pnl,
+        pnl_pct: if position.margin > 0.0 {
+            pnl / position.margin * 100.0
+        } else {
+            0.0
+        },
+        roi_pct: if position.notional > 0.0 {
+            pnl / position.notional * 100.0
+        } else {
+            0.0
+        },
+        fees: position.entry_fee + exit_fee,
+        funding: position.funding,
+        bars,
+        exit_reason: reason.into(),
+        stop_pct: position.stop_pct,
+        tp_pct: position.tp_pct,
+        model_version: position.model_version.clone(),
+        rescue_adds: position.rescue_adds,
+        hedge_leg,
+
+        factor_scores: position.factor_scores.clone(),
+        mfe_pct,
+        mae_pct,
+    };
+    (trade, gross - exit_fee - position.funding)
+}
+
+/// 盈利接近止盈时开反向对冲腿；返回新仓位（手续费由调用方扣减）。
+fn maybe_open_hedge(
+    position: &Position,
+    bar: &crate::backtest::data::Bar,
+    config: &RunConfig,
+    wallet: f64,
+    other_margin: f64,
+    index: usize,
+) -> Option<Position> {
+    if !config.profit_hedge_enabled
+        || config.profit_hedge_ratio <= 0.0
+        || position.tp_price <= 0.0
+    {
+        return None;
+    }
+    let reward = (position.tp_price - position.entry).abs();
+    if !reward.is_finite() || reward <= 0.0 {
+        return None;
+    }
+    // 用 bar 的有利极端价判断是否进入“剩余距离 ≤ ratio”的触发区。
+    let mark = match position.side {
+        Side::Long => bar.high,
+        Side::Short => bar.low,
+    };
+    if !mark.is_finite() || mark <= 0.0 {
+        return None;
+    }
+    let remaining = (position.tp_price - mark).abs() / reward;
+    let on_profit_side = match position.side {
+        Side::Long => mark > position.entry && mark < position.tp_price,
+        Side::Short => mark < position.entry && mark > position.tp_price,
+    };
+    if !on_profit_side || remaining > config.profit_hedge_trigger_ratio {
+        return None;
+    }
+    let side = match position.side {
+        Side::Long => Side::Short,
+        Side::Short => Side::Long,
+    };
+    let entry_price = costs::fill_price(bar.close, side, true, &config.costs);
+    if entry_price <= 0.0 {
+        return None;
+    }
+    let qty = position.qty * config.profit_hedge_ratio;
+    if !qty.is_finite() || qty <= 0.0 {
+        return None;
+    }
+    let notional = qty * entry_price;
+    let margin = notional / config.leverage.max(1.0);
+    if other_margin + position.margin + margin > wallet * 0.95 {
+        return None;
+    }
+    // 对冲腿继承主仓的止损/止盈百分比，不再使用固定的 1%/2%。
+    if !position.entry.is_finite() || position.entry <= 0.0 {
+        return None;
+    }
+    let stop_pct = (position.entry - position.stop_price).abs() / position.entry * 100.0;
+    let tp_pct = if position.tp_price > 0.0 {
+        (position.tp_price - position.entry).abs() / position.entry * 100.0
+    } else {
+        0.0
+    };
+    let (stop_price, tp_price) = match side {
+        Side::Long => (
+            entry_price * (1.0 - stop_pct / 100.0),
+            if tp_pct > 0.0 {
+                entry_price * (1.0 + tp_pct / 100.0)
+            } else {
+                0.0
+            },
+        ),
+        Side::Short => (
+            entry_price * (1.0 + stop_pct / 100.0),
+            if tp_pct > 0.0 {
+                entry_price * (1.0 - tp_pct / 100.0)
+            } else {
+                0.0
+            },
+        ),
+    };
+    Some(Position {
+        symbol: position.symbol.clone(),
+        side,
+        entry: entry_price,
+        qty,
+        notional,
+        margin,
+        entry_ts: bar.close_time,
+        entry_index: index,
+        stop_price,
+        tp_price,
+        stop_pct,
+        tp_pct,
+        entry_fee: costs::fee(notional, config.costs.taker_bps),
+        funding: 0.0,
+        rescue_adds: 0,
+        parent_key: Some(position.symbol.clone()),
+        model_version: config.model_version.clone(),
+        factor_scores: Vec::new(),
+        peak: entry_price,
+        trough: entry_price,
+    })
+}
+/// 亏损接近止损时补同向救援腿；返回本次新增的开仓手续费。
+fn maybe_add_rescue(
+    position: &mut Position,
+    bar: &crate::backtest::data::Bar,
+    config: &RunConfig,
+    wallet: f64,
+    other_margin: f64,
+) -> f64 {
+    if !config.rescue_enabled
+        || position.rescue_adds >= config.rescue_max_adds
+        || config.rescue_add_ratio <= 0.0
+    {
+        return 0.0;
+    }
+    let risk = (position.entry - position.stop_price).abs();
+    if !risk.is_finite() || risk <= 0.0 {
+        return 0.0;
+    }
+    let trigger = match position.side {
+        Side::Long => position.stop_price + risk * config.rescue_trigger_ratio,
+        Side::Short => position.stop_price - risk * config.rescue_trigger_ratio,
+    };
+    let touched = match position.side {
+        Side::Long => bar.low <= trigger && bar.low > position.stop_price,
+        Side::Short => bar.high >= trigger && bar.high < position.stop_price,
+    };
+    if !touched {
+        return 0.0;
+    }
+    let add_qty = position.qty * config.rescue_add_ratio;
+    if !add_qty.is_finite() || add_qty <= 0.0 {
+        return 0.0;
+    }
+    let add_price = match position.side {
+        Side::Long => bar.open.min(trigger),
+        Side::Short => bar.open.max(trigger),
+    };
+    if !add_price.is_finite() || add_price <= 0.0 {
+        return 0.0;
+    }
+    let leverage = config.leverage.max(1.0);
+    let add_notional = add_qty * add_price;
+    let add_margin = add_notional / leverage;
+    if other_margin + position.margin + add_margin > wallet * 0.95 {
+        return 0.0;
+    }
+    let new_qty = position.qty + add_qty;
+    let new_entry = (position.qty * position.entry + add_qty * add_price) / new_qty;
+    let projected_loss = (new_entry - position.stop_price).abs() * new_qty;
+    // 与实盘一致：按当前权益（回测里用钱包现金近似）计算风险上限。
+    let max_loss = wallet * config.rescue_max_risk_pct / 100.0;
+    if projected_loss > max_loss {
+        return 0.0;
+    }
+    let fee = costs::fee(add_notional, config.costs.taker_bps);
+    // 止损价保持原风险上限不动；止盈按新均价和原止盈百分比重算。
+    let old_entry = position.entry;
+    let old_tp = position.tp_price;
+    let tp_pct = if old_tp > 0.0 && old_entry > 0.0 {
+        (old_tp - old_entry).abs() / old_entry
+    } else {
+        0.0
+    };
+    position.qty = new_qty;
+    position.entry = new_entry;
+    position.notional += add_notional;
+    position.margin += add_margin;
+    position.entry_fee += fee;
+    position.rescue_adds += 1;
+    if tp_pct > 0.0 {
+        position.tp_price = match position.side {
+            Side::Long => new_entry * (1.0 + tp_pct),
+            Side::Short => new_entry * (1.0 - tp_pct),
+        };
+    }
+    // 报告里的实际止损距离按新均价折算；止损触发价本身不变。
+    position.stop_pct = (new_entry - position.stop_price).abs() / new_entry * 100.0;
+    fee
+}
+
 fn funding_between(
     dataset: &Dataset,
     positions: &BTreeMap<String, Position>,
@@ -441,7 +706,8 @@ fn funding_between(
     if ts <= previous_ts {
         return rates;
     }
-    for symbol in positions.keys() {
+    for position in positions.values() {
+        let symbol = position.symbol.as_str();
         let from_points = dataset
             .funding
             .get(symbol)
@@ -464,7 +730,7 @@ fn funding_between(
             }
         };
         if rate != 0.0 {
-            rates.insert(symbol.clone(), rate);
+            rates.insert(position.symbol.clone(), rate);
         }
     }
     rates
@@ -543,5 +809,116 @@ mod tests {
         let costs = Costs::default();
         assert!(costs.taker_bps > 0.0);
         assert!(costs.maintenance_margin_rate > 0.0);
+    }
+
+    fn sample_position() -> Position {
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            entry: 100.0,
+            qty: 1.0,
+            notional: 100.0,
+            margin: 33.333,
+            entry_ts: 0,
+            entry_index: 0,
+            stop_price: 90.0,
+            tp_price: 120.0,
+            stop_pct: 10.0,
+            tp_pct: 20.0,
+            entry_fee: 0.05,
+            funding: 0.0,
+            rescue_adds: 0,
+            parent_key: None,
+            model_version: "test".into(),
+            factor_scores: Vec::new(),
+            peak: 100.0,
+            trough: 100.0,
+        }
+    }
+
+    fn sample_bar(open: f64, high: f64, low: f64, close: f64) -> Bar {
+        Bar {
+            open_time: 0,
+            close_time: 3_600_000,
+            open,
+            high,
+            low,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn rescue_adds_near_stop_and_merges_average_entry() {
+        let mut position = sample_position();
+        let bar = sample_bar(94.0, 95.0, 92.0, 93.0);
+        let config = RunConfig {
+            rescue_enabled: true,
+            rescue_max_risk_pct: 10.0,
+            ..RunConfig::default()
+        };
+        let fee = maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0);
+        assert!(fee > 0.0);
+        assert_eq!(position.rescue_adds, 1);
+        assert!((position.qty - 1.3).abs() < 1e-9);
+        let new_entry = (100.0 * 1.0 + 92.0 * 0.3) / 1.3;
+        assert!((position.entry - new_entry).abs() < 1e-9);
+        // 止损价不动，止盈保持原 20% 距离按新均价重算。
+        assert_eq!(position.stop_price, 90.0);
+        assert!((position.tp_price - new_entry * 1.2).abs() < 1e-9);
+        assert!(
+            (position.stop_pct - (new_entry - 90.0).abs() / new_entry * 100.0).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn rescue_respects_max_adds_and_risk_cap() {
+        let mut position = sample_position();
+        let bar = sample_bar(94.0, 95.0, 92.0, 93.0);
+        let mut config = RunConfig {
+            rescue_enabled: true,
+            rescue_max_risk_pct: 0.05,
+            ..RunConfig::default()
+        };
+        assert_eq!(maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0), 0.0);
+
+        config.rescue_max_risk_pct = 10.0;
+        position.rescue_adds = 1;
+        assert_eq!(maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn profit_hedge_opens_opposite_leg_near_take_profit() {
+        let position = sample_position();
+        let bar = sample_bar(116.0, 118.0, 115.0, 117.0);
+        let config = RunConfig {
+            profit_hedge_enabled: true,
+            ..RunConfig::default()
+        };
+        let hedge = maybe_open_hedge(&position, &bar, &config, 1_000.0, 0.0, 5).unwrap();
+        assert_eq!(hedge.side, Side::Short);
+        assert!((hedge.qty - 0.5).abs() < 1e-9);
+        assert_eq!(hedge.parent_key.as_deref(), Some("BTCUSDT"));
+        // 主仓止损 10%、止盈 20%，子腿按自身成交价反向继承。
+        assert!((hedge.stop_pct - 10.0).abs() < 1e-9);
+        assert!((hedge.tp_pct - 20.0).abs() < 1e-9);
+        assert!((hedge.stop_price - hedge.entry * 1.1).abs() < 1e-9);
+        assert!((hedge.tp_price - hedge.entry * 0.8).abs() < 1e-9);
+        assert!(hedge.tp_price < hedge.entry);
+        assert!(hedge.stop_price > hedge.entry);
+    }
+
+    #[test]
+    fn profit_hedge_requires_trigger_and_enabled_flag() {
+        let position = sample_position();
+        let far = sample_bar(110.0, 111.0, 109.0, 110.0);
+        let mut config = RunConfig {
+            profit_hedge_enabled: true,
+            ..RunConfig::default()
+        };
+        assert!(maybe_open_hedge(&position, &far, &config, 1_000.0, 0.0, 1).is_none());
+        let near = sample_bar(116.0, 118.0, 115.0, 117.0);
+        config.profit_hedge_enabled = false;
+        assert!(maybe_open_hedge(&position, &near, &config, 1_000.0, 0.0, 1).is_none());
     }
 }

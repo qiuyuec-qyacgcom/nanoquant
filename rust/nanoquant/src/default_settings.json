@@ -121,8 +121,6 @@
     "profit_hedge_enabled": false,
     "profit_hedge_trigger_ratio": 0.2,
     "profit_hedge_ratio": 0.5,
-    "profit_hedge_tp_pct": 1.0,
-    "profit_hedge_sl_pct": 2.0,
 
     "loss_signature": {
       "enabled": true

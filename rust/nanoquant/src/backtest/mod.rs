@@ -77,6 +77,9 @@ pub struct RunConfig {
     pub global_stop_pct: f64,
     /// 0 = 不启用固定止盈（由模型止损/超时管理）。
     pub take_profit_pct: f64,
+    /// >0 时按 `止损距离 × 该倍数` 设置止盈（与实盘 min_reward_risk_ratio 对齐）。
+    #[serde(default)]
+    pub take_profit_rr: f64,
     pub costs: costs::Costs,
     pub execution: Execution,
     pub model_version: String,
@@ -91,6 +94,43 @@ pub struct RunConfig {
     pub signal_shift_bars: usize,
     /// 参数/策略/模型试验次数，用于 Deflated Sharpe。
     pub trials: usize,
+    /// 救援腿：亏损接近止损时同向加仓。
+    #[serde(default)]
+    pub rescue_enabled: bool,
+    #[serde(default = "default_rescue_trigger")]
+    pub rescue_trigger_ratio: f64,
+    #[serde(default = "default_rescue_add")]
+    pub rescue_add_ratio: f64,
+    #[serde(default = "default_rescue_max_adds")]
+    pub rescue_max_adds: usize,
+    #[serde(default = "default_rescue_max_risk")]
+    pub rescue_max_risk_pct: f64,
+    /// 盈利对冲腿：接近止盈时反向开仓，与实盘 profit_hedge 对齐。
+    #[serde(default)]
+    pub profit_hedge_enabled: bool,
+    #[serde(default = "default_hedge_trigger")]
+    pub profit_hedge_trigger_ratio: f64,
+    #[serde(default = "default_hedge_ratio")]
+    pub profit_hedge_ratio: f64,
+}
+
+fn default_rescue_trigger() -> f64 {
+    0.2
+}
+fn default_rescue_add() -> f64 {
+    0.3
+}
+fn default_rescue_max_adds() -> usize {
+    1
+}
+fn default_rescue_max_risk() -> f64 {
+    1.5
+}
+fn default_hedge_trigger() -> f64 {
+    0.2
+}
+fn default_hedge_ratio() -> f64 {
+    0.5
 }
 
 impl Default for RunConfig {
@@ -108,6 +148,7 @@ impl Default for RunConfig {
             max_hold_bars: 0,
             global_stop_pct: 0.0,
             take_profit_pct: 0.0,
+            take_profit_rr: 0.0,
             costs: costs::Costs::default(),
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
@@ -116,6 +157,14 @@ impl Default for RunConfig {
             decision_interval: 1,
             signal_shift_bars: 0,
             trials: 1,
+            rescue_enabled: false,
+            rescue_trigger_ratio: default_rescue_trigger(),
+            rescue_add_ratio: default_rescue_add(),
+            rescue_max_adds: default_rescue_max_adds(),
+            rescue_max_risk_pct: default_rescue_max_risk(),
+            profit_hedge_enabled: false,
+            profit_hedge_trigger_ratio: default_hedge_trigger(),
+            profit_hedge_ratio: default_hedge_ratio(),
         }
     }
 }
@@ -143,6 +192,12 @@ pub struct Trade {
     pub stop_pct: f64,
     pub tp_pct: f64,
     pub model_version: String,
+    /// 该仓在持仓期间触发的同向救援加仓次数（合并进主仓）。
+    #[serde(default)]
+    pub rescue_adds: usize,
+    /// 是否为盈利对冲子腿。
+    #[serde(default)]
+    pub hedge_leg: bool,
 
     pub factor_scores: Vec<(String, f64)>,
     pub mfe_pct: f64,

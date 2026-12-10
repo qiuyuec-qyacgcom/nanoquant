@@ -107,8 +107,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
         'profit_hedge_enabled',
         'profit_hedge_trigger_ratio',
         'profit_hedge_ratio',
-        'profit_hedge_tp_pct',
-        'profit_hedge_sl_pct',
       ],
     },
     {
