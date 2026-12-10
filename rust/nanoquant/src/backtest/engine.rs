@@ -73,6 +73,8 @@ pub fn run_with_cancel(
         return Err("回测时间范围内没有 K 线".into());
     }
     let data_hash = dataset.hash();
+    // ensemble 模式每次运行都重置分数校准与切片缓存，避免复用上一次运行的状态。
+    crate::backtest::runtime_replay::begin_run(dataset, config);
     let mut wallet = config.initial_equity;
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     let mut pending: Vec<PendingEntry> = Vec::new();

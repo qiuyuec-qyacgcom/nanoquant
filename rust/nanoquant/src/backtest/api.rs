@@ -21,7 +21,7 @@ use crate::backtest::costs::Costs;
 use crate::backtest::data::{Bar, Dataset, FundingPoint, OiPoint};
 use crate::backtest::grid::GridSpec;
 use crate::backtest::walkforward::WalkForwardConfig;
-use crate::backtest::{Execution, RunConfig};
+use crate::backtest::{EntryMode, Execution, RunConfig};
 use crate::db::Db;
 
 type ApiError = (StatusCode, Json<Value>);
@@ -86,6 +86,8 @@ struct RunRequest {
     execution: Option<Execution>,
     #[serde(default = "default_model_version")]
     model_version: String,
+    #[serde(default)]
+    entry_mode: EntryMode,
     #[serde(default)]
     allow_partial_universe: bool,
     #[serde(default = "default_decision_interval")]
@@ -400,6 +402,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),
         model_params: Default::default(),
+        entry_mode: request.entry_mode,
         allow_partial_universe: request.allow_partial_universe,
         decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,

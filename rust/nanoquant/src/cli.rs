@@ -103,6 +103,7 @@ struct Options {
     out: Option<String>,
 
     interval: Option<String>,
+    entry_mode: Option<String>,
     symbols: Option<String>,
     bars: Option<i64>,
     equity: Option<f64>,
@@ -167,6 +168,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut scope = "repo".to_string();
 
     let mut interval = None;
+    let mut entry_mode = None;
     let mut symbols = None;
     let mut bars = None;
     let mut equity = None;
@@ -309,6 +311,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--interval" => {
                 index += 1;
                 interval = argv.get(index).cloned();
+            }
+            "--entry-mode" => {
+                index += 1;
+                entry_mode = argv.get(index).cloned();
             }
             "--symbols" => {
                 index += 1;
@@ -474,6 +480,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         manifest,
         scope,
         interval,
+        entry_mode,
         symbols,
         bars,
         equity,
@@ -1731,6 +1738,13 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         start_ts,
         end_ts,
         timeframe: interval,
+        entry_mode: match options.entry_mode.as_deref() {
+            None | Some("model") => crate::backtest::EntryMode::Model,
+            Some("ensemble") => crate::backtest::EntryMode::Ensemble,
+            Some(other) => {
+                return Err((2, format!("不支持的开仓模式: {other}，可选 model/ensemble")))
+            }
+        },
         initial_equity: options.equity.unwrap_or(45.0),
         margin_pct: options.margin_pct.unwrap_or(20.0),
         leverage: options.leverage.unwrap_or(10.0),

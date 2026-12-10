@@ -1649,7 +1649,7 @@ const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 /// 逆势/事件型策略：方向由反转或事件驱动，不做趋势方向的二次确认。
 /// 这些策略本来就是"上涨中抓回调做空、下跌中抓反弹做多"，
 /// 用趋势门禁压制它们会把做空供给全部掐掉。
-fn reversion_like_strategy(strategy_type: &str) -> bool {
+pub(crate) fn reversion_like_strategy(strategy_type: &str) -> bool {
     matches!(
         strategy_type,
         "mean_reversion"
@@ -1670,7 +1670,7 @@ fn reversion_like_strategy(strategy_type: &str) -> bool {
 /// 同向的子集胜率与盈亏都最差，因子研究也显示 24h 动量更像反转特征。
 /// 方向交由策略与模型自身判断。
 /// 返回 Some(原因) 表示拒绝；None 表示放行。
-fn direction_guard_reject(
+pub(crate) fn direction_guard_reject(
     side: &str,
     strategy_type: &str,
     regime: crate::entry_strategies::MarketRegime,

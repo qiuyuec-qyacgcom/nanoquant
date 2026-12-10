@@ -75,6 +75,20 @@ pub fn signals_at(
     config: &RunConfig,
     as_of: i64,
 ) -> Result<BTreeMap<String, Signal>, String> {
+    match config.entry_mode {
+        crate::backtest::EntryMode::Model => model_signals_at(dataset, config, as_of),
+        crate::backtest::EntryMode::Ensemble => {
+            crate::backtest::runtime_replay::signals_at(dataset, config, as_of)
+        }
+    }
+}
+
+/// 单模型方向信号；供 model 模式与 ensemble 模式的 nq_qxqy 候选共用。
+pub(crate) fn model_signals_at(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_of: i64,
+) -> Result<BTreeMap<String, Signal>, String> {
     let params_key = serde_json::to_string(&config.model_params).unwrap_or_default();
     let cache_key = format!(
         "{}|{}|{}|{}|{:.6}|{}",

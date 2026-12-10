@@ -9,6 +9,7 @@ pub mod engine;
 pub mod grid;
 pub mod import;
 pub mod metrics;
+pub mod runtime_replay;
 pub mod store;
 pub mod strategy;
 pub mod walkforward;
@@ -16,6 +17,17 @@ pub mod walkforward;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+/// 开仓信号来源：内置模型，或线上 runtime 的多策略竞争。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryMode {
+    /// 只用 nq-qxqy 单模型方向（历史口径）。
+    #[default]
+    Model,
+    /// 16 策略竞争 + 分数校准 + regime/入场闸门；AI、新闻、败率门禁因缺历史数据放行。
+    Ensemble,
+}
 
 /// 方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +98,9 @@ pub struct RunConfig {
     /// 门禁使用的候选参数；空表示模型默认参数。
     #[serde(default)]
     pub model_params: BTreeMap<String, f64>,
+    /// 开仓信号来源；缺省保持单模型口径。
+    #[serde(default)]
+    pub entry_mode: EntryMode,
     /// 允许历史 universe 未覆盖回测起点时继续（近似模式，结果会带幸存者偏差）。
     pub allow_partial_universe: bool,
     /// 决策周期 bar 数：5m 回测可设 12，只在每小时收盘后调模型。
@@ -153,6 +168,7 @@ impl Default for RunConfig {
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
             model_params: BTreeMap::new(),
+            entry_mode: EntryMode::Model,
             allow_partial_universe: true,
             decision_interval: 1,
             signal_shift_bars: 0,
