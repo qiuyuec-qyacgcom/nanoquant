@@ -756,7 +756,7 @@ fn failing_current_symbols_are_replaced_by_top_candidates() {
 
     assert_eq!(plan.keep, owned(&["AAAUSDT"]));
     assert_eq!(plan.delete, owned(&["BBBUSDT"]));
-    assert_eq!(plan.add, owned(&["DDDUSDT"]), "应补入量能最强的候选");
+    assert_eq!(plan.add, owned(&["DDDUSDT"]), "应补入速度最快的候选");
     assert_eq!(plan.candidates, owned(&["DDDUSDT", "CCCUSDT"]));
     assert!(plan.held.is_empty());
 }
@@ -1064,7 +1064,7 @@ fn duplicate_current_symbols_are_deduplicated() {
 }
 
 #[test]
-fn candidates_are_sorted_by_volume_ratio_desc() {
+fn candidates_are_sorted_by_speed_score_desc() {
     let current = owned(&["AAAUSDT"]);
     let rows = vec![
         scanned("AAAUSDT", 1.0),

@@ -26,7 +26,7 @@ export const SETTING_CATEGORIES: readonly SettingCategoryDef[] = [
 
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', category: 'trade', label: '交易节奏与执行', hint: '扫描节奏、交易时段、最大持仓与下单方式' },
-  { id: 'symbol_scan', category: 'trade', label: '自动换池', hint: '自动换池、上市天数与盘口深度门槛' },
+  { id: 'symbol_scan', category: 'trade', label: '自动换池', hint: '全市场扫描、TP 速度评分与上市/深度门槛' },
   { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
   { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
   { id: 'risk', category: 'trade', label: '仓位与风控', hint: '保证金、杠杆、止损、熔断与执行成本' },

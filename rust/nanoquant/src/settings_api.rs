@@ -497,6 +497,19 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
         }
     }
+    // 换池滞后已移除：清掉旧库遗留的轮换状态，以及 last_result 里的待确认字段。
+    conn.execute(
+        "DELETE FROM engine_state WHERE key IN \
+         ('symbol_scan.candidate_streak','symbol_scan.removed_until','symbol_scan.added_at')",
+        [],
+    )
+    .map_err(|error| format!("清理换池滞后状态失败: {error}"))?;
+    conn.execute(
+        "UPDATE engine_state SET value=json_remove(value,'$.pending_confirm') \
+         WHERE key='symbol_scan.last_result' AND json_valid(value)",
+        [],
+    )
+    .map_err(|error| format!("清理换池待确认结果失败: {error}"))?;
     // 条件市价全量回退：把历史迁移留下的 stop_market 恢复为普通市价；
     // entry_trigger_* 已从默认配置移除，cleanup 会顺带清掉旧库残留键。
     let restored = conn
@@ -961,6 +974,23 @@ mod tests {
             [],
         )
         .unwrap();
+        for key in [
+            "symbol_scan.candidate_streak",
+            "symbol_scan.removed_until",
+            "symbol_scan.added_at",
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'{}',0)",
+                [key],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+             VALUES('symbol_scan.last_result','{\"pending_confirm\":[{\"symbol\":\"AAA\"}],\"relaxed\":false}',0)",
+            [],
+        )
+        .unwrap();
         cleanup_legacy_keys(&conn).unwrap();
         let strategy: Value = serde_json::from_str(
             &conn
@@ -986,6 +1016,27 @@ mod tests {
         assert_eq!(engine["reverse_entry"], json!(true), "活的运行开关必须保留");
         assert!(engine.get("legacy_dead").is_none());
         assert_eq!(engine["mode"], json!("live"));
+        let leftover_state: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM engine_state WHERE key IN \
+                 ('symbol_scan.candidate_streak','symbol_scan.removed_until','symbol_scan.added_at')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover_state, 0, "换池滞后状态必须清理");
+        let last: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='symbol_scan.last_result'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(last.get("pending_confirm").is_none());
+        assert_eq!(last["relaxed"], json!(false));
     }
 
     #[test]
@@ -1300,7 +1351,10 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["data"]["mode"], "demo", "旧库 paper 应迁移为 demo");
-        assert_eq!(body["data"]["max_symbols_per_cycle"], 12, "缺字段回退默认值");
+        assert_eq!(
+            body["data"]["max_symbols_per_cycle"], 12,
+            "缺字段回退默认值"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
