@@ -120,11 +120,10 @@ struct Options {
     hedge_ratio: Option<f64>,
     start_ts: Option<i64>,
     end_ts: Option<i64>,
-    rescue: bool,
-    rescue_trigger: Option<f64>,
-    rescue_add: Option<f64>,
-    rescue_max_adds: Option<usize>,
-    rescue_max_risk: Option<f64>,
+    loss_hedge: bool,
+    loss_hedge_trigger: Option<f64>,
+    loss_hedge_ratio: Option<f64>,
+    loss_hedge_stop_r: Option<f64>,
 
     symbol: Option<String>,
     orders: Option<i64>,
@@ -185,11 +184,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut hedge_ratio = None;
     let mut start_ts = None;
     let mut end_ts = None;
-    let mut rescue = false;
-    let mut rescue_trigger = None;
-    let mut rescue_add = None;
-    let mut rescue_max_adds = None;
-    let mut rescue_max_risk = None;
+    let mut loss_hedge = false;
+    let mut loss_hedge_trigger = None;
+    let mut loss_hedge_ratio = None;
+    let mut loss_hedge_stop_r = None;
 
     let mut symbol = None;
     let mut orders = None;
@@ -381,22 +379,18 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 end_ts = argv.get(index).and_then(|value| value.parse().ok());
             }
-            "--rescue" => rescue = true,
-            "--rescue-trigger" => {
+            "--loss-hedge" => loss_hedge = true,
+            "--loss-hedge-trigger" => {
                 index += 1;
-                rescue_trigger = argv.get(index).and_then(|value| value.parse().ok());
+                loss_hedge_trigger = argv.get(index).and_then(|value| value.parse().ok());
             }
-            "--rescue-add" => {
+            "--loss-hedge-ratio" => {
                 index += 1;
-                rescue_add = argv.get(index).and_then(|value| value.parse().ok());
+                loss_hedge_ratio = argv.get(index).and_then(|value| value.parse().ok());
             }
-            "--rescue-max-adds" => {
+            "--loss-hedge-stop-r" => {
                 index += 1;
-                rescue_max_adds = argv.get(index).and_then(|value| value.parse().ok());
-            }
-            "--rescue-max-risk" => {
-                index += 1;
-                rescue_max_risk = argv.get(index).and_then(|value| value.parse().ok());
+                loss_hedge_stop_r = argv.get(index).and_then(|value| value.parse().ok());
             }
 
             "--orders" => {
@@ -497,11 +491,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
         hedge_ratio,
         start_ts,
         end_ts,
-        rescue,
-        rescue_trigger,
-        rescue_add,
-        rescue_max_adds,
-        rescue_max_risk,
+        loss_hedge,
+        loss_hedge_trigger,
+        loss_hedge_ratio,
+        loss_hedge_stop_r,
 
         symbol,
         orders,
@@ -1756,14 +1749,13 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         global_stop_pct: options.stop_pct.unwrap_or(0.0),
         take_profit_pct: options.tp_pct.unwrap_or(0.0),
         take_profit_rr: options.tp_rr.unwrap_or(0.0),
-        rescue_enabled: options.rescue,
-        rescue_trigger_ratio: options.rescue_trigger.unwrap_or(0.2),
-        rescue_add_ratio: options.rescue_add.unwrap_or(0.3),
-        rescue_max_adds: options.rescue_max_adds.unwrap_or(1),
-        rescue_max_risk_pct: options.rescue_max_risk.unwrap_or(1.5),
         profit_hedge_enabled: options.hedge,
         profit_hedge_trigger_ratio: options.hedge_trigger.unwrap_or(0.2),
         profit_hedge_ratio: options.hedge_ratio.unwrap_or(0.5),
+        loss_hedge_enabled: options.loss_hedge,
+        loss_hedge_trigger_ratio: options.loss_hedge_trigger.unwrap_or(0.15),
+        loss_hedge_ratio: options.loss_hedge_ratio.unwrap_or(0.5),
+        loss_hedge_stop_r: options.loss_hedge_stop_r.unwrap_or(0.5),
         ..crate::backtest::RunConfig::default()
     };
     let result = crate::backtest::run(&dataset, &config).map_err(|error| (1, error))?;

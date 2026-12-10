@@ -257,43 +257,38 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'h',
     hint: '持仓超过该时长仍未止盈/止损时直接市价离场，避免水下仓位长期占用；0=关闭',
   },
-  rescue_enabled: {
-    label: '启用救援腿',
-    hint: '主仓亏损接近止损线时开同向救援腿；实盘并入主仓数量，模拟盘独立记录并管理',
-  },
-  rescue_trigger_ratio: {
-    label: '救援触发距离',
-    unit: '比例',
-    hint: '剩余止损距离 ≤ 该比例时触发（0.2 = 只剩 20% 止损空间）',
-  },
-  rescue_add_ratio: {
-    label: '救援腿数量',
-    unit: '比例',
-    hint: '救援腿数量相对主仓的比例（0.3 = 主仓的 30%）',
-  },
-  rescue_max_adds: {
-    label: '救援腿上限',
-    unit: '条',
-    hint: '每个主仓最多允许开几条救援腿',
-  },
-  rescue_max_risk_pct: {
-    label: '救援后亏损上限',
-    unit: '%',
-    hint: '合并主仓与救援腿后，按主仓止损价计算的亏损不得超过权益的该比例',
-  },
   profit_hedge_enabled: {
     label: '启用盈利对冲腿',
     hint: '主仓盈利接近止盈线时开反向腿：双向模式独立锁盈，单向模式退化为减仓',
   },
   profit_hedge_trigger_ratio: {
-    label: '对冲触发距离',
+    label: '盈利对冲触发距离',
     unit: '比例',
     hint: '剩余止盈距离 ≤ 该比例时触发（0.2 = 只剩 20% 止盈空间）',
   },
   profit_hedge_ratio: {
-    label: '对冲腿数量',
+    label: '盈利对冲腿数量',
     unit: '比例',
     hint: '对冲腿数量相对主仓的比例',
+  },
+  loss_hedge_enabled: {
+    label: '启用亏损对冲腿',
+    hint: '主仓亏损接近止损线时开反向对冲腿：双向模式独立持仓，单向模式退化为 reduce-only 减仓',
+  },
+  loss_hedge_trigger_ratio: {
+    label: '亏损对冲触发距离',
+    unit: '比例',
+    hint: '剩余止损距离 ≤ 该比例时触发（0.15 = 只剩 15% 止损空间）',
+  },
+  loss_hedge_ratio: {
+    label: '亏损对冲腿数量',
+    unit: '比例',
+    hint: '对冲腿数量相对主仓的比例（0.5 = 主仓的 50%）',
+  },
+  loss_hedge_stop_r: {
+    label: '对冲腿止损',
+    unit: 'R',
+    hint: '对冲腿自身止损距离，以主仓 R（开仓价到止损价）为单位',
   },
   daily_loss_limit_pct: { label: '日内亏损上限', unit: '%', hint: '触发后当日停止开新仓' },
   max_drawdown_pct: { label: '最大回撤', unit: '%', hint: '基于权益峰值' },

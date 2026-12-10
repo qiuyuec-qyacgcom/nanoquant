@@ -782,7 +782,7 @@ fn position_row(
     };
     let leverage = leverage.max(1.0);
     let tp_price = r.get::<_, f64>(9)?;
-    // 实盘救援腿已并入主仓，features.rescue_legs 是分腿账；前端据此在主仓下展开子腿。
+    // 历史救援腿已并入主仓，features.rescue_legs 是旧版分腿账；前端据此在主仓下展开子腿。
     let rescue_legs = serde_json::from_str::<Value>(features)
         .ok()
         .and_then(|value| value.get("rescue_legs").cloned())

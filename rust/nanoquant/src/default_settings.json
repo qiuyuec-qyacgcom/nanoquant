@@ -109,14 +109,13 @@
     "top_ratio_long_high_pct": 0.9,
     "max_hold_hours": 12.0,
 
-    "rescue_enabled": false,
-    "rescue_trigger_ratio": 0.2,
-    "rescue_add_ratio": 0.3,
-    "rescue_max_adds": 1,
-    "rescue_max_risk_pct": 1.5,
     "profit_hedge_enabled": false,
     "profit_hedge_trigger_ratio": 0.2,
     "profit_hedge_ratio": 0.5,
+    "loss_hedge_enabled": false,
+    "loss_hedge_trigger_ratio": 0.15,
+    "loss_hedge_ratio": 0.5,
+    "loss_hedge_stop_r": 0.5,
 
     "loss_signature": {
       "enabled": true

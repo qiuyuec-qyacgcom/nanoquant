@@ -2380,10 +2380,6 @@ impl EngineRuntime {
         if !cfg.any_enabled() {
             return Ok(Vec::new());
         }
-        let equity = snapshot.account.equity;
-        if !equity.is_finite() || equity <= 0.0 {
-            return Ok(Vec::new());
-        }
 
         struct LiveLegRow {
             id: i64,
@@ -2394,7 +2390,6 @@ impl EngineRuntime {
             sl: f64,
             tp: f64,
             leverage: f64,
-            score: f64,
             features: String,
         }
 
@@ -2403,7 +2398,7 @@ impl EngineRuntime {
                 .prepare(
                     "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
                      COALESCE(sl_price,0),COALESCE(tp_price,0),COALESCE(leverage,1),\
-                     COALESCE(signal_score,0),COALESCE(features,'') \
+                     COALESCE(features,'') \
                      FROM positions WHERE mode='live' AND status='open' AND qty>0 \
                      ORDER BY opened_at,id",
                 )
@@ -2419,8 +2414,7 @@ impl EngineRuntime {
                         sl: row.get(5)?,
                         tp: row.get(6)?,
                         leverage: row.get(7)?,
-                        score: row.get(8)?,
-                        features: row.get(9)?,
+                        features: row.get(8)?,
                     })
                 })
                 .map_err(|error| error.to_string())?;
@@ -2441,7 +2435,7 @@ impl EngineRuntime {
             let mut stmt = tx
                 .prepare(
                     "SELECT DISTINCT symbol,purpose FROM orders WHERE mode='live' \
-                     AND purpose IN ('rescue_add','profit_hedge') \
+                     AND purpose IN ('profit_hedge','loss_hedge') \
                      AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED','ACCEPTED')",
                 )
                 .map_err(|error| error.to_string())?;
@@ -2493,51 +2487,58 @@ impl EngineRuntime {
             }
             let filter = filters.get(&row.symbol).copied().unwrap_or_default();
 
-            if cfg.rescue_enabled
+            if cfg.loss_hedge_enabled
                 && row.sl > 0.0
-                && crate::rescue::rescue_leg_count(&row.features) < cfg.rescue_max_adds
-                && !pending.contains(&(row.symbol.clone(), "rescue_add".to_string()))
+                && hedge_count.get(&row.id).copied().unwrap_or(0) == 0
+                && !pending.contains(&(row.symbol.clone(), "loss_hedge".to_string()))
                 && crate::rescue::near_stop_loss(
                     &row.side,
                     row.entry,
                     row.sl,
                     mark,
-                    cfg.rescue_trigger_ratio,
+                    cfg.loss_hedge_trigger_ratio,
                 )
             {
+                let hedge_side = if row.side == "long" { "short" } else { "long" };
                 let qty = crate::rescue::leg_qty(
                     row.qty,
-                    cfg.rescue_add_ratio,
+                    cfg.loss_hedge_ratio,
                     filter.qty_step,
                     filter.min_qty,
                 );
+                let parent_risk = (row.entry - row.sl).abs();
+                let (tp, sl) = crate::rescue::loss_hedge_levels(
+                    hedge_side,
+                    mark,
+                    row.sl,
+                    parent_risk,
+                    cfg.loss_hedge_stop_r,
+                );
                 if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
-                    let loss = crate::rescue::projected_loss(row.qty, row.entry, qty, mark, row.sl);
-                    if loss <= equity * cfg.rescue_max_risk_pct / 100.0 {
+                    if tp > 0.0 && sl > 0.0 {
                         plans.push(LivePlan {
                             symbol: row.symbol.clone(),
-                            position_side: row.side.clone(),
-                            side: if row.side == "long" {
+                            position_side: hedge_side.to_string(),
+                            side: if hedge_side == "long" {
                                 "BUY".to_string()
                             } else {
                                 "SELL".to_string()
                             },
                             qty,
-                            purpose: "rescue_add".to_string(),
+                            purpose: "loss_hedge".to_string(),
                             mark_price: mark,
                             order_type: LiveOrderType::Market,
                             price: None,
                             entry: Some(EntryTerms {
                                 leverage: row.leverage.max(1.0),
-                                stop: row.sl,
-                                take_profit: row.tp,
-                                score: row.score,
+                                stop: sl,
+                                take_profit: tp,
+                                score: 0.0,
                                 invalidation_price: None,
                             }),
-                            features: Some(crate::rescue::leg_features("rescue", row.id)),
+                            features: Some(crate::rescue::leg_features("hedge", row.id)),
                             decision_id: None,
                         });
-                        continue;
                     }
                 }
             }
@@ -5980,7 +5981,7 @@ impl EngineRuntime {
     }
 
     /// 模拟盘分腿执行：独立仓位、独立止损止盈。
-    /// 实盘同向仓位会被交易所合并，走 `live_leg_plans` + `settle_live` 的聚合仓路径。
+    /// 实盘反向对冲腿走 `live_leg_plans` + `settle_live` 的独立仓位路径。
     fn maybe_open_demo_legs(
         tx: &rusqlite::Transaction<'_>,
         mode: &str,
@@ -5995,10 +5996,6 @@ impl EngineRuntime {
         if !cfg.any_enabled() {
             return Ok(Vec::new());
         }
-        let equity = snapshot.account.equity;
-        if !equity.is_finite() || equity <= 0.0 {
-            return Ok(Vec::new());
-        }
 
         struct OpenRow {
             id: i64,
@@ -6009,7 +6006,6 @@ impl EngineRuntime {
             sl: f64,
             tp: f64,
             leverage: f64,
-            score: f64,
             features: String,
         }
 
@@ -6018,7 +6014,7 @@ impl EngineRuntime {
                 .prepare(
                     "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
                      COALESCE(sl_price,0),COALESCE(tp_price,0),\
-                     COALESCE(leverage,1),COALESCE(signal_score,0),COALESCE(features,'') \
+                     COALESCE(leverage,1),COALESCE(features,'') \
                      FROM positions WHERE mode=?1 AND status='open' AND qty>0 ORDER BY opened_at,id",
                 )
                 .map_err(|error| error.to_string())?;
@@ -6033,8 +6029,7 @@ impl EngineRuntime {
                         sl: row.get(5)?,
                         tp: row.get(6)?,
                         leverage: row.get(7)?,
-                        score: row.get(8)?,
-                        features: row.get(9)?,
+                        features: row.get(8)?,
                     })
                 })
                 .map_err(|error| error.to_string())?;
@@ -6043,8 +6038,8 @@ impl EngineRuntime {
                 .map_err(|error| error.to_string())?
         };
 
-        // 每个父仓累计开过的腿数量（含已平仓）：`rescue_max_adds` 是整段持仓的上限，
-        // 不能等救援腿平掉后又重新补一条。
+        // 每个父仓累计开过的对冲腿数量（含已平仓）：盈利/亏损对冲共用，
+        // 保证一个主仓最多一条反向腿。
         let mut child_count: std::collections::HashMap<(i64, String), usize> =
             std::collections::HashMap::new();
         {
@@ -6082,77 +6077,67 @@ impl EngineRuntime {
                 continue;
             }
 
-            let rescue_count = child_count
-                .get(&(row.id, "rescue".to_string()))
+            let hedge_count = child_count
+                .get(&(row.id, "hedge".to_string()))
                 .copied()
                 .unwrap_or(0);
-            if cfg.rescue_enabled
-                && rescue_count < cfg.rescue_max_adds
+            if cfg.loss_hedge_enabled
+                && hedge_count == 0
                 && row.sl > 0.0
                 && crate::rescue::near_stop_loss(
                     &row.side,
                     row.entry,
                     row.sl,
                     mark,
-                    cfg.rescue_trigger_ratio,
+                    cfg.loss_hedge_trigger_ratio,
                 )
             {
+                let hedge_side = if row.side == "long" { "short" } else { "long" };
                 let qty = crate::rescue::leg_qty(
                     row.qty,
-                    cfg.rescue_add_ratio,
+                    cfg.loss_hedge_ratio,
                     cfg.qty_step,
                     cfg.min_qty,
                 );
-                let loss = crate::rescue::projected_loss(row.qty, row.entry, qty, mark, row.sl);
-                if qty > 0.0 && loss <= equity * cfg.rescue_max_risk_pct / 100.0 {
-                    // 模拟盘救援腿是独立仓位：止损沿用主仓当前止损价，
-                    // 止盈按子腿开仓价与主仓原止盈百分比重算。
-                    let (_, tp_pct) = crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
-                    let tp = if tp_pct > 0.0 {
-                        match row.side.as_str() {
-                            "long" => mark * (1.0 + tp_pct / 100.0),
-                            "short" => mark * (1.0 - tp_pct / 100.0),
-                            _ => 0.0,
-                        }
-                    } else {
-                        0.0
-                    };
+                let parent_risk = (row.entry - row.sl).abs();
+                let (tp, sl) = crate::rescue::loss_hedge_levels(
+                    hedge_side,
+                    mark,
+                    row.sl,
+                    parent_risk,
+                    cfg.loss_hedge_stop_r,
+                );
+                if qty > 0.0 && tp > 0.0 && sl > 0.0 {
                     let id = Self::insert_demo_leg(
                         tx,
                         mode,
                         row.id,
                         &row.symbol,
-                        &row.side,
+                        hedge_side,
                         qty,
                         mark,
-                        row.sl,
+                        sl,
                         tp,
-                        row.score,
+                        0.0,
                         row.leverage,
-                        "rescue",
-                        "rescue_add",
+                        "hedge",
+                        "loss_hedge",
                     )?;
                     *child_count
-                        .entry((row.id, "rescue".to_string()))
+                        .entry((row.id, "hedge".to_string()))
                         .or_default() += 1;
                     opened.push(json!({
                         "symbol": &row.symbol,
-                        "side": &row.side,
-                        "action": "rescue_add",
+                        "side": hedge_side,
+                        "action": "loss_hedge",
                         "position_id": id,
                         "qty": qty,
                         "price": mark,
                         "parent_id": row.id,
-                        "projected_loss": loss,
                     }));
                     continue;
                 }
             }
-
-            let hedge_count = child_count
-                .get(&(row.id, "hedge".to_string()))
-                .copied()
-                .unwrap_or(0);
             if cfg.profit_hedge_enabled
                 && hedge_count == 0
                 && row.tp > 0.0
@@ -6480,26 +6465,6 @@ impl EngineRuntime {
         )
     }
 
-    /// 引擎侧的签名请求：每次带独立 BanGate，发送完立即落盘。
-    pub(crate) async fn exchange_request(
-        &self,
-        gateway: &dyn crate::live::Gateway,
-        creds: &LiveCreds,
-        method: &str,
-        path: &str,
-        params: &[(String, String)],
-    ) -> Result<(u16, String), String> {
-        let mut gate = self.ban_gate();
-        let request = self.build_live(&mut gate, creds, method, path, params).await?;
-        let reply = gateway.send(&request).await;
-        self.save_ban_gate(&gate);
-        if reply.transport_failed {
-            return Err("交易所连接失败".to_string());
-        }
-        crate::exchange_time::note_response(&creds.base, reply.status, &reply.body).await;
-        Ok((reply.status, reply.body))
-    }
-
     /// 发单前先落一条 `SUBMITTING`：进程崩在请求中途，也能在对账里看到这笔悬案。
     fn reserve_order(
         &self,
@@ -6587,182 +6552,12 @@ impl EngineRuntime {
             .map_err(|_| "数据库锁不可用".to_string())?;
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let mut review_ids: Vec<i64> = Vec::new();
-        // 同向救援腿在交易所会并入主仓：成交后累加数量与均价，并在 features 里留腿账。
-        if plan.purpose == "rescue_add" {
-            if let Reply::Filled {
-                order_id,
-                executed_qty,
-                avg_price,
-            } = reply
-            {
-                let features_key = format!("entry_features.{client_order_id}");
-                let entry_features: Option<String> = tx
-                    .query_row(
-                        "SELECT value FROM engine_state WHERE key=?1",
-                        [&features_key],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| error.to_string())?;
-                let Some(parent_id) = entry_features.as_deref().and_then(crate::rescue::parent_id)
-                else {
-                    tx.execute(
-                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
-                         WHERE client_order_id=?2 AND mode='live'",
-                        (latency_ms, client_order_id),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    tx.commit().map_err(|error| error.to_string())?;
-                    return Ok(Some(format!("{} 救援腿缺少父仓标识", plan.symbol)));
-                };
-                if !avg_price.is_finite()
-                    || *avg_price <= 0.0
-                    || !executed_qty.is_finite()
-                    || *executed_qty <= 0.0
-                {
-                    tx.execute(
-                        "UPDATE orders SET status='UNKNOWN', latency_ms=?1 \
-                         WHERE client_order_id=?2 AND mode='live'",
-                        (latency_ms, client_order_id),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    tx.commit().map_err(|error| error.to_string())?;
-                    return Ok(Some(format!(
-                        "{} 救援腿回执缺成交价或数量，等待对账",
-                        plan.symbol
-                    )));
-                }
-                let parent: Option<(f64, f64, f64, String, String, f64, f64)> = tx
-                    .query_row(
-                        "SELECT COALESCE(qty,0),COALESCE(entry_price,0),COALESCE(leverage,1),\
-                         COALESCE(features,''),side,COALESCE(sl_price,0),COALESCE(tp_price,0) \
-                         FROM positions \
-                         WHERE id=?1 AND mode='live' AND status='open'",
-                        [parent_id],
-                        |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                row.get(2)?,
-                                row.get(3)?,
-                                row.get(4)?,
-                                row.get(5)?,
-                                row.get(6)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .map_err(|error| error.to_string())?;
-                let Some((qty, entry_price, leverage, features, side, sl_price, tp_price)) = parent
-                else {
-                    tx.execute(
-                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
-                         WHERE client_order_id=?2 AND mode='live'",
-                        (latency_ms, client_order_id),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    tx.commit().map_err(|error| error.to_string())?;
-                    return Ok(Some(format!("{} 救援腿父仓已不存在", plan.symbol)));
-                };
-                let new_qty = qty + executed_qty;
-                let leverage = leverage.max(1.0);
-                if !new_qty.is_finite()
-                    || new_qty <= 0.0
-                    || !entry_price.is_finite()
-                    || entry_price <= 0.0
-                {
-                    tx.execute(
-                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
-                         WHERE client_order_id=?2 AND mode='live'",
-                        (latency_ms, client_order_id),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    tx.commit().map_err(|error| error.to_string())?;
-                    return Ok(Some(format!("{} 救援腿父仓数量无效", plan.symbol)));
-                }
-                let new_entry = (qty * entry_price + executed_qty * avg_price) / new_qty;
-                // 止损价保持不动；止盈按新均价和原止盈百分比重算，旧止盈由
-                // `process_protection_rehangs` 精准撤销后交给 `ensure_protection` 重挂。
-                let new_tp = crate::rescue::recalc_take_profit(&side, entry_price, tp_price, new_entry);
-                let new_tp = if new_tp > 0.0 { new_tp } else { tp_price };
-                let new_features = crate::rescue::append_rescue_leg(
-                    &features,
-                    *executed_qty,
-                    *avg_price,
-                    crate::now(),
-                    client_order_id,
-                );
-                tx.execute(
-                    "UPDATE positions SET qty=?1, entry_price=?2, mark_price=?2, margin=?3, \
-                     features=?4, tp_price=?5 WHERE id=?6",
-                    (
-                        new_qty,
-                        new_entry,
-                        new_qty * new_entry / leverage,
-                        &new_features,
-                        new_tp,
-                        parent_id,
-                    ),
-                )
-                .map_err(|error| error.to_string())?;
-                if new_tp > 0.0 {
-                    upsert_state(
-                        &tx,
-                        &format!("protection_rehang.{parent_id}"),
-                        &json!({
-                            "symbol": plan.symbol,
-                            "side": side,
-                            "sl_price": sl_price,
-                            "tp_price": new_tp,
-                        })
-                        .to_string(),
-                    )?;
-                }
-                tx.execute(
-                    "UPDATE orders SET status='FILLED', price=?1, qty=?2, exchange_order_id=?3, \
-                     latency_ms=?4 WHERE client_order_id=?5 AND mode='live'",
-                    (
-                        avg_price,
-                        executed_qty,
-                        order_id,
-                        latency_ms,
-                        client_order_id,
-                    ),
-                )
-                .map_err(|error| error.to_string())?;
-                tx.execute("DELETE FROM engine_state WHERE key=?1", [&features_key])
-                    .map_err(|error| error.to_string())?;
-                tx.execute(
-                    "DELETE FROM engine_state WHERE key=?1",
-                    [format!("entry_terms.{client_order_id}")],
-                )
-                .map_err(|error| error.to_string())?;
-                let _ = tx.execute(
-                    "INSERT INTO engine_events(ts,level,category,message,payload) \
-                     VALUES(?1,'info','legs',?2,?3)",
-                    (
-                        crate::now(),
-                        format!("实盘救援腿已并入主仓 {}", plan.symbol),
-                        json!({
-                            "parent_id": parent_id,
-                            "symbol": plan.symbol,
-                            "qty": executed_qty,
-                            "price": avg_price,
-                            "new_qty": new_qty,
-                            "old_entry": entry_price,
-                            "new_entry": new_entry,
-                            "old_tp": tp_price,
-                            "new_tp": new_tp,
-                            "sl_price": sl_price,
-                        })
-                        .to_string(),
-                    ),
-                );
-                tx.commit().map_err(|error| error.to_string())?;
-                return Ok(None);
-            }
-        }
-        if plan.entry.is_some() && matches!(plan.purpose.as_str(), "entry" | "profit_hedge") {
+        if plan.entry.is_some()
+            && matches!(
+                plan.purpose.as_str(),
+                "entry" | "profit_hedge" | "loss_hedge"
+            )
+        {
             if let Reply::Filled {
                 order_id,
                 executed_qty,
@@ -6792,10 +6587,8 @@ impl EngineRuntime {
                     .map_err(|e| e.to_string())?;
                 // 对冲腿计划价只是按标记价估算，成交后必须按真实均价和主仓
                 // 当前百分比重新计算子腿 TP/SL，避免滑点导致止损止盈偏移。
-                if plan.purpose == "profit_hedge" {
-                    if let Some(parent_id) = features
-                        .as_deref()
-                        .and_then(crate::rescue::parent_id)
+                if matches!(plan.purpose.as_str(), "profit_hedge" | "loss_hedge") {
+                    if let Some(parent_id) = features.as_deref().and_then(crate::rescue::parent_id)
                     {
                         let parent: Option<(f64, f64, f64)> = tx
                             .query_row(
@@ -6808,17 +6601,35 @@ impl EngineRuntime {
                             .optional()
                             .map_err(|e| e.to_string())?;
                         if let Some((parent_entry, parent_sl, parent_tp)) = parent {
-                            let (stop_pct, tp_pct) = crate::rescue::risk_percentages(
-                                parent_entry,
-                                parent_sl,
-                                parent_tp,
-                            );
-                            let (tp, sl) = crate::rescue::hedge_levels(
-                                &plan.position_side,
-                                *avg_price,
-                                stop_pct,
-                                tp_pct,
-                            );
+                            let (tp, sl) = if plan.purpose == "loss_hedge" {
+                                let parent_risk = (parent_entry - parent_sl).abs();
+                                // 计划止损到触发价的距离等于 stop_r × 主仓 R；
+                                // 成交后按真实均价重放同一比例。
+                                let stop_r = if parent_risk > 0.0 {
+                                    (entry.stop - plan.mark_price).abs() / parent_risk
+                                } else {
+                                    0.0
+                                };
+                                crate::rescue::loss_hedge_levels(
+                                    &plan.position_side,
+                                    *avg_price,
+                                    parent_sl,
+                                    parent_risk,
+                                    stop_r,
+                                )
+                            } else {
+                                let (stop_pct, tp_pct) = crate::rescue::risk_percentages(
+                                    parent_entry,
+                                    parent_sl,
+                                    parent_tp,
+                                );
+                                crate::rescue::hedge_levels(
+                                    &plan.position_side,
+                                    *avg_price,
+                                    stop_pct,
+                                    tp_pct,
+                                )
+                            };
                             if sl > 0.0 {
                                 entry.stop = sl;
                                 entry.take_profit = tp;
@@ -7325,8 +7136,8 @@ impl EngineRuntime {
         let mut gate = self.ban_gate();
         let mut failures = Vec::new();
         for (index, mut plan) in plans.into_iter().enumerate() {
-            // 单向模式无法持有反向仓：盈利对冲退化为对主仓的减仓锁盈。
-            if plan.purpose == "profit_hedge" && !dual_side {
+            // 单向模式无法持有反向仓：盈利/亏损对冲都退化为对主仓的减仓。
+            if matches!(plan.purpose.as_str(), "profit_hedge" | "loss_hedge") && !dual_side {
                 // 单向模式退化为减仓，不再需要腿账特征。
                 plan.entry = None;
                 plan.features = None;
@@ -7536,11 +7347,8 @@ impl EngineRuntime {
                 .map(|failure| format!("对账: {failure}")),
         );
         let t_protect = Instant::now();
-        // 救援腿并入主仓后先精准撤旧止盈，再由 ensure_protection 按新价重挂。
-        let rehang_failures = self.process_protection_rehangs(creds, gateway).await?;
         let protect_failures = self.ensure_protection(creds, gateway, dual_side).await?;
         self.report_segments(&[("protect", elapsed_ms(t_protect))]);
-        failures.extend(rehang_failures);
         failures.extend(protect_failures);
         self.save_ban_gate(&gate);
         Ok(failures)
@@ -7603,7 +7411,7 @@ impl EngineRuntime {
                 .await;
             let limit_entry = order_type == "LIMIT" && purpose == "entry";
             let timed_out = limit_entry && now.saturating_sub(ts) >= timeout_sec;
-            // 待结算的开仓/救援/对冲单必须把 entry_terms 找回来：
+            // 待结算的开仓/对冲单必须把 entry_terms 找回来：
             // settle_live 用 entry 是否存在区分“开仓”与“减仓”。
             let entry_terms: Option<EntryTerms> = {
                 let key = format!("entry_terms.{client_order_id}");
@@ -7623,8 +7431,9 @@ impl EngineRuntime {
                     })
                     .and_then(|raw| serde_json::from_str::<EntryTerms>(&raw).ok())
             };
-            let entry_like = matches!(purpose.as_str(), "entry" | "rescue_add")
-                || (purpose == "profit_hedge" && entry_terms.is_some());
+            let entry_like = purpose == "entry"
+                || (matches!(purpose.as_str(), "profit_hedge" | "loss_hedge")
+                    && entry_terms.is_some());
             let position_side = if entry_like {
                 if side == "BUY" {
                     "long"
@@ -7841,245 +7650,6 @@ impl EngineRuntime {
             })
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
-    }
-
-    /// 救援腿并入主仓后遗留的旧止盈订单：按订单号精准撤销。
-    ///
-    /// 只撤止盈，不撤止损：交易所保护单是 `closePosition=true`，加仓后自动覆盖新数量。
-    /// 撤单成功（或旧单已消失）后清掉标记，紧接着的 `ensure_protection` 会按
-    /// `positions.tp_price` 重挂；网络错误保留标记，下一轮重试。
-    async fn process_protection_rehangs(
-        &self,
-        creds: &LiveCreds,
-        gateway: &dyn crate::live::Gateway,
-    ) -> Result<Vec<String>, String> {
-        let markers: Vec<(String, String)> = {
-            let conn = self
-                .db
-                .conn
-                .lock()
-                .map_err(|_| "数据库锁不可用".to_string())?;
-            let mut stmt = conn
-                .prepare(
-                    "SELECT key,value FROM engine_state WHERE key LIKE 'protection_rehang.%'",
-                )
-                .map_err(|error| error.to_string())?;
-            let mapped = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|error| error.to_string())?;
-            mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?
-        };
-        let mut failures = Vec::new();
-        for (key, raw) in markers {
-            let Some(parent_id) = key
-                .strip_prefix("protection_rehang.")
-                .and_then(|value| value.parse::<i64>().ok())
-            else {
-                self.delete_state_key(&key)?;
-                continue;
-            };
-            let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let symbol = payload["symbol"].as_str().unwrap_or("").to_string();
-            let side = payload["side"].as_str().unwrap_or("").to_string();
-            let tp_price = payload["tp_price"].as_f64().unwrap_or(0.0);
-            if symbol.is_empty() || !matches!(side.as_str(), "long" | "short") {
-                self.delete_state_key(&key)?;
-                continue;
-            }
-            let parent_open: bool = {
-                let conn = self
-                    .db
-                    .conn
-                    .lock()
-                    .map_err(|_| "数据库锁不可用".to_string())?;
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND mode='live' \
-                     AND status='open')",
-                    [parent_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?
-            };
-            if !parent_open {
-                self.delete_state_key(&key)?;
-                continue;
-            }
-            if !tp_price.is_finite() || tp_price <= 0.0 {
-                self.delete_state_key(&key)?;
-                continue;
-            }
-            let order: Option<(i64, String, String)> = {
-                let conn = self
-                    .db
-                    .conn
-                    .lock()
-                    .map_err(|_| "数据库锁不可用".to_string())?;
-                conn.query_row(
-                    "SELECT id,COALESCE(exchange_order_id,''),COALESCE(client_order_id,'') \
-                     FROM orders WHERE mode='live' AND symbol=?1 \
-                     AND side = CASE ?2 WHEN 'long' THEN 'SELL' ELSE 'BUY' END \
-                     AND purpose='take_profit' \
-                     AND status IN ('SUBMITTING','ACCEPTED','NEW','UNKNOWN') \
-                     ORDER BY id DESC LIMIT 1",
-                    (&symbol, &side),
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?
-            };
-            let Some((order_row_id, exchange_order_id, client_order_id)) = order else {
-                // 没有活动止盈订单：交给 ensure_protection 重新补挂。
-                self.delete_state_key(&key)?;
-                continue;
-            };
-            match self
-                .cancel_take_profit_order(
-                    creds,
-                    gateway,
-                    &symbol,
-                    &exchange_order_id,
-                    &client_order_id,
-                )
-                .await
-            {
-                Ok(()) => {
-                    {
-                        let conn = self
-                            .db
-                            .conn
-                            .lock()
-                            .map_err(|_| "数据库锁不可用".to_string())?;
-                        conn.execute(
-                            "UPDATE orders SET status='CANCELED' WHERE id=?1",
-                            [order_row_id],
-                        )
-                        .map_err(|error| error.to_string())?;
-                    }
-                    self.delete_state_key(&key)?;
-                }
-                // 结果未知或网络失败：保留标记，下一轮重试，避免重复挂止盈。
-                Err(error) => failures.push(format!("{symbol} 重挂止盈撤单失败: {error}")),
-            }
-        }
-        Ok(failures)
-    }
-
-    /// 精准撤销一条止盈保护单，绝不使用 `cancel_all_orders`。
-    ///
-    /// 先按 `clientAlgoId/algoId` 在 Algo 保护单里找，再按
-    /// `clientOrderId/orderId` 在普通挂单里找；两边都查不到视为旧单已消失。
-    async fn cancel_take_profit_order(
-        &self,
-        creds: &LiveCreds,
-        gateway: &dyn crate::live::Gateway,
-        symbol: &str,
-        exchange_order_id: &str,
-        client_order_id: &str,
-    ) -> Result<(), String> {
-        let params = vec![("symbol".to_string(), symbol.to_string())];
-        let (status, body) = self
-            .exchange_request(gateway, creds, "GET", "/fapi/v1/openAlgoOrders", &params)
-            .await?;
-        if !(200..300).contains(&status) {
-            return Err(format!(
-                "读取保护单失败 HTTP {status}: {}",
-                truncate_body(&body)
-            ));
-        }
-        let rows = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|value| {
-                value
-                    .as_array()
-                    .cloned()
-                    .or_else(|| value["orders"].as_array().cloned())
-                    .or_else(|| value["data"].as_array().cloned())
-            })
-            .unwrap_or_default();
-        for row in rows {
-            let algo_id = row["algoId"]
-                .as_i64()
-                .map(|value| value.to_string())
-                .or_else(|| row["algoId"].as_str().map(str::to_string));
-            let client_algo_id = row["clientAlgoId"].as_str().unwrap_or("");
-            let matched = (!exchange_order_id.is_empty()
-                && algo_id.as_deref() == Some(exchange_order_id))
-                || (!client_order_id.is_empty() && client_algo_id == client_order_id);
-            if !matched {
-                continue;
-            }
-            let Some(algo_id) = algo_id else {
-                return Err("保护单缺少 algoId".to_string());
-            };
-            let params = vec![("algoId".to_string(), algo_id.clone())];
-            let (status, body) = self
-                .exchange_request(gateway, creds, "DELETE", "/fapi/v1/algoOrder", &params)
-                .await?;
-            if !(200..300).contains(&status) && !cancel_order_missing(&body) {
-                return Err(format!(
-                    "撤保护单 {algo_id} 失败 HTTP {status}: {}",
-                    truncate_body(&body)
-                ));
-            }
-        }
-        let (status, body) = self
-            .exchange_request(gateway, creds, "GET", "/fapi/v1/openOrders", &params)
-            .await?;
-        if !(200..300).contains(&status) {
-            return Err(format!(
-                "读取挂单失败 HTTP {status}: {}",
-                truncate_body(&body)
-            ));
-        }
-        let rows = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default();
-        for row in rows {
-            let order_id = row["orderId"]
-                .as_i64()
-                .map(|value| value.to_string())
-                .or_else(|| row["orderId"].as_str().map(str::to_string));
-            let client_order = row["clientOrderId"].as_str().unwrap_or("");
-            let matched = (!exchange_order_id.is_empty()
-                && order_id.as_deref() == Some(exchange_order_id))
-                || (!client_order_id.is_empty() && client_order == client_order_id);
-            if !matched {
-                continue;
-            }
-            let Some(order_id) = order_id else {
-                return Err("挂单缺少 orderId".to_string());
-            };
-            let params = vec![
-                ("symbol".to_string(), symbol.to_string()),
-                ("orderId".to_string(), order_id.clone()),
-            ];
-            let (status, body) = self
-                .exchange_request(gateway, creds, "DELETE", "/fapi/v1/order", &params)
-                .await?;
-            if !(200..300).contains(&status) && !cancel_order_missing(&body) {
-                return Err(format!(
-                    "撤单 {order_id} 失败 HTTP {status}: {}",
-                    truncate_body(&body)
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn delete_state_key(&self, key: &str) -> Result<(), String> {
-        let conn = self
-            .db
-            .conn
-            .lock()
-            .map_err(|_| "数据库锁不可用".to_string())?;
-        conn.execute("DELETE FROM engine_state WHERE key=?1", [key])
-            .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
@@ -9447,11 +9017,6 @@ fn truncate_body(body: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-/// 撤单回包是否为「订单已不存在/已成交」。
-fn cancel_order_missing(body: &str) -> bool {
-    body.contains("-2011") || body.contains("-2013") || body.contains("Unknown order")
 }
 
 /// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。

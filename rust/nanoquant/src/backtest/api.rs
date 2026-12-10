@@ -97,39 +97,34 @@ struct RunRequest {
     #[serde(default = "default_trials")]
     trials: usize,
     #[serde(default)]
-    rescue_enabled: bool,
-    #[serde(default = "default_rescue_trigger")]
-    rescue_trigger_ratio: f64,
-    #[serde(default = "default_rescue_add")]
-    rescue_add_ratio: f64,
-    #[serde(default = "default_rescue_max_adds")]
-    rescue_max_adds: usize,
-    #[serde(default = "default_rescue_max_risk")]
-    rescue_max_risk_pct: f64,
-    #[serde(default)]
     profit_hedge_enabled: bool,
     #[serde(default = "default_hedge_trigger")]
     profit_hedge_trigger_ratio: f64,
     #[serde(default = "default_hedge_ratio")]
     profit_hedge_ratio: f64,
+    #[serde(default)]
+    loss_hedge_enabled: bool,
+    #[serde(default = "default_loss_hedge_trigger")]
+    loss_hedge_trigger_ratio: f64,
+    #[serde(default = "default_loss_hedge_ratio")]
+    loss_hedge_ratio: f64,
+    #[serde(default = "default_loss_hedge_stop_r")]
+    loss_hedge_stop_r: f64,
 }
 
-fn default_rescue_trigger() -> f64 {
-    0.2
-}
-fn default_rescue_add() -> f64 {
-    0.3
-}
-fn default_rescue_max_adds() -> usize {
-    1
-}
-fn default_rescue_max_risk() -> f64 {
-    1.5
-}
 fn default_hedge_trigger() -> f64 {
     0.2
 }
 fn default_hedge_ratio() -> f64 {
+    0.5
+}
+fn default_loss_hedge_trigger() -> f64 {
+    0.15
+}
+fn default_loss_hedge_ratio() -> f64 {
+    0.5
+}
+fn default_loss_hedge_stop_r() -> f64 {
     0.5
 }
 
@@ -407,14 +402,13 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,
         trials: request.trials.max(1),
-        rescue_enabled: request.rescue_enabled,
-        rescue_trigger_ratio: request.rescue_trigger_ratio,
-        rescue_add_ratio: request.rescue_add_ratio,
-        rescue_max_adds: request.rescue_max_adds,
-        rescue_max_risk_pct: request.rescue_max_risk_pct,
         profit_hedge_enabled: request.profit_hedge_enabled,
         profit_hedge_trigger_ratio: request.profit_hedge_trigger_ratio,
         profit_hedge_ratio: request.profit_hedge_ratio,
+        loss_hedge_enabled: request.loss_hedge_enabled,
+        loss_hedge_trigger_ratio: request.loss_hedge_trigger_ratio,
+        loss_hedge_ratio: request.loss_hedge_ratio,
+        loss_hedge_stop_r: request.loss_hedge_stop_r,
     }
 }
 

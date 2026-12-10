@@ -29,7 +29,6 @@ struct Position {
     tp_pct: f64,
     entry_fee: f64,
     funding: f64,
-    rescue_adds: usize,
     /// 反向对冲腿标记与父仓 key；主仓为 None。
     parent_key: Option<String>,
 
@@ -184,7 +183,6 @@ pub fn run_with_cancel(
                     tp_pct,
                     entry_fee,
                     funding: 0.0,
-                    rescue_adds: 0,
                     parent_key: None,
 
                     model_version: config.model_version.clone(),
@@ -310,21 +308,19 @@ pub fn run_with_cancel(
                     .any(|other| other.parent_key.as_deref() == Some(key.as_str()));
                 let mut hedge: Option<Position> = None;
                 if let Some(position) = positions.get_mut(&key) {
-                    if position.parent_key.is_none() {
-                        // 救援腿：接近止损但尚未触发时同向加仓，合并均价并守住原止损。
-                        let rescue_fee =
-                            maybe_add_rescue(position, bar, config, wallet, other_margin);
-                        wallet -= rescue_fee;
-                        if !has_hedge {
-                            hedge = maybe_open_hedge(
-                                position,
-                                bar,
-                                config,
-                                wallet,
-                                other_margin,
-                                index,
-                            );
-                        }
+                    if position.parent_key.is_none() && !has_hedge {
+                        // 亏损方向对冲优先于盈利对冲：接近止损时开反向腿。
+                        hedge = maybe_open_loss_hedge(
+                            position,
+                            bar,
+                            config,
+                            wallet,
+                            other_margin,
+                            index,
+                        )
+                        .or_else(|| {
+                            maybe_open_hedge(position, bar, config, wallet, other_margin, index)
+                        });
                     }
                     position.peak = peak;
                     position.trough = trough;
@@ -504,7 +500,6 @@ fn settle(
         stop_pct: position.stop_pct,
         tp_pct: position.tp_pct,
         model_version: position.model_version.clone(),
-        rescue_adds: position.rescue_adds,
         hedge_leg,
 
         factor_scores: position.factor_scores.clone(),
@@ -609,7 +604,6 @@ fn maybe_open_hedge(
         tp_pct,
         entry_fee: costs::fee(notional, config.costs.taker_bps),
         funding: 0.0,
-        rescue_adds: 0,
         parent_key: Some(position.symbol.clone()),
         model_version: config.model_version.clone(),
         factor_scores: Vec::new(),
@@ -617,84 +611,113 @@ fn maybe_open_hedge(
         trough: entry_price,
     })
 }
-/// 亏损接近止损时补同向救援腿；返回本次新增的开仓手续费。
-fn maybe_add_rescue(
-    position: &mut Position,
+/// 接近止损时开反向对冲腿；返回新仓位（手续费由调用方扣减）。
+///
+/// 对冲腿止盈放在主仓止损价，自身止损为主仓 R 的 `loss_hedge_stop_r` 倍，
+/// 与实盘 `rescue::loss_hedge_levels` 口径一致。
+fn maybe_open_loss_hedge(
+    position: &Position,
     bar: &crate::backtest::data::Bar,
     config: &RunConfig,
     wallet: f64,
     other_margin: f64,
-) -> f64 {
-    if !config.rescue_enabled
-        || position.rescue_adds >= config.rescue_max_adds
-        || config.rescue_add_ratio <= 0.0
-    {
-        return 0.0;
+    index: usize,
+) -> Option<Position> {
+    if !config.loss_hedge_enabled || config.loss_hedge_ratio <= 0.0 || position.stop_price <= 0.0 {
+        return None;
     }
     let risk = (position.entry - position.stop_price).abs();
     if !risk.is_finite() || risk <= 0.0 {
-        return 0.0;
+        return None;
     }
+    // 用 bar 的不利极端价判断是否进入“剩余风险距离 ≤ ratio”的触发区。
+    let mark = match position.side {
+        Side::Long => bar.low,
+        Side::Short => bar.high,
+    };
+    if !mark.is_finite() || mark <= 0.0 {
+        return None;
+    }
+    let (on_loss_side, remaining) = match position.side {
+        Side::Long => (
+            mark < position.entry && mark > position.stop_price,
+            (mark - position.stop_price) / risk,
+        ),
+        Side::Short => (
+            mark > position.entry && mark < position.stop_price,
+            (position.stop_price - mark) / risk,
+        ),
+    };
+    if !on_loss_side || remaining > config.loss_hedge_trigger_ratio {
+        return None;
+    }
+    let side = match position.side {
+        Side::Long => Side::Short,
+        Side::Short => Side::Long,
+    };
+    // 成交价取触发区边界；若 bar 开盘已在区内，则按开盘价成交。
     let trigger = match position.side {
-        Side::Long => position.stop_price + risk * config.rescue_trigger_ratio,
-        Side::Short => position.stop_price - risk * config.rescue_trigger_ratio,
+        Side::Long => position.stop_price + risk * config.loss_hedge_trigger_ratio,
+        Side::Short => position.stop_price - risk * config.loss_hedge_trigger_ratio,
     };
-    let touched = match position.side {
-        Side::Long => bar.low <= trigger && bar.low > position.stop_price,
-        Side::Short => bar.high >= trigger && bar.high < position.stop_price,
-    };
-    if !touched {
-        return 0.0;
-    }
-    let add_qty = position.qty * config.rescue_add_ratio;
-    if !add_qty.is_finite() || add_qty <= 0.0 {
-        return 0.0;
-    }
-    let add_price = match position.side {
+    let base = match position.side {
         Side::Long => bar.open.min(trigger),
         Side::Short => bar.open.max(trigger),
     };
-    if !add_price.is_finite() || add_price <= 0.0 {
-        return 0.0;
+    let entry_price = costs::fill_price(base, side, true, &config.costs);
+    if entry_price <= 0.0 {
+        return None;
     }
-    let leverage = config.leverage.max(1.0);
-    let add_notional = add_qty * add_price;
-    let add_margin = add_notional / leverage;
-    if other_margin + position.margin + add_margin > wallet * 0.95 {
-        return 0.0;
+    let qty = position.qty * config.loss_hedge_ratio;
+    if !qty.is_finite() || qty <= 0.0 {
+        return None;
     }
-    let new_qty = position.qty + add_qty;
-    let new_entry = (position.qty * position.entry + add_qty * add_price) / new_qty;
-    let projected_loss = (new_entry - position.stop_price).abs() * new_qty;
-    // 与实盘一致：按当前权益（回测里用钱包现金近似）计算风险上限。
-    let max_loss = wallet * config.rescue_max_risk_pct / 100.0;
-    if projected_loss > max_loss {
-        return 0.0;
+    let notional = qty * entry_price;
+    let margin = notional / config.leverage.max(1.0);
+    if other_margin + position.margin + margin > wallet * 0.95 {
+        return None;
     }
-    let fee = costs::fee(add_notional, config.costs.taker_bps);
-    // 止损价保持原风险上限不动；止盈按新均价和原止盈百分比重算。
-    let old_entry = position.entry;
-    let old_tp = position.tp_price;
-    let tp_pct = if old_tp > 0.0 && old_entry > 0.0 {
-        (old_tp - old_entry).abs() / old_entry
+    let stop_r = config.loss_hedge_stop_r.clamp(0.1, 3.0);
+    let stop_price = match side {
+        Side::Long => entry_price - risk * stop_r,
+        Side::Short => entry_price + risk * stop_r,
+    };
+    if !stop_price.is_finite() || stop_price <= 0.0 {
+        return None;
+    }
+    // 止盈在主仓止损价；若已越过则不再挂止盈。
+    let tp_price = match side {
+        Side::Long if position.stop_price > entry_price => position.stop_price,
+        Side::Short if position.stop_price < entry_price => position.stop_price,
+        _ => 0.0,
+    };
+    let stop_pct = (stop_price - entry_price).abs() / entry_price * 100.0;
+    let tp_pct = if tp_price > 0.0 {
+        (tp_price - entry_price).abs() / entry_price * 100.0
     } else {
         0.0
     };
-    position.qty = new_qty;
-    position.entry = new_entry;
-    position.notional += add_notional;
-    position.margin += add_margin;
-    position.entry_fee += fee;
-    position.rescue_adds += 1;
-    if tp_pct > 0.0 {
-        position.tp_price = match position.side {
-            Side::Long => new_entry * (1.0 + tp_pct),
-            Side::Short => new_entry * (1.0 - tp_pct),
-        };
-    }
-    // 报告里的实际止损距离按新均价折算；止损触发价本身不变。
-    position.stop_pct = (new_entry - position.stop_price).abs() / new_entry * 100.0;
-    fee
+    Some(Position {
+        symbol: position.symbol.clone(),
+        side,
+        entry: entry_price,
+        qty,
+        notional,
+        margin,
+        entry_ts: bar.close_time,
+        entry_index: index,
+        stop_price,
+        tp_price,
+        stop_pct,
+        tp_pct,
+        entry_fee: costs::fee(notional, config.costs.taker_bps),
+        funding: 0.0,
+        parent_key: Some(position.symbol.clone()),
+        model_version: config.model_version.clone(),
+        factor_scores: Vec::new(),
+        peak: entry_price,
+        trough: entry_price,
+    })
 }
 
 fn funding_between(
@@ -829,7 +852,6 @@ mod tests {
             tp_pct: 20.0,
             entry_fee: 0.05,
             funding: 0.0,
-            rescue_adds: 0,
             parent_key: None,
             model_version: "test".into(),
             factor_scores: Vec::new(),
@@ -851,42 +873,38 @@ mod tests {
     }
 
     #[test]
-    fn rescue_adds_near_stop_and_merges_average_entry() {
-        let mut position = sample_position();
-        let bar = sample_bar(94.0, 95.0, 92.0, 93.0);
+    fn loss_hedge_opens_opposite_leg_near_stop() {
+        // 多头主仓 100 -> 90；价格跌到 91（剩余 1/10 风险）时开空头对冲。
+        let position = sample_position();
+        let bar = sample_bar(93.0, 93.5, 91.0, 92.0);
         let config = RunConfig {
-            rescue_enabled: true,
-            rescue_max_risk_pct: 10.0,
+            loss_hedge_enabled: true,
             ..RunConfig::default()
         };
-        let fee = maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0);
-        assert!(fee > 0.0);
-        assert_eq!(position.rescue_adds, 1);
-        assert!((position.qty - 1.3).abs() < 1e-9);
-        let new_entry = (100.0 * 1.0 + 92.0 * 0.3) / 1.3;
-        assert!((position.entry - new_entry).abs() < 1e-9);
-        // 止损价不动，止盈保持原 20% 距离按新均价重算。
-        assert_eq!(position.stop_price, 90.0);
-        assert!((position.tp_price - new_entry * 1.2).abs() < 1e-9);
-        assert!(
-            (position.stop_pct - (new_entry - 90.0).abs() / new_entry * 100.0).abs() < 1e-9
-        );
+        let hedge = maybe_open_loss_hedge(&position, &bar, &config, 1_000.0, 0.0, 5).unwrap();
+        assert_eq!(hedge.side, Side::Short);
+        assert!((hedge.qty - 0.5).abs() < 1e-9);
+        assert_eq!(hedge.parent_key.as_deref(), Some("BTCUSDT"));
+        // 止盈放在主仓止损价，自身止损 = 0.5 × 主仓 R。
+        assert!((hedge.tp_price - 90.0).abs() < 1e-9);
+        assert!((hedge.stop_price - (hedge.entry + 5.0)).abs() < 1e-9);
+        assert!(hedge.tp_price < hedge.entry);
+        assert!(hedge.stop_price > hedge.entry);
     }
 
     #[test]
-    fn rescue_respects_max_adds_and_risk_cap() {
-        let mut position = sample_position();
-        let bar = sample_bar(94.0, 95.0, 92.0, 93.0);
+    fn loss_hedge_requires_trigger_and_enabled_flag() {
+        let position = sample_position();
+        // 价格还没进入止损区时不开亏损对冲。
+        let far = sample_bar(95.0, 96.0, 94.0, 95.0);
         let mut config = RunConfig {
-            rescue_enabled: true,
-            rescue_max_risk_pct: 0.05,
+            loss_hedge_enabled: true,
             ..RunConfig::default()
         };
-        assert_eq!(maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0), 0.0);
-
-        config.rescue_max_risk_pct = 10.0;
-        position.rescue_adds = 1;
-        assert_eq!(maybe_add_rescue(&mut position, &bar, &config, 1_000.0, 0.0), 0.0);
+        assert!(maybe_open_loss_hedge(&position, &far, &config, 1_000.0, 0.0, 1).is_none());
+        let near = sample_bar(93.0, 93.5, 91.0, 92.0);
+        config.loss_hedge_enabled = false;
+        assert!(maybe_open_loss_hedge(&position, &near, &config, 1_000.0, 0.0, 1).is_none());
     }
 
     #[test]

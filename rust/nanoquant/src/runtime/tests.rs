@@ -4433,7 +4433,7 @@ fn max_positions_limit_rejects_when_full() {
 }
 
 #[tokio::test]
-async fn live_leg_plans_build_rescue_and_hedge_orders() {
+async fn live_leg_plans_build_loss_and_profit_hedge_orders() {
     let (db, mut snapshot) = entry_fixture().await;
     let conn = db.lock();
     conn.execute(
@@ -4443,21 +4443,24 @@ async fn live_leg_plans_build_rescue_and_hedge_orders() {
     )
     .unwrap();
     snapshot.markets[0].mark_price = 91.0;
-    let rescue_cfg = serde_json::json!({
-        "rescue_enabled": true,
-        "rescue_trigger_ratio": 0.2,
-        "rescue_add_ratio": 0.3,
-        "rescue_max_adds": 1,
-        "rescue_max_risk_pct": 100.0,
+    let loss_cfg = serde_json::json!({
+        "loss_hedge_enabled": true,
+        "loss_hedge_trigger_ratio": 0.2,
+        "loss_hedge_ratio": 0.5,
+        "loss_hedge_stop_r": 0.5,
     });
     let tx = conn.unchecked_transaction().unwrap();
-    let plans = EngineRuntime::live_leg_plans(&tx, &rescue_cfg, &snapshot).unwrap();
+    let plans = EngineRuntime::live_leg_plans(&tx, &loss_cfg, &snapshot).unwrap();
     tx.commit().unwrap();
     assert_eq!(plans.len(), 1);
-    assert_eq!(plans[0].purpose, "rescue_add");
-    assert_eq!(plans[0].position_side, "long");
-    assert_eq!(plans[0].side, "BUY");
-    assert!((plans[0].qty - 0.3).abs() < 1e-9);
+    assert_eq!(plans[0].purpose, "loss_hedge");
+    assert_eq!(plans[0].position_side, "short");
+    assert_eq!(plans[0].side, "SELL");
+    assert!((plans[0].qty - 0.5).abs() < 1e-9);
+    // 主仓 entry 100 / sl 90 => R = 10；子腿以 91 开空：tp = 90，sl = 91 + 0.5×10。
+    let entry = plans[0].entry.as_ref().unwrap();
+    assert!((entry.take_profit - 90.0).abs() < 1e-9);
+    assert!((entry.stop - 96.0).abs() < 1e-9);
 
     snapshot.markets[0].mark_price = 119.0;
     conn.execute(
@@ -4466,7 +4469,7 @@ async fn live_leg_plans_build_rescue_and_hedge_orders() {
     )
     .unwrap();
     let hedge_cfg = serde_json::json!({
-        "rescue_enabled": false,
+        "loss_hedge_enabled": false,
         "profit_hedge_enabled": true,
         "profit_hedge_trigger_ratio": 0.2,
         "profit_hedge_ratio": 0.5,
@@ -4484,93 +4487,6 @@ async fn live_leg_plans_build_rescue_and_hedge_orders() {
     let entry = plans[0].entry.as_ref().unwrap();
     assert!((entry.stop - 130.9).abs() < 1e-9);
     assert!((entry.take_profit - 95.2).abs() < 1e-9);
-}
-
-#[tokio::test]
-async fn live_rescue_fill_merges_into_parent_position() {
-    let (db, _snapshot) = entry_fixture().await;
-    let conn = db.lock();
-    conn.execute(
-        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
-         status,mode,opened_at,features) VALUES('BTCUSDT','long',1.0,100,91,10,90,110,\
-         'open','live',?1,'{\"regime\":\"range\"}')",
-        [crate::now()],
-    )
-    .unwrap();
-    let parent_id = conn.last_insert_rowid();
-    conn.execute(
-        "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,0)",
-        (
-            "entry_features.cid-rescue",
-            crate::rescue::leg_features("rescue", parent_id),
-        ),
-    )
-    .unwrap();
-    drop(conn);
-
-    let plan = LivePlan {
-        symbol: "BTCUSDT".into(),
-        position_side: "long".into(),
-        side: "BUY".into(),
-        qty: 0.3,
-        purpose: "rescue_add".into(),
-        mark_price: 91.0,
-        order_type: LiveOrderType::Market,
-        price: None,
-        entry: Some(EntryTerms {
-            leverage: 10.0,
-            stop: 90.0,
-            take_profit: 110.0,
-            score: 0.5,
-            invalidation_price: None,
-        }),
-        features: Some(crate::rescue::leg_features("rescue", parent_id)),
-        decision_id: None,
-    };
-    let runtime = test_runtime(&db);
-    runtime
-        .settle_live(
-            &plan,
-            "cid-rescue",
-            0.3,
-            0.0005,
-            &crate::live::Reply::Filled {
-                order_id: "1".into(),
-                executed_qty: 0.3,
-                avg_price: 91.0,
-            },
-            5,
-        )
-        .unwrap();
-
-    let (qty, entry, tp, features): (f64, f64, f64, String) = db
-        .lock()
-        .query_row(
-            "SELECT qty,entry_price,tp_price,features FROM positions WHERE id=?1",
-            [parent_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .unwrap();
-    assert!((qty - 1.3).abs() < 1e-9);
-    assert!((entry - 97.923_076_923_076_92).abs() < 1e-9);
-    // 止损不动，止盈按新均价和原 10% 止盈百分比重算。
-    assert!((tp - 107.715_384_615_384_6).abs() < 1e-9);
-    let marker: String = db
-        .lock()
-        .query_row(
-            "SELECT value FROM engine_state WHERE key=?1",
-            [format!("protection_rehang.{parent_id}")],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let marker: serde_json::Value = serde_json::from_str(&marker).unwrap();
-    assert_eq!(marker["symbol"], "BTCUSDT");
-    assert_eq!(marker["side"], "long");
-    assert_eq!(marker["sl_price"], 90.0);
-    assert!((marker["tp_price"].as_f64().unwrap() - 107.715_384_615_384_6).abs() < 1e-9);
-    let value: serde_json::Value = serde_json::from_str(&features).unwrap();
-    assert_eq!(value["regime"], "range");
-    assert_eq!(value["rescue_legs"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -4652,92 +4568,93 @@ async fn live_hedge_fill_recomputes_levels_at_actual_price() {
 }
 
 #[tokio::test]
-async fn live_rescue_rehang_cancels_old_take_profit() {
-    let db = test_db();
-    let parent_id = {
-        let conn = db.lock();
-        conn.execute(
-            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
-             status,mode,opened_at) VALUES('BTCUSDT','long',1.3,97.9230769,98,10,90,107.7153846,\
-             'open','live',?1)",
-            [crate::now()],
-        )
-        .unwrap();
-        let parent_id = conn.last_insert_rowid();
-        conn.execute(
-            "INSERT INTO orders(ts,symbol,side,order_type,qty,price,status,purpose,client_order_id,\
-             exchange_order_id,reduce_only,mode,latency_ms) \
-             VALUES(?1,'BTCUSDT','SELL','TAKE_PROFIT_MARKET',0,0,'ACCEPTED','take_profit',\
-             'np-tp-1','555',1,'live',0)",
-            [crate::now()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,0)",
-            (
-                format!("protection_rehang.{parent_id}"),
-                serde_json::json!({
-                    "symbol": "BTCUSDT",
-                    "side": "long",
-                    "sl_price": 90.0,
-                    "tp_price": 107.7153846,
-                })
-                .to_string(),
-            ),
-        )
-        .unwrap();
-        parent_id
+async fn live_loss_hedge_fill_recomputes_levels_at_actual_price() {
+    let (db, _snapshot) = entry_fixture().await;
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
+         status,mode,opened_at) VALUES('BTCUSDT','long',1.0,100,91,10,90,110,'open','live',?1)",
+        [crate::now()],
+    )
+    .unwrap();
+    let parent_id = conn.last_insert_rowid();
+    // 计划按标记价 91 估算：主仓 R=10、stop_r=0.5 => sl = 96、tp = 90。
+    let terms = EntryTerms {
+        leverage: 10.0,
+        stop: 96.0,
+        take_profit: 90.0,
+        score: 0.0,
+        invalidation_price: None,
     };
-    assert!(parent_id > 0);
-
-    let gateway = Arc::new(FakeLiveGateway::new(vec![
+    conn.execute(
+        "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,0)",
         (
-            200,
-            r#"[{"algoId":555,"clientAlgoId":"np-tp-1","type":"TAKE_PROFIT_MARKET"}]"#,
+            "entry_terms.cid-loss-hedge",
+            serde_json::to_string(&terms).unwrap(),
         ),
-        (200, r#"{"algoId":555}"#),
-        (200, r#"[]"#),
-    ]));
-    let runtime = test_runtime(&db);
-    let failures = runtime
-        .process_protection_rehangs(&live_creds(), gateway.as_ref())
-        .await
-        .unwrap();
-    assert!(failures.is_empty(), "{failures:?}");
-    let urls = gateway.sent_urls();
-    assert!(urls[0].contains("/fapi/v1/openAlgoOrders"), "{urls:?}");
-    assert!(urls[1].contains("/fapi/v1/algoOrder"), "{urls:?}");
-    assert!(urls[2].contains("/fapi/v1/openOrders"), "{urls:?}");
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,0)",
+        (
+            "entry_features.cid-loss-hedge",
+            crate::rescue::leg_features("hedge", parent_id),
+        ),
+    )
+    .unwrap();
+    drop(conn);
 
-    let status: String = db
-        .lock()
-        .query_row(
-            "SELECT status FROM orders WHERE client_order_id='np-tp-1'",
-            [],
-            |row| row.get(0),
+    let plan = LivePlan {
+        symbol: "BTCUSDT".into(),
+        position_side: "short".into(),
+        side: "SELL".into(),
+        qty: 0.5,
+        purpose: "loss_hedge".into(),
+        mark_price: 91.0,
+        order_type: LiveOrderType::Market,
+        price: None,
+        entry: Some(terms),
+        features: Some(crate::rescue::leg_features("hedge", parent_id)),
+        decision_id: None,
+    };
+    let runtime = test_runtime(&db);
+    runtime
+        .settle_live(
+            &plan,
+            "cid-loss-hedge",
+            0.5,
+            0.0005,
+            &crate::live::Reply::Filled {
+                order_id: "3".into(),
+                executed_qty: 0.5,
+                avg_price: 92.0,
+            },
+            5,
         )
         .unwrap();
-    assert_eq!(status, "CANCELED");
-    let markers: i64 = db
+
+    let (sl, tp): (f64, f64) = db
         .lock()
         .query_row(
-            "SELECT COUNT(*) FROM engine_state WHERE key LIKE 'protection_rehang.%'",
-            [],
-            |row| row.get(0),
+            "SELECT sl_price,tp_price FROM positions WHERE id!=?1 AND mode='live'",
+            [parent_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(markers, 0);
+    // 按真实成交价 92 重放 stop_r=0.5：sl = 92 + 5 = 97；止盈仍在主仓止损价 90。
+    assert!((sl - 97.0).abs() < 1e-9);
+    assert!((tp - 90.0).abs() < 1e-9);
 }
 
 #[test]
-fn rescue_leg_does_not_consume_position_slot() {
+fn hedge_leg_does_not_consume_position_slot() {
     let db = combo_db(&[("ETHUSDT", "long", 1.0, 1_000.0)]);
     {
         let conn = db.lock();
         let parent_id: i64 = conn
             .query_row("SELECT id FROM positions LIMIT 1", [], |row| row.get(0))
             .unwrap();
-        let features = crate::rescue::leg_features("rescue", parent_id);
+        let features = crate::rescue::leg_features("hedge", parent_id);
         conn.execute(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,status,mode,features) \
              VALUES('ETHUSDT','long',0.3,1000,1000,'open','demo',?1)",
@@ -4751,11 +4668,11 @@ fn rescue_leg_does_not_consume_position_slot() {
         .unwrap();
     }
     let reason = combo_check(&db, "SOLUSDT", "short").unwrap();
-    assert!(reason.is_none(), "救援腿不能占用主仓名额: {reason:?}");
+    assert!(reason.is_none(), "对冲腿不能占用主仓名额: {reason:?}");
 }
 
 #[tokio::test]
-async fn demo_rescue_leg_opens_when_near_stop_loss() {
+async fn demo_loss_hedge_opens_when_near_stop_loss() {
     let (db, mut snapshot) = entry_fixture().await;
     snapshot.markets[0].mark_price = 91.0;
     let conn = db.lock();
@@ -4767,11 +4684,10 @@ async fn demo_rescue_leg_opens_when_near_stop_loss() {
     .unwrap();
     let parent_id = conn.last_insert_rowid();
     let strategy = serde_json::json!({
-        "rescue_enabled": true,
-        "rescue_trigger_ratio": 0.2,
-        "rescue_add_ratio": 0.3,
-        "rescue_max_adds": 1,
-        "rescue_max_risk_pct": 100.0,
+        "loss_hedge_enabled": true,
+        "loss_hedge_trigger_ratio": 0.2,
+        "loss_hedge_ratio": 0.5,
+        "loss_hedge_stop_r": 0.5,
         "qty_step": 0.001,
         "min_qty": 0.001,
     });
@@ -4780,12 +4696,13 @@ async fn demo_rescue_leg_opens_when_near_stop_loss() {
         EngineRuntime::maybe_open_demo_legs(&tx, "demo", &strategy, &snapshot, true).unwrap();
     tx.commit().unwrap();
     assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0]["action"], "rescue_add");
+    assert_eq!(opened[0]["action"], "loss_hedge");
+    assert_eq!(opened[0]["side"], "short");
 
     let (side, qty, sl, tp, features): (String, f64, f64, f64, String) = conn
         .query_row(
             "SELECT side,qty,sl_price,tp_price,features FROM positions \
-             WHERE id!=?1 AND json_extract(features,'$.leg_type')='rescue'",
+             WHERE id!=?1 AND json_extract(features,'$.leg_type')='hedge'",
             [parent_id],
             |row| {
                 Ok((
@@ -4799,11 +4716,11 @@ async fn demo_rescue_leg_opens_when_near_stop_loss() {
         )
         .unwrap();
     let meta: serde_json::Value = serde_json::from_str(&features).unwrap();
-    assert_eq!(side, "long");
-    assert!((qty - 0.003).abs() < 1e-9);
-    assert_eq!(sl, 90.0);
-    // 主仓止盈 110 相对 entry 100 是 10%，子腿以 91 开仓 => tp = 91×1.10。
-    assert!((tp - 100.1).abs() < 1e-9);
+    assert_eq!(side, "short");
+    assert!((qty - 0.005).abs() < 1e-9);
+    // 主仓 entry 100 / sl 90 => R = 10；子腿以 91 开空：tp = 90，sl = 91 + 0.5×10。
+    assert!((tp - 90.0).abs() < 1e-9);
+    assert!((sl - 96.0).abs() < 1e-9);
     assert_eq!(meta["parent_position_id"], parent_id);
 }
 
@@ -4820,7 +4737,6 @@ async fn demo_profit_hedge_leg_opens_near_take_profit() {
     .unwrap();
     let parent_id = conn.last_insert_rowid();
     let strategy = serde_json::json!({
-        "rescue_enabled": false,
         "profit_hedge_enabled": true,
         "profit_hedge_trigger_ratio": 0.2,
         "profit_hedge_ratio": 0.5,

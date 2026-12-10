@@ -152,7 +152,7 @@ mod tests {
 
     /// `purpose` 位置允许的非退出原因订单用途。
     const NON_EXIT_PURPOSES: &[&str] =
-        &["entry", "close", "partial-tp", "protection", "rescue_add"];
+        &["entry", "close", "partial-tp", "protection", "loss_hedge"];
 
     #[test]
     fn no_unknown_reason_literal_is_left_in_the_production_path() {

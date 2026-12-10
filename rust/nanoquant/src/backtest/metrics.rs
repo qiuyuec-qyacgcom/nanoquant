@@ -369,7 +369,6 @@ mod tests {
             stop_pct: 1.0,
             tp_pct: 0.0,
             model_version: "nq-qxqy-1.0.0".into(),
-            rescue_adds: 0,
             hedge_leg: false,
 
             factor_scores: vec![],
