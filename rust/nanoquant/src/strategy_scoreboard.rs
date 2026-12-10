@@ -11,8 +11,6 @@ use serde_json::Value;
 
 /// 每个策略默认统计的最近成交笔数。
 const DEFAULT_LOOKBACK: usize = 30;
-/// 统计查询的成交上限，防止超长历史拖慢每轮周期。
-const MAX_ROWS: usize = 20_000;
 /// 策略级冷却在 `cooldowns.symbol` 里的前缀，避免与标的冷却冲突。
 pub const COOLDOWN_PREFIX: &str = "strategy:";
 
@@ -141,16 +139,20 @@ pub fn load_stats(
     cfg: &PerformanceCfg,
 ) -> Result<Vec<StrategyStats>, String> {
     let lookback = cfg.lookback.clamp(1, 2000);
+    // SQL 侧用窗口函数按策略截断：每轮只取各策略最近 N 笔，
+    // 不再把全量历史拉进内存再截断。
     let rows: Vec<(String, f64, f64, i64)> = {
         let mut stmt = conn
             .prepare(
-                "SELECT strategy_type, pnl, roi_pct, COALESCE(closed_at,0) FROM trades \
-                 WHERE mode=?1 AND strategy_type IS NOT NULL AND strategy_type != '' \
-                 ORDER BY closed_at DESC LIMIT ?2",
+                "SELECT strategy_type, pnl, roi_pct, COALESCE(closed_at,0) FROM (\
+                 SELECT strategy_type, pnl, roi_pct, closed_at, \
+                 ROW_NUMBER() OVER (PARTITION BY strategy_type ORDER BY closed_at DESC) AS rn \
+                 FROM trades WHERE mode=?1 AND strategy_type IS NOT NULL AND strategy_type != ''\
+                 ) WHERE rn <= ?2 ORDER BY strategy_type, closed_at DESC",
             )
             .map_err(|error| error.to_string())?;
         let mapped = stmt
-            .query_map(rusqlite::params![mode, MAX_ROWS as i64], |row| {
+            .query_map(rusqlite::params![mode, lookback as i64], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, f64>(1)?,

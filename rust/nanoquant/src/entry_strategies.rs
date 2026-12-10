@@ -160,6 +160,8 @@ impl StrategyCfg {
 #[derive(Debug, Clone)]
 pub struct EnsembleConfig {
     pub enabled: bool,
+    /// ensemble 根节点参数：全局修正系数、综合因子权重等。
+    pub params: Value,
     pub strategies: Vec<(StrategyKind, StrategyCfg)>,
 }
 
@@ -167,6 +169,8 @@ impl EnsembleConfig {
     pub fn from_strategy(strategy: &Value) -> Self {
         let root = &strategy["ensemble"];
         let enabled = root["enabled"].as_bool().unwrap_or(true);
+        // 各策略 min_score 相同的不再重复配置：缺省继承 ensemble.min_score。
+        let default_min_score = root["min_score"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0);
         let mut strategies = Vec::with_capacity(StrategyKind::ALL.len());
         for kind in StrategyKind::ALL {
             let item = &root[kind.name()];
@@ -174,15 +178,28 @@ impl EnsembleConfig {
                 kind,
                 StrategyCfg {
                     enabled: item["enabled"].as_bool().unwrap_or(true),
-                    min_score: item["min_score"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0),
+                    min_score: item["min_score"]
+                        .as_f64()
+                        .unwrap_or(default_min_score)
+                        .clamp(0.0, 1.0),
                     params: item.clone(),
                 },
             ));
         }
         Self {
             enabled,
+            params: root.clone(),
             strategies,
         }
+    }
+
+    /// 读取 ensemble 根节点的数值参数，缺失或非法时用默认值。
+    pub fn global_f64(&self, key: &str, default: f64) -> f64 {
+        self.params
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .unwrap_or(default)
     }
 
     pub fn cfg(&self, kind: StrategyKind) -> &StrategyCfg {
@@ -364,6 +381,7 @@ impl StrategySignal {
 }
 
 /// 综合因子的固定权重；8 个因子先按该权重加权平均，再作为独立候选参与竞争。
+/// 运行时可由 `ensemble.weight_<因子名>` 覆盖。
 const COMPOSITE_FACTOR_WEIGHTS: [(&str, f64); 8] = [
     ("trend", 0.20),
     ("mean_reversion", 0.15),
@@ -380,11 +398,24 @@ const COMPOSITE_MIN_COVERAGE: f64 = 0.40;
 const COMPOSITE_MIN_SCORE: f64 = 0.15;
 
 /// 把 8 个内置因子加权合成一个独立候选；不修改任何策略的评分。
-fn composite_factor(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let mut weighted = 0.0;
     let mut coverage = 0.0;
     let mut used = Vec::new();
-    for (name, weight) in COMPOSITE_FACTOR_WEIGHTS {
+    for (name, default_weight) in COMPOSITE_FACTOR_WEIGHTS {
+        // 显式列出配置键，保证配置审计能确认每个权重都已接线。
+        let key = match name {
+            "trend" => "weight_trend",
+            "mean_reversion" => "weight_mean_reversion",
+            "cross_section" => "weight_cross_section",
+            "breakout" => "weight_breakout",
+            "carry_funding" => "weight_carry_funding",
+            "flow" => "weight_flow",
+            "reversal" => "weight_reversal",
+            "volume_vol" => "weight_volume_vol",
+            _ => "weight_unknown",
+        };
+        let weight = cfg.f64_of(key, default_weight).max(0.0);
         let Some(factor) = input
             .factor_signals
             .iter()
@@ -399,11 +430,11 @@ fn composite_factor(input: &StrategyInput<'_>) -> Option<StrategySignal> {
             "score": (factor.score * 100.0).round() / 100.0,
         }));
     }
-    if coverage < COMPOSITE_MIN_COVERAGE {
+    if coverage < cfg.f64_of("min_coverage", COMPOSITE_MIN_COVERAGE) {
         return None;
     }
     let composite = (weighted / coverage).clamp(-1.0, 1.0);
-    if composite.abs() < COMPOSITE_MIN_SCORE {
+    if composite.abs() < cfg.f64_of("direction_min_score", COMPOSITE_MIN_SCORE) {
         return None;
     }
     let side = if composite > 0.0 { "long" } else { "short" };
@@ -439,7 +470,7 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     if cfg.active(StrategyKind::CompositeFactor) {
-        if let Some(signal) = composite_factor(input) {
+        if let Some(signal) = composite_factor(input, cfg.cfg(StrategyKind::CompositeFactor)) {
             out.push(signal);
         }
     }
@@ -454,7 +485,7 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     if cfg.active(StrategyKind::Tsmom) {
-        if let Some(signal) = tsmom(input) {
+        if let Some(signal) = tsmom(input, cfg.cfg(StrategyKind::Tsmom)) {
             out.push(signal);
         }
     }
@@ -470,12 +501,12 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     if cfg.active(StrategyKind::CrossSection) {
-        if let Some(signal) = factor_cross_section(input) {
+        if let Some(signal) = factor_cross_section(input, cfg.cfg(StrategyKind::CrossSection)) {
             out.push(signal);
         }
     }
     if cfg.active(StrategyKind::CarryFunding) {
-        if let Some(signal) = factor_carry_funding(input) {
+        if let Some(signal) = factor_carry_funding(input, cfg.cfg(StrategyKind::CarryFunding)) {
             out.push(signal);
         }
     }
@@ -517,58 +548,79 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     }
     // 行情上下文修正：risk-off 压制多单、risk-on 压制空单；极端波动降置信度。
+    // 所有系数与阈值都从 ensemble 根节点读取，缺省值保持原有行为。
     let regime_multiplier = |side: &str| -> f64 {
         match input.market_regime {
-            MarketRegime::RiskOff if side == "long" => 0.80,
-            MarketRegime::RiskOn if side == "short" => 0.80,
+            MarketRegime::RiskOff if side == "long" => cfg.global_f64("regime_risk_off_mult", 0.80),
+            MarketRegime::RiskOn if side == "short" => cfg.global_f64("regime_risk_on_mult", 0.80),
             _ => 1.0,
         }
     };
     let atr_pctile = input.atr_percentile.unwrap_or(0.5);
     let bb_pctile = input.bb_width_percentile.unwrap_or(0.5);
     // 两个波动指标只取较高者做一次修正，避免重复惩罚。
-    let volatility_multiplier = if atr_pctile.max(bb_pctile) > 0.9 {
-        0.90
-    } else if atr_pctile < 0.1 {
-        0.95
-    } else {
-        1.0
-    };
+    let volatility_multiplier =
+        if atr_pctile.max(bb_pctile) > cfg.global_f64("volatility_extreme_pctile", 0.9) {
+            cfg.global_f64("volatility_extreme_mult", 0.90)
+        } else if atr_pctile < cfg.global_f64("volatility_low_pctile", 0.1) {
+            cfg.global_f64("volatility_low_mult", 0.95)
+        } else {
+            1.0
+        };
     // 情绪极端时做逆向降温：极度贪婪压多单、极度恐惧压空单。
     let fear_greed_multiplier = |side: &str| -> f64 {
+        let high = cfg.global_f64("fear_greed_extreme_high", 85.0);
+        let low = cfg.global_f64("fear_greed_extreme_low", 15.0);
+        let mult = cfg.global_f64("fear_greed_mult", 0.90);
         match (input.context.fear_greed, side) {
-            (Some(value), "long") if value >= 85.0 => 0.90,
-            (Some(value), "short") if value <= 15.0 => 0.90,
+            (Some(value), "long") if value >= high => mult,
+            (Some(value), "short") if value <= low => mult,
             _ => 1.0,
         }
     };
-    // 散户多空账户比越高，多单越拥挤；只做 ±8% 的软修正，不改变方向。
+    // 散户多空账户比越高，多单越拥挤；只做软修正，不改变方向。
     let crowd_bias = input
         .context
         .global_long_short_ratio
-        .map(|ratio| ((ratio - 1.0) / 1.5).clamp(-1.0, 1.0))
+        .map(|ratio| {
+            ((ratio - 1.0) / cfg.global_f64("crowd_bias_scale", 1.5).max(0.1)).clamp(-1.0, 1.0)
+        })
         .unwrap_or(0.0);
+    let crowd_weight = cfg.global_f64("crowd_bias_weight", 0.08).max(0.0);
+    let crowd_min = cfg.global_f64("crowd_mult_min", 0.92);
+    let crowd_max = cfg.global_f64("crowd_mult_max", 1.08);
     let crowd_multiplier = |side: &str| -> f64 {
         match side {
-            "long" => (1.0 - 0.08 * crowd_bias).clamp(0.92, 1.08),
-            "short" => (1.0 + 0.08 * crowd_bias).clamp(0.92, 1.08),
+            "long" => (1.0 - crowd_weight * crowd_bias).clamp(crowd_min, crowd_max),
+            "short" => (1.0 + crowd_weight * crowd_bias).clamp(crowd_min, crowd_max),
             _ => 1.0,
         }
     };
     // 日频宏观只做风险开关：至少两个指标同向才生效，避免单指标噪声。
     let macro_context = input.context.macro_context;
+    let stablecoin_drop = cfg.global_f64("macro_stablecoin_drop_pct", 1.0);
+    let mvrv_high = cfg.global_f64("macro_mvrv_high", 3.5);
+    let dxy_rise = cfg.global_f64("macro_dxy_rise_pct", 1.0);
+    let us10y_rise = cfg.global_f64("macro_us10y_rise_bp", 20.0);
+    let vix_high = cfg.global_f64("macro_vix_high", 30.0);
+    let stablecoin_rise = cfg.global_f64("macro_stablecoin_rise_pct", 1.0);
+    let mvrv_low = cfg.global_f64("macro_mvrv_low", 1.5);
+    let dxy_drop = cfg.global_f64("macro_dxy_drop_pct", 1.0);
+    let vix_low = cfg.global_f64("macro_vix_low", 20.0);
     let risk_off_votes = [
         macro_context
             .stablecoin_change_7d_pct
-            .is_some_and(|value| value <= -1.0),
-        macro_context.btc_mvrv.is_some_and(|value| value >= 3.5),
+            .is_some_and(|value| value <= -stablecoin_drop),
+        macro_context
+            .btc_mvrv
+            .is_some_and(|value| value >= mvrv_high),
         macro_context
             .dxy_change_5d_pct
-            .is_some_and(|value| value >= 1.0),
+            .is_some_and(|value| value >= dxy_rise),
         macro_context
             .us10y_change_bp
-            .is_some_and(|value| value >= 20.0),
-        macro_context.vix.is_some_and(|value| value >= 30.0),
+            .is_some_and(|value| value >= us10y_rise),
+        macro_context.vix.is_some_and(|value| value >= vix_high),
     ]
     .into_iter()
     .filter(|hit| *hit)
@@ -576,27 +628,40 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     let risk_on_votes = [
         macro_context
             .stablecoin_change_7d_pct
-            .is_some_and(|value| value >= 1.0),
-        macro_context.btc_mvrv.is_some_and(|value| value <= 1.5),
+            .is_some_and(|value| value >= stablecoin_rise),
+        macro_context
+            .btc_mvrv
+            .is_some_and(|value| value <= mvrv_low),
         macro_context
             .dxy_change_5d_pct
-            .is_some_and(|value| value <= -1.0),
-        macro_context.vix.is_some_and(|value| value <= 20.0),
+            .is_some_and(|value| value <= -dxy_drop),
+        macro_context.vix.is_some_and(|value| value <= vix_low),
     ]
     .into_iter()
     .filter(|hit| *hit)
     .count();
+    let macro_vote_threshold = cfg.global_f64("macro_vote_threshold", 2.0).max(1.0) as usize;
     let macro_multiplier = |side: &str| -> f64 {
         match side {
-            "long" if risk_off_votes >= 2 => 0.90,
-            "short" if risk_on_votes >= 2 => 0.95,
+            "long" if risk_off_votes >= macro_vote_threshold => {
+                cfg.global_f64("macro_risk_off_long_mult", 0.90)
+            }
+            "short" if risk_on_votes >= macro_vote_threshold => {
+                cfg.global_f64("macro_risk_on_short_mult", 0.95)
+            }
             _ => 1.0,
         }
     };
+    let mvrv_extreme_high = cfg.global_f64("mvrv_extreme_high", 4.0);
+    let mvrv_extreme_low = cfg.global_f64("mvrv_extreme_low", 1.0);
     let mvrv_multiplier = |side: &str| -> f64 {
         match (macro_context.btc_mvrv, side) {
-            (Some(value), "long") if value >= 4.0 => 0.85,
-            (Some(value), "short") if value <= 1.0 => 0.90,
+            (Some(value), "long") if value >= mvrv_extreme_high => {
+                cfg.global_f64("mvrv_high_long_mult", 0.85)
+            }
+            (Some(value), "short") if value <= mvrv_extreme_low => {
+                cfg.global_f64("mvrv_low_short_mult", 0.90)
+            }
             _ => 1.0,
         }
     };
@@ -949,28 +1014,34 @@ fn choppiness(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
 }
 
 /// 多周期时序动量：6h/24h/72h 同向，按 ATR 缩放。
-fn tsmom(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn tsmom(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
     let interval = input.interval_hours.max(0.1);
-    let bars_6 = ((6.0 / interval).round() as usize).max(2);
-    let bars_24 = ((24.0 / interval).round() as usize).max(3);
-    let bars_72 = ((72.0 / interval).round() as usize).max(4);
+    let horizon_short = cfg.f64_of("horizon_short_h", 6.0).max(0.1);
+    let horizon_mid = cfg.f64_of("horizon_mid_h", 24.0).max(0.1);
+    let horizon_long = cfg.f64_of("horizon_long_h", 72.0).max(0.1);
+    let bars_6 = ((horizon_short / interval).round() as usize).max(2);
+    let bars_24 = ((horizon_mid / interval).round() as usize).max(3);
+    let bars_72 = ((horizon_long / interval).round() as usize).max(4);
     if bars.len() < bars_72 + 1 {
         return None;
     }
     let r6 = change_pct(bars, bars_6)?;
     let r24 = change_pct(bars, bars_24)?;
     let r72 = change_pct(bars, bars_72)?;
+    let atr_floor = cfg.f64_of("atr_floor_pct", 0.5).max(0.0);
     let atr24 = input
         .atr_pct_24h
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(input.atr_pct * 24.0)
-        .max(0.5);
-    let s6 = (r6 / (atr24 * 0.35).max(0.5)).clamp(-1.0, 1.0);
-    let s24 = (r24 / (atr24 * 1.0).max(0.5)).clamp(-1.0, 1.0);
-    let s72 = (r72 / (atr24 * 2.5).max(0.5)).clamp(-1.0, 1.0);
-    let score = 0.2 * s6 + 0.3 * s24 + 0.5 * s72;
-    if score.abs() < 0.12 {
+        .unwrap_or(input.atr_pct * cfg.f64_of("atr_fallback_hours", 24.0).max(0.0))
+        .max(atr_floor);
+    let s6 = (r6 / (atr24 * cfg.f64_of("atr_scale_short", 0.35)).max(atr_floor)).clamp(-1.0, 1.0);
+    let s24 = (r24 / (atr24 * cfg.f64_of("atr_scale_mid", 1.0)).max(atr_floor)).clamp(-1.0, 1.0);
+    let s72 = (r72 / (atr24 * cfg.f64_of("atr_scale_long", 2.5)).max(atr_floor)).clamp(-1.0, 1.0);
+    let score = cfg.f64_of("weight_short", 0.2) * s6
+        + cfg.f64_of("weight_mid", 0.3) * s24
+        + cfg.f64_of("weight_long", 0.5) * s72;
+    if score.abs() < cfg.f64_of("signal_min_score", 0.12) {
         return None;
     }
     let direction = score.signum();
@@ -978,7 +1049,7 @@ fn tsmom(input: &StrategyInput<'_>) -> Option<StrategySignal> {
         .iter()
         .filter(|value| value.signum() == direction)
         .count();
-    if agree < 2 {
+    if agree < cfg.i64_of("min_agree", 2).clamp(1, 3) as usize {
         return None;
     }
     let side = if score > 0.0 { "long" } else { "short" };
@@ -1000,22 +1071,31 @@ fn tsmom(input: &StrategyInput<'_>) -> Option<StrategySignal> {
 /// Regime 切换：低波动率压缩=趋势，高压缩=震荡。
 fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
-    if bars.len() < 60 {
+    if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
-    let choppiness = choppiness(bars, 14)?;
+    let choppiness = choppiness(bars, cfg.i64_of("chop_period", 14).clamp(5, 50) as usize)?;
     let closing = closes(bars);
-    let (mean, stddev) = bollinger_bands(&closing, 20)?;
+    let (mean, stddev) = bollinger_bands(
+        &closing,
+        cfg.i64_of("bollinger_period", 20).clamp(5, 100) as usize,
+    )?;
     if stddev <= 0.0 {
         return None;
     }
     let last = *closing.last()?;
-    if choppiness >= 55.0 {
+    let base = cfg.f64_of("score_base", 0.55);
+    let bonus = cfg.f64_of("score_bonus", 0.10);
+    let chop_range_min = cfg.f64_of("chop_range_min", 55.0);
+    if choppiness >= chop_range_min {
         // 震荡：随机指标从超卖/超买回归。
-        let k = stochastic_k(bars, 14)?;
-        let previous_k = stochastic_k(&bars[..bars.len() - 1], 14)?;
-        let long = k <= 25.0 && k > previous_k;
-        let short = k >= 75.0 && k < previous_k;
+        let stoch_period = cfg.i64_of("stoch_period", 14).clamp(5, 50) as usize;
+        let oversold = cfg.f64_of("stoch_oversold", 25.0);
+        let overbought = cfg.f64_of("stoch_overbought", 75.0);
+        let k = stochastic_k(bars, stoch_period)?;
+        let previous_k = stochastic_k(&bars[..bars.len() - 1], stoch_period)?;
+        let long = k <= oversold && k > previous_k;
+        let short = k >= overbought && k < previous_k;
         let side = if long {
             "long"
         } else if short {
@@ -1023,7 +1103,11 @@ fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strateg
         } else {
             return None;
         };
-        let score = 0.55 + 0.20 * ((choppiness - 55.0) / 45.0).clamp(0.0, 1.0) + 0.10;
+        let score = base
+            + cfg.f64_of("score_range_weight", 0.20)
+                * ((choppiness - chop_range_min) / (100.0 - chop_range_min).max(1.0))
+                    .clamp(0.0, 1.0)
+            + bonus;
         return Some(StrategySignal::new(
             StrategyKind::RegimeSwitch,
             side,
@@ -1032,9 +1116,10 @@ fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strateg
             json!({"regime": "range", "choppiness": choppiness, "stochastic_k": k}),
         ));
     }
-    if choppiness <= 45.0 {
+    let chop_trend_max = cfg.f64_of("chop_trend_max", 45.0);
+    if choppiness <= chop_trend_max {
         // 趋势：收盘突破布林带外轨；量能和 ADX 必须确认，避免低量假突破。
-        let adx = adx(bars, 14).unwrap_or(0.0);
+        let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize).unwrap_or(0.0);
         let volume_ok = input.vol_ratio >= cfg.f64_of("trend_volume_ratio", 1.2);
         let adx_ok = adx >= cfg.f64_of("trend_adx_min", 20.0);
         if !volume_ok || !adx_ok {
@@ -1049,7 +1134,10 @@ fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strateg
         } else {
             return None;
         };
-        let score = 0.55 + 0.20 * ((45.0 - choppiness) / 45.0).clamp(0.0, 1.0) + 0.10;
+        let score = base
+            + cfg.f64_of("score_trend_weight", 0.20)
+                * ((chop_trend_max - choppiness) / chop_trend_max.max(1.0)).clamp(0.0, 1.0)
+            + bonus;
         return Some(StrategySignal::new(
             StrategyKind::RegimeSwitch,
             side,
@@ -1069,29 +1157,32 @@ fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strateg
 /// 波动率突破：布林带压缩后放量突破。
 fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
-    if bars.len() < 60 {
+    if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
+    let period = cfg.i64_of("bollinger_period", 20).clamp(5, 100) as usize;
     let closing = closes(bars);
-    let (mean, band_stddev) = bollinger_bands(&closing, 20)?;
+    let (mean, band_stddev) = bollinger_bands(&closing, period)?;
     if band_stddev <= 0.0 || mean <= 0.0 {
         return None;
     }
-    // 最近 5 根的最窄带宽在近 50 根中的分位；只有压缩后才允许突破。
+    // 最近若干根的最窄带宽在窗口中的分位；只有压缩后才允许突破。
+    let bandwidth_window = cfg.i64_of("bandwidth_window", 50).clamp(10, 500) as usize;
     let mut widths = Vec::new();
-    for end in (20..=closing.len()).rev().take(50) {
-        let window = &closing[end - 20..end];
-        let window_mean = window.iter().sum::<f64>() / 20.0;
+    for end in (period..=closing.len()).rev().take(bandwidth_window) {
+        let window = &closing[end - period..end];
+        let window_mean = window.iter().sum::<f64>() / period as f64;
         if window_mean <= 0.0 {
             continue;
         }
-        let window_stddev = stddev(&closing[..end], 20)?;
+        let window_stddev = stddev(&closing[..end], period)?;
         widths.push(window_stddev / window_mean);
     }
-    if widths.len() < 10 {
+    if widths.len() < cfg.i64_of("bandwidth_min_samples", 10).clamp(2, 500) as usize {
         return None;
     }
-    let recent_min = widths.iter().take(5).copied().fold(f64::MAX, f64::min);
+    let recent = cfg.i64_of("bandwidth_recent", 5).clamp(1, 100) as usize;
+    let recent_min = widths.iter().take(recent).copied().fold(f64::MAX, f64::min);
     let mut sorted = widths.clone();
     sorted.sort_by(|left, right| left.total_cmp(right));
     let rank = sorted
@@ -1099,12 +1190,13 @@ fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<S
         .position(|width| (*width - recent_min).abs() < 1e-12)
         .unwrap_or(sorted.len() / 2);
     let percentile: f64 = rank as f64 / sorted.len().max(1) as f64;
-    if percentile > 0.35 {
+    if percentile > cfg.f64_of("bandwidth_percentile_max", 0.35) {
         return None;
     }
     let last = *closing.last()?;
-    let upper = mean + 2.0 * band_stddev;
-    let lower = mean - 2.0 * band_stddev;
+    let band_k = cfg.f64_of("band_k", 2.0).max(0.1);
+    let upper = mean + band_k * band_stddev;
+    let lower = mean - band_k * band_stddev;
     let atr = last * input.atr_pct.max(0.01) / 100.0;
     let trend24_max = cfg.f64_of("trend24_max", 15.0);
     let volume_min = cfg.f64_of("volume_ratio", 1.2);
@@ -1133,11 +1225,11 @@ fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<S
     if extension > max_extension {
         return None;
     }
-    let score = 0.55
-        + 0.15 * (1.0 - percentile).clamp(0.0, 1.0)
-        + 0.10 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
-        + 0.10
-        - 0.10 * (extension / max_extension).min(1.0);
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_bandwidth_weight", 0.15) * (1.0 - percentile).clamp(0.0, 1.0)
+        + cfg.f64_of("score_volume_weight", 0.10) * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
+        + cfg.f64_of("score_bonus", 0.10)
+        - cfg.f64_of("score_extension_weight", 0.10) * (extension / max_extension).min(1.0);
     Some(StrategySignal::new(
         StrategyKind::VolatilityBreakout,
         side,
@@ -1169,10 +1261,13 @@ fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     let taker = input.flow.taker_delta.unwrap_or(0.0);
     let cvd = input.flow.cvd_usd.unwrap_or(0.0);
     let closing = closes(input.candles);
-    if closing.len() < 20 {
+    if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
-    let ema20 = ema(&closing, 20)?;
+    let ema20 = ema(
+        &closing,
+        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
+    )?;
     let last = *closing.last()?;
     let threshold = cfg.f64_of("imbalance", 0.20).max(0.01);
     let long = imbalance >= threshold && taker > 0.0 && cvd >= 0.0 && last > ema20;
@@ -1184,7 +1279,9 @@ fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     } else {
         return None;
     };
-    let score = 0.55 + 0.20 * imbalance.abs().min(1.0) + 0.15;
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_imbalance_weight", 0.20) * imbalance.abs().min(1.0)
+        + cfg.f64_of("score_bonus", 0.15);
     Some(StrategySignal::new(
         StrategyKind::QuarterHour,
         side,
@@ -1202,42 +1299,56 @@ fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
 
 fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
-    if bars.len() < 60 {
+    if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
     let closing = closes(bars);
-    let fast = ema(&closing, 12)?;
-    let slow = ema(&closing, 48)?;
+    let fast = ema(&closing, cfg.i64_of("ema_fast", 12).clamp(2, 200) as usize)?;
+    let slow = ema(&closing, cfg.i64_of("ema_slow", 48).clamp(3, 400) as usize)?;
     if slow <= 0.0 || !input.atr_pct.is_finite() || input.atr_pct <= 0.0 {
         return None;
     }
     let atr_24h = input
         .atr_pct_24h
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(input.atr_pct * 24.0);
-    let adx = adx(bars, 14).unwrap_or(15.0);
+        .unwrap_or(input.atr_pct * cfg.f64_of("atr_fallback_hours", 24.0).max(0.0));
+    let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize)
+        .unwrap_or(cfg.f64_of("adx_fallback", 15.0));
     if adx < cfg.f64_of("adx_min", 18.0) {
         return None;
     }
-    let donchian = donchian_position(bars, 20)?;
+    let donchian = donchian_position(
+        bars,
+        cfg.i64_of("donchian_period", 20).clamp(5, 100) as usize,
+    )?;
     let momentum = input
         .return_24h_pct
         .filter(|value| value.is_finite())
         .or_else(|| change_pct(bars, 24))?;
-    let ema_score = (((fast / slow - 1.0) * 100.0) / 1.5).clamp(-1.0, 1.0);
-    let momentum_score = (momentum / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0);
+    let ema_scale = cfg.f64_of("ema_scale_pct", 1.5).max(0.01);
+    let momentum_scale = cfg.f64_of("momentum_scale", 0.5);
+    let atr_floor = cfg.f64_of("atr_floor_pct", 0.2).max(0.0);
+    let ema_score = (((fast / slow - 1.0) * 100.0) / ema_scale).clamp(-1.0, 1.0);
+    let momentum_score = (momentum / atr_24h.max(atr_floor) * momentum_scale).clamp(-1.0, 1.0);
     let residual_score = match input.btc_return_24h {
         Some(btc) if btc.is_finite() => {
-            ((momentum - btc) / atr_24h.max(0.2) * 0.5).clamp(-1.0, 1.0)
+            ((momentum - btc) / atr_24h.max(atr_floor) * momentum_scale).clamp(-1.0, 1.0)
         }
         _ => momentum_score,
     };
-    let score = 0.35 * ema_score + 0.25 * momentum_score + 0.20 * donchian + 0.20 * residual_score;
+    let score = cfg.f64_of("weight_ema", 0.35) * ema_score
+        + cfg.f64_of("weight_momentum", 0.25) * momentum_score
+        + cfg.f64_of("weight_donchian", 0.20) * donchian
+        + cfg.f64_of("weight_residual", 0.20) * residual_score;
     if score.abs() < cfg.f64_of("signal_min_score", 0.15) {
         return None;
     }
     let side = if score > 0.0 { "long" } else { "short" };
-    let confidence = (score.abs() * (0.6 + 0.4 * (adx / 30.0).min(1.0))).clamp(0.0, 1.0);
+    let confidence = (score.abs()
+        * (cfg.f64_of("confidence_base", 0.6).max(0.0)
+            + cfg.f64_of("confidence_adx_weight", 0.4).max(0.0)
+                * (adx / cfg.f64_of("confidence_adx_scale", 30.0).max(0.1)).min(1.0)))
+    .clamp(0.0, 1.0);
     Some(StrategySignal::new(
         StrategyKind::Trend,
         side,
@@ -1255,8 +1366,10 @@ fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     ))
 }
 
-fn factor_cross_section(input: &StrategyInput<'_>) -> Option<StrategySignal> {
-    if input.universe_size < 10 || input.quote_volume < 10_000_000.0 {
+fn factor_cross_section(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
+    if input.universe_size < cfg.i64_of("min_universe", 10).clamp(1, 1000) as usize
+        || input.quote_volume < cfg.f64_of("min_quote_volume", 10_000_000.0).max(0.0)
+    {
         return None;
     }
     let rank = input.cross_section_rank?;
@@ -1264,31 +1377,40 @@ fn factor_cross_section(input: &StrategyInput<'_>) -> Option<StrategySignal> {
     let atr = input
         .atr_pct_24h
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(input.atr_pct * 24.0)
-        .max(0.5);
+        .unwrap_or(input.atr_pct * cfg.f64_of("atr_fallback_hours", 24.0).max(0.0))
+        .max(cfg.f64_of("atr_floor_pct", 0.5).max(0.0));
     let rank_score = (rank - 0.5) * 2.0;
     let low_vol = 0.5 - input.vol_rank.unwrap_or(0.5);
     let residual_score = match input.btc_return_24h {
-        Some(btc) if btc.is_finite() => ((result_24h - btc) / atr * 0.4).clamp(-1.0, 1.0),
+        Some(btc) if btc.is_finite() => {
+            ((result_24h - btc) / atr * cfg.f64_of("residual_scale", 0.4)).clamp(-1.0, 1.0)
+        }
         _ => 0.0,
     };
     let score = match input.cross_section_zscore.filter(|value| value.is_finite()) {
         Some(zscore) => {
-            0.35 * rank_score
-                + 0.15 * (zscore / 2.0).clamp(-1.0, 1.0)
-                + 0.20 * low_vol
-                + 0.30 * residual_score
+            cfg.f64_of("weight_rank", 0.35) * rank_score
+                + cfg.f64_of("weight_zscore", 0.15)
+                    * (zscore / cfg.f64_of("zscore_scale", 2.0).max(0.1)).clamp(-1.0, 1.0)
+                + cfg.f64_of("weight_low_vol", 0.20) * low_vol
+                + cfg.f64_of("weight_residual", 0.30) * residual_score
         }
-        None => 0.50 * rank_score + 0.20 * low_vol + 0.30 * residual_score,
+        None => {
+            cfg.f64_of("no_z_weight_rank", 0.50) * rank_score
+                + cfg.f64_of("no_z_weight_low_vol", 0.20) * low_vol
+                + cfg.f64_of("no_z_weight_residual", 0.30) * residual_score
+        }
     };
     // 全池高相关=系统性行情，截面选股边际下降；低相关时给小幅加成。
+    let corr_high = cfg.f64_of("corr_high", 0.75);
+    let corr_low = cfg.f64_of("corr_low", 0.30);
     let correlation_multiplier = match input.context.average_correlation {
-        Some(value) if value >= 0.75 => 0.85,
-        Some(value) if value <= 0.30 => 1.05,
+        Some(value) if value >= corr_high => cfg.f64_of("corr_high_mult", 0.85),
+        Some(value) if value <= corr_low => cfg.f64_of("corr_low_mult", 1.05),
         _ => 1.0,
     };
     let score = score * correlation_multiplier;
-    if score.abs() < 0.08 {
+    if score.abs() < cfg.f64_of("signal_min_score", 0.08) {
         return None;
     }
     let side = if score > 0.0 { "long" } else { "short" };
@@ -1315,26 +1437,32 @@ fn factor_cross_section(input: &StrategyInput<'_>) -> Option<StrategySignal> {
     ))
 }
 
-fn factor_carry_funding(input: &StrategyInput<'_>) -> Option<StrategySignal> {
+fn factor_carry_funding(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let percentile = input.funding_percentile?;
     let rate = input.funding_rate.filter(|value| value.is_finite())?;
     let result_24h = input.return_24h_pct?;
-    let crowd = (-(percentile - 0.5) * 1.4).clamp(-1.0, 1.0);
-    let heat = (rate.abs() * 10_000.0 / 5.0).min(1.0);
-    let mut score = crowd * (0.6 + 0.2 * heat);
-    if input.oi_change_pct.is_finite() && input.oi_change_pct.abs() > 5.0 && result_24h.abs() > 0.2
+    let crowd = (-(percentile - 0.5) * cfg.f64_of("crowd_scale", 1.4)).clamp(-1.0, 1.0);
+    let heat = (rate.abs() * 10_000.0 / cfg.f64_of("heat_rate_bps", 5.0).max(0.01)).min(1.0);
+    let mut score = crowd * (cfg.f64_of("heat_base", 0.6) + cfg.f64_of("heat_weight", 0.2) * heat);
+    let oi_change_min = cfg.f64_of("oi_change_min_pct", 5.0);
+    let oi_return_min = cfg.f64_of("oi_return_min_pct", 0.2);
+    if input.oi_change_pct.is_finite()
+        && input.oi_change_pct.abs() > oi_change_min
+        && result_24h.abs() > oi_return_min
     {
-        score += (input.oi_change_pct / 25.0).clamp(-0.6, 0.6) * result_24h.signum() * 0.3;
+        score += (input.oi_change_pct / cfg.f64_of("oi_scale", 25.0).max(0.01)).clamp(-0.6, 0.6)
+            * result_24h.signum()
+            * cfg.f64_of("oi_weight", 0.3);
     }
-    // 基差：期货升水（正基差）偏空，贴水偏多；15bps 视为极端。
+    // 基差：期货升水（正基差）偏空，贴水偏多；极端基差阈值可配置。
     let basis_bias = input
         .context
         .basis_pct
         .filter(|value| value.is_finite())
-        .map(|basis| (-basis / 0.15).clamp(-1.0, 1.0))
+        .map(|basis| (-basis / cfg.f64_of("basis_extreme_pct", 0.15).max(0.01)).clamp(-1.0, 1.0))
         .unwrap_or(0.0);
-    score += basis_bias * 0.20;
-    if score.abs() < 0.05 {
+    score += basis_bias * cfg.f64_of("basis_weight", 0.20);
+    if score.abs() < cfg.f64_of("signal_min_score", 0.05) {
         return None;
     }
     let side = if score > 0.0 { "long" } else { "short" };
@@ -1360,15 +1488,21 @@ fn factor_carry_funding(input: &StrategyInput<'_>) -> Option<StrategySignal> {
 
 fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
-    if bars.len() < 60 {
+    if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
     let closing = closes(bars);
-    let ema20 = ema(&closing, 20)?;
-    let ema50 = ema(&closing, 50)?;
-    let ema200 = ema(&closing, 200).or_else(|| ema(&closing, closing.len().min(120)))?;
-    let adx = adx(bars, 14).unwrap_or(0.0);
-    let rsi = rsi(&closing, 14)?;
+    let ema_fast = cfg.i64_of("ema_fast", 20).clamp(2, 200) as usize;
+    let ema_slow = cfg.i64_of("ema_slow", 50).clamp(3, 400) as usize;
+    let ema_long = cfg.i64_of("ema_long", 200).clamp(3, 400) as usize;
+    let ema20 = ema(&closing, ema_fast)?;
+    let ema50 = ema(&closing, ema_slow)?;
+    let ema200 =
+        ema(&closing, ema_long).or_else(|| ema(&closing, closing.len().min(ema_slow + 70)))?;
+    let adx_period = cfg.i64_of("adx_period", 14).clamp(5, 50) as usize;
+    let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize;
+    let adx = adx(bars, adx_period).unwrap_or(0.0);
+    let rsi = rsi(&closing, rsi_period)?;
     let last = *closing.last()?;
     if !(last.is_finite() && ema20.is_finite() && ema50.is_finite() && input.atr_pct > 0.0) {
         return None;
@@ -1383,34 +1517,39 @@ fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
         return None;
     }
     // 4h 趋势过滤：有 4h 数据时要求同向；否则用 1h 长期均线代理。
-    let htf_up = if input.candles_4h.len() >= 50 {
+    let htf_min_bars = cfg.i64_of("htf_min_bars", 50).clamp(10, 500) as usize;
+    let htf_up = if input.candles_4h.len() >= htf_min_bars {
         let htf = closes(input.candles_4h);
-        match (ema(&htf, 20), ema(&htf, 50)) {
+        match (ema(&htf, ema_fast), ema(&htf, ema_slow)) {
             (Some(fast), Some(slow)) => fast > slow,
             _ => last > ema200,
         }
     } else {
         last > ema200
     };
-    let htf_down = if input.candles_4h.len() >= 50 {
+    let htf_down = if input.candles_4h.len() >= htf_min_bars {
         let htf = closes(input.candles_4h);
-        match (ema(&htf, 20), ema(&htf, 50)) {
+        match (ema(&htf, ema_fast), ema(&htf, ema_slow)) {
             (Some(fast), Some(slow)) => fast < slow,
             _ => last < ema200,
         }
     } else {
         last < ema200
     };
+    let rsi_long_min = cfg.f64_of("rsi_long_min", 38.0);
+    let rsi_long_max = cfg.f64_of("rsi_long_max", 65.0);
+    let rsi_short_min = cfg.f64_of("rsi_short_min", 35.0);
+    let rsi_short_max = cfg.f64_of("rsi_short_max", 62.0);
     let long = htf_up
         && ema20 > ema50
-        && (38.0..=65.0).contains(&rsi)
+        && (rsi_long_min..=rsi_long_max).contains(&rsi)
         && last_bullish(bars)
         && input.prior_24h_trend_pct <= cfg.f64_of("trend24_max", 15.0)
         && input.prior_24h_trend_pct >= cfg.f64_of("trend24_min", -10.0)
         && input.range_pos_24h <= cfg.f64_of("range_pos_max", 0.9);
     let short = htf_down
         && ema20 < ema50
-        && (35.0..=62.0).contains(&rsi)
+        && (rsi_short_min..=rsi_short_max).contains(&rsi)
         && last_bearish(bars)
         && input.prior_24h_trend_pct >= -cfg.f64_of("trend24_max", 15.0)
         && input.prior_24h_trend_pct <= -cfg.f64_of("trend24_min", -10.0)
@@ -1422,10 +1561,12 @@ fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     } else {
         return None;
     };
-    let score = 0.55
-        + 0.15 * (adx / 50.0).min(1.0)
-        + 0.15 * (1.0 - (distance_atr / pullback_atr).min(1.0))
-        + 0.10;
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_adx_weight", 0.15)
+            * (adx / cfg.f64_of("score_adx_scale", 50.0).max(0.1)).min(1.0)
+        + cfg.f64_of("score_pullback_weight", 0.15)
+            * (1.0 - (distance_atr / pullback_atr).min(1.0))
+        + cfg.f64_of("score_bonus", 0.10);
     Some(StrategySignal::new(
         StrategyKind::TrendPullback,
         side,
@@ -1450,7 +1591,7 @@ fn breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySign
         return None;
     }
     let position = donchian_position(bars, period)?;
-    let adx = adx(bars, 14).unwrap_or(0.0);
+    let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize).unwrap_or(0.0);
     let adx_min = cfg.f64_of("adx_min", 20.0);
     let volume_min = cfg.f64_of("volume_ratio", 1.2);
     let last = bars.last()?;
@@ -1491,10 +1632,11 @@ fn breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySign
     if distance > max_distance {
         return None;
     }
-    let score = 0.55
-        + 0.20 * (1.0 - (distance / max_distance).min(1.0))
-        + 0.15 * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
-        + 0.10 * (adx / 40.0).min(1.0);
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_distance_weight", 0.20) * (1.0 - (distance / max_distance).min(1.0))
+        + cfg.f64_of("score_volume_weight", 0.15) * ((input.vol_ratio - 1.0) / 1.0).clamp(0.0, 1.0)
+        + cfg.f64_of("score_adx_weight", 0.10)
+            * (adx / cfg.f64_of("score_adx_scale", 40.0).max(0.1)).min(1.0);
     Some(StrategySignal::new(
         StrategyKind::Breakout,
         side,
@@ -1522,8 +1664,9 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     }
     let closing = closes(bars);
     let z = bollinger_z(&closing, period)?;
-    let rsi = rsi(&closing, 14)?;
-    let adx = adx(bars, 14).unwrap_or(100.0);
+    let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize;
+    let rsi = rsi(&closing, rsi_period)?;
+    let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize).unwrap_or(100.0);
     if adx > cfg.f64_of("adx_max", 22.0) {
         return None;
     }
@@ -1531,7 +1674,11 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     let rsi_low = cfg.f64_of("rsi_low", 32.0);
     let rsi_high = cfg.f64_of("rsi_high", 68.0);
     let last = *closing.last()?;
-    let ema20 = ema(&closing, 20).unwrap_or(last);
+    let ema20 = ema(
+        &closing,
+        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
+    )
+    .unwrap_or(last);
     let long = z <= -z_entry
         && rsi <= rsi_low
         && last_bullish(bars)
@@ -1554,10 +1701,12 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     } else {
         (rsi - rsi_high).max(0.0)
     };
-    let score = 0.50
-        + 0.20 * ((z.abs() - z_entry) / 2.0).clamp(0.0, 1.0)
-        + 0.20 * (extreme / 20.0).clamp(0.0, 1.0)
-        + 0.10;
+    let score = cfg.f64_of("score_base", 0.50)
+        + cfg.f64_of("score_z_weight", 0.20)
+            * ((z.abs() - z_entry) / cfg.f64_of("score_z_scale", 2.0).max(0.01)).clamp(0.0, 1.0)
+        + cfg.f64_of("score_rsi_weight", 0.20)
+            * (extreme / cfg.f64_of("score_rsi_scale", 20.0).max(0.01)).clamp(0.0, 1.0)
+        + cfg.f64_of("score_bonus", 0.10);
     Some(StrategySignal::new(
         StrategyKind::MeanReversion,
         side,
@@ -1586,28 +1735,34 @@ fn footprint_bias(levels: &[crate::book_stream::FootprintLevel]) -> f64 {
     ((buy - sell) / total).clamp(-1.0, 1.0)
 }
 
-fn wall_bias(side: &str, bid: WallInput, ask: WallInput) -> f64 {
+fn wall_bias(side: &str, bid: WallInput, ask: WallInput, cfg: &StrategyCfg) -> f64 {
     let (support, resistance) = if side == "long" {
         (bid, ask)
     } else {
         (ask, bid)
     };
+    let max_distance = cfg.f64_of("wall_max_distance_pct", 0.6);
+    let resistance_distance = cfg.f64_of("wall_resistance_distance_pct", 0.4);
+    let min_ratio = cfg.f64_of("wall_min_ratio", 3.0);
+    let min_usd = cfg.f64_of("wall_min_usd", 20_000.0);
+    let bias_weight = cfg.f64_of("wall_bias_weight", 0.03);
     let valid = |wall: WallInput| {
-        wall.distance_pct.is_some_and(|distance| distance <= 0.6)
-            && wall.ratio.is_some_and(|ratio| ratio >= 3.0)
-            && wall.usd.is_some_and(|usd| usd >= 20_000.0)
+        wall.distance_pct
+            .is_some_and(|distance| distance <= max_distance)
+            && wall.ratio.is_some_and(|ratio| ratio >= min_ratio)
+            && wall.usd.is_some_and(|usd| usd >= min_usd)
     };
     let mut bias = 0.0;
     if valid(support) {
-        bias += 0.03;
+        bias += bias_weight;
     }
     if resistance
         .distance_pct
-        .is_some_and(|distance| distance <= 0.4)
-        && resistance.ratio.is_some_and(|ratio| ratio >= 3.0)
-        && resistance.usd.is_some_and(|usd| usd >= 20_000.0)
+        .is_some_and(|distance| distance <= resistance_distance)
+        && resistance.ratio.is_some_and(|ratio| ratio >= min_ratio)
+        && resistance.usd.is_some_and(|usd| usd >= min_usd)
     {
-        bias -= 0.03;
+        bias -= bias_weight;
     }
     bias
 }
@@ -1620,15 +1775,18 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
         return None;
     }
     let closing = closes(input.candles);
-    if closing.len() < 20 {
+    if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
-    let ema20 = ema(&closing, 20)?;
+    let ema20 = ema(
+        &closing,
+        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
+    )?;
     let last = *closing.last()?;
     let threshold = cfg.f64_of("imbalance", 0.25).max(0.01);
     let cvd_norm = cvd
         .filter(|_| input.quote_volume > 0.0)
-        .map(|value| (value / input.quote_volume * 20.0).clamp(-1.0, 1.0))
+        .map(|value| (value / input.quote_volume * cfg.f64_of("cvd_scale", 20.0)).clamp(-1.0, 1.0))
         .unwrap_or(0.0);
     let long = imbalance >= threshold
         && taker.unwrap_or(0.0) > 0.0
@@ -1652,7 +1810,9 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
         .or(input.context.taker_buy_sell_ratio);
     let taker_ratio_bias = taker_ratio
         .filter(|ratio| ratio.is_finite())
-        .map(|ratio| ((ratio - 1.0) / 0.5).clamp(-1.0, 1.0))
+        .map(|ratio| {
+            ((ratio - 1.0) / cfg.f64_of("taker_ratio_scale", 0.5).max(0.01)).clamp(-1.0, 1.0)
+        })
         .unwrap_or(0.0);
     let side_sign = if side == "long" { 1.0 } else { -1.0 };
     let vpin = input
@@ -1661,15 +1821,15 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
         .filter(|value| value.is_finite())
         .unwrap_or(0.0);
     let footprint = footprint_bias(&input.flow.footprint);
-    let walls = wall_bias(side, input.context.bid_wall, input.context.ask_wall);
-    let score = 0.50
-        + 0.25 * imbalance.abs().min(1.0)
-        + 0.15 * cvd_norm.abs()
-        + 0.05 * taker_ratio_bias * side_sign
-        + 0.05 * vpin * imbalance.abs().min(1.0)
-        + 0.03 * footprint * side_sign
+    let walls = wall_bias(side, input.context.bid_wall, input.context.ask_wall, cfg);
+    let score = cfg.f64_of("score_base", 0.50)
+        + cfg.f64_of("score_imbalance_weight", 0.25) * imbalance.abs().min(1.0)
+        + cfg.f64_of("score_cvd_weight", 0.15) * cvd_norm.abs()
+        + cfg.f64_of("score_taker_weight", 0.05) * taker_ratio_bias * side_sign
+        + cfg.f64_of("score_vpin_weight", 0.05) * vpin * imbalance.abs().min(1.0)
+        + cfg.f64_of("score_footprint_weight", 0.03) * footprint * side_sign
         + walls
-        + 0.10;
+        + cfg.f64_of("score_bonus", 0.10);
     Some(StrategySignal::new(
         StrategyKind::OrderFlow,
         side,
@@ -1719,11 +1879,13 @@ fn flow_absorption(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strat
         .vpin
         .filter(|value| value.is_finite())
         .unwrap_or(0.0);
-    let score = 0.55
-        + 0.20 * ((taker.abs() / threshold) / 3.0).clamp(0.0, 1.0)
-        + 0.15 * imbalance.abs().min(1.0)
-        + 0.05 * vpin
-        + 0.10;
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_taker_weight", 0.20)
+            * ((taker.abs() / threshold) / cfg.f64_of("score_taker_scale", 3.0).max(0.01))
+                .clamp(0.0, 1.0)
+        + cfg.f64_of("score_imbalance_weight", 0.15) * imbalance.abs().min(1.0)
+        + cfg.f64_of("score_vpin_weight", 0.05) * vpin
+        + cfg.f64_of("score_bonus", 0.10);
     Some(StrategySignal::new(
         StrategyKind::FlowAbsorption,
         side,
@@ -1749,10 +1911,13 @@ fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
         return None;
     }
     let closing = closes(input.candles);
-    if closing.len() < 20 {
+    if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
-    let ema20 = ema(&closing, 20)?;
+    let ema20 = ema(
+        &closing,
+        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
+    )?;
     let last = *closing.last()?;
     let confirmed = match news.side {
         "long" => last > ema20 && last_bullish(input.candles),
@@ -1762,7 +1927,8 @@ fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
     if !confirmed {
         return None;
     }
-    let score = (news.score + 0.10).clamp(0.0, 0.95);
+    let score =
+        (news.score + cfg.f64_of("score_bonus", 0.10)).clamp(0.0, cfg.f64_of("score_cap", 0.95));
     Some(StrategySignal::new(
         StrategyKind::NewsEvent,
         news.side,
@@ -1782,15 +1948,19 @@ fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
 
 fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
-    if bars.len() < 20 {
+    if bars.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
     let closing = closes(bars);
-    let rsi = rsi(&closing, 14)?;
-    let price_change = change_pct(bars, 2)?;
+    let rsi = rsi(
+        &closing,
+        cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize,
+    )?;
+    let change_bars = cfg.i64_of("change_bars", 2).clamp(1, 20) as usize;
+    let price_change = change_pct(bars, change_bars)?;
     let atr_move = input.atr_pct.max(0.01) * cfg.f64_of("price_atr", 1.5);
     let expected_5m = if input.quote_volume > 0.0 {
-        input.quote_volume / 288.0
+        input.quote_volume / cfg.f64_of("expected_5m_divisor", 288.0).max(1.0)
     } else {
         0.0
     };
@@ -1800,24 +1970,28 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
         cfg.f64_of("min_liq_usd", 100_000.0).max(1.0)
     };
     // 真实清算可用时以 WS 强平流为准；未连接时退回 OI+价格代理。
+    let cascade_ratio = cfg.f64_of("cascade_ratio", 1.5).max(1.0);
+    let strength_scale = cfg.f64_of("strength_scale", 3.0).max(0.01);
     let (long_liquidation, short_liquidation, liq_strength, source) =
         if input.context.liquidation_ready {
             let liquidation = input.context.liquidation.unwrap_or_default();
             let long_cascade = liquidation.long_usd_5m >= min_liq_usd
-                && liquidation.long_usd_5m > liquidation.short_usd_5m * 1.5;
+                && liquidation.long_usd_5m > liquidation.short_usd_5m * cascade_ratio;
             let short_cascade = liquidation.short_usd_5m >= min_liq_usd
-                && liquidation.short_usd_5m > liquidation.long_usd_5m * 1.5;
+                && liquidation.short_usd_5m > liquidation.long_usd_5m * cascade_ratio;
             let strongest = liquidation.long_usd_5m.max(liquidation.short_usd_5m);
             let strength = if expected_5m > 0.0 {
-                (strongest / expected_5m / 3.0).clamp(0.0, 1.0)
+                (strongest / expected_5m / strength_scale).clamp(0.0, 1.0)
             } else {
-                (strongest / min_liq_usd / 3.0).clamp(0.0, 1.0)
+                (strongest / min_liq_usd / strength_scale).clamp(0.0, 1.0)
             };
             (long_cascade, short_cascade, strength, "force_order")
         } else {
             let liquidation_like = input.oi_change_pct.is_finite()
                 && input.oi_change_pct <= cfg.f64_of("oi_drop_pct", -2.0);
-            let strength = (input.oi_change_pct.abs() / 10.0).clamp(0.0, 1.0);
+            let strength = (input.oi_change_pct.abs()
+                / cfg.f64_of("oi_strength_scale", 10.0).max(0.01))
+            .clamp(0.0, 1.0);
             (
                 liquidation_like,
                 liquidation_like,
@@ -1843,33 +2017,42 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
     };
     // 当日清算密集区：顺方向的大额档位是磁吸目标，逆方向过近则视为风险。
     let cluster = input.context.liquidation_cluster;
-    let significant = |usd: Option<f64>| usd.is_some_and(|value| value >= 25_000.0);
+    let cluster_min_usd = cfg.f64_of("cluster_min_usd", 25_000.0).max(0.0);
+    let cluster_bonus_weight = cfg.f64_of("cluster_bonus", 0.05);
+    let magnet_atr = cfg.f64_of("cluster_magnet_atr", 2.0).max(0.0);
+    let risk_atr = cfg.f64_of("cluster_risk_atr", 1.0).max(0.0);
+    let significant = |usd: Option<f64>| usd.is_some_and(|value| value >= cluster_min_usd);
     let cluster_bonus = if side == "long" {
         let magnet = cluster
             .above_pct
-            .is_some_and(|distance| distance <= atr_move * 2.0)
+            .is_some_and(|distance| distance <= atr_move * magnet_atr)
             && significant(cluster.above_usd);
         let risk = cluster
             .below_pct
-            .is_some_and(|distance| distance <= atr_move)
+            .is_some_and(|distance| distance <= atr_move * risk_atr)
             && significant(cluster.below_usd);
-        (if magnet { 0.05 } else { 0.0 }) - (if risk { 0.05 } else { 0.0 })
+        (if magnet { cluster_bonus_weight } else { 0.0 })
+            - (if risk { cluster_bonus_weight } else { 0.0 })
     } else {
         let magnet = cluster
             .below_pct
-            .is_some_and(|distance| distance <= atr_move * 2.0)
+            .is_some_and(|distance| distance <= atr_move * magnet_atr)
             && significant(cluster.below_usd);
         let risk = cluster
             .above_pct
-            .is_some_and(|distance| distance <= atr_move)
+            .is_some_and(|distance| distance <= atr_move * risk_atr)
             && significant(cluster.above_usd);
-        (if magnet { 0.05 } else { 0.0 }) - (if risk { 0.05 } else { 0.0 })
+        (if magnet { cluster_bonus_weight } else { 0.0 })
+            - (if risk { cluster_bonus_weight } else { 0.0 })
     };
-    let score = 0.55
-        + 0.20 * ((price_change.abs() / atr_move.max(0.01)) / 3.0).clamp(0.0, 1.0)
-        + 0.15 * liq_strength
+    let score = cfg.f64_of("score_base", 0.55)
+        + cfg.f64_of("score_move_weight", 0.20)
+            * ((price_change.abs() / atr_move.max(0.01))
+                / cfg.f64_of("score_move_scale", 3.0).max(0.01))
+            .clamp(0.0, 1.0)
+        + cfg.f64_of("score_strength_weight", 0.15) * liq_strength
         + cluster_bonus
-        + 0.10;
+        + cfg.f64_of("score_bonus", 0.10);
     Some(StrategySignal::new(
         StrategyKind::LiquidationReversal,
         side,
@@ -1896,6 +2079,14 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_cfg() -> StrategyCfg {
+        StrategyCfg {
+            enabled: true,
+            min_score: 0.0,
+            params: json!({}),
+        }
+    }
 
     fn candles(prices: &[f64]) -> Vec<CandleSnapshot> {
         prices
@@ -2083,10 +2274,10 @@ mod tests {
         input.return_24h_pct = Some(0.0);
         input.oi_change_pct = 0.0;
         input.context.basis_pct = Some(-0.30);
-        let long = factor_carry_funding(&input).expect("贴水应给出多单");
+        let long = factor_carry_funding(&input, &default_cfg()).expect("贴水应给出多单");
         assert_eq!(long.side, "long");
         input.context.basis_pct = Some(0.30);
-        let short = factor_carry_funding(&input).expect("升水应给出空单");
+        let short = factor_carry_funding(&input, &default_cfg()).expect("升水应给出空单");
         assert_eq!(short.side, "short");
     }
 
@@ -2128,10 +2319,10 @@ mod tests {
             ratio: Some(6.0),
         };
         let empty = WallInput::default();
-        assert!(wall_bias("long", wall, empty) > 0.0);
-        assert!(wall_bias("long", empty, wall) < 0.0);
-        assert!(wall_bias("short", empty, wall) > 0.0);
-        assert_eq!(wall_bias("long", empty, empty), 0.0);
+        assert!(wall_bias("long", wall, empty, &default_cfg()) > 0.0);
+        assert!(wall_bias("long", empty, wall, &default_cfg()) < 0.0);
+        assert!(wall_bias("short", empty, wall, &default_cfg()) > 0.0);
+        assert_eq!(wall_bias("long", empty, empty, &default_cfg()), 0.0);
     }
 
     #[test]
@@ -2391,7 +2582,8 @@ mod tests {
         input.return_24h_pct = Some(6.0);
         input.btc_return_24h = Some(1.0);
         input.atr_pct_24h = Some(12.0);
-        let signal = factor_cross_section(&input).expect("原模型 cross_section 因子应触发");
+        let signal =
+            factor_cross_section(&input, &default_cfg()).expect("原模型 cross_section 因子应触发");
         assert_eq!(signal.side, "long");
     }
 
@@ -2407,7 +2599,8 @@ mod tests {
         input.funding_rate = Some(-0.001);
         input.return_24h_pct = Some(-5.0);
         input.oi_change_pct = -6.0;
-        let signal = factor_carry_funding(&input).expect("原模型 carry_funding 因子应触发");
+        let signal =
+            factor_carry_funding(&input, &default_cfg()).expect("原模型 carry_funding 因子应触发");
         assert_eq!(signal.side, "long");
     }
 
@@ -2421,7 +2614,7 @@ mod tests {
         let mut input = base_input("BTCUSDT", &bars);
         input.atr_pct = 1.0;
         input.atr_pct_24h = Some(24.0);
-        let signal = tsmom(&input).expect("多周期时序动量应触发");
+        let signal = tsmom(&input, &default_cfg()).expect("多周期时序动量应触发");
         assert_eq!(signal.side, "long");
     }
 

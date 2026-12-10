@@ -114,6 +114,7 @@ fn truncate(text: &str, limit: usize) -> String {
 fn diagnostic_config(real: &EnsembleConfig) -> EnsembleConfig {
     EnsembleConfig {
         enabled: true,
+        params: real.params.clone(),
         strategies: real
             .strategies
             .iter()
