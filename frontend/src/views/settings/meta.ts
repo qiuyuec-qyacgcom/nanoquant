@@ -209,6 +209,28 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '前 24h 涨幅达到该值且处于区间高位时，多头直接拒单',
   },
+  direction_guard_enabled: {
+    label: '方向确认门禁',
+    hint: '开启后，趋势类策略必须顺势：空单要求下跌确认，多单禁止在模型看空且 24h 下跌时逆势',
+  },
+  direction_buffer_atr_ratio: {
+    label: '方向死区 ATR 比例',
+    unit: '×ATR',
+    hint: '24h 趋势需超过该 ATR 比例才视为顺势，避免零轴噪声误杀；默认 0.25',
+  },
+  reversion_guard_bypass: {
+    label: '反转类豁免方向门禁',
+    hint: '开启后，均值回归、清算反转、新闻事件、订单流等逆势策略不受趋势方向门禁限制',
+  },
+  regime_direction_guard_enabled: {
+    label: '强趋势方向限制',
+    hint: 'RiskOn 强趋势时禁止趋势类做空，RiskOff 时禁止趋势类做多；反转类策略不受影响',
+  },
+  same_side_score_penalty: {
+    label: '同向持仓降分系数',
+    unit: '×',
+    hint: '已有同向持仓时，新的同向候选评分乘以该系数，降低同涨同跌暴露；1=关闭',
+  },
   range_entry_edge: {
     label: '震荡市边缘阈值',
     unit: '比例',

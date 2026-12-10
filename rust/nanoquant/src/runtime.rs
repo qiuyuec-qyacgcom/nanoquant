@@ -1655,6 +1655,71 @@ fn short_downtrend_confirmed(
     prior_trend_pct <= -buffer_pct || btc_return_24h.is_some_and(|value| value <= -buffer_pct)
 }
 
+/// 逆势/事件型策略：方向由反转或事件驱动，不做趋势方向的二次确认。
+/// 这些策略本来就是"上涨中抓回调做空、下跌中抓反弹做多"，
+/// 用趋势门禁压制它们会把做空供给全部掐掉。
+fn reversion_like_strategy(strategy_type: &str) -> bool {
+    matches!(
+        strategy_type,
+        "mean_reversion"
+            | "liquidation_reversal"
+            | "news_event"
+            | "flow_absorption"
+            | "order_flow"
+            | "quarter_hour"
+            | "carry_funding"
+            | "cross_section"
+    )
+}
+
+/// 方向确认门禁：趋势类策略必须顺势，逆势/事件类策略豁免。
+/// 返回 Some(原因) 表示拒绝；None 表示放行。
+#[allow(clippy::too_many_arguments)]
+fn direction_guard_reject(
+    side: &str,
+    strategy_type: &str,
+    model_trend: f64,
+    prior_trend_pct: f64,
+    btc_return_24h: Option<f64>,
+    buffer_pct: f64,
+    regime: crate::entry_strategies::MarketRegime,
+    reversion_bypass: bool,
+    regime_guard: bool,
+) -> Option<String> {
+    use crate::entry_strategies::MarketRegime;
+    if reversion_bypass && reversion_like_strategy(strategy_type) {
+        return None;
+    }
+    if side == "short" {
+        if model_trend >= 0.10 && prior_trend_pct >= buffer_pct {
+            return Some(format!(
+                "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {buffer_pct:.1}%"
+            ));
+        }
+        if regime_guard && regime == MarketRegime::RiskOn {
+            return Some("RiskOn 强趋势：趋势类策略禁止做空".to_string());
+        }
+        if !short_downtrend_confirmed(prior_trend_pct, btc_return_24h, buffer_pct) {
+            return Some(format!(
+                "空单缺少下跌确认：自身 24h {prior_trend_pct:+.1}%，BTC 24h {:+.1}%，死区 {buffer_pct:.1}%",
+                btc_return_24h.unwrap_or(0.0)
+            ));
+        }
+        return None;
+    }
+    if side == "long" {
+        if model_trend <= -0.10 && prior_trend_pct <= -buffer_pct {
+            return Some(format!(
+                "多单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≤ -{buffer_pct:.1}%"
+            ));
+        }
+        if regime_guard && regime == MarketRegime::RiskOff {
+            return Some("RiskOff 强趋势：趋势类策略禁止做多".to_string());
+        }
+    }
+    None
+}
+
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
 fn synthesize_strategy_entry(
     symbol: &str,
@@ -3992,6 +4057,30 @@ impl EngineRuntime {
                     }
                 }
             }
+            // 方向集中度：已有同向持仓时，新的同向候选降分，降低同涨同跌暴露；
+            // 反向候选不受影响，避免两仓同向把账户压在一个方向上。
+            let same_side_penalty = strategy["same_side_score_penalty"]
+                .as_f64()
+                .unwrap_or(0.85)
+                .clamp(0.5, 1.0);
+            if same_side_penalty < 1.0 {
+                let same_side = open_positions
+                    .iter()
+                    .filter(|(_, position_side)| *position_side == winner.side)
+                    .count();
+                if same_side > 0 {
+                    winner.score = (winner.score * same_side_penalty).clamp(0.0, 1.0);
+                    if let Some(features) = winner.features.as_object_mut() {
+                        features.insert(
+                            "same_side_penalty".into(),
+                            serde_json::json!({
+                                "positions": same_side,
+                                "factor": same_side_penalty,
+                            }),
+                        );
+                    }
+                }
+            }
             // 未入选策略也写审计，方便后续按 strategy_type 统计各自命中率。
             let mut competition_rows = Vec::new();
             for signal in &signals {
@@ -4085,8 +4174,9 @@ impl EngineRuntime {
                     }
                 }
             }
-            // 自动逆势空单否决：不依赖固定阈值，用模型趋势因子 + 24h 趋势，
-            // 并用 ATR 给 24h 趋势一个随波动变化的死区，避免零轴噪声误杀。
+            // 方向确认门禁（对称）：趋势类策略必须顺势——空单要求下跌确认，
+            // 多单禁止在模型看空且 24h 下跌时逆势；反转/事件类策略豁免，
+            // 否则上涨行情里做空供给会被全部掐掉，只剩盲目开多。
             let model_trend = model_signal
                 .and_then(|signal| {
                     signal
@@ -4096,58 +4186,54 @@ impl EngineRuntime {
                         .map(|(_, score)| *score)
                 })
                 .unwrap_or(0.0);
-            let trend_buffer_pct = (metric.atr_pct * 0.25).clamp(0.2, 1.5);
-            if signal.side == "short" && model_trend >= 0.10 && prior_trend_pct >= trend_buffer_pct
-            {
-                let reason = format!(
-                    "空单逆势：模型趋势因子 {model_trend:+.2}，24h 趋势 {prior_trend_pct:+.1}% ≥ {trend_buffer_pct:.1}%"
-                );
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction("short")
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_strategy_type(strategy_type)
-                    .with_features(serde_json::json!({
-                        "mark_price": price,
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "model_trend_factor": model_trend,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "trend_buffer_pct": trend_buffer_pct,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "空单逆势审计写入失败，不影响本轮周期");
+            let direction_guard = strategy["direction_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true);
+            let reversion_bypass = strategy["reversion_guard_bypass"].as_bool().unwrap_or(true);
+            let regime_guard = strategy["regime_direction_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true);
+            let buffer_ratio = strategy["direction_buffer_atr_ratio"]
+                .as_f64()
+                .unwrap_or(0.25)
+                .clamp(0.05, 1.0);
+            let trend_buffer_pct = (metric.atr_pct * buffer_ratio).clamp(0.2, 1.5);
+            if direction_guard {
+                if let Some(reason) = direction_guard_reject(
+                    &signal.side,
+                    strategy_type,
+                    model_trend,
+                    prior_trend_pct,
+                    btc_return_24h,
+                    trend_buffer_pct,
+                    market_regime,
+                    reversion_bypass,
+                    regime_guard,
+                ) {
+                    let row = crate::signal_audit::AuditSignal::new(symbol)
+                        .with_direction(&signal.side)
+                        .with_score(signal.preview_score.unwrap_or(0.0))
+                        .with_stage("evaluate")
+                        .with_strategy_type(strategy_type)
+                        .with_features(serde_json::json!({
+                            "mark_price": price,
+                            "atr_pct": metric.atr_pct,
+                            "vol_ratio": metric.vol_ratio,
+                            "model_trend_factor": model_trend,
+                            "prior_24h_trend_pct": prior_trend_pct,
+                            "btc_return_24h": btc_return_24h,
+                            "trend_buffer_pct": trend_buffer_pct,
+                            "reversion_like": reversion_like_strategy(strategy_type),
+                            "market_regime": format!("{market_regime:?}"),
+                        }))
+                        .with_decision("rejected")
+                        .with_reject_reason(&reason);
+                    if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row])
+                    {
+                        tracing::warn!(%error, "方向确认审计写入失败，不影响本轮周期");
+                    }
+                    continue;
                 }
-                continue;
-            }
-            // 空单趋势确认：自身或 BTC 的 24h 趋势必须向下，避免在反弹里盲目做空。
-            if signal.side == "short"
-                && !short_downtrend_confirmed(prior_trend_pct, btc_return_24h, trend_buffer_pct)
-            {
-                let reason = format!(
-                    "空单缺少下跌确认：自身 24h {prior_trend_pct:+.1}%，BTC 24h {:+.1}%，死区 {trend_buffer_pct:.1}%",
-                    btc_return_24h.unwrap_or(0.0)
-                );
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction("short")
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_strategy_type(strategy_type)
-                    .with_features(serde_json::json!({
-                        "mark_price": price,
-                        "atr_pct": metric.atr_pct,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "btc_return_24h": btc_return_24h,
-                        "trend_buffer_pct": trend_buffer_pct,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "空单趋势确认审计写入失败，不影响本轮周期");
-                }
-                continue;
             }
             // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
             // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
@@ -8490,6 +8576,118 @@ mod tests {
         assert!(
             !short_downtrend_confirmed(1.0, None, 0.5),
             "缺少 BTC 数据时只看自身趋势"
+        );
+    }
+
+    #[test]
+    fn direction_guard_keeps_trend_strategies_in_trend() {
+        use crate::entry_strategies::MarketRegime;
+        let buffer = 0.5;
+        assert!(
+            direction_guard_reject(
+                "short",
+                "trend",
+                0.3,
+                2.0,
+                Some(3.0),
+                buffer,
+                MarketRegime::RiskOn,
+                true,
+                true
+            )
+            .is_some(),
+            "上涨趋势里的趋势类空单必须拒绝"
+        );
+        assert!(
+            direction_guard_reject(
+                "long",
+                "trend",
+                0.3,
+                2.0,
+                Some(3.0),
+                buffer,
+                MarketRegime::RiskOn,
+                true,
+                true
+            )
+            .is_none(),
+            "RiskOn 里顺势多单应放行"
+        );
+        assert!(
+            direction_guard_reject(
+                "long",
+                "trend",
+                -0.3,
+                -2.0,
+                Some(-3.0),
+                buffer,
+                MarketRegime::Neutral,
+                true,
+                true
+            )
+            .is_some(),
+            "模型看空且 24h 下跌时多单属于逆势，必须拒绝"
+        );
+        assert!(
+            direction_guard_reject(
+                "long",
+                "breakout",
+                0.3,
+                -2.0,
+                Some(-3.0),
+                buffer,
+                MarketRegime::RiskOff,
+                true,
+                true
+            )
+            .is_some(),
+            "RiskOff 强趋势禁止趋势类做多"
+        );
+    }
+
+    #[test]
+    fn reversion_strategies_bypass_direction_guard() {
+        use crate::entry_strategies::MarketRegime;
+        let buffer = 0.5;
+        for strategy in [
+            "mean_reversion",
+            "liquidation_reversal",
+            "news_event",
+            "order_flow",
+            "carry_funding",
+        ] {
+            assert!(reversion_like_strategy(strategy));
+            assert!(
+                direction_guard_reject(
+                    "short",
+                    strategy,
+                    0.3,
+                    2.0,
+                    Some(3.0),
+                    buffer,
+                    MarketRegime::RiskOn,
+                    true,
+                    true
+                )
+                .is_none(),
+                "反转/事件类空单不应被趋势门禁误杀: {strategy}"
+            );
+        }
+        assert!(!reversion_like_strategy("trend"));
+        assert!(
+            direction_guard_reject(
+                "short",
+                "mean_reversion",
+                0.3,
+                2.0,
+                Some(3.0),
+                buffer,
+                MarketRegime::RiskOn,
+                false,
+                true
+            )
+            .is_some(),
+            "关闭豁免后反转类也要走趋势确认"
         );
     }
 
