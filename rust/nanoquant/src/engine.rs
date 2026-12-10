@@ -714,7 +714,7 @@ async fn positions(State(db): State<Db>, Query(q): Query<PositionsQuery>) -> Jso
     };
     let sql = format!(
         "SELECT id, symbol, side, qty, entry_price, mark_price, leverage, margin, sl_price, tp_price, \
-         opened_at, status, mode, venue_unrealized, venue_ts, partial_taken_at \
+         opened_at, status, mode, venue_unrealized, venue_ts, partial_taken_at, COALESCE(features,'') \
          FROM positions WHERE mode = ?1 {status_filter} ORDER BY opened_at DESC LIMIT ?2"
     );
     let now = crate::now();
@@ -730,6 +730,8 @@ async fn positions(State(db): State<Db>, Query(q): Query<PositionsQuery>) -> Jso
             let venue_unrealized: f64 = r.get(13)?;
             let venue_ts: i64 = r.get(14)?;
             let partial_at: i64 = r.get(15)?;
+            let features: String = r.get(16)?;
+            let (leg_type, parent_id) = leg_meta(&features);
             position_row(
                 r,
                 &side,
@@ -741,6 +743,9 @@ async fn positions(State(db): State<Db>, Query(q): Query<PositionsQuery>) -> Jso
                 venue_unrealized,
                 venue_ts,
                 partial_at,
+                &leg_type,
+                parent_id,
+                &features,
                 now,
             )
         })
@@ -762,6 +767,9 @@ fn position_row(
     venue_unrealized: f64,
     venue_ts: i64,
     partial_at: i64,
+    leg_type: &str,
+    parent_id: i64,
+    features: &str,
     now: i64,
 ) -> rusqlite::Result<Value> {
     let direction = if side == "long" { 1.0 } else { -1.0 };
@@ -774,6 +782,11 @@ fn position_row(
     };
     let leverage = leverage.max(1.0);
     let tp_price = r.get::<_, f64>(9)?;
+    // 实盘救援腿已并入主仓，features.rescue_legs 是分腿账；前端据此在主仓下展开子腿。
+    let rescue_legs = serde_json::from_str::<Value>(features)
+        .ok()
+        .and_then(|value| value.get("rescue_legs").cloned())
+        .unwrap_or_else(|| json!([]));
     let liq = if entry == 0.0 {
         0.0
     } else if side == "long" {
@@ -806,7 +819,21 @@ fn position_row(
         "liquidation_estimated": true,
         "partial_taken_at": partial_at,
         "partial_tp": partial_at > 0,
+        "leg_type": leg_type,
+        "parent_id": parent_id,
+        "rescue_legs": rescue_legs,
     }))
+}
+
+/// 从仓位 features 读取腿类型与父仓 id；老仓没有该字段时按主仓处理。
+fn leg_meta(features: &str) -> (String, i64) {
+    let leg_type = crate::rescue::leg_type(features);
+    let leg_type = if leg_type.is_empty() {
+        "main".to_string()
+    } else {
+        leg_type
+    };
+    (leg_type, crate::rescue::parent_id(features).unwrap_or(0))
 }
 
 #[derive(Deserialize)]
@@ -1616,7 +1643,9 @@ fn evaluate_admission(db: &Db) -> Value {
     let passed = steps.iter().filter(|item| item["ok"] == true).count();
     let open_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM positions WHERE status='open' AND mode=?1",
+            "SELECT COUNT(*) FROM positions WHERE status='open' AND mode=?1 \
+             AND CASE WHEN json_valid(features) \
+               THEN COALESCE(json_extract(features,'$.leg_type'),'main') ELSE 'main' END='main'",
             [&mode],
             |row| row.get(0),
         )
@@ -1985,7 +2014,7 @@ fn open_positions(conn: &rusqlite::Connection, mode: &str) -> Vec<Value> {
     let now = crate::now();
     let Ok(mut stmt) = conn.prepare(
         "SELECT id, symbol, side, qty, entry_price, mark_price, leverage, margin, sl_price, tp_price, \
-         opened_at, status, mode, venue_unrealized, venue_ts, partial_taken_at \
+         opened_at, status, mode, venue_unrealized, venue_ts, partial_taken_at, COALESCE(features,'') \
          FROM positions WHERE mode = ?1 AND status='open' ORDER BY opened_at DESC LIMIT 100",
     ) else {
         return Vec::new();
@@ -2000,6 +2029,8 @@ fn open_positions(conn: &rusqlite::Connection, mode: &str) -> Vec<Value> {
         let venue_unrealized: f64 = r.get(13)?;
         let venue_ts: i64 = r.get(14)?;
         let partial_at: i64 = r.get(15)?;
+        let features: String = r.get(16)?;
+        let (leg_type, parent_id) = leg_meta(&features);
         position_row(
             r,
             &side,
@@ -2011,6 +2042,9 @@ fn open_positions(conn: &rusqlite::Connection, mode: &str) -> Vec<Value> {
             venue_unrealized,
             venue_ts,
             partial_at,
+            &leg_type,
+            parent_id,
+            &features,
             now,
         )
     });
@@ -2167,7 +2201,8 @@ fn seed(path: &std::path::Path) -> Db {
          trough_price REAL, \
          initial_sl_price REAL, signal_score REAL, opened_at INTEGER, closed_at INTEGER, exit_price REAL, \
          exit_reason TEXT, realized_pnl REAL, fees REAL, \
-         status TEXT, mode TEXT, venue_unrealized REAL, venue_ts INTEGER, partial_taken_at INTEGER); \
+         status TEXT, mode TEXT, venue_unrealized REAL, venue_ts INTEGER, partial_taken_at INTEGER, \
+         features TEXT); \
          CREATE TABLE orders(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, side TEXT, order_type TEXT, \
          qty REAL, price REAL, status TEXT, purpose TEXT, client_order_id TEXT, exchange_order_id TEXT, \
          reduce_only INTEGER, mode TEXT); \

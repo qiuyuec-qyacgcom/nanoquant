@@ -10,6 +10,7 @@ import { useAppStore } from '../stores/app'
 import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
 
 import { duration, exitLabel, fmt, numClass, px, timeStr, usdt } from '../utils/format'
+import { buildPositionRows } from '../utils/positions'
 import { displayDirection, displayScore } from '../utils/signalAudit'
 
 interface EquityPoint { ts: number; wallet: number; unrealized: number; available: number; margin_used: number; positions: number }
@@ -85,6 +86,19 @@ const status = computed(() => app.status)
 const stats = computed(() => status.value?.stats || ({} as any))
 
 const positions = computed(() => status.value?.positions || [])
+/** 主仓在前、救援/对冲子腿紧随父仓，供列表/表格/保护表共用。 */
+const positionRows = computed(() => buildPositionRows(positions.value))
+const mainPositionCount = computed(() => positionRows.value.filter((row) => !row.is_leg).length)
+/** 子腿 = 独立腿行 + 已并入主仓的实盘救援腿账。 */
+const childLegCount = computed(
+  () =>
+    positionRows.value.length -
+    mainPositionCount.value +
+    positionRows.value.reduce(
+      (sum, row) => sum + (Array.isArray(row.rescue_legs) ? row.rescue_legs.length : 0),
+      0,
+    ),
+)
 
 /**
  * 账户概览只取 /engine/status 的同一份实时快照：
@@ -109,7 +123,7 @@ const account = computed(() => {
 
 /** 当前持仓止盈止损：取交易所 STOP_MARKET / TAKE_PROFIT_MARKET 触发价。 */
 const positionProtectionRows = computed(() =>
-  positions.value.map((p) => {
+  positionRows.value.map((p) => {
     const mark = Number(p.mark_price || 0)
     const { stop, takeProfit } = protectionForPosition(p, protection.value)
     const sl = Number(stop?.trigger_price || 0)
@@ -422,7 +436,7 @@ useSilentRefresh(load, 3000)
       </div>
       <div class="kpi">
         <div class="kpi-label">在仓 / 上限</div>
-        <div class="kpi-value">{{ positions.length }} <span class="muted" style="font-size: 14px">/ 1</span></div>
+        <div class="kpi-value">{{ mainPositionCount }} <span class="muted" style="font-size: 14px">/ {{ account.max_positions || 1 }}</span></div>
         <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 项</div>
       </div>
       <div class="kpi">
@@ -699,7 +713,7 @@ useSilentRefresh(load, 3000)
             <button type="button" :class="{ on: positionView === 'list' }" @click="positionView = 'list'">列表</button>
             <button type="button" :class="{ on: positionView === 'table' }" @click="positionView = 'table'">表格</button>
           </div>
-          <span class="tag tag-dim">{{ positions.length }} 个</span>
+          <span class="tag tag-dim">{{ mainPositionCount }} 个<span v-if="childLegCount > 0"> · {{ childLegCount }} 子腿</span></span>
           <button class="btn btn-xs" @click="showPosHelp = !showPosHelp">{{ showPosHelp ? '收起说明' : '口径说明' }}</button>
         </div>
       </div>
@@ -716,23 +730,35 @@ useSilentRefresh(load, 3000)
       </div>
       <div v-if="positionView === 'list'" class="panel-body">
         <div class="pos-list">
-          <button
-            v-for="p in positionProtectionRows"
-            :key="p.id"
-            type="button"
-            class="pos-row"
-            @click="selectPosition(p)"
-          >
-            <span class="pos-symbol"><i :class="{ short: p.side !== 'long' }" />{{ p.symbol }}</span>
-            <span class="tag pos-side" :class="p.side === 'long' ? 'tag-long' : 'tag-short'">
-              {{ p.side === 'long' ? '做多' : '做空' }}
-            </span>
-            <span class="mono pos-qty">{{ p.qty }}</span>
-            <span class="mono" :class="numClass(p.unrealized)">{{ usdt(p.unrealized, 4) }}</span>
-            <span class="tag pos-state" :class="protectionTagClass(p.protection_status)">
-              {{ p.protection_status }}
-            </span>
-          </button>
+          <template v-for="p in positionProtectionRows" :key="p.id">
+            <button
+              type="button"
+              class="pos-row"
+              :class="{ 'position-leg-row': p.is_leg }"
+              @click="selectPosition(p)"
+            >
+              <span class="pos-symbol">
+                <span v-if="p.is_leg" class="leg-branch">└</span>
+                <i :class="{ short: p.side !== 'long' }" />{{ p.symbol }}
+                <span v-if="p.is_leg" class="tag tag-dim leg-tag">{{ p.leg_label }}</span>
+              </span>
+              <span class="tag pos-side" :class="p.side === 'long' ? 'tag-long' : 'tag-short'">
+                {{ p.side === 'long' ? '做多' : '做空' }}
+              </span>
+              <span class="mono pos-qty">{{ p.qty }}</span>
+              <span class="mono" :class="numClass(p.unrealized)">{{ usdt(p.unrealized, 4) }}</span>
+              <span class="tag pos-state" :class="protectionTagClass(p.protection_status)">
+                {{ p.protection_status }}
+              </span>
+            </button>
+            <div
+              v-for="(leg, index) in (p.rescue_legs || [])"
+              :key="`${p.id}-rescue-${index}`"
+              class="pos-leg-line mono"
+            >
+              <span class="leg-branch">└</span>救援腿 · 数量 {{ leg.qty }} · 成交 {{ px(leg.price) }} · {{ leg.ts ? timeStr(leg.ts) : '--' }}
+            </div>
+          </template>
           <div v-if="!positionProtectionRows.length" class="empty">暂无持仓 · 引擎会在信号与风控同时满足时自动开仓</div>
         </div>
         <div class="hint" style="margin-top: 10px">点击行在右侧查看详情并可直接平仓；切到「表格」查看全部字段。</div>
@@ -758,9 +784,16 @@ useSilentRefresh(load, 3000)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="p in positions" :key="p.id" style="cursor: pointer" @click="selectPosition(p)">
+            <template v-for="p in positionRows" :key="p.id">
+            <tr
+              :class="{ 'position-leg-row': p.is_leg }"
+              style="cursor: pointer"
+              @click="selectPosition(p)"
+            >
               <td>
+                <span v-if="p.is_leg" class="leg-branch">└</span>
                 <b>{{ p.symbol }}</b>
+                <span v-if="p.is_leg" class="tag tag-dim leg-tag">{{ p.leg_label }}</span>
                 <span
                   v-if="p.partial_tp"
                   class="tag tag-dim"
@@ -791,7 +824,18 @@ useSilentRefresh(load, 3000)
 
               <td class="right"><button class="btn btn-xs btn-danger" @click.stop="closePosition(p.id)">平仓</button></td>
             </tr>
-            <tr v-if="!positions.length">
+            <tr
+              v-for="(leg, index) in (p.rescue_legs || [])"
+              :key="`${p.id}-rescue-${index}`"
+              class="position-leg-row"
+            >
+              <td colspan="13" class="mono muted" style="padding-left: 38px">
+                <span class="leg-branch">└</span>
+                救援腿 · 数量 {{ leg.qty }} · 成交 {{ px(leg.price) }} · {{ leg.ts ? timeStr(leg.ts) : '--' }}
+              </td>
+            </tr>
+            </template>
+            <tr v-if="!positionRows.length">
               <td colspan="13" class="empty">暂无持仓 · 引擎会在信号与风控同时满足时自动开仓</td>
             </tr>
           </tbody>
@@ -803,7 +847,7 @@ useSilentRefresh(load, 3000)
       <div class="panel-hd">
         <span class="panel-title">当前持仓止盈止损</span>
         <div class="right">
-          <span class="tag tag-dim">{{ positionProtectionRows.length }} 仓</span>
+          <span class="tag tag-dim">{{ mainPositionCount }} 仓<span v-if="childLegCount > 0"> + {{ childLegCount }} 子腿</span></span>
           <span class="muted" style="font-size: 10.5px">交易所 STOP_MARKET / TAKE_PROFIT_MARKET 触发价；未挂显示 --</span>
         </div>
       </div>
@@ -815,8 +859,13 @@ useSilentRefresh(load, 3000)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="p in positionProtectionRows" :key="p.id">
-              <td><b>{{ p.symbol }}</b></td>
+            <template v-for="p in positionProtectionRows" :key="p.id">
+            <tr :class="{ 'position-leg-row': p.is_leg }">
+              <td>
+                <span v-if="p.is_leg" class="leg-branch">└</span>
+                <b>{{ p.symbol }}</b>
+                <span v-if="p.is_leg" class="tag tag-dim leg-tag">{{ p.leg_label }}</span>
+              </td>
               <td><span class="tag" :class="p.side === 'long' ? 'tag-long' : 'tag-short'">{{ p.side === 'long' ? '做多' : '做空' }}</span></td>
               <td class="mono">{{ p.leverage }}x</td>
               <td class="mono">{{ p.qty }}</td>
@@ -827,6 +876,17 @@ useSilentRefresh(load, 3000)
               <td class="mono muted">{{ p.tp_distance_pct != null ? `${p.tp_distance_pct.toFixed(2)}%` : '--' }}</td>
               <td><span class="tag" :class="protectionTagClass(p.protection_status)">{{ p.protection_status }}</span></td>
             </tr>
+            <tr
+              v-for="(leg, index) in (p.rescue_legs || [])"
+              :key="`${p.id}-rescue-${index}`"
+              class="position-leg-row"
+            >
+              <td colspan="10" class="mono muted" style="padding-left: 38px">
+                <span class="leg-branch">└</span>
+                救援腿 · 数量 {{ leg.qty }} · 成交 {{ px(leg.price) }}
+              </td>
+            </tr>
+            </template>
             <tr v-if="!positionProtectionRows.length">
               <td colspan="10" class="empty">当前没有持仓 · 交易所保护单挂出后这里显示触发价</td>
             </tr>
@@ -1050,5 +1110,26 @@ useSilentRefresh(load, 3000)
   height: 12px;
   border-radius: 2px;
   background: var(--accent);
+}
+/* 救援/对冲子腿：缩进挂在主仓下面，像子菜单一样展开。 */
+.position-leg-row {
+  background: color-mix(in srgb, var(--panel-2) 35%, transparent);
+}
+.pos-row.position-leg-row {
+  padding-left: 26px;
+}
+.pos-leg-line {
+  padding: 4px 12px 4px 38px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.leg-branch {
+  margin-right: 6px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.leg-tag {
+  margin-left: 6px;
+  font-size: 10px;
 }
 </style>

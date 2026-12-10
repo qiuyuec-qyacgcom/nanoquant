@@ -83,6 +83,7 @@ mod quant;
 mod reasoning;
 mod reconcile;
 mod regime;
+mod rescue;
 mod review;
 mod risk;
 mod rl_exec;

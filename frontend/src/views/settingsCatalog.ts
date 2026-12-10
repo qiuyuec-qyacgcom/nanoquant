@@ -96,6 +96,22 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
+      title: '救援双腿',
+      hint: '亏损接近止损时开同向救援腿；实盘会并入主仓，模拟盘独立记录。盈利接近止盈时开反向对冲腿：双向模式独立持仓，单向模式改为减仓锁盈',
+      fields: [
+        'rescue_enabled',
+        'rescue_trigger_ratio',
+        'rescue_add_ratio',
+        'rescue_max_adds',
+        'rescue_max_risk_pct',
+        'profit_hedge_enabled',
+        'profit_hedge_trigger_ratio',
+        'profit_hedge_ratio',
+        'profit_hedge_tp_pct',
+        'profit_hedge_sl_pct',
+      ],
+    },
+    {
       title: '信号模型',
       hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 相关 → 信号模型」上传、构建、激活与回滚。',
       fields: [],

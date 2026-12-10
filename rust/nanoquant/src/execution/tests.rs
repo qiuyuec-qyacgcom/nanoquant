@@ -31,6 +31,7 @@ fn closing_fill_satisfies_production_trades_schema() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -84,6 +85,7 @@ fn closing_fill_carries_decision_id_into_trade() {
         qty: 1.0,
         price: 110.0,
         reduce_only: true,
+        position_id: None,
         reason: "take_profit".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 10, 0.0005, &fill)
@@ -117,6 +119,7 @@ fn closing_fill_provides_latency_ms_for_strict_schemas() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     assert!(apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap().0);
@@ -132,7 +135,7 @@ fn close_fill_is_reduce_only_at_mark_price() {
         reason: "stop_loss".into(),
     };
     let fill =
-        demo_fill_for_manage("cycle-42", "BTCUSDT", "long", 0.25, 98_500.0, &action).unwrap();
+        demo_fill_for_manage("cycle-42", "BTCUSDT", "long", 0.25, 98_500.0, None, &action).unwrap();
     assert_eq!(fill.client_order_id, "demo-cycle-42-BTCUSDT-close");
     assert_eq!(fill.side, "SELL");
     assert_eq!(fill.qty, 0.25);
@@ -143,7 +146,8 @@ fn close_fill_is_reduce_only_at_mark_price() {
 #[test]
 fn partial_profit_uses_reverse_side_and_requested_qty() {
     let action = ManageAction::PartialTakeProfit { qty: 0.1 };
-    let fill = demo_fill_for_manage("cycle-42", "ETHUSDT", "short", 0.5, 2_500.0, &action).unwrap();
+    let fill =
+        demo_fill_for_manage("cycle-42", "ETHUSDT", "short", 0.5, 2_500.0, None, &action).unwrap();
     assert_eq!(fill.side, "BUY");
     assert_eq!(fill.qty, 0.1);
     assert_eq!(fill.reason, "partial_take_profit");
@@ -152,7 +156,9 @@ fn partial_profit_uses_reverse_side_and_requested_qty() {
 #[test]
 fn protection_only_action_does_not_create_fill() {
     let action = ManageAction::MoveToBreakeven { new_sl: 100.04 };
-    assert!(demo_fill_for_manage("cycle-42", "BTCUSDT", "long", 1.0, 101.0, &action).is_none());
+    assert!(
+        demo_fill_for_manage("cycle-42", "BTCUSDT", "long", 1.0, 101.0, None, &action).is_none()
+    );
 }
 
 #[test]
@@ -166,6 +172,7 @@ fn fill_is_idempotent_and_reduces_position_atomically() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     assert!(apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap().0);
@@ -197,6 +204,39 @@ fn fill_is_idempotent_and_reduces_position_atomically() {
 }
 
 #[test]
+fn fill_with_position_id_closes_only_the_requested_leg() {
+    let conn = db();
+    conn.execute_batch(
+        "INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,status,mode,opened_at) \
+         VALUES(2,'BTCUSDT','long',0.5,100000,98500,'open','demo',1);",
+    )
+    .unwrap();
+    let fill = DemoFill {
+        client_order_id: "demo-cycle-43-BTCUSDT-partial-tp-2".into(),
+        exchange_order_id: String::new(),
+        symbol: "BTCUSDT".into(),
+        side: "SELL".into(),
+        qty: 0.1,
+        price: 98_500.0,
+        reduce_only: true,
+        position_id: Some(2),
+        reason: "partial_take_profit".into(),
+    };
+    assert!(apply_demo_fill(&conn, "demo", 43, 0.0005, &fill).unwrap().0);
+    let first: f64 = conn
+        .query_row("SELECT qty FROM positions WHERE id=1", [], |row| row.get(0))
+        .unwrap();
+    let second: f64 = conn
+        .query_row("SELECT qty FROM positions WHERE id=2", [], |row| row.get(0))
+        .unwrap();
+    assert!(
+        (first - 0.25).abs() < 1e-9,
+        "主仓不能被同标的另一条腿的成交减掉"
+    );
+    assert!((second - 0.4).abs() < 1e-9, "只应减指定腿的数量");
+}
+
+#[test]
 fn closing_fill_copies_entry_snapshot_into_the_trade_record() {
     let conn = db();
     conn.execute_batch(
@@ -216,6 +256,7 @@ fn closing_fill_copies_entry_snapshot_into_the_trade_record() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -283,6 +324,7 @@ fn closed_trade_features(conn: &Connection, price: f64, reason: &str) -> serde_j
         qty: 1.0,
         price,
         reduce_only: true,
+        position_id: None,
         reason: reason.into(),
     };
     let trade_id = apply_demo_fill(conn, "demo", 42, 0.0005, &fill)
@@ -374,6 +416,7 @@ fn short_close_swaps_mfe_and_mae_directions() {
         qty: 1.0,
         price: 96.0,
         reduce_only: true,
+        position_id: None,
         reason: "take_profit".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -449,6 +492,7 @@ fn closing_trade_inherits_ai_metadata_and_keeps_exit_reason_separate() {
         qty: 1.0,
         price: 110.0,
         reduce_only: true,
+        position_id: None,
         reason: "take_profit".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -521,6 +565,7 @@ fn closing_trade_inherits_strategy_context() {
         qty: 1.0,
         price: 101.0,
         reduce_only: true,
+        position_id: None,
         reason: "take_profit".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -566,6 +611,7 @@ fn empty_ai_reason_is_not_replaced_by_exit_reason() {
         qty: 1.0,
         price: 95.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -598,6 +644,7 @@ fn closing_fill_charges_entry_and_exit_fee_in_net_pnl() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
@@ -678,6 +725,7 @@ fn strategy_cooldown_locks_strategy_after_stop_loss_streak() {
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     apply_demo_fill(&conn, "demo", now, 0.0005, &fill).unwrap();
@@ -717,6 +765,7 @@ fn partial_close_prorates_entry_fee_and_accumulates_exit_fees() {
         qty: 1.0,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "partial_take_profit".into(),
     };
     apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap();
@@ -851,6 +900,7 @@ fn live_settlement_advances_the_reserved_order_and_clamps_overfill() {
         qty: 0.4,
         price: 98_500.0,
         reduce_only: true,
+        position_id: None,
         reason: "stop_loss".into(),
     };
     let tx = conn.unchecked_transaction().unwrap();

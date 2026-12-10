@@ -576,6 +576,7 @@ fn replay_fill(conn: &rusqlite::Connection, payload: &Value, kind: &str) -> Resu
         qty: fill["qty"].as_f64().unwrap_or(0.0),
         price: fill["price"].as_f64().unwrap_or(0.0),
         reduce_only: fill["reduce_only"].as_bool().unwrap_or(true),
+        position_id: fill["position_id"].as_i64(),
         reason: fill["reason"].as_str().unwrap_or("replay").to_string(),
     };
     if mode == "demo" && kind == "execution_demo_fill" {

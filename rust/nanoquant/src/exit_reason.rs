@@ -21,6 +21,10 @@ pub enum ExitReason {
     RiskHalt,
     /// 部分止盈不是整仓退出，但审计需要同一套取值。
     PartialTakeProfit,
+    /// 盈利侧反向对冲腿（单向模式退化为减仓锁盈）。
+    ProfitHedge,
+    /// 主仓已离场，反向对冲腿随之平掉。
+    HedgeParentClosed,
     /// 人工平仓由外部调用方触发，保留枚举值供解析。
     #[allow(dead_code)]
     Manual,
@@ -42,6 +46,8 @@ impl ExitReason {
             ExitReason::Timeout => "timeout",
             ExitReason::RiskHalt => "halt_flatten",
             ExitReason::PartialTakeProfit => "partial_take_profit",
+            ExitReason::ProfitHedge => "profit_hedge",
+            ExitReason::HedgeParentClosed => "hedge_parent_closed",
             ExitReason::Manual => "manual",
         }
     }
@@ -64,6 +70,8 @@ impl ExitReason {
             "timeout" => ExitReason::Timeout,
             "halt_flatten" => ExitReason::RiskHalt,
             "partial_take_profit" => ExitReason::PartialTakeProfit,
+            "profit_hedge" => ExitReason::ProfitHedge,
+            "hedge_parent_closed" => ExitReason::HedgeParentClosed,
             "manual" => ExitReason::Manual,
             _ => return None,
         })
@@ -86,6 +94,8 @@ impl ExitReason {
             ExitReason::Timeout,
             ExitReason::RiskHalt,
             ExitReason::PartialTakeProfit,
+            ExitReason::ProfitHedge,
+            ExitReason::HedgeParentClosed,
             ExitReason::Manual,
         ]
     }
@@ -113,10 +123,12 @@ mod tests {
                 "global_stop_loss",
                 "global_take_profit",
                 "halt_flatten",
+                "hedge_parent_closed",
                 "invalidation",
                 "liquidation",
                 "manual",
                 "partial_take_profit",
+                "profit_hedge",
                 "roi_target",
                 "signal_flip",
                 "stop_loss",
@@ -139,7 +151,8 @@ mod tests {
     ];
 
     /// `purpose` 位置允许的非退出原因订单用途。
-    const NON_EXIT_PURPOSES: &[&str] = &["entry", "close", "partial-tp", "protection"];
+    const NON_EXIT_PURPOSES: &[&str] =
+        &["entry", "close", "partial-tp", "protection", "rescue_add"];
 
     #[test]
     fn no_unknown_reason_literal_is_left_in_the_production_path() {

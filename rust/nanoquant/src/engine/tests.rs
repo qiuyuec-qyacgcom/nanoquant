@@ -951,3 +951,12 @@ async fn the_admission_reports_a_missing_heartbeat_instead_of_claiming_the_engin
         "心跳问题只能提示，不能拦开仓: {body}"
     );
 }
+
+#[test]
+fn leg_meta_defaults_to_main_and_reads_rescue_parent() {
+    assert_eq!(super::leg_meta(""), ("main".to_string(), 0));
+    assert_eq!(
+        super::leg_meta(r#"{"leg_type":"rescue","parent_position_id":7}"#),
+        ("rescue".to_string(), 7)
+    );
+}

@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
+use rand::seq::SliceRandom;
 use rusqlite::{Connection, OptionalExtension};
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::scan::{risk_gate, Candidate, ScanGates};
@@ -65,8 +65,6 @@ pub struct ScanPlan {
     /// 有持仓的标的会带「持仓保留；」前缀：它们不参与替换，但要让面板能看到
     /// 为什么信号审计说量能不足、换池扫描却仍把它留在池里。
     pub blocked: Vec<(String, String)>,
-    /// 本轮模型没有方向信号的池内标的；有持仓的会保留，其余参与替换。
-    pub model_no_signal: Vec<String>,
 }
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
@@ -104,13 +102,12 @@ pub fn plan(
         target,
         &HashSet::new(),
         0,
-        None,
     )
 }
 
-/// 在 `plan` 基础上增加「合约上线未满 N 天」与「模型无方向信号」规则。
-/// 当前池中上线未满或无模型信号且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
-/// `model_directional` 为 `None` 表示模型不可用/无有效输出，本规则不生效。
+/// 在 `plan` 基础上增加「合约上线未满 N 天」规则。
+/// 当前池中上线未满且无持仓的标的进入替换；有持仓则保留并在 `blocked` 给出原因。
+/// 模型信号不参与换池：池内标的每轮都会进入信号模型参与竞争。
 pub fn plan_with_listing(
     current: &[String],
     held: &HashSet<String>,
@@ -120,14 +117,11 @@ pub fn plan_with_listing(
     target: usize,
     listing_short: &HashSet<String>,
     min_listing_days: i64,
-    model_directional: Option<&HashSet<String>>,
 ) -> ScanPlan {
     // `HashMap::collect` 对重复 symbol 保留最后一条扫描记录；原池判定与候选生成共用它，
     // 避免同一标的在两处采用不同行。如需首条优先，应在扫描层先去重。
     let by_symbol: HashMap<&str, &ScannedSymbol> =
         scanned.iter().map(|s| (s.symbol.as_str(), s)).collect();
-    // 空集合表示模型没有观点，不能据此替换全池。
-    let model_directional = model_directional.filter(|symbols| !symbols.is_empty());
 
     // 原池输入可能重复（例如上游拼接了多个来源），按首次出现顺序去重，
     // 否则同一标的会重复进入 keep / delete / delete_reasons。
@@ -137,9 +131,6 @@ pub fn plan_with_listing(
         .filter(|symbol| seen.insert(symbol.as_str()))
         .collect();
     let current_set: HashSet<&str> = current_unique.iter().map(|s| s.as_str()).collect();
-
-    // 空集合表示模型没有观点，不能据此替换全池。
-    let model_directional = model_directional.filter(|symbols| !symbols.is_empty());
 
     let mut plan = ScanPlan::default();
     let mut to_replace: Vec<(String, String)> = Vec::new();
@@ -161,23 +152,6 @@ pub fn plan_with_listing(
             } else {
                 plan.blocked.push((symbol.clone(), reason.clone()));
                 to_replace.push((symbol.clone(), reason));
-            }
-            continue;
-        }
-        // 模型无方向信号：池内标的直接进入替换；有持仓则保留并说明原因。
-        let no_model_signal =
-            model_directional.is_some_and(|symbols| !symbols.contains(symbol.as_str()));
-        if no_model_signal {
-            plan.model_no_signal.push(symbol.clone());
-            if held.contains(symbol) {
-                plan.keep.push(symbol.clone());
-                plan.held.push(symbol.clone());
-                plan.blocked
-                    .push((symbol.clone(), "持仓保留；模型无信号".to_string()));
-            } else {
-                plan.blocked
-                    .push((symbol.clone(), "模型无信号".to_string()));
-                to_replace.push((symbol.clone(), "模型无信号".to_string()));
             }
             continue;
         }
@@ -211,9 +185,22 @@ pub fn plan_with_listing(
         .filter(|s| !listing_short.contains(s.symbol.as_str()))
         .filter(|s| risk_gate(&as_candidate(s), gates).is_empty())
         .collect();
+    // 榜单第 1 名已在池时，该侧无法再补入榜首，改为从本侧其余候选随机抽，
+    // 避免固定顺延到第 2 名造成每轮都换同一只。
+    let gainers_leader_in_pool = scanned
+        .iter()
+        .filter(|row| row.change_24h_pct > 0.0)
+        .max_by(|left, right| left.change_24h_pct.total_cmp(&right.change_24h_pct))
+        .is_some_and(|row| current_set.contains(row.symbol.as_str()));
+    let losers_leader_in_pool = scanned
+        .iter()
+        .filter(|row| row.change_24h_pct < 0.0)
+        .min_by(|left, right| left.change_24h_pct.total_cmp(&right.change_24h_pct))
+        .is_some_and(|row| current_set.contains(row.symbol.as_str()));
     // 涨跌幅榜两侧交替：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
     // 替换名额少时也能保证两个榜首同时进入候选。
-    let candidates = order_candidates_by_change(candidates);
+    let candidates =
+        order_candidates_by_change(candidates, gainers_leader_in_pool, losers_leader_in_pool);
     plan.candidates = candidates.iter().map(|s| s.symbol.clone()).collect();
 
     let replace_count = to_replace.len().min(candidates.len());
@@ -254,8 +241,13 @@ pub fn plan_with_listing(
 
 /// 按涨跌幅榜交替排序候选：涨幅榜第 1、跌幅榜第 1、涨幅榜第 2、跌幅榜第 2……
 /// 一侧取完后由另一侧按名次补足；0% 的中性标的排在最后。
-/// 顺序完全由涨跌幅决定，保证可复现。
-fn order_candidates_by_change(mut candidates: Vec<&ScannedSymbol>) -> Vec<&ScannedSymbol> {
+/// `gainers_leader_in_pool` / `losers_leader_in_pool` 为真表示该侧第 1 名已在池，
+/// 此时该侧候选改为随机顺序，从其余标的里补位。
+fn order_candidates_by_change(
+    mut candidates: Vec<&ScannedSymbol>,
+    gainers_leader_in_pool: bool,
+    losers_leader_in_pool: bool,
+) -> Vec<&ScannedSymbol> {
     candidates.sort_by(|left, right| {
         right
             .change_24h_pct
@@ -277,6 +269,13 @@ fn order_candidates_by_change(mut candidates: Vec<&ScannedSymbol>) -> Vec<&Scann
     }
     // 涨幅榜按降序已经是从第 1 名开始；跌幅榜要反向，让跌得最多的排第 1。
     losers.reverse();
+    let mut rng = rand::rng();
+    if gainers_leader_in_pool {
+        gainers.shuffle(&mut rng);
+    }
+    if losers_leader_in_pool {
+        losers.shuffle(&mut rng);
+    }
     let mut picked = Vec::with_capacity(candidates.len());
     let mut gainer_index = 0;
     let mut loser_index = 0;
@@ -744,7 +743,6 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
         "keep": plan.keep.clone(),
         "held": plan.held.clone(),
         "suspended": plan.suspended.clone(),
-        "model_no_signal": plan.model_no_signal.clone(),
         "delete": plan.delete.clone(),
         // dry-run 无法预知二次持仓检查；null 表示不适用，apply 时由 merge_applied_result 写入。
         "delete_skipped": Value::Null,
@@ -872,55 +870,6 @@ fn apply_plan(
     Ok(applied)
 }
 
-/// 模型信号最多允许这么旧；超过视为本轮无有效观点，避免用停更状态换池。
-const MODEL_SIGNAL_MAX_AGE_MS: i64 = 30 * 60 * 1000;
-
-#[derive(Deserialize)]
-struct StoredModelSignals {
-    #[serde(default)]
-    available: bool,
-    #[serde(default)]
-    as_of: i64,
-    #[serde(default)]
-    signals: Vec<StoredModelSignal>,
-}
-
-#[derive(Deserialize)]
-struct StoredModelSignal {
-    symbol: String,
-    action: String,
-}
-
-/// 读取本轮模型输出中有方向信号的标的集合。
-/// `None` 表示模型不可用、输出过期或整批没有任何方向信号，此时不启用无信号替换规则。
-fn model_directional_symbols(db: &crate::db::Db, mode: &str) -> Option<HashSet<String>> {
-    let conn = db.conn.lock().ok()?;
-    let raw = conn
-        .query_row(
-            "SELECT value FROM engine_state WHERE key=?1",
-            [format!("model_signals.{mode}")],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .ok()
-        .flatten()?;
-    let state: StoredModelSignals = serde_json::from_str(&raw).ok()?;
-    if !state.available
-        || state.as_of <= 0
-        || crate::now_millis().saturating_sub(state.as_of) > MODEL_SIGNAL_MAX_AGE_MS
-    {
-        return None;
-    }
-    let directional: HashSet<String> = state
-        .signals
-        .into_iter()
-        .filter(|signal| matches!(signal.action.as_str(), "long" | "short"))
-        .map(|signal| signal.symbol)
-        .collect();
-    // 整批都没有方向信号时视为模型“无观点”，不能据此清空整个池。
-    (!directional.is_empty()).then_some(directional)
-}
-
 /// 执行一轮换池扫描。`apply=false` 只返回计划，不写库、不更新上次运行时间。
 /// 行情或合约表读取失败直接返回错误，不修改标的池。
 pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
@@ -948,7 +897,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
 
     let current = current_pool(db)?;
     let current_set: HashSet<String> = current.iter().cloned().collect();
-    let model_directional = model_directional_symbols(db, &mode);
     // 上线未满 N 天的合约不参与新增，池内无持仓的也会被替换。
     let listing_short = listing_short_symbols(&contracts, crate::now(), cfg.min_listing_days);
     // 持仓标的即使未满 N 天也保留，提前读取以便跳过无意义的 K 线扫描。
@@ -1093,7 +1041,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         cfg.target,
         &listing_short,
         cfg.min_listing_days,
-        model_directional.as_ref(),
     );
 
     let now = crate::now();

@@ -104,7 +104,6 @@ fn apply_plan_keeps_held_symbols_and_replaces_the_rest() {
         candidates: vec!["CCCUSDT".into()],
         delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
         blocked: vec![("AAAUSDT".into(), "量能不足".into())],
-        model_no_signal: vec![],
     };
     let contracts = vec![contract("CCCUSDT")];
     let applied = apply_plan(&conn, "live", &plan, &contracts).unwrap();
@@ -175,7 +174,6 @@ fn apply_plan_skips_existing_symbols_without_overwrite() {
         candidates: vec!["CCCUSDT".into()],
         delete_reasons: vec![],
         blocked: vec![],
-        model_no_signal: vec![],
     };
     let applied = apply_plan(&conn, "live", &plan, &[contract("CCCUSDT")]).unwrap();
     assert!(applied.added.is_empty(), "已存在的标的不能重复写入");
@@ -217,7 +215,6 @@ fn apply_plan_skips_delete_when_position_is_open() {
         candidates: vec![],
         delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
         blocked: vec![("AAAUSDT".into(), "量能不足".into())],
-        model_no_signal: vec![],
     };
     let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
     assert!(applied.deleted.is_empty(), "有持仓的标的实际未删除");
@@ -262,7 +259,6 @@ fn apply_plan_skips_disabled_and_missing_symbols_on_delete() {
             ("AAAUSDT".into(), "量能不足".into()),
             ("MISSINGUSDT".into(), "缺少行情数据".into()),
         ],
-        model_no_signal: vec![],
     };
     let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
     assert!(
@@ -306,7 +302,6 @@ fn merge_applied_result_aligns_reasons_and_keeps_skipped() {
             ("AAAUSDT".into(), "量能不足".into()),
             ("DDDUSDT".into(), "缺少行情数据".into()),
         ],
-        model_no_signal: vec![],
     };
     let applied = AppliedPlan {
         deleted: vec!["AAAUSDT".into()],
@@ -597,7 +592,6 @@ fn plan_with_listing_replaces_new_listing_and_keeps_held() {
         2,
         &short,
         30,
-        None,
     );
     assert_eq!(plan.delete, owned(&["NEWUSDT"]));
     assert_eq!(plan.add, owned(&["OLDUSDT"]));
@@ -616,7 +610,6 @@ fn plan_with_listing_replaces_new_listing_and_keeps_held() {
         2,
         &short,
         30,
-        None,
     );
     assert_eq!(kept.keep, owned(&["NEWUSDT"]));
     assert_eq!(kept.held, owned(&["NEWUSDT"]));
@@ -641,105 +634,9 @@ fn plan_with_listing_never_adds_new_listing_candidate() {
         2,
         &short,
         30,
-        None,
     );
     assert_eq!(plan.add, owned(&["OLDUSDT"]));
     assert!(!plan.add.contains(&"NEWUSDT".to_string()));
-}
-
-#[test]
-fn plan_replaces_pool_symbol_without_model_signal() {
-    let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
-    let rows = vec![
-        scanned("AAAUSDT", 2.0),
-        scanned("BBBUSDT", 2.0),
-        scanned("CCCUSDT", 2.0),
-        scanned("DDDUSDT", 2.0),
-        scanned("EEEUSDT", 1.5),
-    ];
-    // 4 个标的里 3 个有方向信号，达到 max(3, 4×25%) 门槛。
-    let model: HashSet<String> = ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let plan = plan_with_listing(
-        &current,
-        &HashSet::new(),
-        &HashSet::new(),
-        &rows,
-        &gates(),
-        4,
-        &HashSet::new(),
-        0,
-        Some(&model),
-    );
-    assert_eq!(plan.delete, owned(&["DDDUSDT"]));
-    assert_eq!(plan.add, owned(&["EEEUSDT"]));
-    assert_eq!(plan.model_no_signal, owned(&["DDDUSDT"]));
-    assert!(plan
-        .delete_reasons
-        .iter()
-        .any(|(symbol, reason)| { symbol.as_str() == "DDDUSDT" && reason == "模型无信号" }));
-}
-
-#[test]
-fn plan_keeps_held_symbol_without_model_signal() {
-    let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
-    let held: HashSet<String> = ["DDDUSDT".to_string()].into_iter().collect();
-    let rows = vec![
-        scanned("AAAUSDT", 2.0),
-        scanned("BBBUSDT", 2.0),
-        scanned("CCCUSDT", 2.0),
-        scanned("DDDUSDT", 2.0),
-        scanned("EEEUSDT", 1.5),
-    ];
-    let model: HashSet<String> = ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let plan = plan_with_listing(
-        &current,
-        &held,
-        &HashSet::new(),
-        &rows,
-        &gates(),
-        4,
-        &HashSet::new(),
-        0,
-        Some(&model),
-    );
-    assert_eq!(
-        plan.keep,
-        owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"])
-    );
-    assert_eq!(plan.held, owned(&["DDDUSDT"]));
-    assert!(plan.delete.is_empty());
-    assert!(plan.blocked.iter().any(|(symbol, reason)| {
-        symbol.as_str() == "DDDUSDT" && reason.contains("持仓保留；模型无信号")
-    }));
-}
-
-#[test]
-fn plan_ignores_model_rule_when_unavailable_or_empty() {
-    let current = owned(&["AAAUSDT", "BBBUSDT"]);
-    let rows = vec![scanned("AAAUSDT", 2.0), scanned("BBBUSDT", 2.0)];
-    let empty: HashSet<String> = HashSet::new();
-    for model in [None, Some(&empty)] {
-        let plan = plan_with_listing(
-            &current,
-            &HashSet::new(),
-            &HashSet::new(),
-            &rows,
-            &gates(),
-            2,
-            &HashSet::new(),
-            0,
-            model,
-        );
-        assert_eq!(plan.keep, current);
-        assert!(plan.delete.is_empty());
-        assert!(plan.model_no_signal.is_empty());
-    }
 }
 
 fn gates() -> ScanGates {
@@ -781,7 +678,7 @@ fn order_candidates_interleaves_both_change_rank_ends() {
         scanned_with_change("DOWN3", -15.0),
     ];
     let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs);
+    let ordered = order_candidates_by_change(refs, false, false);
     let picked: Vec<&str> = ordered.iter().map(|row| row.symbol.as_str()).collect();
     assert_eq!(
         picked,
@@ -800,7 +697,7 @@ fn order_candidates_puts_both_leaders_before_second_places() {
         scanned_with_change("DOWN2", -9.0),
     ];
     let refs: Vec<&ScannedSymbol> = rows.iter().collect();
-    let ordered = order_candidates_by_change(refs);
+    let ordered = order_candidates_by_change(refs, false, false);
     let picked: Vec<&str> = ordered
         .iter()
         .take(3)
@@ -812,6 +709,32 @@ fn order_candidates_puts_both_leaders_before_second_places() {
         "涨幅榜首、跌幅榜首必须先于各自第 2 名"
     );
     assert_eq!(ordered.len(), rows.len(), "剩余候选仍保留在末尾");
+}
+
+#[test]
+fn order_candidates_randomizes_side_whose_leader_is_in_pool() {
+    let rows = [
+        scanned_with_change("UP1", 10.0),
+        scanned_with_change("UP2", 8.0),
+        scanned_with_change("UP3", 6.0),
+        scanned_with_change("UP4", 4.0),
+        scanned_with_change("DOWN1", -6.0),
+    ];
+    // 涨幅榜第 1 名已在池、不参与候选：涨幅侧应从其余候选随机补位。
+    let candidates: Vec<&ScannedSymbol> = rows[1..].iter().collect();
+    let mut first_picks = HashSet::new();
+    for _ in 0..60 {
+        let ordered = order_candidates_by_change(candidates.clone(), true, false);
+        first_picks.insert(ordered[0].symbol.clone());
+    }
+    assert!(
+        first_picks.len() > 1,
+        "榜首在池时涨幅侧不能固定顺延到第 2 名: {first_picks:?}"
+    );
+    assert!(
+        first_picks.iter().all(|symbol| symbol != "UP1"),
+        "已在池的榜首不能重新进入候选"
+    );
 }
 
 fn owned(items: &[&str]) -> Vec<String> {

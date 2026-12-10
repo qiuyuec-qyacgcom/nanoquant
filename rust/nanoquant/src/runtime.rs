@@ -1919,9 +1919,12 @@ impl EngineRuntime {
                 |row| row.get(0),
             )
             .unwrap_or(0.0);
+        // 持仓数按主仓统计：救援/对冲腿不占用 max_positions 名额。
         let open_positions: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open'",
+                "SELECT COUNT(*) FROM positions WHERE mode=?1 AND status='open' \
+                 AND CASE WHEN json_valid(features) \
+                   THEN COALESCE(json_extract(features,'$.leg_type'),'main') ELSE 'main' END='main'",
                 [mode],
                 |row| row.get(0),
             )
@@ -2014,7 +2017,7 @@ impl EngineRuntime {
         let engine_is_enabled = Self::engine_enabled(&tx, &config)?;
         let entry_cfg = Self::risk_settings(&tx)?;
         let _ = tx.execute("DELETE FROM cooldowns WHERE until_ts<=?1", [crate::now()]);
-        let (mut preview_value, report, symbols, positions, rejected_rows, risk_halt) =
+        let (mut preview_value, report, symbols, positions, position_ids, rejected_rows, risk_halt) =
             Self::run_cycle_state(&tx, mode, &strategy, snapshot, &metrics, engine_is_enabled)?;
         // 行情闸门就把标的挡掉的，本轮已经有结论了，先落审计：
         // 「为什么没开仓」最常见的一种答案就是它。
@@ -2029,10 +2032,24 @@ impl EngineRuntime {
             mode,
             &symbols,
             &positions,
+            &position_ids,
             &report,
             snapshot,
             engine_is_enabled,
         )?;
+        // 模拟盘分腿：主仓接近止损时开同向救援腿，接近止盈时开反向对冲腿；
+        // 实盘走 `live_leg_plans` 的聚合仓路径。
+        let mut legs = Self::maybe_open_demo_legs(
+            &tx,
+            mode,
+            &strategy,
+            snapshot,
+            engine_is_enabled && !risk_halt,
+        )?;
+        executed.append(&mut legs);
+        // 主仓已离场时，反向对冲腿不应继续裸奔。
+        let mut orphans = Self::close_orphan_demo_hedges(&tx, mode, snapshot)?;
+        executed.append(&mut orphans);
         // 风控熔断且开了 close_on_halt：本轮只平一次，熔断解除前不重复全平。
         // 手动熔断与普通 skipped 不在此列（risk_halt 只由风控闸门置位）。
         let halt_key = format!("close_on_halt.{mode}");
@@ -2168,6 +2185,14 @@ impl EngineRuntime {
         } else {
             Vec::new()
         };
+        // 实盘救援/对冲腿与普通开仓一起离线发送；成交后再落本地腿账。
+        if mode == "live" && engine_is_enabled && !risk_halt {
+            plans.extend(Self::live_leg_plans(&tx, &strategy, snapshot)?);
+        }
+        // 主仓已离场的反向对冲腿：生成减仓计划，避免留下裸反向仓。
+        if mode == "live" && engine_is_enabled {
+            plans.extend(Self::live_orphan_hedge_plans(&tx, snapshot)?);
+        }
         tx.commit().map_err(|error| error.to_string())?;
         drop(conn);
         // AI 总开关开启且复核模式为 gate 时，复核结论生效；关闭或 off 模式时量化信号独立开仓。
@@ -2416,6 +2441,317 @@ impl EngineRuntime {
     .map_err(|error| error.to_string())
     }
 
+    /// 实盘救援/对冲腿的开仓计划。
+    ///
+    /// 同向救援腿在交易所会合并进主仓，成交后由 `settle_live` 并入主仓数量；
+    /// 反向对冲腿在双向模式下是独立仓位，单向模式下由 `run_live_with` 退化为减仓。
+    fn live_leg_plans(
+        tx: &rusqlite::Transaction<'_>,
+        strategy: &Value,
+        snapshot: &crate::providers::TradingSnapshot,
+    ) -> Result<Vec<LivePlan>, String> {
+        let cfg = crate::rescue::LegConfig::from_strategy(strategy);
+        if !cfg.any_enabled() {
+            return Ok(Vec::new());
+        }
+        let equity = snapshot.account.equity;
+        if !equity.is_finite() || equity <= 0.0 {
+            return Ok(Vec::new());
+        }
+
+        struct LiveLegRow {
+            id: i64,
+            symbol: String,
+            side: String,
+            qty: f64,
+            entry: f64,
+            sl: f64,
+            tp: f64,
+            leverage: f64,
+            score: f64,
+            features: String,
+        }
+
+        let rows: Vec<LiveLegRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
+                     COALESCE(sl_price,0),COALESCE(tp_price,0),COALESCE(leverage,1),\
+                     COALESCE(signal_score,0),COALESCE(features,'') \
+                     FROM positions WHERE mode='live' AND status='open' AND qty>0 \
+                     ORDER BY opened_at,id",
+                )
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok(LiveLegRow {
+                        id: row.get(0)?,
+                        symbol: row.get(1)?,
+                        side: row.get(2)?,
+                        qty: row.get(3)?,
+                        entry: row.get(4)?,
+                        sl: row.get(5)?,
+                        tp: row.get(6)?,
+                        leverage: row.get(7)?,
+                        score: row.get(8)?,
+                        features: row.get(9)?,
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let symbols: Vec<String> = rows.iter().map(|row| row.symbol.clone()).collect();
+        let filters = crate::live::load_filters(tx, &symbols);
+
+        // 挂单中的腿不重复发：市价单通常立即成交，但未成交时不能每轮再补一张。
+        let mut pending: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT DISTINCT symbol,purpose FROM orders WHERE mode='live' \
+                     AND purpose IN ('rescue_add','profit_hedge') \
+                     AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED','ACCEPTED')",
+                )
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| error.to_string())?;
+            for item in mapped {
+                pending.insert(item.map_err(|error| error.to_string())?);
+            }
+        }
+        // 已存在的反向对冲腿数量（含已平仓，保证每个主仓只对冲一次）。
+        let mut hedge_count: std::collections::HashMap<i64, usize> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT COALESCE(features,'') FROM positions WHERE mode='live'")
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|error| error.to_string())?;
+            for features in mapped {
+                let features = features.map_err(|error| error.to_string())?;
+                if crate::rescue::leg_type(&features) == "hedge" {
+                    if let Some(parent) = crate::rescue::parent_id(&features) {
+                        *hedge_count.entry(parent).or_default() += 1;
+                    }
+                }
+            }
+        }
+
+        let mut plans = Vec::new();
+        for row in &rows {
+            let kind = crate::rescue::leg_type(&row.features);
+            if !kind.is_empty() && kind != "main" {
+                continue;
+            }
+            let Some(market) = snapshot
+                .markets
+                .iter()
+                .find(|market| market.symbol == row.symbol)
+            else {
+                continue;
+            };
+            let mark = market.mark_price;
+            if !mark.is_finite() || mark <= 0.0 {
+                continue;
+            }
+            let filter = filters.get(&row.symbol).copied().unwrap_or_default();
+
+            if cfg.rescue_enabled
+                && row.sl > 0.0
+                && crate::rescue::rescue_leg_count(&row.features) < cfg.rescue_max_adds
+                && !pending.contains(&(row.symbol.clone(), "rescue_add".to_string()))
+                && crate::rescue::near_stop_loss(
+                    &row.side,
+                    row.entry,
+                    row.sl,
+                    mark,
+                    cfg.rescue_trigger_ratio,
+                )
+            {
+                let qty = crate::rescue::leg_qty(
+                    row.qty,
+                    cfg.rescue_add_ratio,
+                    filter.qty_step,
+                    filter.min_qty,
+                );
+                if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
+                    let loss = crate::rescue::projected_loss(row.qty, row.entry, qty, mark, row.sl);
+                    if loss <= equity * cfg.rescue_max_risk_pct / 100.0 {
+                        plans.push(LivePlan {
+                            symbol: row.symbol.clone(),
+                            position_side: row.side.clone(),
+                            side: if row.side == "long" {
+                                "BUY".to_string()
+                            } else {
+                                "SELL".to_string()
+                            },
+                            qty,
+                            purpose: "rescue_add".to_string(),
+                            mark_price: mark,
+                            order_type: LiveOrderType::Market,
+                            price: None,
+                            entry: Some(EntryTerms {
+                                leverage: row.leverage.max(1.0),
+                                stop: row.sl,
+                                take_profit: row.tp,
+                                score: row.score,
+                                invalidation_price: None,
+                            }),
+                            features: Some(crate::rescue::leg_features("rescue", row.id)),
+                            decision_id: None,
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            if cfg.profit_hedge_enabled
+                && row.tp > 0.0
+                && hedge_count.get(&row.id).copied().unwrap_or(0) == 0
+                && !pending.contains(&(row.symbol.clone(), "profit_hedge".to_string()))
+                && crate::rescue::near_take_profit(
+                    &row.side,
+                    row.entry,
+                    row.tp,
+                    mark,
+                    cfg.profit_hedge_trigger_ratio,
+                )
+            {
+                let hedge_side = if row.side == "long" { "short" } else { "long" };
+                let qty = crate::rescue::leg_qty(
+                    row.qty,
+                    cfg.profit_hedge_ratio,
+                    filter.qty_step,
+                    filter.min_qty,
+                );
+                let (tp, sl) = crate::rescue::hedge_levels(
+                    hedge_side,
+                    mark,
+                    cfg.profit_hedge_tp_pct,
+                    cfg.profit_hedge_sl_pct,
+                );
+                if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
+                    if tp > 0.0 && sl > 0.0 {
+                        plans.push(LivePlan {
+                            symbol: row.symbol.clone(),
+                            position_side: hedge_side.to_string(),
+                            side: if hedge_side == "long" {
+                                "BUY".to_string()
+                            } else {
+                                "SELL".to_string()
+                            },
+                            qty,
+                            purpose: "profit_hedge".to_string(),
+                            mark_price: mark,
+                            order_type: LiveOrderType::Market,
+                            price: None,
+                            entry: Some(EntryTerms {
+                                leverage: row.leverage.max(1.0),
+                                stop: sl,
+                                take_profit: tp,
+                                score: 0.0,
+                                invalidation_price: None,
+                            }),
+                            features: Some(crate::rescue::leg_features("hedge", row.id)),
+                            decision_id: None,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(plans)
+    }
+
+    /// 主仓已平掉的反向对冲腿：生成 reduce-only 平仓计划。
+    fn live_orphan_hedge_plans(
+        tx: &rusqlite::Transaction<'_>,
+        snapshot: &crate::providers::TradingSnapshot,
+    ) -> Result<Vec<LivePlan>, String> {
+        let rows: Vec<(String, String, f64, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT p.symbol,p.side,COALESCE(p.qty,0),\
+                     COALESCE(CASE WHEN json_valid(p.features) \
+                       THEN json_extract(p.features,'$.parent_position_id') END,0) \
+                     FROM positions p WHERE p.mode='live' AND p.status='open' AND p.qty>0 \
+                     AND CASE WHEN json_valid(p.features) \
+                       THEN json_extract(p.features,'$.leg_type') END='hedge'",
+                )
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .map_err(|error| error.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+        let mut plans = Vec::new();
+        for (symbol, side, qty, parent_id) in rows {
+            let parent_open: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND status='open')",
+                    [parent_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if parent_open {
+                continue;
+            }
+            let pending: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND symbol=?1 \
+                     AND purpose='hedge_parent_closed' \
+                     AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED'))",
+                    [symbol.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if pending {
+                continue;
+            }
+            let Some(market) = snapshot
+                .markets
+                .iter()
+                .find(|market| market.symbol == symbol)
+            else {
+                continue;
+            };
+            plans.push(LivePlan {
+                symbol,
+                position_side: side.clone(),
+                side: if side == "long" {
+                    "SELL".to_string()
+                } else {
+                    "BUY".to_string()
+                },
+                qty,
+                purpose: crate::exit_reason::ExitReason::HedgeParentClosed
+                    .as_str()
+                    .to_string(),
+                mark_price: market.mark_price,
+                order_type: LiveOrderType::Market,
+                price: None,
+                entry: None,
+                features: None,
+                decision_id: None,
+            });
+        }
+        Ok(plans)
+    }
+
     /// 实盘要发的订单：只把管仓动作翻译成反向 reduce-only 市价单。
     fn live_plans(
         symbols: &[String],
@@ -2538,7 +2874,7 @@ impl EngineRuntime {
 
         now_ms: i64,
         max_age_ms: f64,
-    ) -> Result<(Vec<String>, Vec<crate::manage::ManagedPosition>), String> {
+    ) -> Result<(Vec<String>, Vec<crate::manage::ManagedPosition>, Vec<i64>), String> {
         let model_state: Option<ModelSignalState> = tx
             .query_row(
                 "SELECT value FROM engine_state WHERE key=?1",
@@ -2552,7 +2888,8 @@ impl EngineRuntime {
             let mut stmt = tx
                 .prepare(
 "SELECT id,symbol,side,qty,entry_price,sl_price,tp_price,peak_price,COALESCE(trough_price,0),\
-                     initial_sl_price,signal_score,partial_taken_at,opened_at,COALESCE(leverage,1) \
+                     initial_sl_price,signal_score,partial_taken_at,opened_at,COALESCE(leverage,1),\
+                     COALESCE(features,'') \
                      FROM positions \
                      WHERE mode=?1 AND status='open' ORDER BY opened_at,id",
                 )
@@ -2574,6 +2911,7 @@ impl EngineRuntime {
                         row.get::<_, Option<i64>>(11)?,
                         row.get::<_, Option<i64>>(12)?.unwrap_or(0),
                         row.get::<_, Option<f64>>(13)?.unwrap_or(1.0),
+                        row.get::<_, Option<String>>(14)?.unwrap_or_default(),
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -2582,6 +2920,7 @@ impl EngineRuntime {
         };
         let mut symbols = Vec::new();
         let mut positions = Vec::new();
+        let mut position_ids = Vec::new();
         for (
             id,
             symbol,
@@ -2597,6 +2936,7 @@ impl EngineRuntime {
             partial,
             opened_at,
             leverage,
+            features,
         ) in rows
         {
             // 交易所已无该仓位、正在等归因窗口：不要按本地行情再生成管仓单，
@@ -2668,8 +3008,15 @@ impl EngineRuntime {
                     nanoquant_model_sdk::Action::Flat => 0.0,
                 })
                 .unwrap_or(signal_score);
+            // 对冲腿不跟随主仓模型方向：否则模型仍看多时空腿会被“信号反转”立刻平掉。
+            let score = if crate::rescue::leg_type(&features) == "hedge" {
+                0.0
+            } else {
+                score
+            };
 
             symbols.push(symbol);
+            position_ids.push(id);
             // opened_at=1 等历史脏数据按“未知开仓时间”处理；
             // 否则最长持仓规则会把时间戳异常的老仓位当成超时仓强平。
             const MIN_SANE_OPEN_TS: i64 = 1_577_836_800; // 2020-01-01 UTC
@@ -2699,7 +3046,7 @@ impl EngineRuntime {
                 held_minutes: age_sec as f64 / 60.0,
             });
         }
-        Ok((symbols, positions))
+        Ok((symbols, positions, position_ids))
     }
 
     /// 交易所已经不在的仓位：按标记价补记平仓。
@@ -3007,6 +3354,21 @@ impl EngineRuntime {
                 if recently_closed {
                     continue;
                 }
+                // 对冲腿买单还在途：等 reconcile_pending 按腿账结算，
+                // 否则这里先接管、那边再插一条，会凭空多出一条反向仓。
+                let pending_hedge: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM orders WHERE mode='live' AND symbol=?1 \
+                         AND purpose='profit_hedge' \
+                         AND side=CASE ?2 WHEN 'long' THEN 'SELL' ELSE 'BUY' END \
+                         AND status IN ('SUBMITTING','UNKNOWN','NEW','PARTIALLY_FILLED'))",
+                        (position.symbol.as_str(), position.side.as_str()),
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                if pending_hedge {
+                    continue;
+                }
                 let leverage = tx
                     .query_row(
                         "SELECT leverage FROM positions WHERE mode='live' AND symbol=?1 \
@@ -3292,6 +3654,7 @@ impl EngineRuntime {
             crate::cycle::CycleReport,
             Vec<String>,
             Vec<crate::manage::ManagedPosition>,
+            Vec<i64>,
             Vec<crate::signal_audit::AuditSignal>,
             bool,
         ),
@@ -3415,7 +3778,8 @@ impl EngineRuntime {
                 serde_json::from_value(value.clone()).map_err(|_| "交易时段配置无效".to_string())?
             }
         };
-        let (symbols, positions) = Self::managed_positions(tx, mode, snapshot, now_ms, max_age_ms)?;
+        let (symbols, positions, position_ids) =
+            Self::managed_positions(tx, mode, snapshot, now_ms, max_age_ms)?;
         let local: Vec<crate::reconcile::LocalPosition> = {
             let mut stmt = tx
                 .prepare("SELECT symbol,mode,side,qty,entry_price FROM positions WHERE mode=?1 AND status='open'")
@@ -3566,6 +3930,7 @@ impl EngineRuntime {
             report,
             symbols,
             positions,
+            position_ids,
             rejected_rows,
             risk_halt,
         ))
@@ -3976,10 +4341,10 @@ impl EngineRuntime {
             }
             let candidates = crate::entry_strategies::dedup_by_family(&signals);
             let Some(mut winner) = crate::entry_strategies::best(&candidates).cloned() else {
-                // 保留模型 flat 的既有审计口径，同时标注多策略已评估。
+                // 所有标的都已进入模型与多策略评估；没有候选时只记录「无入场信号」。
                 let (reason, available) = match model_state.as_ref() {
                     Some(state) if state.available => {
-                        ("模型无信号，按 fail-closed 不开仓".to_string(), true)
+                        ("多策略无入场信号，按 fail-closed 不开仓".to_string(), true)
                     }
                     Some(state) => {
                         let reason = state.reason.trim();
@@ -5567,8 +5932,13 @@ impl EngineRuntime {
             .unwrap_or(2)
             .clamp(1, 10);
         let open_symbols: Vec<String> = {
+            // 救援/对冲腿不占用主仓名额，也不阻止同标的主仓判定。
             let mut stmt = tx
-                .prepare("SELECT symbol FROM positions WHERE mode=?1 AND status='open' AND qty>0")
+                .prepare(
+                    "SELECT symbol FROM positions WHERE mode=?1 AND status='open' AND qty>0 \
+                     AND CASE WHEN json_valid(features) \
+                       THEN COALESCE(json_extract(features,'$.leg_type'),'main') ELSE 'main' END='main'",
+                )
                 .map_err(|error| error.to_string())?;
             let rows = stmt
                 .query_map([mode], |row| row.get::<_, String>(0))
@@ -5599,20 +5969,21 @@ impl EngineRuntime {
             return Ok(());
         }
         let cycle_id = format!("halt-{}", crate::now());
-        let rows: Vec<(String, String, f64, f64)> = {
+        let rows: Vec<(i64, String, String, f64, f64)> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT symbol,side,qty,mark_price FROM positions \
+                    "SELECT id,symbol,side,qty,mark_price FROM positions \
                      WHERE mode=?1 AND status='open' AND qty>0 ORDER BY id",
                 )
                 .map_err(|error| error.to_string())?;
             let mapped = stmt
                 .query_map([mode], |row| {
                     Ok((
-                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, f64>(2)?,
+                        row.get::<_, String>(2)?,
                         row.get::<_, f64>(3)?,
+                        row.get::<_, f64>(4)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -5620,7 +5991,7 @@ impl EngineRuntime {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| error.to_string())?
         };
-        for (symbol, side, qty, mark_price) in rows {
+        for (id, symbol, side, qty, mark_price) in rows {
             let mark = if mark_price.is_finite() && mark_price > 0.0 {
                 mark_price
             } else {
@@ -5637,7 +6008,13 @@ impl EngineRuntime {
                     .to_string(),
             };
             let Some(fill) = crate::execution::demo_fill_for_manage(
-                &cycle_id, &symbol, &side, qty, mark, &action,
+                &cycle_id,
+                &symbol,
+                &side,
+                qty,
+                mark,
+                Some(id),
+                &action,
             ) else {
                 continue;
             };
@@ -5663,6 +6040,7 @@ impl EngineRuntime {
         mode: &str,
         symbols: &[String],
         positions: &[crate::manage::ManagedPosition],
+        position_ids: &[i64],
         report: &crate::cycle::CycleReport,
         snapshot: &crate::providers::TradingSnapshot,
         enabled: bool,
@@ -5684,18 +6062,12 @@ impl EngineRuntime {
                 .unwrap_or(0)
         );
         let mut executed = Vec::new();
-        for ((symbol, position), action) in symbols
+        for (((symbol, position), id), action) in symbols
             .iter()
             .zip(positions.iter())
+            .zip(position_ids.iter())
             .zip(report.manage.iter())
         {
-            let id: i64 = tx
-                .query_row(
-                    "SELECT id FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
-                    (symbol, &position.side, mode),
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
             match action {
                 crate::manage::ManageAction::Hold => {}
                 crate::manage::ManageAction::MoveToBreakeven { new_sl } => {
@@ -5714,6 +6086,7 @@ impl EngineRuntime {
                         &position.side,
                         position.qty,
                         position.mark_price,
+                        Some(*id),
                         action,
                     ) else {
                         continue;
@@ -5740,6 +6113,405 @@ impl EngineRuntime {
             }
         }
         Ok(executed)
+    }
+
+    /// 模拟盘分腿执行：独立仓位、独立止损止盈。
+    /// 实盘同向仓位会被交易所合并，走 `live_leg_plans` + `settle_live` 的聚合仓路径。
+    fn maybe_open_demo_legs(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        strategy: &Value,
+        snapshot: &crate::providers::TradingSnapshot,
+        engine_enabled: bool,
+    ) -> Result<Vec<Value>, String> {
+        if mode != "demo" || !engine_enabled {
+            return Ok(Vec::new());
+        }
+        let cfg = crate::rescue::LegConfig::from_strategy(strategy);
+        if !cfg.any_enabled() {
+            return Ok(Vec::new());
+        }
+        let equity = snapshot.account.equity;
+        if !equity.is_finite() || equity <= 0.0 {
+            return Ok(Vec::new());
+        }
+
+        struct OpenRow {
+            id: i64,
+            symbol: String,
+            side: String,
+            qty: f64,
+            entry: f64,
+            sl: f64,
+            tp: f64,
+            leverage: f64,
+            score: f64,
+            features: String,
+        }
+
+        let rows: Vec<OpenRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
+                     COALESCE(sl_price,0),COALESCE(tp_price,0),\
+                     COALESCE(leverage,1),COALESCE(signal_score,0),COALESCE(features,'') \
+                     FROM positions WHERE mode=?1 AND status='open' AND qty>0 ORDER BY opened_at,id",
+                )
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([mode], |row| {
+                    Ok(OpenRow {
+                        id: row.get(0)?,
+                        symbol: row.get(1)?,
+                        side: row.get(2)?,
+                        qty: row.get(3)?,
+                        entry: row.get(4)?,
+                        sl: row.get(5)?,
+                        tp: row.get(6)?,
+                        leverage: row.get(7)?,
+                        score: row.get(8)?,
+                        features: row.get(9)?,
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+
+        // 每个父仓累计开过的腿数量（含已平仓）：`rescue_max_adds` 是整段持仓的上限，
+        // 不能等救援腿平掉后又重新补一条。
+        let mut child_count: std::collections::HashMap<(i64, String), usize> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT COALESCE(features,'') FROM positions WHERE mode=?1")
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([mode], |row| row.get::<_, String>(0))
+                .map_err(|error| error.to_string())?;
+            for features in mapped {
+                let features = features.map_err(|error| error.to_string())?;
+                if let Some(parent) = crate::rescue::parent_id(&features) {
+                    *child_count
+                        .entry((parent, crate::rescue::leg_type(&features)))
+                        .or_default() += 1;
+                }
+            }
+        }
+
+        let mut opened = Vec::new();
+        for row in &rows {
+            let kind = crate::rescue::leg_type(&row.features);
+            if !kind.is_empty() && kind != "main" {
+                continue;
+            }
+            let Some(market) = snapshot
+                .markets
+                .iter()
+                .find(|market| market.symbol == row.symbol)
+            else {
+                continue;
+            };
+            let mark = market.mark_price;
+            if !mark.is_finite() || mark <= 0.0 {
+                continue;
+            }
+
+            let rescue_count = child_count
+                .get(&(row.id, "rescue".to_string()))
+                .copied()
+                .unwrap_or(0);
+            if cfg.rescue_enabled
+                && rescue_count < cfg.rescue_max_adds
+                && row.sl > 0.0
+                && crate::rescue::near_stop_loss(
+                    &row.side,
+                    row.entry,
+                    row.sl,
+                    mark,
+                    cfg.rescue_trigger_ratio,
+                )
+            {
+                let qty = crate::rescue::leg_qty(
+                    row.qty,
+                    cfg.rescue_add_ratio,
+                    cfg.qty_step,
+                    cfg.min_qty,
+                );
+                let loss = crate::rescue::projected_loss(row.qty, row.entry, qty, mark, row.sl);
+                if qty > 0.0 && loss <= equity * cfg.rescue_max_risk_pct / 100.0 {
+                    let id = Self::insert_demo_leg(
+                        tx,
+                        mode,
+                        row.id,
+                        &row.symbol,
+                        &row.side,
+                        qty,
+                        mark,
+                        row.sl,
+                        row.tp,
+                        row.score,
+                        row.leverage,
+                        "rescue",
+                        "rescue_add",
+                    )?;
+                    *child_count
+                        .entry((row.id, "rescue".to_string()))
+                        .or_default() += 1;
+                    opened.push(json!({
+                        "symbol": &row.symbol,
+                        "side": &row.side,
+                        "action": "rescue_add",
+                        "position_id": id,
+                        "qty": qty,
+                        "price": mark,
+                        "parent_id": row.id,
+                        "projected_loss": loss,
+                    }));
+                    continue;
+                }
+            }
+
+            let hedge_count = child_count
+                .get(&(row.id, "hedge".to_string()))
+                .copied()
+                .unwrap_or(0);
+            if cfg.profit_hedge_enabled
+                && hedge_count == 0
+                && row.tp > 0.0
+                && crate::rescue::near_take_profit(
+                    &row.side,
+                    row.entry,
+                    row.tp,
+                    mark,
+                    cfg.profit_hedge_trigger_ratio,
+                )
+            {
+                let hedge_side = if row.side == "long" { "short" } else { "long" };
+                let qty = crate::rescue::leg_qty(
+                    row.qty,
+                    cfg.profit_hedge_ratio,
+                    cfg.qty_step,
+                    cfg.min_qty,
+                );
+                let (tp, sl) = crate::rescue::hedge_levels(
+                    hedge_side,
+                    mark,
+                    cfg.profit_hedge_tp_pct,
+                    cfg.profit_hedge_sl_pct,
+                );
+                if qty > 0.0 && tp > 0.0 && sl > 0.0 {
+                    let id = Self::insert_demo_leg(
+                        tx,
+                        mode,
+                        row.id,
+                        &row.symbol,
+                        hedge_side,
+                        qty,
+                        mark,
+                        sl,
+                        tp,
+                        0.0,
+                        row.leverage,
+                        "hedge",
+                        "profit_hedge",
+                    )?;
+                    *child_count
+                        .entry((row.id, "hedge".to_string()))
+                        .or_default() += 1;
+                    opened.push(json!({
+                        "symbol": &row.symbol,
+                        "side": hedge_side,
+                        "action": "profit_hedge",
+                        "position_id": id,
+                        "qty": qty,
+                        "price": mark,
+                        "parent_id": row.id,
+                    }));
+                }
+            }
+        }
+        Ok(opened)
+    }
+
+    /// 主仓已平掉的反向对冲腿：按标记价补一笔模拟平仓，避免留下裸空/裸多。
+    fn close_orphan_demo_hedges(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        snapshot: &crate::providers::TradingSnapshot,
+    ) -> Result<Vec<Value>, String> {
+        if mode != "demo" {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(i64, String, String, f64, f64, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT p.id,p.symbol,p.side,p.qty,COALESCE(p.mark_price,0),\
+                     COALESCE(CASE WHEN json_valid(p.features) \
+                       THEN json_extract(p.features,'$.parent_position_id') END,0) \
+                     FROM positions p WHERE p.mode=?1 AND p.status='open' AND p.qty>0 \
+                     AND CASE WHEN json_valid(p.features) \
+                       THEN json_extract(p.features,'$.leg_type') END='hedge'",
+                )
+                .map_err(|error| error.to_string())?;
+            let mapped = stmt
+                .query_map([mode], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })
+                .map_err(|error| error.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+        let fee_rate = Self::risk_settings(tx)?["fee_rate_taker"]
+            .as_f64()
+            .unwrap_or(0.0005);
+        let cycle_id = format!("orphan-{}", crate::now());
+        let mut closed = Vec::new();
+        for (id, symbol, side, qty, stored_mark, parent_id) in rows {
+            let parent_open: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND status='open')",
+                    [parent_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if parent_open {
+                continue;
+            }
+            let mark = snapshot
+                .markets
+                .iter()
+                .find(|market| market.symbol == symbol)
+                .map(|market| market.mark_price)
+                .filter(|price| price.is_finite() && *price > 0.0)
+                .unwrap_or(stored_mark);
+            let action = crate::manage::ManageAction::Close {
+                reason: crate::exit_reason::ExitReason::HedgeParentClosed
+                    .as_str()
+                    .to_string(),
+            };
+            let Some(fill) = crate::execution::demo_fill_for_manage(
+                &cycle_id,
+                &symbol,
+                &side,
+                qty,
+                mark,
+                Some(id),
+                &action,
+            ) else {
+                continue;
+            };
+            let (applied, trade_id) =
+                crate::execution::apply_demo_fill_tx(tx, mode, crate::now(), fee_rate, &fill)?;
+            if applied {
+                closed.push(json!({
+                    "symbol": symbol,
+                    "side": side,
+                    "qty": qty,
+                    "price": mark,
+                    "reason": "hedge_parent_closed",
+                    "trade_id": trade_id,
+                }));
+            }
+        }
+        Ok(closed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_demo_leg(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        parent_id: i64,
+        symbol: &str,
+        side: &str,
+        qty: f64,
+        price: f64,
+        sl: f64,
+        tp: f64,
+        score: f64,
+        leverage: f64,
+        kind: &str,
+        purpose: &str,
+    ) -> Result<i64, String> {
+        let leverage = leverage.max(1.0);
+        let margin = qty * price / leverage;
+        let features = crate::rescue::leg_features(kind, parent_id);
+        let now = crate::now();
+        let fee_rate = 0.0005;
+        tx.execute(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,\
+             sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,\
+             opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,\
+             venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,\
+             trade_id,invalidation_price,features) \
+             VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,\
+             0,0,0,'',0,0,0,?13)",
+            (
+                symbol,
+                side,
+                qty,
+                price,
+                leverage,
+                margin,
+                sl,
+                tp,
+                score,
+                now,
+                qty * price * fee_rate,
+                mode,
+                &features,
+            ),
+        )
+        .map_err(|error| format!("写入{kind}腿失败: {error}"))?;
+        let id = tx.last_insert_rowid();
+        let _ = tx.execute(
+            "UPDATE positions SET entry_fee=?1 WHERE id=?2",
+            (qty * price * fee_rate, id),
+        );
+        let client_order_id = format!("demo-leg-{kind}-{parent_id}-{now}");
+        tx.execute(
+            "INSERT INTO orders(ts,symbol,side,order_type,qty,price,status,purpose,\
+             client_order_id,exchange_order_id,reduce_only,mode,latency_ms) \
+             VALUES(?1,?2,?3,'MARKET',?4,?5,'FILLED',?6,?7,'',0,?8,0)",
+            (
+                now,
+                symbol,
+                if side == "long" { "BUY" } else { "SELL" },
+                qty,
+                price,
+                purpose,
+                &client_order_id,
+                mode,
+            ),
+        )
+        .map_err(|error| format!("写入{kind}腿订单失败: {error}"))?;
+        let _ = tx.execute(
+            "INSERT INTO engine_events(ts,level,category,message,payload) \
+             VALUES(?1,'info','legs',?2,?3)",
+            (
+                now,
+                format!("模拟盘开{kind}腿 {symbol}"),
+                json!({
+                    "kind": kind,
+                    "parent_id": parent_id,
+                    "symbol": symbol,
+                    "side": side,
+                    "qty": qty,
+                    "price": price,
+                })
+                .to_string(),
+            ),
+        );
+        Ok(id)
     }
 
     pub(crate) fn exchange_credentials(&self, mode: &str) -> Result<(String, String), String> {
@@ -5921,7 +6693,148 @@ impl EngineRuntime {
             .map_err(|_| "数据库锁不可用".to_string())?;
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let mut review_ids: Vec<i64> = Vec::new();
-        if matches!(plan.purpose.as_str(), "entry") {
+        // 同向救援腿在交易所会并入主仓：成交后累加数量与均价，并在 features 里留腿账。
+        if plan.purpose == "rescue_add" {
+            if let Reply::Filled {
+                order_id,
+                executed_qty,
+                avg_price,
+            } = reply
+            {
+                let features_key = format!("entry_features.{client_order_id}");
+                let entry_features: Option<String> = tx
+                    .query_row(
+                        "SELECT value FROM engine_state WHERE key=?1",
+                        [&features_key],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|error| error.to_string())?;
+                let Some(parent_id) = entry_features.as_deref().and_then(crate::rescue::parent_id)
+                else {
+                    tx.execute(
+                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
+                         WHERE client_order_id=?2 AND mode='live'",
+                        (latency_ms, client_order_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    tx.commit().map_err(|error| error.to_string())?;
+                    return Ok(Some(format!("{} 救援腿缺少父仓标识", plan.symbol)));
+                };
+                if !avg_price.is_finite()
+                    || *avg_price <= 0.0
+                    || !executed_qty.is_finite()
+                    || *executed_qty <= 0.0
+                {
+                    tx.execute(
+                        "UPDATE orders SET status='UNKNOWN', latency_ms=?1 \
+                         WHERE client_order_id=?2 AND mode='live'",
+                        (latency_ms, client_order_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    tx.commit().map_err(|error| error.to_string())?;
+                    return Ok(Some(format!(
+                        "{} 救援腿回执缺成交价或数量，等待对账",
+                        plan.symbol
+                    )));
+                }
+                let parent: Option<(f64, f64, f64, String)> = tx
+                    .query_row(
+                        "SELECT COALESCE(qty,0),COALESCE(entry_price,0),COALESCE(leverage,1),\
+                         COALESCE(features,'') FROM positions \
+                         WHERE id=?1 AND mode='live' AND status='open'",
+                        [parent_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()
+                    .map_err(|error| error.to_string())?;
+                let Some((qty, entry_price, leverage, features)) = parent else {
+                    tx.execute(
+                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
+                         WHERE client_order_id=?2 AND mode='live'",
+                        (latency_ms, client_order_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    tx.commit().map_err(|error| error.to_string())?;
+                    return Ok(Some(format!("{} 救援腿父仓已不存在", plan.symbol)));
+                };
+                let new_qty = qty + executed_qty;
+                let leverage = leverage.max(1.0);
+                if !new_qty.is_finite()
+                    || new_qty <= 0.0
+                    || !entry_price.is_finite()
+                    || entry_price <= 0.0
+                {
+                    tx.execute(
+                        "UPDATE orders SET status='REJECTED', latency_ms=?1 \
+                         WHERE client_order_id=?2 AND mode='live'",
+                        (latency_ms, client_order_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    tx.commit().map_err(|error| error.to_string())?;
+                    return Ok(Some(format!("{} 救援腿父仓数量无效", plan.symbol)));
+                }
+                let new_entry = (qty * entry_price + executed_qty * avg_price) / new_qty;
+                let new_features = crate::rescue::append_rescue_leg(
+                    &features,
+                    *executed_qty,
+                    *avg_price,
+                    crate::now(),
+                    client_order_id,
+                );
+                tx.execute(
+                    "UPDATE positions SET qty=?1, entry_price=?2, mark_price=?2, margin=?3, \
+                     features=?4 WHERE id=?5",
+                    (
+                        new_qty,
+                        new_entry,
+                        new_qty * new_entry / leverage,
+                        &new_features,
+                        parent_id,
+                    ),
+                )
+                .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "UPDATE orders SET status='FILLED', price=?1, qty=?2, exchange_order_id=?3, \
+                     latency_ms=?4 WHERE client_order_id=?5 AND mode='live'",
+                    (
+                        avg_price,
+                        executed_qty,
+                        order_id,
+                        latency_ms,
+                        client_order_id,
+                    ),
+                )
+                .map_err(|error| error.to_string())?;
+                tx.execute("DELETE FROM engine_state WHERE key=?1", [&features_key])
+                    .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "DELETE FROM engine_state WHERE key=?1",
+                    [format!("entry_terms.{client_order_id}")],
+                )
+                .map_err(|error| error.to_string())?;
+                let _ = tx.execute(
+                    "INSERT INTO engine_events(ts,level,category,message,payload) \
+                     VALUES(?1,'info','legs',?2,?3)",
+                    (
+                        crate::now(),
+                        format!("实盘救援腿已并入主仓 {}", plan.symbol),
+                        json!({
+                            "parent_id": parent_id,
+                            "symbol": plan.symbol,
+                            "qty": executed_qty,
+                            "price": avg_price,
+                            "new_qty": new_qty,
+                            "new_entry": new_entry,
+                        })
+                        .to_string(),
+                    ),
+                );
+                tx.commit().map_err(|error| error.to_string())?;
+                return Ok(None);
+            }
+        }
+        if plan.entry.is_some() && matches!(plan.purpose.as_str(), "entry" | "profit_hedge") {
             if let Reply::Filled {
                 order_id,
                 executed_qty,
@@ -6025,6 +6938,7 @@ impl EngineRuntime {
                         price,
                         reduce_only: true,
                         reason: plan.purpose.clone(),
+                        position_id: None,
                     };
                     let (applied, trade_id) = crate::execution::apply_live_fill_tx(
                         &tx,
@@ -6446,10 +7360,16 @@ impl EngineRuntime {
         let mut gate = self.ban_gate();
         let mut failures = Vec::new();
         for (index, mut plan) in plans.into_iter().enumerate() {
+            // 单向模式无法持有反向仓：盈利对冲退化为对主仓的减仓锁盈。
+            if plan.purpose == "profit_hedge" && !dual_side {
+                // 单向模式退化为减仓，不再需要腿账特征。
+                plan.entry = None;
+                plan.features = None;
+            }
             let t_total = Instant::now();
             let t_plan = Instant::now();
             // 限频或 RTT 超阈值只暂停开仓，平仓照常走完。
-            if matches!(plan.purpose.as_str(), "entry") && self.entry_pause_active() {
+            if plan.entry.is_some() && self.entry_pause_active() {
                 failures.push(format!("{} 开仓暂停中（限频或 RTT 超阈值）", plan.symbol));
                 continue;
             }
@@ -6462,7 +7382,7 @@ impl EngineRuntime {
                     continue;
                 }
             };
-            if matches!(plan.purpose.as_str(), "entry") && self.isolated_only() {
+            if plan.entry.is_some() && self.isolated_only() {
                 if let Err(error) = self
                     .ensure_isolated(&mut gate, creds, gateway, &plan.symbol)
                     .await
@@ -6616,10 +7536,7 @@ impl EngineRuntime {
             let t_settle = Instant::now();
             let fee_rate = Self::plan_fee_rate(&plan, taker_rate, maker_rate);
             let latency_ms = (http_ms + wait_ms).round().max(0.0) as i64;
-            if matches!(plan.purpose.as_str(), "entry")
-                && max_order_rtt > 0
-                && latency_ms > max_order_rtt
-            {
+            if plan.entry.is_some() && max_order_rtt > 0 && latency_ms > max_order_rtt {
                 self.pause_entries("下单 RTT 超阈值", 60);
             }
             match self.settle_live(&plan, &client_order_id, qty, fee_rate, &reply, latency_ms) {
@@ -6718,21 +7635,49 @@ impl EngineRuntime {
                 .await;
             let limit_entry = order_type == "LIMIT" && purpose == "entry";
             let timed_out = limit_entry && now.saturating_sub(ts) >= timeout_sec;
-            let plan = LivePlan {
-                symbol: symbol.clone(),
-                position_side: if (side == "BUY") == (purpose == "entry") {
+            // 待结算的开仓/救援/对冲单必须把 entry_terms 找回来：
+            // settle_live 用 entry 是否存在区分“开仓”与“减仓”。
+            let entry_terms: Option<EntryTerms> = {
+                let key = format!("entry_terms.{client_order_id}");
+                self.db
+                    .conn
+                    .lock()
+                    .ok()
+                    .and_then(|conn| {
+                        conn.query_row(
+                            "SELECT value FROM engine_state WHERE key=?1",
+                            [&key],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                    })
+                    .and_then(|raw| serde_json::from_str::<EntryTerms>(&raw).ok())
+            };
+            let entry_like = matches!(purpose.as_str(), "entry" | "rescue_add")
+                || (purpose == "profit_hedge" && entry_terms.is_some());
+            let position_side = if entry_like {
+                if side == "BUY" {
                     "long"
                 } else {
                     "short"
                 }
-                .to_string(),
+            } else if side == "SELL" {
+                "long"
+            } else {
+                "short"
+            };
+            let plan = LivePlan {
+                symbol: symbol.clone(),
+                position_side: position_side.to_string(),
                 side,
                 qty: 0.0,
                 purpose,
                 mark_price: 0.0,
                 order_type: LiveOrderType::from_setting(Some(&order_type)),
                 price: None,
-                entry: None,
+                entry: entry_terms,
                 features: None,
                 decision_id: None,
             };

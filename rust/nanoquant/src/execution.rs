@@ -14,6 +14,8 @@ pub(crate) struct DemoFill {
     pub price: f64,
     pub reduce_only: bool,
     pub reason: String,
+    /// 指定要结算的本地仓位；多腿同 symbol+side 时靠它避免平错腿。
+    pub position_id: Option<i64>,
 }
 
 pub(crate) fn apply_demo_fill(
@@ -82,8 +84,23 @@ fn apply_fill_tx(
     if existing.as_deref() == Some("FILLED") {
         return Ok((false, None));
     }
-    let position = tx
-        .query_row(
+    let position = if let Some(position_id) = fill.position_id {
+        tx.query_row(
+            "SELECT id, qty, entry_price, opened_at, COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions WHERE id=?1 AND mode=?2 AND status='open'",
+            (position_id, mode),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, f64>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, f64>(5)?,
+                ))
+            },
+        )
+    } else {
+        tx.query_row(
             "SELECT id, qty, entry_price, opened_at, COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions WHERE symbol=?1 AND side=?2 AND mode=?3 AND status='open' ORDER BY id LIMIT 1",
             (&fill.symbol, if fill.side == "SELL" { "long" } else { "short" }, mode),
             |row| {
@@ -97,7 +114,8 @@ fn apply_fill_tx(
                 ))
             },
         )
-        .map_err(|error| error.to_string())?;
+    }
+    .map_err(|error| error.to_string())?;
     if !position.1.is_finite() || position.1 <= 0.0 || !fill.qty.is_finite() || fill.qty <= 0.0 {
         return Err("成交数量无效".into());
     }
@@ -1222,6 +1240,7 @@ pub(crate) fn demo_fill_for_manage(
     position_side: &str,
     position_qty: f64,
     mark_price: f64,
+    position_id: Option<i64>,
     action: &ManageAction,
 ) -> Option<DemoFill> {
     if cycle_id.is_empty()
@@ -1248,8 +1267,10 @@ pub(crate) fn demo_fill_for_manage(
     if !qty.is_finite() || qty <= 0.0 || qty > position_qty {
         return None;
     }
+    // 多腿同 symbol+side 时，用仓位 id 区分订单，避免第二条腿被当成重复结算。
+    let leg_suffix = position_id.map_or_else(String::new, |id| format!("-{id}"));
     Some(DemoFill {
-        client_order_id: format!("demo-{cycle_id}-{symbol}-{purpose}"),
+        client_order_id: format!("demo-{cycle_id}-{symbol}-{purpose}{leg_suffix}"),
         exchange_order_id: String::new(),
         symbol: symbol.to_string(),
         side: if position_side == "long" {
@@ -1262,6 +1283,7 @@ pub(crate) fn demo_fill_for_manage(
         price: mark_price,
         reduce_only: true,
         reason,
+        position_id,
     })
 }
 

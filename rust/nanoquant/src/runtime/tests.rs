@@ -266,7 +266,7 @@ async fn mark_update_tracks_peak_and_trough() {
         .unwrap_or_else(crate::now);
     let conn = db.lock();
     let tx = conn.unchecked_transaction().unwrap();
-    let (_symbols, positions) =
+    let (_symbols, positions, _ids) =
         EngineRuntime::managed_positions(&tx, "demo", &snapshot, now_ms, 1.0).unwrap();
     assert_eq!(positions.len(), 2, "多空两个持仓都应参与标记");
     let mut stmt = tx
@@ -1202,9 +1202,9 @@ async fn flat_signal_never_reaches_ai_and_never_opens() {
         String,
     ) = conn
         .query_row(
-            // 模型无方向时不得调用 AI、不得开仓，但仍要留 flat 审计。
+            // 无入场信号时不得调用 AI、不得开仓，但仍要留 flat 审计。
             "SELECT direction, decision, reject_reason, features, ai_action \
-                 FROM signals WHERE mode='demo' AND reject_reason LIKE '%模型无信号%' \
+                 FROM signals WHERE mode='demo' AND reject_reason LIKE '%多策略无入场信号%' \
                  ORDER BY id DESC LIMIT 1",
             [],
             |row| {
@@ -1221,7 +1221,7 @@ async fn flat_signal_never_reaches_ai_and_never_opens() {
     assert_eq!(direction, "flat");
     assert_eq!(decision, "flat");
     assert_eq!(ai_action, "none");
-    assert!(reason.contains("模型无信号"), "拒绝原因: {reason}");
+    assert!(reason.contains("多策略无入场信号"), "拒绝原因: {reason}");
     let value: serde_json::Value = serde_json::from_str(&features).unwrap();
     assert_eq!(value["stage"], "model");
     assert_eq!(value["model_available"], true);
@@ -4566,6 +4566,259 @@ fn max_positions_limit_rejects_when_full() {
         reason.unwrap_or_default().contains("持仓数"),
         "达到最大持仓数时必须拒绝新仓"
     );
+}
+
+#[tokio::test]
+async fn live_leg_plans_build_rescue_and_hedge_orders() {
+    let (db, mut snapshot) = entry_fixture().await;
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
+         status,mode,opened_at) VALUES('BTCUSDT','long',1.0,100,91,10,90,110,'open','live',?1)",
+        [crate::now()],
+    )
+    .unwrap();
+    snapshot.markets[0].mark_price = 91.0;
+    let rescue_cfg = serde_json::json!({
+        "rescue_enabled": true,
+        "rescue_trigger_ratio": 0.2,
+        "rescue_add_ratio": 0.3,
+        "rescue_max_adds": 1,
+        "rescue_max_risk_pct": 100.0,
+    });
+    let tx = conn.unchecked_transaction().unwrap();
+    let plans = EngineRuntime::live_leg_plans(&tx, &rescue_cfg, &snapshot).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].purpose, "rescue_add");
+    assert_eq!(plans[0].position_side, "long");
+    assert_eq!(plans[0].side, "BUY");
+    assert!((plans[0].qty - 0.3).abs() < 1e-9);
+
+    snapshot.markets[0].mark_price = 119.0;
+    conn.execute(
+        "UPDATE positions SET mark_price=119,tp_price=120 WHERE mode='live' AND status='open'",
+        [],
+    )
+    .unwrap();
+    let hedge_cfg = serde_json::json!({
+        "rescue_enabled": false,
+        "profit_hedge_enabled": true,
+        "profit_hedge_trigger_ratio": 0.2,
+        "profit_hedge_ratio": 0.5,
+        "profit_hedge_tp_pct": 1.0,
+        "profit_hedge_sl_pct": 2.0,
+    });
+    let tx = conn.unchecked_transaction().unwrap();
+    let plans = EngineRuntime::live_leg_plans(&tx, &hedge_cfg, &snapshot).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].purpose, "profit_hedge");
+    assert_eq!(plans[0].position_side, "short");
+    assert_eq!(plans[0].side, "SELL");
+    assert!((plans[0].qty - 0.5).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn live_rescue_fill_merges_into_parent_position() {
+    let (db, _snapshot) = entry_fixture().await;
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
+         status,mode,opened_at,features) VALUES('BTCUSDT','long',1.0,100,91,10,90,110,\
+         'open','live',?1,'{\"regime\":\"range\"}')",
+        [crate::now()],
+    )
+    .unwrap();
+    let parent_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,0)",
+        (
+            "entry_features.cid-rescue",
+            crate::rescue::leg_features("rescue", parent_id),
+        ),
+    )
+    .unwrap();
+    drop(conn);
+
+    let plan = LivePlan {
+        symbol: "BTCUSDT".into(),
+        position_side: "long".into(),
+        side: "BUY".into(),
+        qty: 0.3,
+        purpose: "rescue_add".into(),
+        mark_price: 91.0,
+        order_type: LiveOrderType::Market,
+        price: None,
+        entry: Some(EntryTerms {
+            leverage: 10.0,
+            stop: 90.0,
+            take_profit: 110.0,
+            score: 0.5,
+            invalidation_price: None,
+        }),
+        features: Some(crate::rescue::leg_features("rescue", parent_id)),
+        decision_id: None,
+    };
+    let runtime = test_runtime(&db);
+    runtime
+        .settle_live(
+            &plan,
+            "cid-rescue",
+            0.3,
+            0.0005,
+            &crate::live::Reply::Filled {
+                order_id: "1".into(),
+                executed_qty: 0.3,
+                avg_price: 91.0,
+            },
+            5,
+        )
+        .unwrap();
+
+    let (qty, entry, features): (f64, f64, String) = db
+        .lock()
+        .query_row(
+            "SELECT qty,entry_price,features FROM positions WHERE id=?1",
+            [parent_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert!((qty - 1.3).abs() < 1e-9);
+    assert!((entry - 97.923_076_923_076_92).abs() < 1e-9);
+    let value: serde_json::Value = serde_json::from_str(&features).unwrap();
+    assert_eq!(value["regime"], "range");
+    assert_eq!(value["rescue_legs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rescue_leg_does_not_consume_position_slot() {
+    let db = combo_db(&[("ETHUSDT", "long", 1.0, 1_000.0)]);
+    {
+        let conn = db.lock();
+        let parent_id: i64 = conn
+            .query_row("SELECT id FROM positions LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let features = crate::rescue::leg_features("rescue", parent_id);
+        conn.execute(
+            "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,status,mode,features) \
+             VALUES('ETHUSDT','long',0.3,1000,1000,'open','demo',?1)",
+            [features],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE app_settings SET value=json_set(value,'$.max_positions',2) WHERE key='engine'",
+            [],
+        )
+        .unwrap();
+    }
+    let reason = combo_check(&db, "SOLUSDT", "short").unwrap();
+    assert!(reason.is_none(), "救援腿不能占用主仓名额: {reason:?}");
+}
+
+#[tokio::test]
+async fn demo_rescue_leg_opens_when_near_stop_loss() {
+    let (db, mut snapshot) = entry_fixture().await;
+    snapshot.markets[0].mark_price = 91.0;
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
+         status,mode,opened_at) VALUES('BTCUSDT','long',0.01,100,91,10,90,110,'open','demo',?1)",
+        [crate::now()],
+    )
+    .unwrap();
+    let parent_id = conn.last_insert_rowid();
+    let strategy = serde_json::json!({
+        "rescue_enabled": true,
+        "rescue_trigger_ratio": 0.2,
+        "rescue_add_ratio": 0.3,
+        "rescue_max_adds": 1,
+        "rescue_max_risk_pct": 100.0,
+        "qty_step": 0.001,
+        "min_qty": 0.001,
+    });
+    let tx = conn.unchecked_transaction().unwrap();
+    let opened =
+        EngineRuntime::maybe_open_demo_legs(&tx, "demo", &strategy, &snapshot, true).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["action"], "rescue_add");
+
+    let (side, qty, sl, tp, features): (String, f64, f64, f64, String) = conn
+        .query_row(
+            "SELECT side,qty,sl_price,tp_price,features FROM positions \
+             WHERE id!=?1 AND json_extract(features,'$.leg_type')='rescue'",
+            [parent_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&features).unwrap();
+    assert_eq!(side, "long");
+    assert!((qty - 0.003).abs() < 1e-9);
+    assert_eq!(sl, 90.0);
+    assert_eq!(tp, 110.0);
+    assert_eq!(meta["parent_position_id"], parent_id);
+}
+
+#[tokio::test]
+async fn demo_profit_hedge_leg_opens_near_take_profit() {
+    let (db, mut snapshot) = entry_fixture().await;
+    snapshot.markets[0].mark_price = 119.0;
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,sl_price,tp_price,\
+         status,mode,opened_at) VALUES('BTCUSDT','long',0.01,100,119,10,90,120,'open','demo',?1)",
+        [crate::now()],
+    )
+    .unwrap();
+    let parent_id = conn.last_insert_rowid();
+    let strategy = serde_json::json!({
+        "rescue_enabled": false,
+        "profit_hedge_enabled": true,
+        "profit_hedge_trigger_ratio": 0.2,
+        "profit_hedge_ratio": 0.5,
+        "profit_hedge_tp_pct": 1.0,
+        "profit_hedge_sl_pct": 2.0,
+        "qty_step": 0.001,
+        "min_qty": 0.001,
+    });
+    let tx = conn.unchecked_transaction().unwrap();
+    let opened =
+        EngineRuntime::maybe_open_demo_legs(&tx, "demo", &strategy, &snapshot, true).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["action"], "profit_hedge");
+    assert_eq!(opened[0]["side"], "short");
+
+    let (side, qty, sl, tp, features): (String, f64, f64, f64, String) = conn
+        .query_row(
+            "SELECT side,qty,sl_price,tp_price,features FROM positions \
+             WHERE id!=?1 AND json_extract(features,'$.leg_type')='hedge'",
+            [parent_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&features).unwrap();
+    assert_eq!(side, "short");
+    assert!((qty - 0.005).abs() < 1e-9);
+    assert!(tp < 119.0 && sl > 119.0, "对冲腿止盈在上方、止损在下方");
+    assert_eq!(meta["parent_position_id"], parent_id);
 }
 
 #[test]
