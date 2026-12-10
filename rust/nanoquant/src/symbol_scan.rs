@@ -43,8 +43,6 @@ pub struct ScannedSymbol {
     pub atr_pct: f64,
     pub quote_volume: f64,
     pub spread_bps: f64,
-    /// 24h 涨跌幅百分比；只作诊断，不再参与候选排序。
-    pub change_24h_pct: f64,
     /// 按当前 TP/SL 几何回放得到的持仓速度；缺失表示无法回放。
     pub speed: Option<TpSpeed>,
 }
@@ -81,8 +79,6 @@ pub struct ScanPlan {
 #[derive(Debug, Clone, Default)]
 pub struct CandidateMetric {
     pub symbol: String,
-    /// 24h 涨跌幅只作诊断，不参与排序。
-    pub change_24h_pct: f64,
     pub speed_score: f64,
     pub tp_rate: f64,
     pub median_bars_to_tp: f64,
@@ -380,7 +376,6 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
         .filter_map(|row| {
             row.speed.as_ref().map(|speed| CandidateMetric {
                 symbol: row.symbol.clone(),
-                change_24h_pct: row.change_24h_pct,
                 speed_score: speed.speed_score,
                 tp_rate: speed.tp_rate,
                 median_bars_to_tp: speed.median_bars_to_tp,
@@ -1116,7 +1111,6 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
             .iter()
             .map(|metric| json!({
                 "symbol": metric.symbol,
-                "change_24h_pct": metric.change_24h_pct,
                 "speed_score": metric.speed_score,
                 "tp_rate": metric.tp_rate,
                 "median_bars_to_tp": metric.median_bars_to_tp,
@@ -1316,10 +1310,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         .iter()
         .map(|ticker| (ticker.symbol.clone(), ticker.quote_volume))
         .collect();
-    let ticker_change_map: HashMap<String, f64> = tickers
-        .iter()
-        .map(|ticker| (ticker.symbol.clone(), ticker.price_change_pct))
-        .collect();
     let book_map: HashMap<String, f64> = books
         .iter()
         .map(|book| (book.symbol.clone(), book.spread_bps))
@@ -1379,7 +1369,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             let speed_params = cfg.speed.clone();
             let quote_volume = ticker_map.get(&symbol).copied().unwrap_or(0.0);
             let spread_bps = book_map.get(&symbol).copied().unwrap_or(f64::INFINITY);
-            let change_24h_pct = ticker_change_map.get(&symbol).copied().unwrap_or(0.0);
             set.spawn(async move {
                 let klines = provider.klines(&symbol, kline_limit).await;
                 (
@@ -1388,7 +1377,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                     quote_volume,
                     spread_bps,
                     atr_period,
-                    change_24h_pct,
                     speed_params,
                 )
             });
@@ -1396,14 +1384,13 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         let Some(joined) = set.join_next().await else {
             break;
         };
-        let (symbol, klines, quote_volume, spread_bps, atr_period, change_24h_pct, speed_params) =
-            match joined {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(%error, "扫描任务异常退出");
-                    continue;
-                }
-            };
+        let (symbol, klines, quote_volume, spread_bps, atr_period, speed_params) = match joined {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(%error, "扫描任务异常退出");
+                continue;
+            }
+        };
         // 单只标的失败不中断整轮，按缺数据处理后交给闸门。
         let (metrics, speed) = match klines {
             Ok(rows) => (
@@ -1420,7 +1407,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 atr_pct: metrics.atr_pct,
                 quote_volume,
                 spread_bps,
-                change_24h_pct,
                 speed,
             },
             None => ScannedSymbol {
@@ -1430,7 +1416,6 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 atr_pct: 0.0,
                 quote_volume,
                 spread_bps,
-                change_24h_pct,
                 speed: None,
             },
         });

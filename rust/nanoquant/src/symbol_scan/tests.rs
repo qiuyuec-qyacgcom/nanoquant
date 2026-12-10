@@ -406,22 +406,18 @@ fn eligible_tickers_filters_untradable_suspended_and_thin() {
         crate::providers::ExchangeTicker {
             symbol: "NVDAUSDT".into(),
             quote_volume: 1e12,
-            price_change_pct: 5.0,
         },
         crate::providers::ExchangeTicker {
             symbol: "AAAUSDT".into(),
             quote_volume: 2e8,
-            price_change_pct: -1.0,
         },
         crate::providers::ExchangeTicker {
             symbol: "BADUSDT".into(),
             quote_volume: 3e8,
-            price_change_pct: 0.0,
         },
         crate::providers::ExchangeTicker {
             symbol: "THINUSDT".into(),
             quote_volume: 1e6,
-            price_change_pct: 0.0,
         },
     ];
     let tradable: HashSet<String> = ["NVDAUSDT", "AAAUSDT", "THINUSDT"]
@@ -715,7 +711,6 @@ fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
         atr_pct: 1.0,
         quote_volume: 1e8,
         spread_bps: 2.0,
-        change_24h_pct: 0.0,
         speed: Some(speed_with(vol, 1.0)),
     }
 }
@@ -723,12 +718,6 @@ fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
 fn scanned_with_speed(symbol: &str, score: f64, median: f64) -> ScannedSymbol {
     let mut row = scanned(symbol, 1.0);
     row.speed = Some(speed_with(score, median));
-    row
-}
-
-fn scanned_with_change(symbol: &str, change: f64) -> ScannedSymbol {
-    let mut row = scanned(symbol, 1.0);
-    row.change_24h_pct = change;
     row
 }
 
@@ -1164,20 +1153,12 @@ fn plan_custom(
 }
 
 #[test]
-fn candidates_are_ranked_by_speed_not_change() {
+fn candidates_are_ranked_by_speed() {
     let current = owned(&["AAAUSDT"]);
     let rows = vec![
         scanned("AAAUSDT", 1.0),
-        {
-            let mut row = scanned_with_change("CCCUSDT", -50.0);
-            row.speed = Some(speed_with(0.9, 1.0));
-            row
-        },
-        {
-            let mut row = scanned_with_change("BBBUSDT", 50.0);
-            row.speed = Some(speed_with(0.4, 3.0));
-            row
-        },
+        scanned_with_speed("CCCUSDT", 0.9, 1.0),
+        scanned_with_speed("BBBUSDT", 0.4, 3.0),
     ];
     let plan = plan(
         &current,
@@ -1190,7 +1171,7 @@ fn candidates_are_ranked_by_speed_not_change() {
     assert_eq!(
         plan.candidates,
         owned(&["CCCUSDT", "BBBUSDT"]),
-        "候选必须按速度分排序，24h 涨跌幅不参与"
+        "候选必须按速度分排序"
     );
     assert_eq!(plan.add, owned(&["CCCUSDT", "BBBUSDT"]));
 }

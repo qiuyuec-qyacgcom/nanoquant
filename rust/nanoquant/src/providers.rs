@@ -41,8 +41,6 @@ pub struct CandleSnapshot {
 pub struct ExchangeTicker {
     pub symbol: String,
     pub quote_volume: f64,
-    /// 24h 涨跌幅百分比；换池用于涨跌幅榜分组。
-    pub price_change_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1501,14 +1499,9 @@ pub fn parse_tickers_24h(value: &Value) -> Result<Vec<ExchangeTicker>, ProviderE
             skipped += 1;
             continue;
         }
-        let price_change_pct = number(row, "priceChangePercent")
-            .ok()
-            .filter(|value| value.is_finite())
-            .unwrap_or(0.0);
         tickers.push(ExchangeTicker {
             symbol: symbol.to_string(),
             quote_volume,
-            price_change_pct,
         });
     }
     if tickers.is_empty() {

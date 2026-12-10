@@ -42,8 +42,6 @@ pub struct MarkState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TickerState {
     pub quote_volume: f64,
-    /// 24h 涨跌幅百分比；换池据此从涨幅榜/跌幅榜各取一半。
-    pub change_pct: f64,
     pub ts: i64,
     pub raw: Value,
 }
@@ -229,7 +227,6 @@ pub fn all_tickers() -> Vec<ExchangeTicker> {
         .map(|(symbol, state)| ExchangeTicker {
             symbol: symbol.clone(),
             quote_volume: state.quote_volume,
-            price_change_pct: state.change_pct,
         })
         .collect()
 }
@@ -368,14 +365,6 @@ pub fn parse_mark_price(raw: &str) -> Option<(String, MarkState)> {
 }
 
 /// 解析 `@ticker` / `!ticker@arr` 推送。
-fn parse_number(value: Option<&Value>) -> Option<f64> {
-    let value = value?;
-    value
-        .as_str()
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .or_else(|| value.as_f64())
-}
-
 pub fn parse_ticker(raw: &str) -> Vec<(String, TickerState)> {
     let Ok(message) = serde_json::from_str::<Value>(raw) else {
         return Vec::new();
@@ -406,22 +395,12 @@ pub fn parse_ticker(raw: &str) -> Vec<(String, TickerState)> {
             .and_then(Value::as_i64)
             .filter(|value| *value > 0)
             .unwrap_or_else(crate::now_millis);
-        // `!ticker@arr` 自带涨幅百分比 P；缺失时退回用开收盘价计算。
-        let change_pct = parse_number(row.get("P"))
-            .filter(|value| value.is_finite())
-            .or_else(|| {
-                let open = parse_number(row.get("o"))?;
-                let close = parse_number(row.get("c"))?;
-                (open > 0.0).then_some((close - open) / open * 100.0)
-            })
-            .unwrap_or(0.0);
         let symbol = symbol.to_uppercase();
         let raw = row.clone();
         result.push((
             symbol,
             TickerState {
                 quote_volume,
-                change_pct,
                 ts,
                 raw,
             },
