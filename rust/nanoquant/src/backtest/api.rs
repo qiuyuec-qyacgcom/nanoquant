@@ -172,6 +172,9 @@ fn allowed_timeframes() -> &'static [&'static str] {
     &["5m", "15m", "30m", "1h", "4h", "1d"]
 }
 
+/// 区间查询时在 `start_ts` 之前多取的 K 线根数：策略与模型最多回看 240 根，留 60 根余量。
+const PRELOAD_BARS: usize = 300;
+
 pub(crate) fn load_dataset(
     conn: &rusqlite::Connection,
     symbols: &[String],
@@ -181,16 +184,30 @@ pub(crate) fn load_dataset(
 ) -> Result<Dataset, String> {
     let step = crate::history::interval_ms(timeframe)
         .ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
+    // 预加载窗口：策略与模型最多回看 240 根（`strategy::MAIN_LOOKBACK`），
+    // ensemble 回放另需 `runtime_replay::WARMUP_MS` 的预热。
+    //
+    // 必须按区间查询：「取最近 N 根再按 end_ts 过滤」会让数据集依赖 end_ts 之后的数据——
+    // 同一窗口在不同时间跑出来的 data_hash 与结果都不一样，窗口越旧剩下的 K 线越少，
+    // 早于 N 根覆盖范围时甚至一根都不剩。
+    let preload = (PRELOAD_BARS as i64 * step).max(crate::backtest::runtime_replay::WARMUP_MS);
+    let load_start = start_ts.saturating_sub(preload);
+    let range_bars = ((end_ts - load_start) / step).max(1) as usize + 8;
     let mut bars = BTreeMap::new();
     let mut bars_4h = BTreeMap::new();
     let mut bars_1d = BTreeMap::new();
     let mut funding = BTreeMap::new();
     for symbol in symbols {
-        // 训练可能覆盖 12 个月以上；5000 根 1h 只有约 7 个月，必须放宽。
-        let candles = crate::market_store::load_candles(conn, symbol, timeframe, 20_000)?;
+        let candles = crate::market_store::load_candles_between(
+            conn,
+            symbol,
+            timeframe,
+            load_start,
+            end_ts,
+            range_bars.max(64),
+        )?;
         let converted: Vec<Bar> = candles
             .into_iter()
-            .filter(|candle| candle.close_time <= end_ts)
             .map(|candle| Bar {
                 open_time: candle.close_time - step + 1,
                 close_time: candle.close_time,
@@ -209,11 +226,21 @@ pub(crate) fn load_dataset(
             if target == timeframe {
                 continue;
             }
-            if let Ok(candles) = crate::market_store::load_candles(conn, symbol, target, 3_000) {
-                let period = crate::history::interval_ms(target).unwrap_or(step);
+            let period = crate::history::interval_ms(target).unwrap_or(step);
+            let target_preload =
+                (PRELOAD_BARS as i64 * period).max(crate::backtest::runtime_replay::WARMUP_MS);
+            let target_start = start_ts.saturating_sub(target_preload);
+            let target_bars = ((end_ts - target_start) / period).max(1) as usize + 8;
+            if let Ok(candles) = crate::market_store::load_candles_between(
+                conn,
+                symbol,
+                target,
+                target_start,
+                end_ts,
+                target_bars.max(64),
+            ) {
                 let converted: Vec<Bar> = candles
                     .into_iter()
-                    .filter(|candle| candle.close_time <= end_ts)
                     .map(|candle| Bar {
                         open_time: candle.close_time - period + 1,
                         close_time: candle.close_time,

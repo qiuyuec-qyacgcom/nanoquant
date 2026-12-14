@@ -61,6 +61,7 @@ impl Connection {
                 writer: BufWriter::new(Box::new(writer)),
             });
         }
+        #[cfg(unix)]
         if let Some(path) = endpoint.strip_prefix("unix:") {
             let stream = tokio::net::UnixStream::connect(path)
                 .await
@@ -70,6 +71,11 @@ impl Connection {
                 reader: BufReader::new(Box::new(reader)),
                 writer: BufWriter::new(Box::new(writer)),
             });
+        }
+        // 非 unix 平台没有 UDS：明确拒绝，不假装连得上。
+        #[cfg(not(unix))]
+        if endpoint.starts_with("unix:") {
+            return Err(format!("当前平台不支持 unix 执行内核端点: {endpoint}"));
         }
         Err(format!("无法识别的执行内核端点: {endpoint}"))
     }

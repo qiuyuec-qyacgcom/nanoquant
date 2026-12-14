@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::net::UnixListener;
 
 use metrics::MetricsHub;
@@ -209,6 +210,7 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
+    #[cfg(unix)]
     {
         if cfg.socket.exists() {
             let _ = std::fs::remove_file(&cfg.socket);
@@ -235,6 +237,16 @@ async fn main() -> std::io::Result<()> {
                 Err(exc) => eprintln!("uds accept failed: {exc}"),
             }
         }
+    }
+    // 非 unix 平台没有 UDS：只服务 TCP；没配 EXEC_TCP 就直接退出，避免静默空转。
+    #[cfg(not(unix))]
+    {
+        if cfg.tcp.is_none() {
+            eprintln!("exec-core: 当前平台不支持 EXEC_SOCKET（UDS），必须配置 EXEC_TCP");
+            std::process::exit(78);
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        std::process::exit(0);
     }
 }
 

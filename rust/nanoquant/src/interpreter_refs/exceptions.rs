@@ -189,7 +189,7 @@ fn parse_entry(
                     ok = false;
                     continue;
                 };
-                if Path::new(scope).is_absolute() {
+                if scope_is_absolute(scope) {
                     registry
                         .invalid
                         .push(format!("{label}: scope.absolute: {scope}"));
@@ -350,6 +350,20 @@ fn has_parent_component(value: &str) -> bool {
     Path::new(value)
         .components()
         .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
+/// scope 是否为绝对路径：带根（`/x`、`\x`、UNC）或带盘符（`C:\x`）。
+///
+/// 不用 `Path::is_absolute`：`/abs.md` 在 Windows 上返回 false、盘符写法在 Linux 上返回 false，
+/// 同一个 scope 在不同平台上会得到不同结论。
+fn scope_is_absolute(scope: &str) -> bool {
+    let normalized = scope.replace('\\', "/");
+    normalized.starts_with('/') || has_drive_prefix(&normalized)
+}
+
+fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn scope_matches(scope: &str, file: &str) -> bool {

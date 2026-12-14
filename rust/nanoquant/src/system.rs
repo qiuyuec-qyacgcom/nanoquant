@@ -1660,8 +1660,14 @@ fn exec_endpoint_from(tcp: Option<String>, socket: Option<String>) -> Option<Str
 }
 
 fn endpoint_reachable(endpoint: &str) -> bool {
+    #[cfg(unix)]
     if let Some(path) = endpoint.strip_prefix("unix:") {
         return std::os::unix::net::UnixStream::connect(path).is_ok();
+    }
+    // 非 unix 平台没有 UDS：unix 端点一律判不可达。
+    #[cfg(not(unix))]
+    if endpoint.starts_with("unix:") {
+        return false;
     }
     tcp_reachable(endpoint.strip_prefix("tcp:").unwrap_or(endpoint))
 }
@@ -2448,6 +2454,7 @@ fn round(value: f64, digits: u32) -> f64 {
 }
 
 fn disk_free_bytes(path: &std::path::Path) -> u64 {
+    #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -2458,6 +2465,12 @@ fn disk_free_bytes(path: &std::path::Path) -> u64 {
             return 0;
         }
         (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64)
+    }
+    // 非 unix 平台没有 statvfs：报 0（仅本机验证时会看到，不影响 Linux 生产）。
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0
     }
 }
 

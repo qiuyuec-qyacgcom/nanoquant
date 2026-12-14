@@ -8905,9 +8905,10 @@ impl EngineRuntime {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        // 独立进程组：训练不随引擎退出而中断。
+        #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            // 独立进程组：训练不随引擎退出而中断。
             command.process_group(0);
         }
         match command.spawn() {
@@ -9639,14 +9640,28 @@ pub(crate) fn acquire_lock(data_dir: &Path) -> io::Result<File> {
         .read(true)
         .write(true)
         .open(data_dir.join("engine.lock"))?;
-    {
-        use std::os::fd::AsRawFd;
-        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
+    try_lock_exclusive(&file)?;
     Ok(file)
+}
+
+/// 引擎互斥锁：flock 非阻塞独占。生产只在 Linux 上跑。
+#[cfg(unix)]
+fn try_lock_exclusive(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 非 unix 平台没有 flock：直接报不支持，不提供「看起来锁住了」的假象。
+#[cfg(not(unix))]
+fn try_lock_exclusive(_file: &File) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "引擎文件锁依赖 flock，仅支持 Linux",
+    ))
 }
 
 pub(crate) fn stop_channel() -> (watch::Sender<bool>, watch::Receiver<bool>) {

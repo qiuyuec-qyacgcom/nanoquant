@@ -279,10 +279,12 @@ impl Dataset {
     }
 
     pub fn bar_at(&self, symbol: &str, close_time: i64) -> Option<&Bar> {
-        self.bars
-            .get(symbol)?
-            .iter()
-            .find(|bar| bar.close_time == close_time)
+        let bars = self.bars.get(symbol)?;
+        // K 线按 close_time 严格递增（`validate` 已校验），二分查找而不是线性扫描：
+        // 回测每根 bar 都要按持仓查一次，线性扫描是 O(历史长度)。
+        bars.binary_search_by_key(&close_time, |bar| bar.close_time)
+            .ok()
+            .map(|index| &bars[index])
     }
 
     pub fn universe_at(&self, as_of: i64) -> Vec<String> {

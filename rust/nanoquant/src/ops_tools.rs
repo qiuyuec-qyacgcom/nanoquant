@@ -703,9 +703,19 @@ fn exec_core_roundtrip(target: &str, request: &Value) -> Result<Value, String> {
             TcpStream::connect(address).map_err(|error| format!("连接 {target} 失败: {error}"))?,
         )
     } else if target.starts_with("unix:") {
-        use std::os::unix::net::UnixStream;
-        let path = &target[5..];
-        Box::new(UnixStream::connect(path).map_err(|error| format!("连接 {target} 失败: {error}"))?)
+        #[cfg(unix)]
+        {
+            use std::os::unix::net::UnixStream;
+            let path = &target[5..];
+            Box::new(
+                UnixStream::connect(path).map_err(|error| format!("连接 {target} 失败: {error}"))?,
+            )
+        }
+        // 非 unix 平台没有 UDS：明确拒绝，不假装连得上。
+        #[cfg(not(unix))]
+        {
+            return Err(format!("当前平台不支持 unix 执行内核端点: {target}"));
+        }
     } else {
         return Err(format!(
             "目标格式应为 tcp:host:port 或 unix:path（收到 {target}）"

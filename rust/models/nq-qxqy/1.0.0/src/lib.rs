@@ -408,8 +408,7 @@ mod tests {
         assert_eq!(signal.action, nanoquant_model_sdk::Action::Long);
         assert_eq!(signal.horizon_bars, 8);
         assert!(signal.score > 0.0);
-        assert!(signal.stop_distance_pct > 0.0);
-        assert!(signal.invalidation_price < prices.last().copied().unwrap());
+        assert!(signal.stop_atr_band[0] > 0.0, "止损距离必须是正的 ATR 倍数");
         assert!(signal.validate().is_ok());
     }
 

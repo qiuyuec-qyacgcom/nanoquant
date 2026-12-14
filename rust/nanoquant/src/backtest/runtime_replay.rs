@@ -26,7 +26,13 @@ use crate::providers::{candle_metrics, CandleSnapshot};
 use crate::score_calibration::{CalibrationCfg, ScoreCalibrator};
 
 /// 预热窗口：只保留回测起点前 30 天，够 240 根 1h 与 100 根 4h 指标使用。
-const WARMUP_MS: i64 = 30 * 24 * 3600 * 1000;
+pub(crate) const WARMUP_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// 策略可见的 1h K 线根数：与线上快照 `providers::SNAPSHOT_KLINE_LIMIT` 一致。
+const LIVE_1H_WINDOW: usize = crate::providers::SNAPSHOT_KLINE_LIMIT;
+
+/// 策略可见的 4h K 线根数：与线上 `fetch_candles(..., "4h", 200)` 一致。
+const LIVE_4H_WINDOW: usize = 200;
 
 /// 综合因子消费的 8 个模型因子名；与 `entry_strategies` 的权重表一致。
 const MODEL_FACTORS: [&str; 8] = [
@@ -568,10 +574,14 @@ pub(crate) fn signals_at(
         let Some(candles) = prepared.candles.get(symbol) else {
             continue;
         };
-        let slice = slice_until(candles, as_of);
-        if slice.len() < 60 {
+        let full_slice = slice_until(candles, as_of);
+        if full_slice.len() < 60 {
             continue;
         }
+        // 与线上快照同形：线上只给策略最近 250 根 1h（`SNAPSHOT_KLINE_LIMIT`）与 200 根 4h。
+        // 回测若把整段历史喂进去，EMA/分位这类「用整段序列」的指标在回测与实盘就不是同一个数，
+        // 而且每根 bar 的计算量随历史长度线性增长。这里按线上窗口截断，口径与耗时同时对齐。
+        let slice = &full_slice[full_slice.len().saturating_sub(LIVE_1H_WINDOW)..];
         let Some(metric) = candle_metrics(slice, 14) else {
             continue;
         };
@@ -582,7 +592,10 @@ pub(crate) fn signals_at(
         let candles_4h = prepared
             .candles_4h
             .get(symbol)
-            .map(|candles| slice_until(candles, as_of))
+            .map(|candles| {
+                let all = slice_until(candles, as_of);
+                &all[all.len().saturating_sub(LIVE_4H_WINDOW)..]
+            })
             .unwrap_or(&[]);
         let (_, _, range_pos_24h, prior_24h_trend_pct) = range_and_trend(slice, 24);
         let (funding_rate, funding_percentile) = dataset

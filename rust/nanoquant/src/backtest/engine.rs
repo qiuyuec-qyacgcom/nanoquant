@@ -13,6 +13,13 @@ use crate::backtest::data::Dataset;
 use crate::backtest::metrics;
 use crate::backtest::{ExecutionMode, RunConfig, RunResult, Side, Trade};
 
+/// 止损区间折算成价格百分比时用的 ATR 口径（K 线根数）。
+///
+/// 必须与信号来源一致：模型统一路径用 14 根（`nq-qxqy` 的 `unified.rs`），
+/// ensemble 回放同样用 14（`runtime_replay.rs` 的 `candle_metrics(slice, 14)`）。
+/// 口径不一致会让回测止损距离被系统性放大或缩小。
+const MODEL_ATR_PERIOD: usize = 14;
+
 #[derive(Debug, Clone)]
 struct Position {
     symbol: String,
@@ -195,10 +202,14 @@ pub fn run_with_cancel(
                     .window(
                         &entry.signal.symbol,
                         entry.signal_ts,
-                        config.atr_period + 1,
+                        MODEL_ATR_PERIOD + 1,
                     )
                     .and_then(|bars| {
-                        super::signal_path::atr_pct(bars, bars.len().saturating_sub(1), config.atr_period)
+                        super::signal_path::atr_pct(
+                            bars,
+                            bars.len().saturating_sub(1),
+                            MODEL_ATR_PERIOD,
+                        )
                     });
                 match atr {
                     Some(atr) => (band_mid * atr).clamp(0.5, 8.0),

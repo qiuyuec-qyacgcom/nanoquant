@@ -477,7 +477,7 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     assert!(cfg.enabled);
     assert_eq!(cfg.interval_hours, 3);
     assert_eq!(cfg.max_scan_symbols, 0, "默认全市场扫描");
-    assert_eq!(cfg.target, 12);
+    assert_eq!(cfg.target, 20, "未配置 target_pool_size 时回落到池上限默认值");
     assert_eq!(cfg.concurrency, 8);
     assert_eq!(cfg.kline_limit, 200);
     assert_eq!(cfg.atr_period, 14);

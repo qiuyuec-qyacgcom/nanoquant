@@ -1046,19 +1046,22 @@ pub fn atr_percentile(candles: &[CandleSnapshot], period: usize, lookback: usize
     if period == 0 || lookback == 0 || candles.len() < period + lookback + 1 {
         return None;
     }
-    let mut true_ranges = Vec::with_capacity(candles.len());
-    let mut previous_close = candles[0].close;
-    for candle in candles {
+    // 只用最后 `lookback` 个 ATR 窗口：尾部 `period + lookback` 根就够，
+    // 不必对整段历史求真实波幅（回测的 slice 可达上万根，整段扫描会主导耗时）。
+    let start = candles.len() - (period + lookback);
+    let mut true_ranges = Vec::with_capacity(period + lookback);
+    let mut previous_close = candles[start - 1].close;
+    for candle in &candles[start..] {
         let true_range = (candle.high - candle.low)
             .max((candle.high - previous_close).abs())
             .max((candle.low - previous_close).abs());
         true_ranges.push(true_range);
         previous_close = candle.close;
     }
-    let mut values = Vec::new();
+    let mut values = Vec::with_capacity(lookback + 1);
     for end in period..=true_ranges.len() {
         let atr = true_ranges[end - period..end].iter().sum::<f64>() / period as f64;
-        let close = candles[end - 1].close;
+        let close = candles[start + end - 1].close;
         if close > 0.0 {
             values.push(atr / close * 100.0);
         }
@@ -1081,8 +1084,10 @@ pub fn bb_width_percentile(
     if period == 0 || lookback == 0 || candles.len() < period + lookback {
         return None;
     }
-    let closing = closes(candles);
-    let mut widths = Vec::new();
+    // 同 `atr_percentile`：只算最后 `lookback` 个窗口，不扫整段历史。
+    let start = candles.len() - (period + lookback);
+    let closing: Vec<f64> = candles[start..].iter().map(|candle| candle.close).collect();
+    let mut widths = Vec::with_capacity(lookback + 1);
     for end in period..=closing.len() {
         let window = &closing[end - period..end];
         let mean = window.iter().sum::<f64>() / period as f64;

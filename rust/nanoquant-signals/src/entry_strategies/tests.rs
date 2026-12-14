@@ -1036,3 +1036,135 @@ fn family_condition_weight_scales_cross_section_signal() {
         0.5
     );
 }
+
+/// 确定性随机游走 K 线（含高低价波动），用于分位函数对照。
+fn noisy_candles(count: usize, seed: u64) -> Vec<CandleSnapshot> {
+    let mut state = seed;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / (u32::MAX as f64)
+    };
+    let mut price = 100.0;
+    (0..count)
+        .map(|index| {
+            let open = price;
+            price = (price * (1.0 + (next() - 0.5) * 0.02)).max(1.0);
+            let high = open.max(price) * (1.0 + next() * 0.005);
+            let low = open.min(price) * (1.0 - next() * 0.005);
+            CandleSnapshot {
+                close_time: index as i64 * 3_600_000,
+                open,
+                high,
+                low,
+                close: price,
+                volume: 100.0,
+            }
+        })
+        .collect()
+}
+
+/// 整段历史扫描的原始实现：尾部窗口优化必须与它逐位一致。
+fn reference_atr_percentile(
+    candles: &[CandleSnapshot],
+    period: usize,
+    lookback: usize,
+) -> Option<f64> {
+    if period == 0 || lookback == 0 || candles.len() < period + lookback + 1 {
+        return None;
+    }
+    let mut true_ranges = Vec::with_capacity(candles.len());
+    let mut previous_close = candles[0].close;
+    for candle in candles {
+        let true_range = (candle.high - candle.low)
+            .max((candle.high - previous_close).abs())
+            .max((candle.low - previous_close).abs());
+        true_ranges.push(true_range);
+        previous_close = candle.close;
+    }
+    let mut values = Vec::new();
+    for end in period..=true_ranges.len() {
+        let atr = true_ranges[end - period..end].iter().sum::<f64>() / period as f64;
+        let close = candles[end - 1].close;
+        if close > 0.0 {
+            values.push(atr / close * 100.0);
+        }
+    }
+    if values.len() < lookback {
+        return None;
+    }
+    let window = &values[values.len() - lookback..];
+    let last = *window.last()?;
+    let rank = window.iter().filter(|value| **value <= last).count();
+    Some(rank as f64 / window.len() as f64)
+}
+
+fn reference_bb_width_percentile(
+    candles: &[CandleSnapshot],
+    period: usize,
+    lookback: usize,
+) -> Option<f64> {
+    if period == 0 || lookback == 0 || candles.len() < period + lookback {
+        return None;
+    }
+    let closing = closes(candles);
+    let mut widths = Vec::new();
+    for end in period..=closing.len() {
+        let window = &closing[end - period..end];
+        let mean = window.iter().sum::<f64>() / period as f64;
+        if mean <= 0.0 {
+            continue;
+        }
+        let variance = window
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / period as f64;
+        widths.push(variance.sqrt() / mean);
+    }
+    if widths.len() < lookback {
+        return None;
+    }
+    let window = &widths[widths.len() - lookback..];
+    let last = *window.last()?;
+    let rank = window.iter().filter(|value| **value <= last).count();
+    Some(rank as f64 / window.len() as f64)
+}
+
+#[test]
+fn atr_percentile_matches_full_history_reference() {
+    for count in [115usize, 200, 1_000, 5_000] {
+        let bars = noisy_candles(count, 0x9e37_79b9_7f4a_7c15 ^ count as u64);
+        for (period, lookback) in [(14usize, 100usize), (5, 20), (20, 50)] {
+            assert_eq!(
+                atr_percentile(&bars, period, lookback),
+                reference_atr_percentile(&bars, period, lookback),
+                "count={count} period={period} lookback={lookback}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bb_width_percentile_matches_full_history_reference() {
+    for count in [120usize, 200, 1_000, 5_000] {
+        let bars = noisy_candles(count, 0x1234_5678_9abc_def0 ^ count as u64);
+        for (period, lookback) in [(20usize, 100usize), (5, 20), (10, 50)] {
+            assert_eq!(
+                bb_width_percentile(&bars, period, lookback),
+                reference_bb_width_percentile(&bars, period, lookback),
+                "count={count} period={period} lookback={lookback}"
+            );
+        }
+    }
+}
+
+#[test]
+fn percentiles_keep_their_history_guards() {
+    let bars = noisy_candles(114, 7);
+    assert_eq!(atr_percentile(&bars, 14, 100), None, "历史不足必须返回 None");
+    assert_eq!(bb_width_percentile(&bars, 20, 100), None, "历史不足必须返回 None");
+    assert_eq!(atr_percentile(&bars, 0, 100), None);
+    assert_eq!(bb_width_percentile(&bars, 20, 0), None);
+}

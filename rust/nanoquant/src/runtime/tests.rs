@@ -692,6 +692,7 @@ fn runtime_wires_production_ai_reviewer() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn engine_lock_rejects_second_owner_and_can_be_reacquired() {
     let dir = std::env::temp_dir().join(format!(

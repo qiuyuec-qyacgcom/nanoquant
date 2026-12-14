@@ -654,7 +654,13 @@ mod tests {
         assert!(plan.expected_hold_bars_band[0] >= 1);
         assert!(plan.expected_hold_bars_band[0] <= plan.expected_hold_bars_band[1]);
         assert!(plan.expected_hold_bars_band[1] <= signal.horizon_bars);
-        assert!(plan.reward_risk_band[0] >= 1.0);
+        // min_reward_risk 门禁作用在点估计上，区间围绕点估计对称展开，中点即点估计；
+        // 区间下沿随不确定度下探，不受门禁约束。
+        let reward_risk_mid = (plan.reward_risk_band[0] + plan.reward_risk_band[1]) / 2.0;
+        assert!(
+            reward_risk_mid >= 1.0,
+            "点估计必须满足 min_reward_risk 门禁: {reward_risk_mid}"
+        );
         assert!(signal.direction_strength <= 3);
 
         assert!(field(signal, "ev.strategy.tsmom").unwrap() > 0.0);
@@ -788,7 +794,7 @@ mod tests {
         let legacy = crate::evaluate_frame_with_weights(&input, &params, Some(&weights)).unwrap();
         let routed = crate::evaluate_frame_with_plugins(&input, &params, Some(&weights), &engine).unwrap();
         assert_eq!(legacy, routed);
-        assert!(legacy.signals.iter().all(|signal| signal.plan.is_none()));
+        assert!(legacy.signals.iter().all(|signal| signal.plan_band.is_none()));
     }
 
     #[test]

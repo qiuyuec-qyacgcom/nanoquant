@@ -864,6 +864,7 @@ fn exec_endpoint_accepts_tcp_or_unix_socket() {
     assert_eq!(exec_endpoint_from(Some("  ".into()), Some("".into())), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn unix_socket_endpoint_is_probed() {
     let dir = std::env::temp_dir().join(format!("nq-exec-{}", crate::now_millis()));
