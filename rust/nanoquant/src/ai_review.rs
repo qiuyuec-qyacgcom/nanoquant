@@ -262,7 +262,12 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
             "open_positions": snapshot.positions.len(),
         },
         "constraints": {
-            "max_leverage": risk.get("max_leverage").and_then(Value::as_f64).unwrap_or(50.0),
+            // risk 组缺失或损坏时回落默认值（100）：回落 50 会在提示词里把杠杆上限悄悄砍半。
+            "max_leverage": risk.get("max_leverage").and_then(Value::as_f64).unwrap_or_else(|| {
+                crate::settings_api::defaults_of("risk")["max_leverage"]
+                    .as_f64()
+                    .unwrap_or(100.0)
+            }),
             "min_leverage": risk.get("min_leverage").and_then(Value::as_f64).unwrap_or(1.0),
             "margin_pct": margin_base,
             "margin_min_pct": margin_min,

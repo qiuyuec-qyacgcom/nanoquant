@@ -1227,7 +1227,18 @@ async fn dispatch_alert(state: &SystemState, event: &AlertEvent) -> Result<(), S
         return Ok(());
     }
     if !cfg.quiet_hours.is_empty() {
-        let minutes_of_day = crate::now().rem_euclid(86_400) / 60;
+        // 静默时段按本地时间配置：偏移取 engine.timezone_offset，与交易时段/日亏锚点同口径。
+        // 此前按 UTC 解释，配置「23:00-07:00」实际会在本地 15:00-23:00 静默。
+        let offset_sec = state
+            .db
+            .setting("engine")
+            .ok()
+            .flatten()
+            .and_then(|value| value["timezone_offset"].as_i64())
+            .unwrap_or(8)
+            .clamp(-12, 14)
+            * 3_600;
+        let minutes_of_day = (crate::now() + offset_sec).rem_euclid(86_400) / 60;
         if in_quiet_hours(&cfg.quiet_hours, minutes_of_day) {
             return Ok(());
         }
@@ -1301,7 +1312,18 @@ async fn flush_digest(state: &SystemState) -> Result<(), String> {
         return Ok(());
     }
     if !cfg.quiet_hours.is_empty() {
-        let minutes_of_day = crate::now().rem_euclid(86_400) / 60;
+        // 静默时段按本地时间配置：偏移取 engine.timezone_offset，与交易时段/日亏锚点同口径。
+        // 此前按 UTC 解释，配置「23:00-07:00」实际会在本地 15:00-23:00 静默。
+        let offset_sec = state
+            .db
+            .setting("engine")
+            .ok()
+            .flatten()
+            .and_then(|value| value["timezone_offset"].as_i64())
+            .unwrap_or(8)
+            .clamp(-12, 14)
+            * 3_600;
+        let minutes_of_day = (crate::now() + offset_sec).rem_euclid(86_400) / 60;
         if in_quiet_hours(&cfg.quiet_hours, minutes_of_day) {
             return Ok(());
         }

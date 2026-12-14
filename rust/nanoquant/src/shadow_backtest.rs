@@ -71,9 +71,23 @@ pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn day_start(now: i64) -> i64 {
-    let local = now + 8 * 3600;
-    (local / 86_400) * 86_400 - 8 * 3600
+/// 本地日界（秒）。偏移来自 `engine.timezone_offset`，与引擎交易时段、日亏锚点同口径。
+fn day_start(now: i64, offset_sec: i64) -> i64 {
+    let local = now + offset_sec;
+    (local / 86_400) * 86_400 - offset_sec
+}
+
+/// `engine.timezone_offset`（小时）→ 秒；缺失时按项目默认 +8。
+///
+/// 必须在取主连接锁之前调用：`db.setting()` 自己会加锁，持锁时调用会死锁。
+fn timezone_offset_seconds(db: &Db) -> i64 {
+    db.setting("engine")
+        .ok()
+        .flatten()
+        .and_then(|value| value["timezone_offset"].as_i64())
+        .unwrap_or(8)
+        .clamp(-12, 14)
+        * 3_600
 }
 
 struct Candidate {
@@ -383,11 +397,12 @@ fn persist_rows(conn: &Connection, rows: &[ShadowRow], trade_date: &str) -> Resu
 /// 每日一次：重演昨日全部候选。失败只返回错误，不影响交易。
 /// K 线读取在锁内完成；回放计算移到锁外，避免长时间占用全局数据库锁。
 pub fn maybe_run_daily(db: &Db) -> Result<usize, String> {
+    let offset_sec = timezone_offset_seconds(db);
     let (prepared, trade_date) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
         ensure_table(&conn)?;
         let now = crate::now();
-        let today = day_start(now);
+        let today = day_start(now, offset_sec);
         let trade_date = format!("{}", today);
         let last: Option<String> = conn
             .query_row(
@@ -434,7 +449,7 @@ struct SummaryQuery {
 
 /// 影子回测汇总：canonical 口径（sl2.00 + 8x），同一信号只保留一条，
 /// 输出 TP/超时/止损三率；ambiguous 从比率分母剔除，但保留条数供审计。
-fn summary_items(conn: &Connection, cutoff: i64) -> Result<Vec<Value>, String> {
+fn summary_items(conn: &Connection, cutoff: i64, offset_sec: i64) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
             "WITH canonical AS ( \
@@ -448,8 +463,8 @@ fn summary_items(conn: &Connection, cutoff: i64) -> Result<Vec<Value>, String> {
                  ) picked ON picked.id = sr.id \
              ) \
              SELECT params_hash, ?3 AS leverage, source, \
-                 CASE WHEN ((ts + 28800) % 86400) / 3600 >= 12 \
-                       AND ((ts + 28800) % 86400) / 3600 < 18 \
+                 CASE WHEN ((ts + ?5) % 86400) / 3600 >= 12 \
+                       AND ((ts + ?5) % 86400) / 3600 < 18 \
                       THEN '12-18' ELSE 'other' END AS session, \
                  COUNT(*) AS samples, \
                  COALESCE(SUM(outcome='win'), 0) AS wins, \
@@ -468,7 +483,8 @@ fn summary_items(conn: &Connection, cutoff: i64) -> Result<Vec<Value>, String> {
                 cutoff,
                 SHADOW_METHOD_VERSION,
                 CANONICAL_LEVERAGE,
-                CANONICAL_PARAMS_LIKE
+                CANONICAL_PARAMS_LIKE,
+                offset_sec
             ],
             |row| {
                 let samples: i64 = row.get(4)?;
@@ -514,9 +530,10 @@ fn summary_items(conn: &Connection, cutoff: i64) -> Result<Vec<Value>, String> {
 
 async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Json<Value> {
     let days = query.days.unwrap_or(7).clamp(1, 90);
-    let cutoff = day_start(crate::now()) - days * 86_400;
+    let offset_sec = timezone_offset_seconds(&db);
+    let cutoff = day_start(crate::now(), offset_sec) - days * 86_400;
     let conn = db.lock();
-    let items = match summary_items(&conn, cutoff) {
+    let items = match summary_items(&conn, cutoff, offset_sec) {
         Ok(items) => items,
         Err(_) => return Json(json!({"error": "影子回测汇总查询失败"})),
     };
@@ -776,7 +793,7 @@ mod tests {
             0.0,
         );
 
-        let items = summary_items(&conn, 0).unwrap();
+        let items = summary_items(&conn, 0, 8 * 3_600).unwrap();
         assert_eq!(items.len(), 1, "同一 source/session 应聚合成一行");
         let row = &items[0];
         assert_eq!(row["samples"], 4);
