@@ -18,7 +18,18 @@ path = "src/main.rs"
 name = "nq-qxqy-replay"
 path = "src/bin/replay.rs"
 
+[[bin]]
+name = "unified-check"
+path = "src/bin/unified_check.rs"
+
+[[bin]]
+name = "unified-bench"
+path = "src/bin/unified_bench.rs"
+
 [dependencies]
 nanoquant-model-sdk = { path = "../../../nanoquant-model-sdk" }
+nanoquant-signals = { path = "../../../nanoquant-signals" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt", "time", "net"] }

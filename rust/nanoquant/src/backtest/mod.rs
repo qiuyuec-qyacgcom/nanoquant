@@ -10,9 +10,11 @@ pub mod grid;
 pub mod import;
 pub mod metrics;
 pub mod runtime_replay;
+pub mod signal_path;
 pub mod store;
 pub mod strategy;
 pub mod walkforward;
+pub mod xsection;
 
 use std::collections::BTreeMap;
 
@@ -22,10 +24,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryMode {
-    /// 只用 nq-qxqy 单模型方向（历史口径）。
-    #[default]
+    /// 只用 nq-qxqy 单模型方向（历史口径，需显式指定）。
     Model,
-    /// 16 策略竞争 + 分数校准 + regime/入场闸门；AI、新闻、败率门禁因缺历史数据放行。
+    /// 16 策略竞争 + 分数校准 + regime/入场闸门；与线上 runtime 一致，作为默认。
+    #[default]
     Ensemble,
 }
 
@@ -92,12 +94,63 @@ pub struct RunConfig {
     /// >0 时按 `止损距离 × 该倍数` 设置止盈（与实盘 min_reward_risk_ratio 对齐）。
     #[serde(default)]
     pub take_profit_rr: f64,
+    /// 单笔止损占保证金的上限（百分数）；超过则跳过该信号。100 = 不限制。
+    #[serde(default = "default_max_stop_margin_loss")]
+    pub max_stop_margin_loss_pct: f64,
+    /// 单笔权益风险上限（百分比，按止损距离计）；0 = 不限制。
+    #[serde(default)]
+    pub max_trade_risk_pct: f64,
+    /// 组合权益风险上限（百分比，按全部持仓止损距离计）；0 = 不限制。
+    #[serde(default)]
+    pub max_portfolio_risk_pct: f64,
+    /// 同一标的离场后至少等待的 bar 数，0 = 允许下一根立即重入。
+    #[serde(default)]
+    pub symbol_cooldown_bars: usize,
+    /// 只保留与当根最高分差距不超过该值的信号；0 = 不过滤。
+    #[serde(default)]
+    pub min_signal_margin: f64,
+    /// 只做与 BTC 24h 收益同向的信号（趋势 regime 过滤）。
+    #[serde(default)]
+    pub btc_trend_filter: bool,
+    /// 模型否决阈值：其它策略的入场方向与模型相反、且模型方向概率 ≥ 该值时跳过。
+    /// 0 = 关闭（保持既有行为）。仅在 `entry_mode = ensemble` 下生效。
+    #[serde(default)]
+    pub model_veto_threshold: f64,
+    /// Flat 门控：模型 `seq.p_flat` ≥ 该值时跳过入场。
+    /// 只读 flat 概率，不使用方向概率，属于 RETIRED.json 允许的 flat 门控研究。
+    /// 0 = 关闭（保持既有行为）。仅在 `entry_mode = ensemble` 下生效。
+    #[serde(default)]
+    pub model_flat_veto: f64,
+    /// 外部预计算的 p_flat JSONL（symbol/ts/p_flat）；提供时优先于模型内 p_flat。
+    #[serde(default)]
+    pub flat_prob_path: Option<String>,
+    /// 外部预计算的 p_meta JSONL（symbol/ts/p_meta）；供元标签入场门控使用。
+    #[serde(default)]
+    pub meta_prob_path: Option<String>,
+    /// 元标签门控：p_meta < 该值时跳过入场；0 = 关闭，查不到概率时不过滤。
+    #[serde(default)]
+    pub meta_min_prob: f64,
+    /// Flat 仓位缩放：p_flat 从 0.25→0.50 时仓位从 1→1-alpha；0 = 关闭。
+    #[serde(default)]
+    pub flat_size_alpha: f64,
+    /// T8：按族停用的旧策略（只接受六族可迁移族，事件类与模型不受影响）。
+    #[serde(default)]
+    pub disabled_families: Vec<String>,
+    /// P3：按 regime 调整六族分数（family -> regime -> multiplier）；空 = 原行为。
+    #[serde(default)]
+    pub family_regime_weights: BTreeMap<String, BTreeMap<String, f64>>,
+    /// P3b：按连续条件调整六族分数（family -> rule）；空 = 原行为。
+    #[serde(default)]
+    pub family_condition_weights: BTreeMap<String, BTreeMap<String, f64>>,
     pub costs: costs::Costs,
     pub execution: Execution,
     pub model_version: String,
     /// 门禁使用的候选参数；空表示模型默认参数。
     #[serde(default)]
     pub model_params: BTreeMap<String, f64>,
+    /// 序列模型权重文件；None 表示旧参数模型。
+    #[serde(default)]
+    pub model_weights_path: Option<String>,
     /// 开仓信号来源；缺省保持单模型口径。
     #[serde(default)]
     pub entry_mode: EntryMode,
@@ -107,6 +160,9 @@ pub struct RunConfig {
     pub decision_interval: usize,
     /// 前视偏置体检：信号数据回退的 bar 数。
     pub signal_shift_bars: usize,
+    /// 研究：全策略信号快照 JSONL 路径；None = 不记录。
+    #[serde(default)]
+    pub signal_snapshot_path: Option<String>,
     /// 参数/策略/模型试验次数，用于 Deflated Sharpe。
     pub trials: usize,
     /// 盈利对冲腿：接近止盈时反向开仓，与实盘 profit_hedge 对齐。
@@ -126,6 +182,10 @@ pub struct RunConfig {
     /// 对冲腿自身止损距离，单位是主仓 R。
     #[serde(default = "default_loss_hedge_stop_r")]
     pub loss_hedge_stop_r: f64,
+}
+
+fn default_max_stop_margin_loss() -> f64 {
+    100.0
 }
 
 fn default_hedge_trigger() -> f64 {
@@ -160,14 +220,31 @@ impl Default for RunConfig {
             global_stop_pct: 0.0,
             take_profit_pct: 0.0,
             take_profit_rr: 0.0,
+            max_stop_margin_loss_pct: default_max_stop_margin_loss(),
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 0.0,
+            symbol_cooldown_bars: 0,
+            min_signal_margin: 0.0,
+            btc_trend_filter: false,
+            model_veto_threshold: 0.0,
+            model_flat_veto: 0.0,
+            flat_prob_path: None,
+            meta_prob_path: None,
+            meta_min_prob: 0.0,
+            flat_size_alpha: 0.0,
+            disabled_families: Vec::new(),
+            family_regime_weights: BTreeMap::new(),
+            family_condition_weights: BTreeMap::new(),
             costs: costs::Costs::default(),
             execution: Execution::default(),
             model_version: "nq-qxqy-1.0.0".into(),
             model_params: BTreeMap::new(),
-            entry_mode: EntryMode::Model,
+            model_weights_path: None,
+            entry_mode: EntryMode::Ensemble,
             allow_partial_universe: true,
             decision_interval: 1,
             signal_shift_bars: 0,
+            signal_snapshot_path: None,
             trials: 1,
             profit_hedge_enabled: false,
             profit_hedge_trigger_ratio: default_hedge_trigger(),

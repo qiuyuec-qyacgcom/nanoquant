@@ -24,6 +24,8 @@ const marginPct = ref(20)
 const leverage = ref(3)
 const maxPositions = ref(3)
 const maxSame = ref(2)
+const maxTradeRiskPct = ref(0)
+const maxPortfolioRiskPct = ref(0)
 const maxHoldBars = ref(0)
 const stopPct = ref(0)
 const tpPct = ref(0)
@@ -82,6 +84,8 @@ async function runBacktest() {
     leverage: leverage.value,
     max_positions: maxPositions.value,
     max_same_direction: maxSame.value,
+    max_trade_risk_pct: maxTradeRiskPct.value,
+    max_portfolio_risk_pct: maxPortfolioRiskPct.value,
     max_hold_bars: maxHoldBars.value,
     global_stop_pct: stopPct.value,
     take_profit_pct: tpPct.value,
@@ -274,6 +278,8 @@ onMounted(() => {
             <label class="field"><span class="label">杠杆</span><input v-model.number="leverage" type="number" class="input mono" /></label>
             <label class="field"><span class="label">最大仓位数</span><input v-model.number="maxPositions" type="number" class="input mono" /></label>
             <label class="field"><span class="label">同向上限</span><input v-model.number="maxSame" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">单笔风险上限 %（0=关）</span><input v-model.number="maxTradeRiskPct" type="number" class="input mono" /></label>
+            <label class="field"><span class="label">组合风险上限 %（0=关）</span><input v-model.number="maxPortfolioRiskPct" type="number" class="input mono" /></label>
             <label class="field"><span class="label">最长持仓 bar（0=关）</span><input v-model.number="maxHoldBars" type="number" class="input mono" /></label>
             <label class="field"><span class="label">强制止损 %（0=模型）</span><input v-model.number="stopPct" type="number" class="input mono" /></label>
             <label class="field"><span class="label">固定止盈 %（0=关）</span><input v-model.number="tpPct" type="number" class="input mono" /></label>

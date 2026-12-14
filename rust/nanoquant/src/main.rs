@@ -44,7 +44,7 @@ mod cycle_timing;
 mod db;
 mod engine;
 mod engine_actions;
-mod entry_strategies;
+pub use nanoquant_signals::entry_strategies;
 mod events;
 
 mod evolution_api;

@@ -158,7 +158,8 @@ impl TradeReview {
 }
 
 /// 大亏复盘中不允许出现的正面措辞：这些词会把 -20% 以下的亏损说成可接受。
-const FORBIDDEN_CALM_WORDS: [&str; 7] = ["小亏", "可控", "及时", "做得对", "有限", "不大", "符合预期"];
+const FORBIDDEN_CALM_WORDS: [&str; 7] =
+    ["小亏", "可控", "及时", "做得对", "有限", "不大", "符合预期"];
 
 fn calm_word_violations(text: &str) -> Vec<&'static str> {
     FORBIDDEN_CALM_WORDS
@@ -335,8 +336,8 @@ async fn ai_review_structured(state: &AiState, trade: &TradeReview) -> Option<St
         "exit_reason": trade.exit_reason,
         "grade": trade.grade(),
         "instruction": "只输出一个 JSON 对象 {\"plan_followed\":\"是|部分|否\",\"key_mistake\":\"<=200字\",\"evidence\":\"<=300字\",\"summary\":\"<=200字\"}。\
-亏损等级由系统按 ROI 计算，不得改写；大亏不得描述为小亏/可控/及时/做得对/有限/不大/符合预期。\
-只能引用给定字段，不得编造指标、价格或新闻；没有依据就写「未提供」。"
+    亏损等级由系统按 ROI 计算，不得改写；大亏不得描述为小亏/可控/及时/做得对/有限/不大/符合预期。\
+    只能引用给定字段，不得编造指标、价格或新闻；没有依据就写「未提供」。"
     });
     let messages = vec![
         ChatMessage::new(

@@ -10,6 +10,7 @@
 //! - 盘口大单墙、真实清算流、恐惧贪婪、宏观上下文：没有历史逐笔/日频数据。
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nanoquant_model_sdk::{Action, Signal};
@@ -47,6 +48,10 @@ struct Prepared {
 struct ReplayState {
     prepared: Arc<Prepared>,
     calibrator: ScoreCalibrator,
+    /// 外部预计算的 p_flat：`(symbol, ts)` → 概率；空表示未提供。
+    flat_probs: HashMap<(String, i64), f64>,
+    /// 外部预计算的 p_meta：`(symbol, ts)` → 概率；空表示未提供。
+    meta_probs: HashMap<(String, i64), f64>,
 }
 
 fn states() -> &'static Mutex<HashMap<String, Arc<Mutex<ReplayState>>>> {
@@ -56,21 +61,61 @@ fn states() -> &'static Mutex<HashMap<String, Arc<Mutex<ReplayState>>>> {
 
 fn state_key(dataset: &Dataset, config: &RunConfig) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
         dataset.hash(),
         config.start_ts,
         config.end_ts,
         config.timeframe,
         config.model_version,
         config.entry_mode as u8,
-        config.symbols.join(",")
+        config.symbols.join(","),
+        config.flat_prob_path.as_deref().unwrap_or("-"),
+        config.meta_prob_path.as_deref().unwrap_or("-")
     )
+}
+
+/// 读取外部概率 JSONL（`symbol`/`ts`/`field`）；格式非法或文件缺失时返回空表。
+fn load_prob_map(path: Option<&str>, field: &str) -> HashMap<(String, i64), f64> {
+    let Some(path) = path else {
+        return HashMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let (Some(symbol), Some(ts), Some(prob)) = (
+            value.get("symbol").and_then(Value::as_str),
+            value.get("ts").and_then(Value::as_i64),
+            value.get(field).and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        map.insert((symbol.to_string(), ts), prob);
+    }
+    map
+}
+
+/// 读取 GPU 预计算的 p_flat JSONL；格式非法或文件缺失时返回空表（不做门控）。
+pub(crate) fn load_flat_probs(path: Option<&str>) -> HashMap<(String, i64), f64> {
+    load_prob_map(path, "p_flat")
+}
+
+/// 读取预计算的 p_meta JSONL；格式非法或文件缺失时返回空表（不做门控）。
+pub(crate) fn load_meta_probs(path: Option<&str>) -> HashMap<(String, i64), f64> {
+    load_prob_map(path, "p_meta")
 }
 
 /// 每次回测开始前重置状态，避免复用上一次运行的校准样本。
 pub(crate) fn begin_run(dataset: &Dataset, config: &RunConfig) {
     if config.entry_mode != EntryMode::Ensemble {
         return;
+    }
+    if let Some(path) = config.signal_snapshot_path.as_deref() {
+        let _ = std::fs::remove_file(path);
     }
     if let Ok(mut map) = states().lock() {
         map.remove(&state_key(dataset, config));
@@ -85,9 +130,62 @@ fn state_for(dataset: &Dataset, config: &RunConfig) -> Arc<Mutex<ReplayState>> {
             Arc::new(Mutex::new(ReplayState {
                 prepared: Arc::new(build_prepared(dataset, config)),
                 calibrator: ScoreCalibrator::default(),
+                flat_probs: load_flat_probs(config.flat_prob_path.as_deref()),
+                meta_probs: load_meta_probs(config.meta_prob_path.as_deref()),
             }))
         })
         .clone()
+}
+
+/// 模型否决判定：胜出策略方向与模型相反，且模型方向概率达到阈值。
+///
+/// `threshold <= 0` 表示关闭；模型没有方向（无信号/观望）时不否决。
+fn vetoed_by_model(
+    winner_side: &str,
+    model_side: Option<&str>,
+    model_score: f64,
+    threshold: f64,
+) -> bool {
+    if threshold <= 0.0 || !model_score.is_finite() {
+        return false;
+    }
+    match model_side {
+        Some(side) => side != winner_side && model_score >= threshold,
+        None => false,
+    }
+}
+
+/// 只读模型的 flat 概率 `seq.p_flat`；不使用 up/down 方向概率。
+fn flat_probability(model: &Signal) -> Option<f64> {
+    model
+        .factor_scores
+        .iter()
+        .find(|(name, _)| name == "seq.p_flat")
+        .map(|(_, value)| *value)
+}
+
+/// Flat 门控：p_flat ≥ threshold 时跳过入场；0 = 关闭。
+fn vetoed_by_flat(model: Option<&Signal>, threshold: f64) -> bool {
+    if threshold <= 0.0 {
+        return false;
+    }
+    model
+        .and_then(flat_probability)
+        .map(|value| value.is_finite() && value >= threshold)
+        .unwrap_or(false)
+}
+
+/// 元标签门控：查到的 p_meta 低于 min_prob 时跳过入场。
+///
+/// `min_prob <= 0` 表示关闭；查不到概率时不过滤（不 fail-closed）。
+fn vetoed_by_meta(p_meta: Option<f64>, min_prob: f64) -> bool {
+    if min_prob <= 0.0 {
+        return false;
+    }
+    match p_meta {
+        Some(value) => value.is_finite() && value < min_prob,
+        None => false,
+    }
 }
 
 fn snapshot(bar: &Bar) -> CandleSnapshot {
@@ -198,7 +296,10 @@ fn range_and_trend(candles: &[CandleSnapshot], lookback: usize) -> (f64, f64, f6
     (low, high, range_pos, trend)
 }
 
-fn funding_state(points: &[crate::backtest::data::FundingPoint], as_of: i64) -> (Option<f64>, Option<f64>) {
+fn funding_state(
+    points: &[crate::backtest::data::FundingPoint],
+    as_of: i64,
+) -> (Option<f64>, Option<f64>) {
     let end = points.partition_point(|point| point.ts <= as_of);
     if end == 0 {
         return (None, None);
@@ -213,10 +314,7 @@ fn funding_state(points: &[crate::backtest::data::FundingPoint], as_of: i64) -> 
     (Some(rate), percentile)
 }
 
-fn oi_state(
-    points: &[crate::backtest::data::OiPoint],
-    as_of: i64,
-) -> (f64, Option<f64>) {
+fn oi_state(points: &[crate::backtest::data::OiPoint], as_of: i64) -> (f64, Option<f64>) {
     let end = points.partition_point(|point| point.ts <= as_of);
     if end == 0 {
         return (0.0, None);
@@ -323,9 +421,34 @@ pub(crate) fn signals_at(
         .lock()
         .map_err(|_| "runtime replay 状态锁不可用".to_string())?;
     let prepared = state.prepared.clone();
+    let mut snapshot_writer = config
+        .signal_snapshot_path
+        .as_deref()
+        .map(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        })
+        .transpose()
+        .map_err(|error| format!("打开信号快照文件失败: {error}"))?;
 
     let model_signals = crate::backtest::strategy::model_signals_at(dataset, config, as_of)?;
-    let strategy_cfg = crate::settings_api::defaults_of("strategy");
+    let mut strategy_cfg = crate::settings_api::defaults_of("strategy");
+    if !config.disabled_families.is_empty() {
+        strategy_cfg["ensemble"]["disabled_families"] =
+            serde_json::json!(config.disabled_families);
+    }
+    if !config.family_regime_weights.is_empty() {
+        strategy_cfg["ensemble"]["family_regime_weights"] =
+            serde_json::to_value(&config.family_regime_weights)
+                .unwrap_or(serde_json::Value::Null);
+    }
+    if !config.family_condition_weights.is_empty() {
+        strategy_cfg["ensemble"]["family_condition_weights"] =
+            serde_json::to_value(&config.family_condition_weights)
+                .unwrap_or(serde_json::Value::Null);
+    }
     let ensemble = EnsembleConfig::from_strategy(&strategy_cfg);
     if !ensemble.enabled {
         return Ok(BTreeMap::new());
@@ -516,7 +639,51 @@ pub(crate) fn signals_at(
             context,
             factor_signals: &platform_factors,
         };
+        let snapshot_context = serde_json::json!({
+            "atr_pct": input.atr_pct,
+            "atr_pct_24h": input.atr_pct * 24.0,
+            "atr_percentile": input.atr_percentile,
+            "bb_width_percentile": input.bb_width_percentile,
+            "breadth_pct": input.breadth_pct,
+            "btc_return_24h": input.btc_return_24h,
+            "vol_ratio": input.vol_ratio,
+            "range_pos_24h": input.range_pos_24h,
+            "prior_24h_trend_pct": input.prior_24h_trend_pct,
+            "funding_rate": input.funding_rate,
+            "oi_change_pct": input.oi_change_pct,
+            "quote_volume": input.quote_volume,
+        });
         let mut signals = evaluate(&input, &ensemble);
+        if let Some(writer) = snapshot_writer.as_mut() {
+            let mut scores = serde_json::Map::new();
+            let mut sides = serde_json::Map::new();
+            for kind in crate::entry_strategies::StrategyKind::ALL {
+                let found = signals.iter().find(|signal| signal.strategy == kind);
+                scores.insert(
+                    kind.name().to_string(),
+                    Value::from(found.map(|signal| signal.score).unwrap_or(0.0)),
+                );
+                sides.insert(
+                    kind.name().to_string(),
+                    Value::from(found.map(|signal| signal.side).unwrap_or("flat")),
+                );
+            }
+            let top = signals
+                .iter()
+                .max_by(|left, right| left.score.total_cmp(&right.score));
+            let row = serde_json::json!({
+                "ts": as_of,
+                "symbol": symbol,
+                "regime": format!("{:?}", market_regime).to_lowercase(),
+                "scores": scores,
+                "sides": sides,
+                "context": snapshot_context,
+                "top": top.map(|signal| signal.strategy.name()).unwrap_or("none"),
+                "top_score": top.map(|signal| signal.score).unwrap_or(0.0),
+            });
+            writeln!(writer, "{}", row.to_string())
+                .map_err(|error| format!("写入信号快照失败: {error}"))?;
+        }
         state.calibrator.calibrate(&mut signals, &calibration_cfg);
         let candidates = dedup_by_family(&signals);
         let Some(mut winner) = best(&candidates).cloned() else {
@@ -528,6 +695,45 @@ pub(crate) fn signals_at(
             .and_then(Value::as_f64)
         {
             winner.score = raw;
+        }
+        // 模型否决：胜出策略的方向与模型相反、且模型方向概率足够高时，放弃该信号。
+        // 模型在这里只是过滤器，不改变它作为独立策略参与竞争的行为。
+        if vetoed_by_model(
+            &winner.side,
+            model.and_then(|signal| match signal.action {
+                Action::Long => Some("long"),
+                Action::Short => Some("short"),
+                Action::Flat => None,
+            }),
+            model.map(|signal| signal.score).unwrap_or(0.0),
+            config.model_veto_threshold,
+        ) {
+            continue;
+        }
+        // Flat 门控：优先使用 GPU 预计算的外部 p_flat；没有外部文件时退回本次模型信号。
+        // 只读 flat 概率，不使用方向概率，属于 RETIRED.json 允许的 flat 门控研究。
+        if config.model_flat_veto > 0.0 {
+            let external = state
+                .flat_probs
+                .get(&(symbol.clone(), as_of))
+                .copied();
+            let vetoed = match external {
+                Some(p_flat) => p_flat.is_finite() && p_flat >= config.model_flat_veto,
+                None => vetoed_by_flat(model, config.model_flat_veto),
+            };
+            if vetoed {
+                continue;
+            }
+        }
+        // 元标签门控：按外部 p_meta 拒绝低概率入场；查不到概率时不过滤。
+        if config.meta_min_prob > 0.0 {
+            let p_meta = state
+                .meta_probs
+                .get(&(symbol.clone(), as_of))
+                .copied();
+            if vetoed_by_meta(p_meta, config.meta_min_prob) {
+                continue;
+            }
         }
         let preview_side = model.map(|signal| signal.action.as_str());
         let candidate = crate::scan::Candidate {
@@ -561,9 +767,32 @@ pub(crate) fn signals_at(
         } else {
             Action::Short
         };
+        // 把胜出策略与模型方向一起记进 factor_scores：回测结果里可以离线按任意阈值
+        // 评估否决效果，不必为每个阈值重跑一遍。
+        let mut factor_scores = vec![(winner.strategy.name().to_string(), winner.score)];
+        factor_scores.push((
+            "winner.side".to_string(),
+            if winner.side == "long" { 1.0 } else { -1.0 },
+        ));
+        if let Some(signal) = model {
+            factor_scores.push((
+                "veto.model_side".to_string(),
+                match signal.action {
+                    Action::Long => 1.0,
+                    Action::Short => -1.0,
+                    Action::Flat => 0.0,
+                },
+            ));
+            factor_scores.push(("veto.model_score".to_string(), signal.score));
+            // 把 p_flat 落进成交记录，便于离线复算门控阈值。
+            if let Some(p_flat) = flat_probability(signal) {
+                factor_scores.push(("veto.model_p_flat".to_string(), p_flat));
+            }
+        }
         out.insert(
             symbol.clone(),
             Signal {
+                plan: None,
                 symbol: symbol.clone(),
                 action,
                 score: winner.score.clamp(0.0, 1.0),
@@ -572,10 +801,7 @@ pub(crate) fn signals_at(
                 stop_distance_pct: (2.0 * metric.atr_pct).clamp(0.5, 6.0),
                 invalidation_price: 0.0,
                 max_hold_minutes: 240,
-                factor_scores: vec![(
-                    winner.strategy.name().to_string(),
-                    winner.score,
-                )],
+                factor_scores,
             },
         );
     }
@@ -631,5 +857,71 @@ mod tests {
         assert_eq!(slice_until(&bars, 2_000).len(), 2);
         assert_eq!(slice_until(&bars, 1_500).len(), 1);
         assert!(slice_until(&bars, 0).is_empty());
+    }
+
+    #[test]
+    fn model_veto_needs_opposite_side_and_threshold() {
+        // 关闭
+        assert!(!vetoed_by_model("long", Some("short"), 0.99, 0.0));
+        // 方向一致不否决
+        assert!(!vetoed_by_model("long", Some("long"), 0.99, 0.5));
+        // 模型无方向不否决
+        assert!(!vetoed_by_model("long", None, 0.0, 0.5));
+        // 方向相反但概率不足
+        assert!(!vetoed_by_model("long", Some("short"), 0.49, 0.5));
+        // 方向相反且达到阈值
+        assert!(vetoed_by_model("long", Some("short"), 0.50, 0.5));
+        assert!(vetoed_by_model("short", Some("long"), 0.80, 0.5));
+    }
+
+    fn model_with_flat(p_flat: Option<f64>) -> Signal {
+        let mut factor_scores = vec![("trend".to_string(), 0.1)];
+        if let Some(value) = p_flat {
+            factor_scores.push(("seq.p_flat".to_string(), value));
+        }
+        Signal {
+            plan: None,
+            symbol: "BTCUSDT".into(),
+            action: Action::Long,
+            score: 0.6,
+            expected_edge_bps: 10.0,
+            horizon_bars: 4,
+            stop_distance_pct: 2.0,
+            invalidation_price: 0.0,
+            max_hold_minutes: 240,
+            factor_scores,
+        }
+    }
+
+    #[test]
+    fn flat_veto_reads_only_p_flat() {
+        // 无模型 / 无 p_flat / 低于阈值 / 非有限值都不否决。
+        assert!(!vetoed_by_flat(None, 0.5));
+        assert!(!vetoed_by_flat(Some(&model_with_flat(None)), 0.5));
+        assert!(!vetoed_by_flat(Some(&model_with_flat(Some(0.49))), 0.5));
+        assert!(!vetoed_by_flat(
+            Some(&model_with_flat(Some(f64::NAN))),
+            0.5
+        ));
+        // 达到阈值否决；方向概率不参与。
+        assert!(vetoed_by_flat(Some(&model_with_flat(Some(0.50))), 0.5));
+        assert!(vetoed_by_flat(Some(&model_with_flat(Some(0.90))), 0.5));
+        // 0 = 关闭。
+        assert!(!vetoed_by_flat(Some(&model_with_flat(Some(0.99))), 0.0));
+    }
+
+    #[test]
+    fn meta_gate_filters_below_threshold() {
+        // 低于阈值拒绝。
+        assert!(vetoed_by_meta(Some(0.54), 0.55));
+        // 达到阈值放行。
+        assert!(!vetoed_by_meta(Some(0.55), 0.55));
+        assert!(!vetoed_by_meta(Some(0.90), 0.55));
+        // 缺失放行（不 fail-closed）。
+        assert!(!vetoed_by_meta(None, 0.55));
+        // 0 = 关闭。
+        assert!(!vetoed_by_meta(Some(0.10), 0.0));
+        // 非有限值不否决。
+        assert!(!vetoed_by_meta(Some(f64::NAN), 0.55));
     }
 }

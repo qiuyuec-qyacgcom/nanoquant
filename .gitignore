@@ -64,3 +64,10 @@ docs/archive/
 docs/BACKTEST.md
 NQ_QXQY_TASKS.md
 
+# 本地构建与训练环境目录（离线依赖与 Python 包，不入库）
+.cargo-home/
+.pydeps/
+
+# 临时文件
+*.tmp
+

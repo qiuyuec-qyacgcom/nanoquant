@@ -265,12 +265,8 @@ pub struct FlowWindow {
 }
 
 /// 一个价格档位上的主动买卖成交额。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct FootprintLevel {
-    pub price: f64,
-    pub buy_usd: f64,
-    pub sell_usd: f64,
-}
+/// 一个价格档位上的主动买卖成交额；定义在共享信号库 `nanoquant-signals`。
+pub use nanoquant_signals::FootprintLevel;
 
 impl FlowWindow {
     pub fn new(window_ms: i64) -> Self {

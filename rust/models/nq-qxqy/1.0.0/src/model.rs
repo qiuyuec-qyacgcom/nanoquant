@@ -5,16 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use nanoquant_model_sdk::SymbolFeatures;
+use nanoquant_model_sdk::{Bar, SymbolFeatures};
 
-use crate::meta::MetaParams;
 use crate::indicators::{
     adx, atr_pct, bollinger, closes, donchian_position, ema_last, hurst, returns, rsi_last,
     volume_ratio, vwap, zscore,
 };
-use crate::timeframe::{
-    atr_to_1h_scale, atr_to_24h_scale, bars_for_24h, infer_interval_ms,
-};
+use crate::meta::MetaParams;
+use crate::timeframe::{atr_to_1h_scale, atr_to_24h_scale, bars_for_24h, infer_interval_ms};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FactorScore {
@@ -60,8 +58,10 @@ impl Context {
                 atr_24h.insert(symbol.symbol.clone(), value * atr_to_24h_scale(interval));
             }
         }
-        let mut sorted: Vec<(String, f64)> =
-            atr.iter().map(|(key, value)| (key.clone(), *value)).collect();
+        let mut sorted: Vec<(String, f64)> = atr
+            .iter()
+            .map(|(key, value)| (key.clone(), *value))
+            .collect();
         sorted.sort_by(|left, right| left.1.total_cmp(&right.1));
         let count = sorted.len();
         let mut vol_rank = BTreeMap::new();
@@ -88,7 +88,11 @@ impl Context {
 
 /// 行情状态闸门：由主模型统一判断趋势/震荡/混乱。
 pub fn classify_regime(symbol: &SymbolFeatures, fallback: &str) -> String {
-    let bars = &symbol.candles_1h;
+    classify_regime_bars(&symbol.candles_1h, fallback)
+}
+
+/// 与 `classify_regime` 同一套规则，但直接接收 K 线，供序列/上下文构建复用。
+pub fn classify_regime_bars(bars: &[Bar], fallback: &str) -> String {
     if bars.len() < 60 {
         return fallback.to_string();
     }
@@ -209,8 +213,7 @@ fn mean_reversion(symbol: &SymbolFeatures) -> Option<FactorScore> {
     let z_score = (-(z / 2.0)).clamp(-1.0, 1.0);
     let rsi_score = ((50.0 - rsi) / 25.0).clamp(-1.0, 1.0);
     let bb_score = ((0.5 - pct_b) * 2.0).clamp(-1.0, 1.0);
-    let vwap_score =
-        (-(closing.last()? / vwap - 1.0) * 100.0 / atr.max(0.2)).clamp(-1.0, 1.0);
+    let vwap_score = (-(closing.last()? / vwap - 1.0) * 100.0 / atr.max(0.2)).clamp(-1.0, 1.0);
     let mut score = 0.40 * z_score + 0.30 * rsi_score + 0.20 * bb_score + 0.10 * vwap_score;
     if adx > 30.0 && donchian.abs() > 0.85 {
         return None;
@@ -298,12 +301,13 @@ fn cross_section(symbol: &SymbolFeatures, context: &Context) -> Option<FactorSco
     let rank_score = (rank - 0.5) * 2.0;
     let low_vol = 0.5 - context.vol_rank.get(&symbol.symbol).copied().unwrap_or(0.5);
     let residual_score = match context.btc_return_24h {
-        Some(btc) if btc.is_finite() => {
-            ((result_24h - btc) / atr.max(0.5) * 0.4).clamp(-1.0, 1.0)
-        }
+        Some(btc) if btc.is_finite() => ((result_24h - btc) / atr.max(0.5) * 0.4).clamp(-1.0, 1.0),
         _ => 0.0,
     };
-    let score = match symbol.cross_section_zscore.filter(|value| value.is_finite()) {
+    let score = match symbol
+        .cross_section_zscore
+        .filter(|value| value.is_finite())
+    {
         Some(zscore) => {
             let zscore_score = (zscore / 2.0).clamp(-1.0, 1.0);
             0.35 * rank_score + 0.15 * zscore_score + 0.20 * low_vol + 0.30 * residual_score
@@ -421,7 +425,7 @@ fn volume_vol(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScor
     let volume_ratio_24h = volume_ratio(bars, 24, 168).unwrap_or(1.0);
     let score = (atr_ratio * params.factor("volume_vol.atr_ratio_scale")
         - (volume_ratio_24h - 1.0) * params.factor("volume_vol.volume_scale"))
-        .clamp(-1.0, 1.0);
+    .clamp(-1.0, 1.0);
     if score.abs() < params.factor("volume_vol.min_score") {
         return None;
     }

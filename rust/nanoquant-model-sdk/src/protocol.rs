@@ -89,6 +89,7 @@ mod tests {
             as_of: 1_800_000_000_000,
             model_version: "nq-qxqy-1.0.0".into(),
             signals: vec![Signal {
+                plan: None,
                 symbol: "BTCUSDT".into(),
                 action: Action::Long,
                 score: 0.7,

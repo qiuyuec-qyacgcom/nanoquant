@@ -2,7 +2,7 @@
 //! 所有时间 UTC 毫秒；所有查询都只允许 `close_time <= as_of`。
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,53 @@ pub struct QualityIssue {
     pub detail: String,
 }
 
+/// 上下文历史读取器的句柄；不参与序列化、哈希与调试输出。
+#[derive(Clone)]
+pub struct ContextLoaderHandle(Arc<dyn crate::signal_model::context_history::ContextLoader>);
+
+impl ContextLoaderHandle {
+    pub fn new(loader: Arc<dyn crate::signal_model::context_history::ContextLoader>) -> Self {
+        Self(loader)
+    }
+
+    /// 上下文历史（不含新闻）。
+    pub fn context_at(
+        &self,
+        symbols: &[String],
+        as_of_ms: i64,
+    ) -> crate::signal_model::extras::FrameExtras {
+        self.0.context_at(symbols, as_of_ms)
+    }
+
+    /// 一次性取窗口内的新闻行。
+    pub fn news_rows(&self, start_ms: i64, end_ms: i64) -> Vec<crate::news::NewsRow> {
+        self.0.news_rows(start_ms, end_ms)
+    }
+
+    /// 按 `as_of` 取回扩展输入（上下文历史 + 新闻）。
+    pub fn extras_at(
+        &self,
+        symbols: &[String],
+        as_of_ms: i64,
+        news_window_min: i64,
+        news_min_importance: i64,
+    ) -> crate::signal_model::extras::FrameExtras {
+        self.0
+            .extras_at(symbols, as_of_ms, news_window_min, news_min_importance)
+    }
+
+    /// 上下文历史指纹；回测信号缓存键的一部分。
+    pub fn fingerprint(&self) -> String {
+        self.0.fingerprint()
+    }
+}
+
+impl std::fmt::Debug for ContextLoaderHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ContextLoaderHandle")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dataset {
     pub meta: DatasetMeta,
@@ -75,6 +122,9 @@ pub struct Dataset {
     /// 数据哈希缓存；信号缓存依赖它，避免每帧重新序列化整个 Dataset。
     #[serde(skip)]
     hash_cache: OnceLock<String>,
+    /// 上下文历史读取器：回测帧按 `as_of` 取扩展输入；不参与序列化与哈希。
+    #[serde(skip)]
+    pub context_loader: Option<ContextLoaderHandle>,
 }
 
 impl Dataset {
@@ -89,8 +139,10 @@ impl Dataset {
             flow: BTreeMap::new(),
             universe: BTreeMap::new(),
             hash_cache: OnceLock::new(),
+            context_loader: None,
         }
     }
+
 
     pub fn with_periods(
         mut self,

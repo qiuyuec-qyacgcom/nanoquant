@@ -107,4 +107,50 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         assert!(registry::active(&conn, "nq-qxqy").unwrap().is_none());
     }
+
+    #[test]
+    fn deployed_builtin_registers_and_activates() {
+        // 部署目录里 manifest 与可执行文件齐全时，启动应自动注册并激活 1.0.0，且不重复注册。
+        let deployed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/models/nq-qxqy/1.0.0/manifest.json");
+        if !deployed.is_file() {
+            return; // 未部署时跳过
+        }
+        let root = std::env::temp_dir().join(format!("nq-builtin-deployed-{}", std::process::id()));
+        let version_dir = root.join("models").join("nq-qxqy").join("1.0.0");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::copy(&deployed, version_dir.join("manifest.json")).unwrap();
+        let binary = version_dir.join(if cfg!(windows) {
+            "nq-signal-model.exe"
+        } else {
+            "nq-signal-model"
+        });
+        std::fs::write(&binary, b"").unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        let db = Db {
+            path: ":memory:".into(),
+            conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        };
+        ensure_builtin_active(&db, &root).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let (version, _) = registry::active(&conn, "nq-qxqy")
+                .unwrap()
+                .expect("部署后应已激活");
+            assert_eq!(version.version, "1.0.0");
+            assert_eq!(version.binary_path, binary.to_string_lossy());
+            let manifest: ModelManifest = serde_json::from_str(&version.manifest_json).unwrap();
+            assert_eq!(
+                manifest.weights.as_ref().map(|weights| weights.file.as_str()),
+                Some("weights.json")
+            );
+        }
+        ensure_builtin_active(&db, &root).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(registry::list(&conn, Some("nq-qxqy")).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

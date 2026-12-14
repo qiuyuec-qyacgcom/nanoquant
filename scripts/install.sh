@@ -700,6 +700,10 @@ build_signal_model() {
   fi
   install -m 755 "$src/target/release/nq-signal-model" "$dest/nq-signal-model"
   cp "$src/manifest.json" "$dest/manifest.json"
+  # 统一模型的权重与声明式插件声明随 manifest 一起安装（manifest.weights 引用同目录的 weights.json）。
+  for extra in weights.json plugins.json; do
+    if [ -f "$src/$extra" ]; then cp "$src/$extra" "$dest/$extra"; fi
+  done
   tar -czf "$dest/source.tar.gz" -C "$src" Cargo.toml Cargo.lock manifest.json src
   if [ -n "$RUN_USER" ]; then
     chown -R "$RUN_USER:$RUN_GROUP" "$dest" 2>/dev/null || true

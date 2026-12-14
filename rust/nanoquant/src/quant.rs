@@ -301,6 +301,7 @@ mod tests {
 
     fn signal(action: Action) -> Signal {
         Signal {
+            plan: None,
             symbol: "BTCUSDT".into(),
             action,
             score: 0.8,

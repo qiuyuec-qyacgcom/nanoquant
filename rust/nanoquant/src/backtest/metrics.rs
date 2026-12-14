@@ -84,6 +84,22 @@ pub fn compute(
     let skew = skewness(&trade_returns);
     let kurt = kurtosis(&trade_returns);
     let dsr = deflated_sharpe(sharpe, trade_returns.len(), skew, kurt, trials);
+    let total_fees = trades.iter().map(|trade| trade.fees).sum::<f64>();
+    let total_funding = trades.iter().map(|trade| trade.funding).sum::<f64>();
+    let net_pnl = trades.iter().map(|trade| trade.pnl).sum::<f64>();
+    let gross_pnl = net_pnl + total_fees + total_funding;
+    let total_notional = trades.iter().map(|trade| trade.notional).sum::<f64>();
+    let total_cost = total_fees + total_funding;
+    let cost_drag_pct = if gross_pnl.abs() > 1e-9 {
+        total_cost / gross_pnl.abs() * 100.0
+    } else {
+        0.0
+    };
+    let avg_cost_bps = if total_notional > 0.0 {
+        total_cost / total_notional * 10_000.0
+    } else {
+        0.0
+    };
 
     json!({
         "final_equity": round(final_equity),
@@ -110,11 +126,20 @@ pub fn compute(
         "trials": trials.max(1),
         "long_trades": trades.iter().filter(|trade| trade.side == Side::Long).count(),
         "short_trades": trades.iter().filter(|trade| trade.side == Side::Short).count(),
-        "fees": round(trades.iter().map(|trade| trade.fees).sum()),
-        "funding": round(trades.iter().map(|trade| trade.funding).sum()),
+        "fees": round(total_fees),
+        "funding": round(total_funding),
+        // 成本归因：gross/net/total_cost 与 cost_drag，便于直接看出手续费与资金费吃掉了多少毛利。
+        "gross_pnl": round(gross_pnl),
+        "net_pnl": round(net_pnl),
+        "total_cost": round(total_cost),
+        "cost_drag_pct": round(cost_drag_pct),
+        "avg_cost_bps": round(avg_cost_bps),
         "by_exit_reason": group(trades, |trade| trade.exit_reason.clone()),
         "by_symbol": group(trades, |trade| trade.symbol.clone()),
         "by_model_version": group(trades, |trade| trade.model_version.clone()),
+        // 组合层归因：按胜出策略与所属六族聚合 PnL/胜率，供 stacking 前先做贡献分解。
+        "by_strategy": group(trades, trade_strategy),
+        "by_family": group(trades, trade_family),
     })
 }
 
@@ -309,8 +334,24 @@ fn erf(value: f64) -> f64 {
     sign * y
 }
 
-fn group(trades: &[Trade], key: impl Fn(&Trade) -> String) -> Value {
-    let mut map: BTreeMap<String, (usize, f64, usize)> = BTreeMap::new();
+fn trade_strategy(trade: &Trade) -> String {
+    trade
+        .factor_scores
+        .first()
+        .map(|(name, _)| name.clone())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn trade_family(trade: &Trade) -> String {
+    let name = trade_strategy(trade);
+    crate::entry_strategies::StrategyKind::ALL
+        .iter()
+        .find(|kind| kind.name() == name.as_str())
+        .map(|kind| kind.family().name().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn group(trades: &[Trade], key: impl Fn(&Trade) -> String) -> Value {    let mut map: BTreeMap<String, (usize, f64, usize)> = BTreeMap::new();
     for trade in trades {
         let entry = map.entry(key(trade)).or_insert((0, 0.0, 0));
         entry.0 += 1;
@@ -391,5 +432,32 @@ mod tests {
         let low = deflated_sharpe(1.5, 100, 0.0, 3.0, 1);
         let high = deflated_sharpe(1.5, 100, 0.0, 3.0, 100);
         assert!(low > high);
+    }
+
+    #[test]
+    fn strategy_and_family_attribution_groups_trades() {
+        let mut breakout = trade(1.0);
+        breakout.factor_scores = vec![("breakout".into(), 0.8)];
+        let mut trend = trade(-2.0);
+        trend.factor_scores = vec![("trend".into(), 0.7)];
+        let equity = vec![(0, 100.0), (1, 101.0), (2, 99.0)];
+        let metrics = compute(&equity, &[breakout, trend], 0, 2, 100.0, 1);
+        assert_eq!(metrics["by_strategy"]["breakout"]["trades"], json!(1));
+        assert_eq!(metrics["by_family"]["breakout"]["trades"], json!(1));
+        assert_eq!(metrics["by_family"]["momentum"]["trades"], json!(1));
+    }
+
+    #[test]
+    fn cost_attribution_is_reported() {
+        let mut sample = trade(10.0);
+        sample.fees = 1.0;
+        sample.funding = 0.5;
+        sample.notional = 1_000.0;
+        let equity = vec![(0, 100.0), (1, 110.0)];
+        let metrics = compute(&equity, &[sample], 0, 1, 100.0, 1);
+        assert_eq!(metrics["gross_pnl"], json!(11.5));
+        assert_eq!(metrics["net_pnl"], json!(10.0));
+        assert_eq!(metrics["total_cost"], json!(1.5));
+        assert_eq!(metrics["avg_cost_bps"], json!(15.0));
     }
 }

@@ -520,9 +520,12 @@ async fn build(
             .ok_or_else(|| not_found(format!("版本 {id} 不存在")))?
     };
     let full_version = format!("{}-{}", version.model_name, version.version);
-    if let Err(error) =
-        crate::signal_model::forge::contract_check(Path::new(&version.binary_path), &full_version)
-            .await
+    if let Err(error) = crate::signal_model::forge::contract_check(
+        Path::new(&version.binary_path),
+        &full_version,
+        None,
+    )
+    .await
     {
         let conn = state.db.lock();
         let _ = registry::mark_failed(&conn, id, &format!("契约失败: {error}"));

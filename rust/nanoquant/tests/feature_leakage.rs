@@ -22,6 +22,8 @@ fn bar(close_time: i64, close: f64) -> Bar {
 
 fn frame(as_of: i64, bars: Vec<Bar>) -> FeatureFrame {
     FeatureFrame {
+        footprints: Default::default(),
+        extras: Default::default(),
         as_of,
         mode: "replay".into(),
         symbols: vec![SymbolFeatures {

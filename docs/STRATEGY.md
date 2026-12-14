@@ -266,4 +266,13 @@ Breakout / Carry / Flow 专家 + regime 门 + 元组合器）。模型只输出�
 - 回放与线上共用 `evaluate_frame`，同一 `FeatureFrame` 输出一致；
 - 旧 NQ-Fusion / MR 信号在模型激活后不再产生新方向，后续版本删除旧分支。
 
+### 序列模型（第一期）
+
+- 输入：最近 128 根主周期 K 线的 7 个价量通道，加 12 维当前上下文（资金费、OI、点差、截面排名、BTC 收益、regime 等）。
+- 结构：因果 TCN + 上下文 MLP + 三分类头（up/down/flat）；没有权重文件时继续走旧线性因子组合。
+- 权重：`data/models/nq-qxqy/<version>/weights.json`，manifest 只存文件名、SHA256 和格式；runtime 启动前校验 SHA。
+- 训练：`nanoquant ops model-train --stage 1 --timeframe 4h --days 730 --dry-run`；`--audit` 只做数据覆盖检查；`--register` 训练后走 90 天样本外回测门禁，通过才构建并激活。
+- 训练窗口在门禁窗口前结束，中间留持有期 embargo；教学/回放不重训，避免未来数据泄漏。
+- 第二期在同一编码器上增加策略族头与门控，技术类 16 策略逐族退役；新闻/清算保留 veto。
+
 

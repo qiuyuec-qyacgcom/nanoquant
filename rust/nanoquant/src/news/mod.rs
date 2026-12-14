@@ -843,12 +843,170 @@ pub(crate) fn public_items(db: &Db, limit: i64, source: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
+/// 单个标的的新闻信号（批量接口的输出）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NewsSignal {
+    pub side: &'static str,
+    pub score: f64,
+    pub importance: i64,
+    pub count: usize,
+}
+
+/// 批量新闻信号：一次查询覆盖多个标的，语义与逐标的 [`event_signal`] 一致。
+///
+/// - 窗口为 `[as_of_ms − window_min, as_of_ms]`；实盘传当前时间。
+/// - 逐标的版用 `symbols LIKE '%"SYM"%'` 匹配；这里优先解析 JSON 数组，解析失败退回子串匹配。
+/// - 单次最多取 `BATCH_LIMIT` 行；超出时按重要度、时间倒序保留，结果可能少于逐标的版。
+/// 一条新闻的判定输入；批量查询与按 `as_of` 聚合共用。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewsRow {
+    pub ts: i64,
+    pub sentiment: String,
+    pub importance: i64,
+    pub symbols: String,
+}
+
+/// 从已加载的新闻行按 `as_of` 聚合信号；语义与逐标的 [`event_signal`] 一致。
+///
+/// 行顺序不限（内部按重要度降序、时间降序排序）；只计入窗口 `[as_of_ms − window_min, as_of_ms]` 内、
+/// 重要度达标且情绪为 `up`/`down` 的行；最多取 `BATCH_LIMIT` 行。
+pub(crate) fn signals_from_rows(
+    rows: &[NewsRow],
+    symbols: &[String],
+    as_of_ms: i64,
+    window_min: i64,
+    min_importance: i64,
+) -> std::collections::HashMap<String, NewsSignal> {
+    const BATCH_LIMIT: usize = 5_000;
+    let mut out = std::collections::HashMap::new();
+    if symbols.is_empty() {
+        return out;
+    }
+    let cutoff = as_of_ms - window_min.max(1) * 60_000;
+    let wanted: std::collections::HashSet<String> =
+        symbols.iter().map(|symbol| symbol.to_uppercase()).collect();
+    let mut selected: Vec<&NewsRow> = rows
+        .iter()
+        .filter(|row| {
+            row.ts >= cutoff
+                && row.ts <= as_of_ms
+                && row.importance >= min_importance
+                && (row.sentiment == "up" || row.sentiment == "down")
+        })
+        .collect();
+    selected.sort_by(|left, right| {
+        right
+            .importance
+            .cmp(&left.importance)
+            .then(right.ts.cmp(&left.ts))
+    });
+    selected.truncate(BATCH_LIMIT);
+    #[derive(Default)]
+    struct Tally {
+        up: usize,
+        down: usize,
+        best_up: Option<i64>,
+        best_down: Option<i64>,
+    }
+    let mut tallies: std::collections::HashMap<String, Tally> = std::collections::HashMap::new();
+    for row in selected {
+        let mentioned: Vec<String> =
+            serde_json::from_str::<Vec<String>>(&row.symbols).unwrap_or_default();
+        let parsed = !mentioned.is_empty();
+        for symbol in &wanted {
+            let hit = if parsed {
+                mentioned
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(symbol))
+            } else {
+                row.symbols.contains(&format!("\"{symbol}\""))
+            };
+            if !hit {
+                continue;
+            }
+            let tally = tallies.entry(symbol.clone()).or_default();
+            // 已按重要度降序排列，首行即最高重要度，与逐标的版的「严格大于才替换」等价。
+            if row.sentiment == "up" {
+                tally.up += 1;
+                tally.best_up.get_or_insert(row.importance);
+            } else {
+                tally.down += 1;
+                tally.best_down.get_or_insert(row.importance);
+            }
+        }
+    }
+    for (symbol, tally) in tallies {
+        let (side, count, importance) = if tally.up > tally.down {
+            ("long", tally.up, tally.best_up)
+        } else if tally.down > tally.up {
+            ("short", tally.down, tally.best_down)
+        } else {
+            continue;
+        };
+        let Some(importance) = importance else { continue };
+        let score = (0.45 + 0.15 * importance as f64 + 0.05 * count as f64).clamp(0.0, 0.9);
+        out.insert(
+            symbol,
+            NewsSignal {
+                side,
+                score,
+                importance,
+                count,
+            },
+        );
+    }
+    out
+}
+
+pub(crate) fn event_signals_batch(
+    tx: &rusqlite::Transaction<'_>,
+    symbols: &[String],
+    as_of_ms: i64,
+    window_min: i64,
+    min_importance: i64,
+) -> std::collections::HashMap<String, NewsSignal> {
+    const BATCH_LIMIT: i64 = 5_000;
+    if symbols.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let cutoff = as_of_ms - window_min.max(1) * 60_000;
+    let Ok(mut stmt) = tx.prepare(
+        "SELECT ts, sentiment, importance, symbols FROM news_messages \
+         WHERE ts>=?1 AND ts<=?2 AND sentiment IN ('up','down') AND importance>=?3 \
+         ORDER BY importance DESC, ts DESC LIMIT ?4",
+    ) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(rows) = stmt.query_map(
+        rusqlite::params![cutoff, as_of_ms, min_importance, BATCH_LIMIT],
+        |row| {
+            Ok(NewsRow {
+                ts: row.get(0)?,
+                sentiment: row.get(1)?,
+                importance: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                symbols: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            })
+        },
+    ) else {
+        return std::collections::HashMap::new();
+    };
+    let rows: Vec<NewsRow> = rows.flatten().collect();
+    signals_from_rows(&rows, symbols, as_of_ms, window_min, min_importance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn state() -> NewsState {
-        let path = std::env::temp_dir().join(format!("nq-news-{}.db", crate::now_millis()));
+        // 同毫秒内并行的多个测试需要各自独立的库；毫秒时间戳 + 进程号 + 计数器。
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "nq-news-{}-{}-{serial}.db",
+            crate::now_millis(),
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&path);
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
@@ -865,6 +1023,63 @@ mod tests {
     #[test]
     fn key_prefix_hides_secret_tail() {
         assert_eq!(prefix("1ms_live_abcdefghijklmnop"), "1ms_live_abc…");
+    }
+
+    fn insert_news(conn: &rusqlite::Connection, id: i64, ts: i64, sentiment: &str, importance: i64, symbols: &str) {
+        conn.execute(
+            "INSERT INTO news_messages(id,ts,title,sentiment,importance,symbols,fetched_at)              VALUES(?1,?2,'t',?3,?4,?5,?2)",
+            rusqlite::params![id, ts, sentiment, importance, symbols],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn batch_signals_match_per_symbol() {
+        let state = state();
+        let conn = state.db.lock();
+        let now = crate::now_millis();
+        insert_news(&conn, 1, now, "down", 3, "[\"BTCUSDT\"]");
+        insert_news(&conn, 2, now, "down", 4, "[\"BTCUSDT\",\"ETHUSDT\"]");
+        insert_news(&conn, 3, now, "up", 3, "[\"ETHUSDT\"]");
+        insert_news(&conn, 4, now, "up", 2, "[\"SOLUSDT\"]");
+        insert_news(&conn, 5, now, "up", 3, "[\"XRPUSDT\"]");
+        let tx = conn.unchecked_transaction().unwrap();
+        let symbols = vec![
+            "BTCUSDT".to_string(),
+            "ETHUSDT".to_string(),
+            "SOLUSDT".to_string(),
+        ];
+        let batch = event_signals_batch(&tx, &symbols, now, 120, 3);
+        for symbol in &symbols {
+            let single = event_signal(&tx, symbol, 120, 3)
+                .map(|(side, score, _, importance, count)| (side, score, importance, count));
+            let merged = batch.get(symbol).map(|item| {
+                (item.side.to_string(), item.score, item.importance, item.count)
+            });
+            assert_eq!(single, merged, "{symbol}");
+        }
+        assert!(!batch.contains_key("SOLUSDT"), "重要度不足的标的不产出信号");
+        assert!(!batch.contains_key("XRPUSDT"), "未请求的标的不产出信号");
+    }
+
+    #[test]
+    fn batch_respects_as_of_window() {
+        let state = state();
+        let conn = state.db.lock();
+        let now = crate::now_millis();
+        insert_news(&conn, 1, now - 10 * 60_000, "up", 3, "[\"BTCUSDT\"]");
+        insert_news(&conn, 2, now - 3 * 3_600_000, "up", 3, "[\"BTCUSDT\"]");
+        insert_news(&conn, 3, now + 5 * 60_000, "down", 3, "[\"BTCUSDT\"]");
+        let tx = conn.unchecked_transaction().unwrap();
+        let symbols = vec!["BTCUSDT".to_string()];
+        // as_of = 5 分钟前：只看得到 10 分钟前那条；窗口外与未来的行都不计入。
+        let batch = event_signals_batch(&tx, &symbols, now - 5 * 60_000, 120, 3);
+        let signal = batch.get("BTCUSDT").expect("窗口内信号");
+        assert_eq!(signal.side, "long");
+        assert_eq!(signal.count, 1);
+        // 窗口 4 分钟：10 分钟前那条已在窗口外。
+        assert!(!event_signals_batch(&tx, &symbols, now - 5 * 60_000, 4, 3).contains_key("BTCUSDT"));
+        assert!(event_signals_batch(&tx, &[], now, 120, 3).is_empty());
     }
 
     #[test]

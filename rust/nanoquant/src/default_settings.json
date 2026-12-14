@@ -43,6 +43,8 @@
     "strategy_low_profit_threshold": 0.0,
     "strategy_cooldown_minutes": 30,
     "min_notional_buffer": 1.05,
+    "max_trade_risk_pct": 0.0,
+    "max_portfolio_risk_pct": 0.0,
     "min_equity_usdt": 0.5,
     "fee_rate_taker": 0.0005,
     "fee_rate_maker": 0.0002,
@@ -123,6 +125,8 @@
     "ensemble": {
       "enabled": true,
       "min_score": 0.58,
+      "family_regime_weights": {},
+      "family_condition_weights": {},
       "calibration_enabled": true,
       "calibration_min_samples": 20,
       "calibration_blend": 0.5,

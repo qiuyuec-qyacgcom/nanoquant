@@ -1438,10 +1438,7 @@ fn evaluate_admission(db: &Db) -> Value {
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(100.0)
         .clamp(0.0, 100.0);
-    let max_positions = engine["max_positions"]
-        .as_i64()
-        .unwrap_or(2)
-        .clamp(1, 10);
+    let max_positions = engine["max_positions"].as_i64().unwrap_or(2).clamp(1, 10);
     let leverage_floor = risk["min_leverage"].as_f64().unwrap_or(1.0).max(1.0);
     let leverage_cap = risk["max_leverage"]
         .as_f64()
@@ -1559,6 +1556,12 @@ fn evaluate_admission(db: &Db) -> Value {
     let params = crate::risk::SizeParams {
         margin_pct,
         min_notional_buffer: risk["min_notional_buffer"].as_f64().unwrap_or(1.05),
+        // 设置面板预览拿不到本次开仓的止损价，风险预算不参与预览；
+        // 实际下单在 runtime 里按实盘 stop_pct 生效。
+        max_trade_risk_pct: 0.0,
+        max_portfolio_risk_pct: 0.0,
+        stop_pct: 0.0,
+        existing_risk: 0.0,
     };
     let max_leverage = risk["max_leverage"].as_i64().unwrap_or(100);
     let min_leverage = risk["min_leverage"]

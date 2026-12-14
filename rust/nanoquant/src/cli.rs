@@ -4,6 +4,7 @@
 //! JSON（`--format json`）或逐行 PASS/FAIL，并以退出码表达结论：
 //! 0 通过、1 业务失败、2 命令未实装/参数非法、3 运行时命中（zero-python）。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -24,7 +25,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("archive-replay", "回放归档 JSONL 到临时库"),
     (
         "backtest",
-        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json）",
+        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--model-flat-veto/--signal-snapshot）",
+    ),
+    (
+        "xs-backtest",
+        "截面多空回测：全池排名做多头部/做空尾部（--score-mode return/vol/residual）",
+    ),
+    (
+        "signal-path",
+        "单信号路径验证：1h 决策 + 5m 路径逐笔模拟（--geometry g3 --cost taker --inventory-only）",
     ),
     (
         "import-klines",
@@ -33,6 +42,54 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "import-metrics",
         "导入 Binance metrics/fundingRate 历史（--symbols/--kind funding|oi/--file）",
+    ),
+    (
+        "model-train",
+        "训练序列信号模型：--stage 1 --timeframe 4h --days 730 [--audit|--dry-run]",
+    ),
+    (
+        "model-export",
+        "导出 GPU 训练集：--days 1100 --end-days 90 --out <dir> [--symbols ...] [--plugins <json>] [--no-evidence]",
+    ),
+    (
+        "context-sync",
+        "把上下文历史与新闻同步到训练库：--to <库路径> [--start-ts ms --end-ts ms] [--dry-run] [--migrate]",
+    ),
+    (
+        "model-evolve",
+        "进化控制器：判定触发并登记离线重训任务（不训练、不激活）：[--dry-run] [--drawdown-pct n] [--drift-alert] [--ece n]",
+    ),
+    (
+        "model-gate",
+        "权重门禁：候选与基线权重同区间 90 天回测对比：--weights <候选> [--baseline-weights <基线>] [--symbols ...] [--interval 1h]",
+    ),
+    (
+        "model-weights-install",
+        "权重安装/回滚：把候选权重装进 active 版本（--weights <候选> [--job-id <任务>]；--rollback 回滚；--dry-run 预览）",
+    ),
+    (
+        "context-stats",
+        "查看上下文历史与新闻的存量（各类行数、时间范围、标的数）",
+    ),
+    (
+        "model-families",
+        "导出 8 因子→6 族权重（族头训练用）：--days --end-days --out [--symbols ...]",
+    ),
+    (
+        "model-schema",
+        "为训练库补齐模型注册/门禁所需的表（model_versions/model_active 等）",
+    ),
+    (
+        "model-health",
+        "模型健康报告（T9）：样本外 AUC/ECE + 特征 PSI 漂移 --weights <path> --days 30 [--out]",
+    ),
+    (
+        "model-input",
+        "转储某一历史时刻的推理特征（--symbols/--ts/--weights），用于离线对齐审计",
+    ),
+    (
+        "model-register",
+        "用已有 weights.json 生成候选并跑 90 天门禁：--weights/--symbols/--timeframe",
     ),
     ("cleanup-history", "清理历史事件/信号（默认 dry-run）"),
     (
@@ -74,6 +131,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
 struct Options {
     command: String,
     json: bool,
+    /// 未识别的 `--flag`；非空时直接报错，避免旧二进制/拼写错误被静默忽略。
+    unknown_flags: Vec<String>,
     db_path: String,
     password: Option<String>,
     apply: bool,
@@ -101,6 +160,13 @@ struct Options {
     max_hits: Option<usize>,
     changed_file_list: Option<String>,
     out: Option<String>,
+    /// `model-health --dump <path>`：逐样本预测导出文件。
+    dump: Option<String>,
+    families: Option<String>,
+    disable_families: Option<Vec<String>>,
+    family_regime_weights_file: Option<String>,
+    family_condition_weights_file: Option<String>,
+    signal_snapshot: Option<String>,
 
     interval: Option<String>,
     entry_mode: Option<String>,
@@ -115,11 +181,59 @@ struct Options {
     stop_pct: Option<f64>,
     tp_pct: Option<f64>,
     tp_rr: Option<f64>,
+    max_stop_margin_loss_pct: Option<f64>,
+    max_trade_risk_pct: Option<f64>,
+    max_portfolio_risk_pct: Option<f64>,
+    symbol_cooldown_bars: Option<usize>,
+    min_signal_margin: Option<f64>,
+    btc_trend_filter: bool,
+    model_veto: Option<f64>,
+    model_flat_veto: Option<f64>,
+    flat_prob: Option<String>,
+    meta_prob: Option<String>,
+    meta_min_prob: Option<f64>,
+    flat_size_alpha: Option<f64>,
+    label_horizon: Option<i64>,
+    label_stop_atr: Option<f64>,
+    plugins: Option<String>,
+    no_evidence: bool,
     hedge: bool,
     hedge_trigger: Option<f64>,
     hedge_ratio: Option<f64>,
     start_ts: Option<i64>,
     end_ts: Option<i64>,
+    to: Option<String>,
+    migrate: bool,
+    drawdown_pct: Option<f64>,
+    ece: Option<f64>,
+    drift_alert: bool,
+    lookback_bars: Option<usize>,
+    vol_window: Option<usize>,
+    rebalance_bars: Option<usize>,
+    decile: Option<f64>,
+    gross: Option<f64>,
+    fee_bps: Option<f64>,
+    slippage_bps: Option<f64>,
+    min_symbols: Option<usize>,
+    reversal: bool,
+    score_mode: Option<String>,
+    target_vol: Option<f64>,
+    market_symbol: Option<String>,
+    market_ma_bars: Option<usize>,
+    benchmark_symbol: Option<String>,
+    decision_interval: Option<String>,
+    path_interval: Option<String>,
+    thresholds: Option<String>,
+    geometry: Option<String>,
+    cost: Option<String>,
+    atr_period: Option<usize>,
+    time_stop_bars: Option<usize>,
+    window_label: Option<String>,
+    bootstrap: Option<usize>,
+    inventory_only: bool,
+    trades_csv: bool,
+    flat_baseline: bool,
+    funding_on: bool,
     loss_hedge: bool,
     loss_hedge_trigger: Option<f64>,
     loss_hedge_ratio: Option<f64>,
@@ -140,11 +254,34 @@ struct Options {
     episodes: Option<u32>,
     alpha: Option<f64>,
     gamma: Option<f64>,
+
+    stage: Option<u32>,
+    days: Option<i64>,
+    end_days: Option<i64>,
+    weights: Option<String>,
+    /// `model-gate --baseline-weights`：基线权重；缺省取 active 版本的权重。
+    baseline_weights: Option<String>,
+    /// `model-evolve` / `model-weights-install --job-id`：进化任务 ID。
+    job_id: Option<String>,
+    /// `--decision`：进化任务的最终判定。
+    decision: Option<String>,
+    /// `--detail`：判定说明。
+    detail: Option<String>,
+    /// `model-weights-install --rollback`：回滚到上一份权重。
+    rollback: bool,
+    epochs: Option<usize>,
+    hidden: Option<usize>,
+    dilations: Option<Vec<usize>>,
+    ensemble: Option<usize>,
+    seed: Option<u64>,
+    register: bool,
+    audit: bool,
 }
 
 fn parse(argv: &[String], config: &Config) -> Options {
     let mut command = String::new();
     let mut json = false;
+    let mut unknown_flags: Vec<String> = Vec::new();
     let mut db_path = config.db_path.clone();
     let mut password = None;
     let mut apply = false;
@@ -179,11 +316,59 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut stop_pct = None;
     let mut tp_pct = None;
     let mut tp_rr = None;
+    let mut max_stop_margin_loss_pct = None;
+    let mut max_trade_risk_pct = None;
+    let mut max_portfolio_risk_pct = None;
+    let mut symbol_cooldown_bars = None;
+    let mut min_signal_margin = None;
+    let mut btc_trend_filter = false;
+    let mut model_veto = None;
+    let mut model_flat_veto = None;
+    let mut flat_prob = None;
+    let mut meta_prob = None;
+    let mut meta_min_prob = None;
+    let mut flat_size_alpha = None;
+    let mut to = None;
+    let mut migrate = false;
+    let mut drawdown_pct = None;
+    let mut ece = None;
+    let mut drift_alert = false;
+    let mut label_horizon = None;
+    let mut label_stop_atr = None;
+    let mut plugins = None;
+    let mut no_evidence = false;
     let mut hedge = false;
     let mut hedge_trigger = None;
     let mut hedge_ratio = None;
     let mut start_ts = None;
     let mut end_ts = None;
+    let mut lookback_bars = None;
+    let mut vol_window = None;
+    let mut rebalance_bars = None;
+    let mut decile = None;
+    let mut gross = None;
+    let mut fee_bps = None;
+    let mut slippage_bps = None;
+    let mut min_symbols = None;
+    let mut reversal = false;
+    let mut score_mode = None;
+    let mut target_vol = None;
+    let mut market_symbol = None;
+    let mut market_ma_bars = None;
+    let mut benchmark_symbol = None;
+    let mut decision_interval = None;
+    let mut path_interval = None;
+    let mut thresholds = None;
+    let mut geometry = None;
+    let mut cost = None;
+    let mut atr_period = None;
+    let mut time_stop_bars = None;
+    let mut window_label = None;
+    let mut bootstrap = None;
+    let mut inventory_only = false;
+    let mut trades_csv = false;
+    let mut flat_baseline = false;
+    let mut funding_on = false;
     let mut loss_hedge = false;
     let mut loss_hedge_trigger = None;
     let mut loss_hedge_ratio = None;
@@ -205,6 +390,28 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut alpha: Option<f64> = None;
     let mut gamma: Option<f64> = None;
 
+    let mut stage: Option<u32> = None;
+    let mut days: Option<i64> = None;
+    let mut end_days: Option<i64> = None;
+    let mut weights: Option<String> = None;
+    let mut baseline_weights: Option<String> = None;
+    let mut job_id: Option<String> = None;
+    let mut decision: Option<String> = None;
+    let mut detail: Option<String> = None;
+    let mut rollback = false;
+    let mut epochs: Option<usize> = None;
+    let mut hidden: Option<usize> = None;
+    let mut dilations: Option<Vec<usize>> = None;
+    let mut ensemble: Option<usize> = None;
+    let mut seed: Option<u64> = None;
+    let mut families: Option<String> = None;
+    let mut disable_families: Option<Vec<String>> = None;
+    let mut family_regime_weights_file = None;
+    let mut family_condition_weights_file = None;
+    let mut signal_snapshot = None;
+    let mut register = false;
+    let mut audit = false;
+
     let mut exceptions = None;
     let mut archive_root = None;
     let mut max_depth = None;
@@ -212,6 +419,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut max_hits = None;
     let mut changed_file_list = None;
     let mut out = None;
+    let mut dump = None;
     let mut index = 0;
     while index < argv.len() {
         let arg = &argv[index];
@@ -306,7 +514,11 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 out = argv.get(index).cloned();
             }
-            "--interval" => {
+            "--dump" => {
+                index += 1;
+                dump = argv.get(index).cloned();
+            }
+            "--interval" | "--timeframe" => {
                 index += 1;
                 interval = argv.get(index).cloned();
             }
@@ -362,6 +574,78 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 tp_rr = argv.get(index).and_then(|value| value.parse().ok());
             }
+            "--max-stop-margin-loss-pct" => {
+                index += 1;
+                max_stop_margin_loss_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--max-trade-risk-pct" => {
+                index += 1;
+                max_trade_risk_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--max-portfolio-risk-pct" => {
+                index += 1;
+                max_portfolio_risk_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--symbol-cooldown-bars" => {
+                index += 1;
+                symbol_cooldown_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--min-signal-margin" => {
+                index += 1;
+                min_signal_margin = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--model-veto" => {
+                index += 1;
+                model_veto = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--model-flat-veto" => {
+                index += 1;
+                model_flat_veto = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--flat-prob-file" => {
+                index += 1;
+                flat_prob = argv.get(index).cloned();
+            }
+            "--meta-prob-file" => {
+                index += 1;
+                meta_prob = argv.get(index).cloned();
+            }
+            "--meta-min-prob" => {
+                index += 1;
+                meta_min_prob = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--flat-size-alpha" => {
+                index += 1;
+                flat_size_alpha = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--label-horizon" => {
+                index += 1;
+                label_horizon = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--label-stop-atr" => {
+                index += 1;
+                label_stop_atr = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--to" => {
+                index += 1;
+                to = argv.get(index).cloned();
+            }
+            "--migrate" => migrate = true,
+            "--drawdown-pct" => {
+                index += 1;
+                drawdown_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--ece" => {
+                index += 1;
+                ece = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--drift-alert" => drift_alert = true,
+            "--plugins" => {
+                index += 1;
+                plugins = argv.get(index).cloned();
+            }
+            "--no-evidence" => no_evidence = true,
+            "--btc-trend-filter" => btc_trend_filter = true,
             "--hedge" => hedge = true,
             "--hedge-trigger" => {
                 index += 1;
@@ -378,6 +662,102 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--end-ts" => {
                 index += 1;
                 end_ts = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--lookback-bars" => {
+                index += 1;
+                lookback_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--vol-window" => {
+                index += 1;
+                vol_window = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--rebalance-bars" => {
+                index += 1;
+                rebalance_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--decile" => {
+                index += 1;
+                decile = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--gross" => {
+                index += 1;
+                gross = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--fee-bps" => {
+                index += 1;
+                fee_bps = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--slippage-bps" => {
+                index += 1;
+                slippage_bps = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--min-symbols" => {
+                index += 1;
+                min_symbols = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--reversal" => reversal = true,
+            "--score-mode" => {
+                index += 1;
+                score_mode = argv.get(index).cloned();
+            }
+            "--target-vol" => {
+                index += 1;
+                target_vol = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--market-symbol" => {
+                index += 1;
+                market_symbol = argv.get(index).cloned();
+            }
+            "--market-ma-bars" => {
+                index += 1;
+                market_ma_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--benchmark-symbol" => {
+                index += 1;
+                benchmark_symbol = argv.get(index).cloned();
+            }
+            "--decision-interval" => {
+                index += 1;
+                decision_interval = argv.get(index).cloned();
+            }
+            "--path-interval" => {
+                index += 1;
+                path_interval = argv.get(index).cloned();
+            }
+            "--thresholds" => {
+                index += 1;
+                thresholds = argv.get(index).cloned();
+            }
+            "--geometry" => {
+                index += 1;
+                geometry = argv.get(index).cloned();
+            }
+            "--cost" => {
+                index += 1;
+                cost = argv.get(index).cloned();
+            }
+            "--atr-period" => {
+                index += 1;
+                atr_period = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--time-stop-bars" => {
+                index += 1;
+                time_stop_bars = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--window-label" => {
+                index += 1;
+                window_label = argv.get(index).cloned();
+            }
+            "--bootstrap" => {
+                index += 1;
+                bootstrap = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--inventory-only" => inventory_only = true,
+            "--trades-csv" => trades_csv = true,
+            "--flat-baseline" => flat_baseline = true,
+            "--funding" => {
+                index += 1;
+                funding_on = argv.get(index).map(|value| value == "on").unwrap_or(false);
             }
             "--loss-hedge" => loss_hedge = true,
             "--loss-hedge-trigger" => {
@@ -443,8 +823,97 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 gamma = argv.get(index).and_then(|value| value.parse().ok());
             }
+            "--stage" => {
+                index += 1;
+                stage = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--days" => {
+                index += 1;
+                days = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--end-days" => {
+                index += 1;
+                end_days = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--disable-families" => {
+                index += 1;
+                disable_families = argv.get(index).map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                });
+            }
+            "--family-regime-weights-file" => {
+                index += 1;
+                family_regime_weights_file = argv.get(index).cloned();
+            }
+            "--family-condition-weights-file" => {
+                index += 1;
+                family_condition_weights_file = argv.get(index).cloned();
+            }
+            "--signal-snapshot" => {
+                index += 1;
+                signal_snapshot = argv.get(index).cloned();
+            }
+            "--families" => {
+                index += 1;
+                families = argv.get(index).cloned();
+            }
+            "--weights" => {
+                index += 1;
+                weights = argv.get(index).cloned();
+            }
+            "--baseline-weights" => {
+                index += 1;
+                baseline_weights = argv.get(index).cloned();
+            }
+            "--job-id" => {
+                index += 1;
+                job_id = argv.get(index).cloned();
+            }
+            "--decision" => {
+                index += 1;
+                decision = argv.get(index).cloned();
+            }
+            "--detail" => {
+                index += 1;
+                detail = argv.get(index).cloned();
+            }
+            "--rollback" => rollback = true,
+            "--epochs" => {
+                index += 1;
+                epochs = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--hidden" => {
+                index += 1;
+                hidden = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--dilations" => {
+                index += 1;
+                dilations = argv.get(index).map(|value| {
+                    value
+                        .split(',')
+                        .filter_map(|item| item.trim().parse::<usize>().ok())
+                        .filter(|item| *item > 0)
+                        .collect::<Vec<_>>()
+                });
+            }
+            "--ensemble" => {
+                index += 1;
+                ensemble = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--seed" => {
+                index += 1;
+                seed = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--register" => register = true,
+            "--audit" => audit = true,
 
-            other if other.starts_with("--") => {}
+            "--help" => {}
+            other if other.starts_with("--") => unknown_flags.push(other.to_string()),
             other if command.is_empty() => command = other.to_string(),
             _ => {}
         }
@@ -453,6 +922,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     Options {
         command,
         json,
+        unknown_flags,
         db_path,
         password,
         apply,
@@ -486,11 +956,59 @@ fn parse(argv: &[String], config: &Config) -> Options {
         stop_pct,
         tp_pct,
         tp_rr,
+        max_stop_margin_loss_pct,
+        max_trade_risk_pct,
+        max_portfolio_risk_pct,
+        symbol_cooldown_bars,
+        min_signal_margin,
+        btc_trend_filter,
+        model_veto,
+        model_flat_veto,
+        flat_prob,
+        meta_prob,
+        meta_min_prob,
+        flat_size_alpha,
+        label_horizon,
+        label_stop_atr,
+        plugins,
+        no_evidence,
         hedge,
         hedge_trigger,
         hedge_ratio,
         start_ts,
         end_ts,
+        to,
+        migrate,
+        drawdown_pct,
+        ece,
+        drift_alert,
+        lookback_bars,
+        vol_window,
+        rebalance_bars,
+        decile,
+        gross,
+        fee_bps,
+        slippage_bps,
+        min_symbols,
+        reversal,
+        score_mode,
+        target_vol,
+        market_symbol,
+        market_ma_bars,
+        benchmark_symbol,
+        decision_interval,
+        path_interval,
+        thresholds,
+        geometry,
+        cost,
+        atr_period,
+        time_stop_bars,
+        window_label,
+        bootstrap,
+        inventory_only,
+        trades_csv,
+        flat_baseline,
+        funding_on,
         loss_hedge,
         loss_hedge_trigger,
         loss_hedge_ratio,
@@ -512,6 +1030,23 @@ fn parse(argv: &[String], config: &Config) -> Options {
         alpha,
         gamma,
 
+        stage,
+        days,
+        end_days,
+        weights,
+        baseline_weights,
+        job_id,
+        decision,
+        detail,
+        rollback,
+        epochs,
+        hidden,
+        dilations,
+        ensemble,
+        seed,
+        register,
+        audit,
+
         exceptions,
         archive_root,
         max_depth,
@@ -519,6 +1054,12 @@ fn parse(argv: &[String], config: &Config) -> Options {
         max_hits,
         changed_file_list,
         out,
+        dump,
+        families,
+        disable_families,
+        family_regime_weights_file,
+        family_condition_weights_file,
+        signal_snapshot,
     }
 }
 
@@ -545,6 +1086,10 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         print_help();
         return 2;
     }
+    if !options.unknown_flags.is_empty() {
+        eprintln!("未知参数: {}", options.unknown_flags.join(", "));
+        return 2;
+    }
     let result = match options.command.as_str() {
         "preflight" => preflight(&options),
         "reconcile" => reconcile(&options),
@@ -554,8 +1099,22 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "config-cleanup" => config_cleanup_command(&options),
         "archive-replay" => archive_replay(&options),
         "backtest" => backtest_command(&options),
+        "xs-backtest" => xs_backtest_command(&options),
+        "signal-path" => signal_path_command(&options),
         "import-klines" => import_klines_command(&options),
         "import-metrics" => import_metrics_command(&options),
+        "model-train" => model_train_command(&options, config),
+        "model-export" => model_export_command(&options),
+        "context-sync" => context_sync_command(&options),
+        "context-stats" => context_stats_command(&options),
+        "model-evolve" => model_evolve_command(&options),
+        "model-gate" => model_gate_command(&options),
+        "model-weights-install" => model_weights_install_command(&options),
+        "model-families" => model_families_command(&options),
+        "model-health" => model_health_command(&options, config),
+        "model-schema" => model_schema_command(&options),
+        "model-input" => model_input_command(&options),
+        "model-register" => model_register_command(&options, config),
         "backup-create" => backup_create(&options),
         "backup-drill" => backup_drill(&options),
 
@@ -1652,6 +2211,580 @@ fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, Strin
     ))
 }
 
+fn model_evolve_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    use crate::signal_model::evolve::{self, Decision, DriftSnapshot, EvolutionConfig};
+
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    evolve::ensure_tables(&conn).map_err(|error| (1, error))?;
+    if let Some(job_id) = options.job_id.as_deref() {
+        let decision = parse_evolution_decision(options.decision.as_deref())?;
+        let detail = options.detail.clone().unwrap_or_default();
+        evolve::record_outcome(&conn, job_id, decision, &detail, None)
+            .map_err(|error| (1, error))?;
+        return Ok((
+            0,
+            serde_json::json!({"recorded": true, "job_id": job_id, "decision": decision.as_str(), "detail": detail}),
+        ));
+    }
+    let mut state = evolve::load_state(&conn).map_err(|error| (1, error))?;
+    let now_ms = crate::now_millis();
+    // 上次运行之后的平仓笔数；trades.closed_at 以秒计。
+    let since_sec = state.last_run_ms.div_euclid(1_000);
+    let closed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL AND closed_at > ?1",
+            rusqlite::params![since_sec],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    state.closed_trades_since_last = closed;
+    if let Some(value) = options.drawdown_pct {
+        state.last_drawdown_pct = value;
+    }
+    let drift = DriftSnapshot {
+        alert: options.drift_alert,
+        ece: options.ece,
+    };
+    state.last_drift_alert = drift.alert;
+    state.last_ece = drift.ece;
+    if let Ok(Some((version, _))) =
+        crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
+    {
+        state.active_version = format!("{}-{}", version.model_name, version.version);
+    }
+    let config = EvolutionConfig::default();
+    let reasons = evolve::evaluate_triggers(&state, now_ms, &drift, &config);
+    let reason_names: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
+    if reasons.is_empty() {
+        if !options.dry_run {
+            evolve::save_state(&conn, &state).map_err(|error| (1, error))?;
+        }
+        return Ok((
+            0,
+            serde_json::json!({
+                "triggered": false,
+                "reasons": [],
+                "closed_trades_since_last": closed,
+                "state": state,
+                "dry_run": options.dry_run,
+            }),
+        ));
+    }
+    let job = evolve::plan_job(&state, now_ms, &reasons, &config);
+    if options.dry_run {
+        return Ok((
+            0,
+            serde_json::json!({
+                "triggered": true,
+                "reasons": reason_names,
+                "job": job,
+                "recorded": false,
+                "dry_run": true,
+            }),
+        ));
+    }
+    evolve::record_run(
+        &conn,
+        &job,
+        Decision::Shadow,
+        "进化任务已登记；候选待离线重训（ops model-train）后走门禁（ops model-register）",
+        None,
+    )
+    .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        serde_json::json!({
+            "triggered": true,
+            "reasons": reason_names,
+            "job": job,
+            "recorded": true,
+            "decision": Decision::Shadow.as_str(),
+            "dry_run": false,
+        }),
+    ))
+}
+
+fn context_stats_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    Ok((0, crate::signal_model::context_history::overview(&conn)))
+}
+
+fn context_sync_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let to = options
+        .to
+        .clone()
+        .ok_or((2, "缺少 --to <训练库路径>".to_string()))?;
+    let target = PathBuf::from(&to);
+    if !target.is_file() {
+        return Err((2, format!("目标库不存在: {to}（不会新建文件）")));
+    }
+    let source = std::fs::canonicalize(&options.db_path)
+        .map_err(|error| (1, format!("解析源库路径失败: {error}")))?;
+    let target_canonical = std::fs::canonicalize(&target)
+        .map_err(|error| (1, format!("解析目标库路径失败: {error}")))?;
+    if source == target_canonical {
+        return Err((2, "目标库不能与源库相同".to_string()));
+    }
+    let range = match (options.start_ts, options.end_ts) {
+        (Some(start), Some(end)) if start <= end => Some((start, end)),
+        (None, None) => None,
+        _ => {
+            return Err((
+                2,
+                "--start-ts 与 --end-ts 必须同时提供且 start <= end".to_string(),
+            ))
+        }
+    };
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    if options.migrate {
+        crate::schema::migrate(&conn).map_err(|error| (1, format!("主库迁移失败: {error}")))?;
+    }
+    let report = crate::signal_model::context_history::sync_to(&conn, &to, range, options.dry_run)
+        .map_err(|error| (1, error))?;
+    let mut output = serde_json::to_value(&report).unwrap_or(Value::Null);
+    output["source_migrated"] = Value::Bool(options.migrate);
+    Ok((0, output))
+}
+
+fn model_export_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let days = options.days.unwrap_or(1100);
+    let end_days = options.end_days.unwrap_or(90);
+    let out_dir = options
+        .out
+        .clone()
+        .map(PathBuf::from)
+        .ok_or((2, "缺少 --out <dir>".to_string()))?;
+    let symbols = options.symbols.clone().map(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| item.to_uppercase())
+            .collect::<Vec<_>>()
+    });
+    let fixed_window = match (options.start_ts, options.end_ts) {
+        (Some(start), Some(end)) if start < end => Some((start, end)),
+        (None, None) => None,
+        _ => return Err((2, "--start-ts 与 --end-ts 必须同时提供且 start < end".into())),
+    };
+    let summary = crate::signal_model::seq_train::export_dataset(
+        &db,
+        symbols,
+        &timeframe,
+        days,
+        end_days,
+        fixed_window,
+        options
+            .label_horizon
+            .unwrap_or(crate::signal_model::seq_dataset::LABEL_HORIZON_BARS),
+        options
+            .label_stop_atr
+            .unwrap_or(crate::signal_model::seq_dataset::LABEL_STOP_ATR),
+        &out_dir,
+        &crate::signal_model::seq_train::ExportOptions {
+            evidence: !options.no_evidence,
+            plugins: options.plugins.clone().map(PathBuf::from),
+        },
+    )
+    .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        serde_json::json!({
+            "symbols": summary.symbols,
+            "bars": summary.bars,
+            "samples": summary.samples,
+            "dataset": summary.dataset_path.display().to_string(),
+            "header": summary.header_path.display().to_string(),
+            "evidence": summary.evidence_path.as_ref().map(|path| path.display().to_string()),
+            "plan": summary.plan_path.as_ref().map(|path| path.display().to_string()),
+            "evidence_dim": summary.evidence_dim,
+        }),
+    ))
+}
+
+fn model_health_command(
+    options: &Options,
+    _config: &Config,
+) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let weights_path = options
+        .weights
+        .clone()
+        .ok_or((2, "缺少 --weights <path>".to_string()))?;
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let days = options.days.unwrap_or(30).clamp(7, 730);
+    let interval = crate::history::interval_ms(&timeframe)
+        .ok_or((2, format!("不支持的周期: {timeframe}")))?;
+    let end = options.end_ts.unwrap_or_else(crate::now_millis);
+    let start = options
+        .start_ts
+        .unwrap_or_else(|| end - days * 86_400_000);
+    let load_start = start - interval * 160;
+    let weights = nq_qxqy::weights::Weights::load(std::path::Path::new(&weights_path))
+        .map_err(|error| (1, format!("加载权重失败: {error}")))?;
+    let symbols: Vec<String> = match options.symbols.clone() {
+        Some(value) => value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_uppercase)
+            .collect(),
+        None => {
+            let conn = db
+                .conn
+                .lock()
+                .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT symbol FROM market_candles \
+                     WHERE interval=?1 AND close_time>=?2 ORDER BY symbol LIMIT 100",
+                )
+                .map_err(|error| (1, error.to_string()))?;
+            let rows = stmt
+                .query_map(rusqlite::params![timeframe, start], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| (1, error.to_string()))?;
+            rows.filter_map(Result::ok).collect()
+        }
+    };
+    if symbols.is_empty() {
+        return Err((1, "没有可用标的".to_string()));
+    }
+    let dataset =
+        crate::signal_model::seq_train::load_dataset(&db, &symbols, &timeframe, load_start, end)
+            .map_err(|error| (1, error))?;
+    let run_config = crate::backtest::RunConfig {
+        symbols: symbols.clone(),
+        timeframe: timeframe.clone(),
+        start_ts: start,
+        end_ts: end,
+        ..Default::default()
+    };
+    let data = crate::signal_model::seq_dataset::build(
+        &dataset,
+        &run_config,
+        start,
+        end,
+        crate::signal_model::seq_dataset::LABEL_HORIZON_BARS,
+        crate::signal_model::seq_dataset::LABEL_STOP_ATR,
+    )
+    .map_err(|error| (1, error))?;
+    let dump_rows = match options.dump.as_deref() {
+        Some(path) => Some(
+            crate::signal_model::health::dump_predictions(
+                &data,
+                &weights,
+                &data.indices,
+                std::path::Path::new(path),
+            )
+            .map_err(|error| (1, error))?,
+        ),
+        None => None,
+    };
+    let report = crate::signal_model::health::build(
+        &data,
+        &weights,
+        &data.indices,
+        crate::signal_model::health::PSI_ALERT_THRESHOLD,
+    );
+    let text = serde_json::to_string_pretty(&report)
+        .map_err(|error| (1, format!("序列化健康报告失败: {error}")))?;
+    if let Some(out) = options.out.clone() {
+        std::fs::write(&out, &text).map_err(|error| (1, format!("写报告失败: {error}")))?;
+    }
+    let alert_count = report.alerts.len();
+    Ok((
+        0,
+        serde_json::json!({
+            "weights": weights_path,
+            "start_ts": start,
+            "end_ts": end,
+            "symbols": symbols.len(),
+            "samples": report.samples,
+            "predictions": report.predictions,
+            "auc": report.auc,
+            "accuracy": report.accuracy,
+            "ece": report.ece,
+            "alert_count": alert_count,
+            "alerts": report.alerts,
+            "top_drift": report.drift.iter().take(5).cloned().collect::<Vec<_>>(),
+            "gate_weights": report.gate_weights,
+            "report_file": options.out,
+            "dump_file": options.dump,
+            "dump_rows": dump_rows,
+        }),
+    ))
+}
+
+fn model_families_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let days = options.days.unwrap_or(1100);
+    let end_days = options.end_days.unwrap_or(90);
+    let out_dir = options
+        .out
+        .clone()
+        .map(PathBuf::from)
+        .ok_or((2, "缺少 --out <dir>".to_string()))?;
+    let symbols = options.symbols.clone().map(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| item.to_uppercase())
+            .collect::<Vec<_>>()
+    });
+    let summary = crate::signal_model::seq_train::export_family_weights(
+        &db, symbols, &timeframe, days, end_days, &out_dir,
+    )
+    .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        serde_json::json!({
+            "rows": summary.rows,
+            "symbols": summary.symbols,
+            "families": summary.path.display().to_string(),
+            "header": summary.header_path.display().to_string(),
+        }),
+    ))
+}
+
+fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let timeframe = options.interval.clone().unwrap_or_else(|| "4h".to_string());
+    let days = options.days.unwrap_or(730);
+    let symbols = options.symbols.clone().map(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|symbol| !symbol.is_empty())
+            .map(str::to_uppercase)
+            .collect::<Vec<_>>()
+    });
+    let out_dir = options.out.clone().map(PathBuf::from).unwrap_or_else(|| {
+        config
+            .data_dir
+            .join("training")
+            .join(format!("seq-{}", crate::now()))
+    });
+    let request = crate::signal_model::seq_train::TrainRequest {
+        mode: options.mode.clone().unwrap_or_else(|| "live".to_string()),
+        timeframe,
+        days,
+        stage: options.stage.unwrap_or(1),
+        audit_only: options.audit,
+        dry_run: options.dry_run || !options.register,
+        out_dir,
+        symbols,
+        threshold: 0.55,
+        epochs: options.epochs.unwrap_or(20),
+        hidden: options.hidden,
+        dilations: options.dilations.clone(),
+        seed: options.seed.unwrap_or(42),
+        ensemble: options.ensemble.unwrap_or(1),
+        enforce_quality: !options.force,
+        families_dir: options.families.as_ref().map(std::path::PathBuf::from),
+    };
+    let outcome = crate::signal_model::seq_train::run(&db, &request).map_err(|error| (1, error))?;
+    let registration = if options.register {
+        let weights = outcome
+            .weights_path
+            .clone()
+            .ok_or_else(|| (1, "训练没有产出权重文件，无法注册".to_string()))?;
+        let models_root = config.data_dir.join("models");
+        let build = run_async(crate::signal_model::forge::activate_trained_candidate(
+            db.clone(),
+            models_root,
+            weights,
+            outcome.symbols.clone(),
+            request.timeframe.clone(),
+            "manual".into(),
+            request.mode.clone(),
+        ))
+        .map_err(|error| (1, error))?
+        .map_err(|error| (1, error))?;
+        Some(json!({
+            "success": build.success,
+            "version": build.version,
+            "version_id": build.version_id,
+            "log": build.log,
+        }))
+    } else {
+        None
+    };
+    Ok((
+        0,
+        json!({
+            "ok": true,
+            "audit": outcome.audit,
+            "report": outcome.report,
+            "weights": outcome.weights_path.map(|path| path.display().to_string()),
+            "report_path": outcome.report_path.map(|path| path.display().to_string()),
+            "registration": registration,
+        }),
+    ))
+}
+
+fn model_input_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let step = crate::history::interval_ms(&interval)
+        .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
+    let symbols: Vec<String> = options
+        .symbols
+        .clone()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_uppercase)
+        .collect();
+    if symbols.is_empty() {
+        return Err((2, "缺少 --symbols".to_string()));
+    }
+    let ts = options
+        .start_ts
+        .or(options.end_ts)
+        .ok_or_else(|| (2, "缺少 --ts（用 --start-ts 传入）".to_string()))?;
+    let context_version = match options.weights.as_deref() {
+        Some(path) => nq_qxqy::weights::Weights::load(std::path::Path::new(path))
+            .map_err(|error| (2, format!("权重文件非法: {error}")))?
+            .context_version,
+        None => 1,
+    };
+    let warmup = 400;
+    let mut dataset = {
+        let conn = db.lock();
+        crate::backtest::api::load_dataset(
+            &conn,
+            &symbols,
+            &interval,
+            ts - warmup as i64 * step,
+            ts,
+        )
+        .map_err(|error| (1, error))?
+    };
+    crate::backtest::api::attach_context(&mut dataset, &db);
+    let config = crate::backtest::RunConfig {
+        symbols: symbols.clone(),
+        start_ts: ts - warmup as i64 * step,
+        end_ts: ts,
+        timeframe: interval,
+        ..crate::backtest::RunConfig::default()
+    };
+    let Some(frame) = crate::backtest::strategy::build_frame(&dataset, &config, ts)
+        .map_err(|error| (1, error))?
+    else {
+        return Err((1, "该时刻没有可交易标的或历史不足".to_string()));
+    };
+    let mut out = serde_json::Map::new();
+    for symbol in &frame.symbols {
+        let Some(sequence) = nq_qxqy::seq::sequence_from_bars(&symbol.candles_1h) else {
+            continue;
+        };
+        let context = nq_qxqy::seq::context_from_features(symbol, &frame.market, context_version);
+        let channels: Vec<Vec<f64>> = sequence
+            .iter()
+            .map(|row| row.iter().map(|value| *value as f64).collect())
+            .collect();
+        out.insert(
+            symbol.symbol.clone(),
+            serde_json::json!({
+                "bars": symbol.candles_1h.len(),
+                "channels": channels,
+                "context": context.iter().map(|value| *value as f64).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    Ok((
+        0,
+        serde_json::json!({
+            "ts": ts,
+            "symbols": out,
+            "btc_return_24h": frame.market.btc_return_24h,
+            "universe_size": frame.market.universe_size,
+        }),
+    ))
+}
+
+fn model_schema_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
+    Ok((
+        0,
+        json!({
+            "ok": true,
+            "db": options.db_path,
+            "ensured": ["model_versions", "model_active"],
+        }),
+    ))
+}
+
+fn model_register_command(
+    options: &Options,
+    config: &Config,
+) -> Result<(i32, Value), (i32, String)> {
+    let weights = options
+        .weights
+        .as_deref()
+        .ok_or_else(|| (2, "缺少 --weights <weights.json>".to_string()))?;
+    let db = open_db(&options.db_path)?;
+    let symbols = options
+        .symbols
+        .clone()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|symbol| !symbol.is_empty())
+                .map(str::to_uppercase)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
+    let models_root = config.data_dir.join("models");
+    let build = run_async(crate::signal_model::forge::activate_trained_candidate(
+        db,
+        models_root,
+        PathBuf::from(weights),
+        symbols,
+        timeframe,
+        "manual".into(),
+        mode,
+    ))
+    .map_err(|error| (2, error))?
+    .map_err(|error| (1, error))?;
+    Ok((
+        0,
+        json!({
+            "ok": build.success,
+            "version": build.version,
+            "version_id": build.version_id,
+            "log": build.log,
+        }),
+    ))
+}
+
 fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let file = options
@@ -1701,6 +2834,14 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let step = crate::history::interval_ms(&interval)
         .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
+    let decision_interval_bars = match options.decision_interval.as_deref() {
+        Some(raw) => {
+            let decision_ms = crate::history::interval_ms(raw)
+                .ok_or_else(|| (2, format!("不支持的决策周期: {raw}")))?;
+            (decision_ms / step).max(1) as usize
+        }
+        None => 1,
+    };
     let bars = options.bars.unwrap_or(500).clamp(50, 5_000);
     let symbols: Vec<String> = options
         .symbols
@@ -1715,24 +2856,73 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         return Err((2, "缺少 --symbols".to_string()));
     }
     let end_ts = options.end_ts.unwrap_or_else(crate::now_millis);
-    let start_ts = options
-        .start_ts
-        .unwrap_or_else(|| end_ts - bars * step);
+    let start_ts = options.start_ts.unwrap_or_else(|| end_ts - bars * step);
     if start_ts >= end_ts {
         return Err((2, "--start-ts 必须早于 --end-ts".to_string()));
     }
-    let dataset = {
+    let mut dataset = {
         let conn = db.lock();
         crate::backtest::api::load_dataset(&conn, &symbols, &interval, start_ts, end_ts)
             .map_err(|error| (1, error))?
+    };
+    crate::backtest::api::attach_context(&mut dataset, &db);
+    let weights_meta = match options.weights.as_deref() {
+        Some(path) => Some(
+            nq_qxqy::weights::Weights::load(std::path::Path::new(path))
+                .map_err(|error| (2, format!("权重文件非法: {error}")))?,
+        ),
+        None => None,
+    };
+    if let Some(weights) = &weights_meta {
+        if weights.interval_ms != step {
+            return Err((
+                2,
+                format!(
+                    "权重周期 {}ms 与回测周期 {}ms 不一致",
+                    weights.interval_ms, step
+                ),
+            ));
+        }
+    }
+    let default_hold_bars = weights_meta
+        .as_ref()
+        .map(|weights| {
+            nq_qxqy::timeframe::scale_horizon_bars(weights.label.horizon_bars, weights.interval_ms)
+                .max(1) as usize
+        })
+        .unwrap_or(0);
+    let take_profit_rr = options
+        .tp_rr
+        .unwrap_or(if weights_meta.is_some() { 1.0 } else { 0.0 });
+    let family_regime_weights = match options.family_regime_weights_file.as_deref() {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|error| (2, format!("读取族 regime 权重文件失败: {error}")))?;
+            serde_json::from_str::<BTreeMap<String, BTreeMap<String, f64>>>(&raw)
+                .map_err(|error| (2, format!("族 regime 权重文件非法: {error}")))?
+        }
+        None => BTreeMap::new(),
+    };
+    let family_condition_weights = match options.family_condition_weights_file.as_deref() {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|error| (2, format!("读取族条件权重文件失败: {error}")))?;
+            serde_json::from_str::<BTreeMap<String, BTreeMap<String, f64>>>(&raw)
+                .map_err(|error| (2, format!("族条件权重文件非法: {error}")))?
+        }
+        None => BTreeMap::new(),
     };
     let config = crate::backtest::RunConfig {
         symbols,
         start_ts,
         end_ts,
         timeframe: interval,
+        decision_interval: decision_interval_bars,
         entry_mode: match options.entry_mode.as_deref() {
-            None | Some("model") => crate::backtest::EntryMode::Model,
+            // 缺省跟随 `EntryMode::default()`（ensemble，与线上 runtime 一致）；
+            // 显式 `model` 才回到单模型历史口径。
+            None => crate::backtest::EntryMode::default(),
+            Some("model") => crate::backtest::EntryMode::Model,
             Some("ensemble") => crate::backtest::EntryMode::Ensemble,
             Some(other) => {
                 return Err((2, format!("不支持的开仓模式: {other}，可选 model/ensemble")))
@@ -1745,10 +2935,26 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         max_same_direction: options
             .max_same_direction
             .unwrap_or_else(|| options.max_positions.unwrap_or(4)),
-        max_hold_bars: options.hold_bars.unwrap_or(0),
+        max_hold_bars: options.hold_bars.unwrap_or(default_hold_bars),
         global_stop_pct: options.stop_pct.unwrap_or(0.0),
         take_profit_pct: options.tp_pct.unwrap_or(0.0),
-        take_profit_rr: options.tp_rr.unwrap_or(0.0),
+        take_profit_rr,
+        max_stop_margin_loss_pct: options.max_stop_margin_loss_pct.unwrap_or(100.0),
+        max_trade_risk_pct: options.max_trade_risk_pct.unwrap_or(0.0),
+        max_portfolio_risk_pct: options.max_portfolio_risk_pct.unwrap_or(0.0),
+        symbol_cooldown_bars: options.symbol_cooldown_bars.unwrap_or(0),
+        min_signal_margin: options.min_signal_margin.unwrap_or(0.0),
+        btc_trend_filter: options.btc_trend_filter,
+        model_veto_threshold: options.model_veto.unwrap_or(0.0),
+        model_flat_veto: options.model_flat_veto.unwrap_or(0.0),
+        flat_prob_path: options.flat_prob.clone(),
+        meta_prob_path: options.meta_prob.clone(),
+        meta_min_prob: options.meta_min_prob.unwrap_or(0.0),
+        flat_size_alpha: options.flat_size_alpha.unwrap_or(0.0),
+        disabled_families: options.disable_families.clone().unwrap_or_default(),
+        family_regime_weights,
+        family_condition_weights,
+        signal_snapshot_path: options.signal_snapshot.clone(),
         profit_hedge_enabled: options.hedge,
         profit_hedge_trigger_ratio: options.hedge_trigger.unwrap_or(0.2),
         profit_hedge_ratio: options.hedge_ratio.unwrap_or(0.5),
@@ -1756,10 +2962,384 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         loss_hedge_trigger_ratio: options.loss_hedge_trigger.unwrap_or(0.15),
         loss_hedge_ratio: options.loss_hedge_ratio.unwrap_or(0.5),
         loss_hedge_stop_r: options.loss_hedge_stop_r.unwrap_or(0.5),
+        model_weights_path: options.weights.clone(),
         ..crate::backtest::RunConfig::default()
     };
     let result = crate::backtest::run(&dataset, &config).map_err(|error| (1, error))?;
-    let value = serde_json::to_value(&result).map_err(|error| (1, error.to_string()))?;
+    let mut value = serde_json::to_value(&result).map_err(|error| (1, error.to_string()))?;
+    // 把完整配置写进报告，避免只有 data_hash 而无法自证 margin/杠杆/风险预算等参数。
+    if let Value::Object(ref mut map) = value {
+        map.insert(
+            "config".to_string(),
+            serde_json::to_value(&config).map_err(|error| (1, error.to_string()))?,
+        );
+    }
+    Ok((0, value))
+}
+
+fn signal_path_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let decision_interval = options
+        .decision_interval
+        .clone()
+        .unwrap_or_else(|| "1h".to_string());
+    let path_interval = options.path_interval.clone().unwrap_or_else(|| "5m".to_string());
+    let decision_step = crate::history::interval_ms(&decision_interval)
+        .ok_or_else(|| (2, format!("不支持的决策周期: {decision_interval}")))?;
+    let path_step = crate::history::interval_ms(&path_interval)
+        .ok_or_else(|| (2, format!("不支持的路径周期: {path_interval}")))?;
+    let symbols: Vec<String> = options
+        .symbols
+        .clone()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_uppercase)
+        .collect();
+    if symbols.len() < 2 {
+        return Err((2, "缺少 --symbols（至少两个标的）".to_string()));
+    }
+    let end_ts = options.end_ts.unwrap_or_else(crate::now_millis);
+    let start_ts = options
+        .start_ts
+        .unwrap_or_else(|| end_ts - 45 * 86_400_000);
+    if start_ts >= end_ts {
+        return Err((2, "--start-ts 必须早于 --end-ts".to_string()));
+    }
+    let out_dir = options
+        .out
+        .clone()
+        .map(PathBuf::from)
+        .ok_or_else(|| (2, "缺少 --out <dir>".to_string()))?;
+    std::fs::create_dir_all(&out_dir).map_err(|error| (2, format!("创建输出目录失败: {error}")))?;
+
+    let warmup_bars = 240;
+    let mut decision = {
+        let conn = db.lock();
+        crate::backtest::api::load_dataset(
+            &conn,
+            &symbols,
+            &decision_interval,
+            start_ts - warmup_bars * decision_step,
+            end_ts,
+        )
+        .map_err(|error| (1, error))?
+    };
+    crate::backtest::api::attach_context(&mut decision, &db);
+    let path = {
+        let conn = db.lock();
+        crate::backtest::api::load_bars_window(
+            &conn,
+            &symbols,
+            &path_interval,
+            start_ts - 86_400_000,
+            end_ts + 86_400_000,
+        )
+        .map_err(|error| (1, error))?
+    };
+
+    let mut inventory_symbols = Vec::new();
+    let mut eligible = Vec::new();
+    for symbol in &symbols {
+        let bars = path.bars.get(symbol).map(Vec::as_slice).unwrap_or(&[]);
+        let expected = ((end_ts - start_ts) / path_step).max(1) as f64;
+        let mut count = 0usize;
+        let mut max_gap = 0i64;
+        let mut zero_run = 0usize;
+        let mut max_zero_run = 0usize;
+        let mut previous: Option<i64> = None;
+        for bar in bars {
+            if bar.close_time < start_ts || bar.close_time > end_ts {
+                continue;
+            }
+            count += 1;
+            if let Some(last) = previous {
+                let gap = (bar.close_time - last) / path_step - 1;
+                max_gap = max_gap.max(gap.max(0));
+            }
+            previous = Some(bar.close_time);
+            if bar.volume <= 0.0 {
+                zero_run += 1;
+                max_zero_run = max_zero_run.max(zero_run);
+            } else {
+                zero_run = 0;
+            }
+        }
+        let coverage = count as f64 / expected;
+        let ok = coverage >= 0.95 && max_gap < 3 && max_zero_run <= 30;
+        if ok {
+            eligible.push(symbol.clone());
+        }
+        inventory_symbols.push(serde_json::json!({
+            "symbol": symbol,
+            "bars": count,
+            "expected": expected.round() as i64,
+            "coverage": round4(coverage),
+            "max_gap_periods": max_gap,
+            "max_zero_volume_run": max_zero_run,
+            "ok": ok,
+        }));
+    }
+    let inventory = serde_json::json!({
+        "generated_at": crate::now_millis(),
+        "data_hash": decision.hash(),
+        "decision_interval": decision_interval,
+        "path_interval": path_interval,
+        "window": {"start_ts": start_ts, "end_ts": end_ts,
+                   "start": format_ts(start_ts), "end": format_ts(end_ts)},
+        "symbols_requested": symbols.len(),
+        "symbols_eligible": eligible.len(),
+        "coverage_rule": {"min_coverage": 0.95, "max_gap_periods": 3, "max_zero_volume_run": 30},
+        "details": inventory_symbols,
+    });
+    std::fs::write(
+        out_dir.join("inventory.json"),
+        serde_json::to_string_pretty(&inventory).map_err(|error| (1, error.to_string()))?,
+    )
+    .map_err(|error| (1, format!("写 inventory 失败: {error}")))?;
+    if options.inventory_only {
+        return Ok((0, inventory));
+    }
+    if eligible.is_empty() {
+        return Err((1, "没有标的满足 5m 覆盖要求（见 inventory.json）".to_string()));
+    }
+    let weights = match options.weights.as_deref() {
+        Some(path) => Some(
+            nq_qxqy::weights::Weights::load(std::path::Path::new(path))
+                .map_err(|error| (2, format!("权重文件非法: {error}")))?,
+        ),
+        None => None,
+    };
+    let weights_sha = match options.weights.as_deref() {
+        Some(path) => std::fs::read(path)
+            .map(|bytes| {
+                use sha2::Digest;
+                let mut hasher = sha2::Sha256::new();
+                hasher.update(&bytes);
+                format!("{:x}", hasher.finalize())
+            })
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let thresholds: Vec<f64> = options
+        .thresholds
+        .clone()
+        .unwrap_or_else(|| "0.48,0.52,0.56,0.60".into())
+        .split(',')
+        .filter_map(|value| value.trim().parse().ok())
+        .collect();
+    if thresholds.is_empty() {
+        return Err((2, "--thresholds 非法".to_string()));
+    }
+    let geometries: Vec<crate::backtest::signal_path::GeometrySpec> = options
+        .geometry
+        .clone()
+        .unwrap_or_else(|| "g3".into())
+        .split(',')
+        .map(|name| {
+            crate::backtest::signal_path::GeometrySpec::from_name(name.trim())
+                .ok_or_else(|| (2, format!("未知几何: {name}，可选 g1/g2/g3")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let costs: Vec<crate::backtest::signal_path::CostPreset> = options
+        .cost
+        .clone()
+        .unwrap_or_else(|| "taker".into())
+        .split(',')
+        .map(|name| {
+            crate::backtest::signal_path::CostPreset::from_name(name.trim())
+                .ok_or_else(|| (2, format!("未知成本档案: {name}，可选 taker/maker/maker_stress")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let low_threshold = thresholds
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let config = crate::backtest::signal_path::SignalPathConfig {
+        start_ts,
+        end_ts,
+        thresholds: thresholds.clone(),
+        geometries: geometries.clone(),
+        costs: costs.clone(),
+        atr_period: options.atr_period.unwrap_or(14),
+        time_stop_bars: options.time_stop_bars.unwrap_or(8),
+        decision_interval_ms: decision_step,
+        window_label: options.window_label.clone().unwrap_or_else(|| "unlabeled".into()),
+        bootstrap_iters: options.bootstrap.unwrap_or(2000),
+        seed: options.seed.unwrap_or(42),
+        funding: options.funding_on,
+        flat_baseline: options.flat_baseline,
+        low_threshold,
+    };
+    let run_config = crate::backtest::RunConfig {
+        symbols: eligible.clone(),
+        start_ts,
+        end_ts,
+        timeframe: decision_interval.clone(),
+        ..crate::backtest::RunConfig::default()
+    };
+    let plugins_path = options
+        .weights
+        .as_deref()
+        .and_then(|path| crate::backtest::strategy::plugins_beside(std::path::Path::new(path)));
+    let outcome = crate::backtest::signal_path::run(
+        &decision, &path, &config, &run_config, weights.as_ref(), plugins_path.as_deref(),
+    )
+    .map_err(|error| (1, error))?;
+
+    let cell_count = outcome.cells.len();
+    let summary = serde_json::json!({
+        "window_label": config.window_label,
+        "window": {"start_ts": start_ts, "end_ts": end_ts,
+                   "start": format_ts(start_ts), "end": format_ts(end_ts)},
+        "meta": {
+            "data_hash": decision.hash(),
+            "weights_sha256": weights_sha,
+            "symbols": eligible.len(),
+            "cells": cell_count,
+            "trials": cell_count,
+            "thresholds": thresholds,
+            "geometries": geometries,
+            "costs": costs,
+            "atr_period": config.atr_period,
+            "time_stop_bars": config.time_stop_bars,
+            "bootstrap_iters": config.bootstrap_iters,
+            "seed": config.seed,
+            "funding": config.funding,
+        },
+        "cells": outcome.cells,
+        "flat_baseline": outcome.flat_baseline,
+    });
+    std::fs::write(
+        out_dir.join("summary.json"),
+        serde_json::to_string_pretty(&summary).map_err(|error| (1, error.to_string()))?,
+    )
+    .map_err(|error| (1, format!("写 summary 失败: {error}")))?;
+    if options.trades_csv {
+        use std::io::Write;
+        let mut file = std::io::BufWriter::new(
+            std::fs::File::create(out_dir.join("trades.csv"))
+                .map_err(|error| (1, format!("创建 trades.csv 失败: {error}")))?,
+        );
+        writeln!(file, "window,symbol,side,score,geometry,cost,entry_ts,exit_ts,entry,exit,atr_pct,risk_pct,gross_r,cost_r,net_r,mfe_r,mae_r,bars,exit_reason,filled")
+            .map_err(|error| (1, error.to_string()))?;
+        for row in &outcome.trades {
+            writeln!(
+                file,
+                "{},{},{},{:.6},{},{},{},{},{:.8},{:.8},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{}",
+                row.window, row.symbol, row.side, row.score, row.geometry, row.cost,
+                row.entry_ts, row.exit_ts, row.entry, row.exit, row.atr_pct, row.risk_pct,
+                row.gross_r, row.cost_r, row.net_r, row.mfe_r, row.mae_r, row.bars,
+                row.exit_reason, row.filled
+            )
+            .map_err(|error| (1, error.to_string()))?;
+        }
+    }
+    Ok((0, summary))
+}
+
+fn round4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
+fn format_ts(ts: i64) -> String {
+    // 仅用于报表可读性：把毫秒时间戳换成 UTC 日期时间。
+    let seconds = ts.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let remainder = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        remainder / 3600,
+        (remainder % 3600) / 60
+    )
+}
+
+fn xs_backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let step = crate::history::interval_ms(&interval)
+        .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
+    let symbols: Vec<String> = options
+        .symbols
+        .clone()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_uppercase)
+        .collect();
+    if symbols.len() < 2 {
+        return Err((2, "缺少 --symbols（至少两个标的）".to_string()));
+    }
+    let market_lookback = options.lookback_bars.unwrap_or(24);
+    let vol_window = options.vol_window.unwrap_or(24).max(3);
+    let rebalance_bars = options.rebalance_bars.unwrap_or(24).max(1);
+    let warmup = market_lookback.max(vol_window) + 5;
+    let end_ts = options.end_ts.unwrap_or_else(crate::now_millis);
+    let start_ts = options
+        .start_ts
+        .unwrap_or_else(|| end_ts - 365 * 86_400_000);
+    if start_ts >= end_ts {
+        return Err((2, "--start-ts 必须早于 --end-ts".to_string()));
+    }
+    let mut dataset = {
+        let conn = db.lock();
+        crate::backtest::api::load_dataset(
+            &conn,
+            &symbols,
+            &interval,
+            start_ts - warmup as i64 * step,
+            end_ts,
+        )
+        .map_err(|error| (1, error))?
+    };
+    crate::backtest::api::attach_context(&mut dataset, &db);
+    let config = crate::backtest::xsection::XsConfig {
+        symbols: symbols.clone(),
+        start_ts,
+        end_ts,
+        initial_equity: options.equity.unwrap_or(1000.0),
+        lookback_bars: market_lookback,
+        vol_window,
+        rebalance_bars,
+        decile: options.decile.unwrap_or(0.1),
+        gross: options.gross.unwrap_or(2.0),
+        fee_bps: options.fee_bps.unwrap_or(5.0),
+        slippage_bps: options.slippage_bps.unwrap_or(1.0),
+        min_symbols: options.min_symbols.unwrap_or(40),
+        momentum: !options.reversal,
+        score: match options.score_mode.as_deref() {
+            None | Some("return") => crate::backtest::xsection::XsScore::Return,
+            Some("vol") | Some("vol_adjusted") => {
+                crate::backtest::xsection::XsScore::VolAdjusted
+            }
+            Some("residual") => crate::backtest::xsection::XsScore::Residual,
+            Some(other) => {
+                return Err((
+                    2,
+                    format!("不支持的打分方式: {other}，可选 return/vol/residual"),
+                ))
+            }
+        },
+        target_vol_annual: options.target_vol.unwrap_or(0.0),
+        market_symbol: options.market_symbol.clone(),
+        market_ma_bars: options.market_ma_bars.unwrap_or(0),
+        benchmark_symbol: options.benchmark_symbol.clone(),
+    };
+    let report = crate::backtest::xsection::run(&dataset, &config)
+        .map_err(|error| (1, error))?;
+    let value = serde_json::to_value(&report).map_err(|error| (1, error.to_string()))?;
     Ok((0, value))
 }
 
@@ -2204,10 +3784,85 @@ mod tests {
         }
     }
 
+    fn evolve_db(tag: &str) -> (crate::db::Db, String) {
+        let path = std::env::temp_dir()
+            .join(format!("nq-model-evolve-{tag}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            crate::schema::migrate(&conn).unwrap();
+        }
+        let text = path.to_str().unwrap().to_string();
+        let db = crate::db::Db::open(&text).unwrap();
+        (db, text)
+    }
+
+    fn evolve_options(db_path: &str, extra: &[&str]) -> Options {
+        let mut argv = vec![
+            "ops".to_string(),
+            "model-evolve".to_string(),
+            "--db".to_string(),
+            db_path.to_string(),
+        ];
+        argv.extend(extra.iter().map(|value| value.to_string()));
+        parse(&argv, &config())
+    }
+
+    #[test]
+    fn model_evolve_dry_run_does_not_record() {
+        let (db, path) = evolve_db("dry");
+        let options = evolve_options(&path, &["--dry-run", "--drift-alert"]);
+        let (code, value) = model_evolve_command(&options).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(value["triggered"], true);
+        assert_eq!(value["recorded"], false);
+        assert_eq!(value["reasons"][0], "feature_drift");
+        let conn = db.conn.lock().unwrap();
+        let runs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM model_evolution_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(runs, 0, "dry-run 不得登记");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn model_evolve_records_job_and_resets_cooldown() {
+        let (db, path) = evolve_db("record");
+        // 无触发：不登记，只更新状态。
+        let options = evolve_options(&path, &[]);
+        let (_, value) = model_evolve_command(&options).unwrap();
+        assert_eq!(value["triggered"], false);
+        // 漂移与校准告警触发：登记一条影子任务。
+        let options = evolve_options(&path, &["--drift-alert", "--ece", "0.12"]);
+        let (_, value) = model_evolve_command(&options).unwrap();
+        assert_eq!(value["triggered"], true);
+        assert_eq!(value["recorded"], true);
+        assert_eq!(value["decision"], "shadow");
+        let reasons: Vec<&str> = value["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        assert!(
+            reasons.contains(&"feature_drift") && reasons.contains(&"calibration_drift"),
+            "{reasons:?}"
+        );
+        // 登记后进入冷却：再次判定不再触发。
+        let (_, value) = model_evolve_command(&options).unwrap();
+        assert_eq!(value["triggered"], false);
+        let conn = db.conn.lock().unwrap();
+        let runs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM model_evolution_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(runs, 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn help_lists_all_commands() {
         let text = COMMANDS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(text.len(), 24);
+        assert_eq!(text.len(), 38);
         for name in [
             "preflight",
             "reconcile",
@@ -2216,8 +3871,16 @@ mod tests {
             "backup-drill",
             "archive-replay",
             "backtest",
+            "xs-backtest",
+            "signal-path",
             "import-klines",
             "import-metrics",
+            "model-train",
+            "model-input",
+            "model-families",
+            "model-health",
+            "model-schema",
+            "model-register",
             "cleanup-history",
             "config-audit",
             "config-cleanup",
@@ -2243,9 +3906,42 @@ mod tests {
     }
 
     #[test]
+    fn model_train_accepts_timeframe_alias() {
+        let options = parse(
+            &[
+                "model-train".to_string(),
+                "--timeframe".to_string(),
+                "1h".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(options.command, "model-train");
+        assert_eq!(options.interval.as_deref(), Some("1h"));
+    }
+
+    #[test]
     fn unknown_command_returns_2() {
         let code = run(&["ops".to_string(), "not-a-command".to_string()], &config());
         assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn unknown_flag_is_rejected_instead_of_silently_ignored() {
+        let code = run(
+            &[
+                "ops".to_string(),
+                "backtest".to_string(),
+                "--max-trade-risk-pc".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn help_flag_is_not_treated_as_unknown() {
+        let options = parse(&["--help".to_string()], &config());
+        assert!(options.unknown_flags.is_empty());
     }
 
     #[test]
@@ -2702,4 +4398,212 @@ mod tests {
             "非法 scope 必须退出 2"
         );
     }
+}
+
+
+/// 权重门禁：候选权重与基线权重在同一 90 天窗口回测对比（复用 forge 的候选门禁）。
+///
+/// `--weights` 是候选；`--baseline-weights` 缺省时取库里 active 版本的权重。
+/// 只读数据库，不注册、不激活；退出码恒为 0，判定看 `pass`。
+fn model_gate_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    use crate::signal_model::forge::{gate_metrics_json, GateDecision};
+
+    let candidate = options
+        .weights
+        .clone()
+        .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
+    let candidate_path = PathBuf::from(&candidate);
+    if !candidate_path.is_file() {
+        return Err((2, format!("候选权重不存在: {candidate}")));
+    }
+    let db = open_db(&options.db_path)?;
+    let (baseline_path, params, active_version) = {
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+        crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
+        let active = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
+            .map_err(|error| (1, error))?;
+        let explicit = options.baseline_weights.clone().map(PathBuf::from);
+        match active {
+            Some((version, _)) => {
+                let manifest: nanoquant_model_sdk::ModelManifest =
+                    serde_json::from_str(&version.manifest_json)
+                        .map_err(|error| (1, format!("active manifest 非法: {error}")))?;
+                let params = if manifest.parameters.is_empty() {
+                    nq_qxqy::meta::MetaParams::default().to_map()
+                } else {
+                    manifest.parameters.clone()
+                };
+                let baseline = explicit.or_else(|| {
+                    manifest.weights.as_ref().and_then(|reference| {
+                        Path::new(&version.binary_path)
+                            .parent()
+                            .map(|directory| directory.join(&reference.file))
+                    })
+                });
+                (
+                    baseline,
+                    params,
+                    Some(format!("{}-{}", version.model_name, version.version)),
+                )
+            }
+            None => (
+                explicit,
+                nq_qxqy::meta::MetaParams::default().to_map(),
+                None,
+            ),
+        }
+    };
+    if let Some(path) = &baseline_path {
+        if !path.is_file() {
+            return Err((2, format!("基线权重不存在: {}", path.display())));
+        }
+    }
+    let symbols: Vec<String> = options
+        .symbols
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_uppercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let out_baseline = baseline_path.as_ref().map(|path| path.display().to_string());
+    let out_candidate = candidate_path.display().to_string();
+    let out_symbols = symbols.len();
+    let out_timeframe = timeframe.clone();
+    // 命令入口本身在异步上下文里，门禁放到独立线程的运行时中执行。
+    let gate_db = db.clone();
+    let decision = std::thread::spawn(move || -> Result<_, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("创建运行时失败: {error}"))?;
+        Ok(runtime.block_on(crate::signal_model::forge::run_candidate_gate(
+            &gate_db,
+            &mode,
+            &params,
+            &params,
+            baseline_path.as_deref(),
+            Some(&candidate_path),
+            &symbols,
+            Some(&timeframe),
+        )))
+    })
+    .join()
+    .map_err(|_| (1, "门禁线程异常".to_string()))?
+    .map_err(|error| (1, error))?;
+    let (name, pass, reason, baseline, candidate_metrics) = match decision {
+        GateDecision::Pass(baseline, candidate_metrics) => (
+            "pass",
+            true,
+            String::new(),
+            Some(gate_metrics_json(&baseline)),
+            Some(gate_metrics_json(&candidate_metrics)),
+        ),
+        GateDecision::Rejected(reason) => ("rejected", false, reason, None, None),
+        GateDecision::Skip(reason) => ("skipped", false, reason, None, None),
+    };
+    Ok((
+        0,
+        serde_json::json!({
+            "decision": name,
+            "pass": pass,
+            "reason": reason,
+            "baseline": baseline,
+            "candidate": candidate_metrics,
+            "baseline_weights": out_baseline,
+            "candidate_weights": out_candidate,
+            "active_version": active_version,
+            "window_days": 90,
+            "timeframe": out_timeframe,
+            "symbols": out_symbols,
+        }),
+    ))
+}
+
+fn parse_evolution_decision(
+    text: Option<&str>,
+) -> Result<crate::signal_model::evolve::Decision, (i32, String)> {
+    use crate::signal_model::evolve::Decision;
+    match text {
+        Some("promote") => Ok(Decision::Promote),
+        Some("rejected") => Ok(Decision::Rejected),
+        Some("skipped") => Ok(Decision::Skipped),
+        Some("await_approval") => Ok(Decision::AwaitApproval),
+        Some("shadow") => Ok(Decision::Shadow),
+        Some("no_trigger") => Ok(Decision::NoTrigger),
+        _ => Err((
+            2,
+            "--decision 必须是 promote/rejected/skipped/await_approval/shadow/no_trigger".to_string(),
+        )),
+    }
+}
+
+/// 权重安装/回滚：把候选权重装进 active 版本（`--rollback` 回滚到上一份）。
+///
+/// 权重不原地覆盖，manifest 指向新文件；带 `--job-id` 时把进化任务的最终判定一并登记。
+fn model_weights_install_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    use crate::signal_model::evolve;
+    use crate::signal_model::weights_install;
+
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
+    let (version, _) = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
+        .map_err(|error| (1, error))?
+        .ok_or((1, "没有 active 模型版本".to_string()))?;
+    let now_ms = crate::now_millis();
+    let result = if options.rollback {
+        weights_install::rollback(&conn, &version, now_ms, options.dry_run)
+    } else {
+        let candidate = options
+            .weights
+            .clone()
+            .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
+        weights_install::install(
+            &conn,
+            &version,
+            std::path::Path::new(&candidate),
+            now_ms,
+            options.dry_run,
+        )
+    }
+    .map_err(|error| (1, error))?;
+    if let Some(job_id) = options.job_id.as_deref() {
+        if !options.dry_run {
+            let decision = parse_evolution_decision(options.decision.as_deref().or(if options.rollback {
+                None
+            } else {
+                Some("promote")
+            }))?;
+            let detail = options.detail.clone().unwrap_or_else(|| {
+                if options.rollback {
+                    "已回滚到上一份权重".to_string()
+                } else {
+                    "门禁通过，权重已替换".to_string()
+                }
+            });
+            evolve::ensure_tables(&conn).map_err(|error| (1, error))?;
+            evolve::record_outcome(
+                &conn,
+                job_id,
+                decision,
+                &detail,
+                Some(&format!("{}-{}", version.model_name, version.version)),
+            )
+            .map_err(|error| (1, error))?;
+        }
+    }
+    Ok((0, result))
 }

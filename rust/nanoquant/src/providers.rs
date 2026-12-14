@@ -27,15 +27,8 @@ pub struct MarketSnapshot {
     pub candles: Vec<CandleSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct CandleSnapshot {
-    pub close_time: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-    pub volume: f64,
-}
+/// 已收盘 K 线快照；定义在共享信号库 `nanoquant-signals`，主服务与信号模型共用同一类型。
+pub use nanoquant_signals::CandleSnapshot;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExchangeTicker {

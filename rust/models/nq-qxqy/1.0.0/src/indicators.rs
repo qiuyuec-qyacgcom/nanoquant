@@ -151,8 +151,14 @@ pub fn donchian_position(bars: &[Bar], period: usize) -> Option<f64> {
         return None;
     }
     let window = &bars[bars.len() - period..];
-    let high = window.iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max);
-    let low = window.iter().map(|bar| bar.low).fold(f64::INFINITY, f64::min);
+    let high = window
+        .iter()
+        .map(|bar| bar.high)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let low = window
+        .iter()
+        .map(|bar| bar.low)
+        .fold(f64::INFINITY, f64::min);
     let close = bars.last()?.close;
     let half = (high - low) / 2.0;
     if half <= f64::EPSILON {
@@ -289,7 +295,9 @@ mod tests {
 
     #[test]
     fn atr_and_adx_need_enough_bars() {
-        let bars: Vec<Bar> = (0..80).map(|index| bar(100.0 + index as f64, 1.0)).collect();
+        let bars: Vec<Bar> = (0..80)
+            .map(|index| bar(100.0 + index as f64, 1.0))
+            .collect();
         assert!(atr_pct(&bars, 14).unwrap() > 0.0);
         assert!(adx(&bars, 14).unwrap() > 0.0);
         assert!(atr_pct(&bars[..5], 14).is_none());
@@ -297,7 +305,9 @@ mod tests {
 
     #[test]
     fn hurst_trend_series_is_high_and_white_noise_is_low() {
-        let trend: Vec<f64> = (0..300).map(|index| 100.0 * (1.001f64).powi(index)).collect();
+        let trend: Vec<f64> = (0..300)
+            .map(|index| 100.0 * (1.001f64).powi(index))
+            .collect();
         assert!(hurst(&trend).unwrap() > 0.5);
         // 固定周期的确定性震荡：R/S 增长慢于随机游走。
         let oscillating: Vec<f64> = (0..300)
@@ -311,7 +321,9 @@ mod tests {
         let closes: Vec<f64> = (0..60).map(|index| 100.0 + (index % 5) as f64).collect();
         let (pct_b, bandwidth) = bollinger(&closes, 20).unwrap();
         assert!(pct_b.is_finite() && bandwidth.is_finite());
-        let bars: Vec<Bar> = (0..60).map(|index| bar(100.0 + index as f64, 2.0)).collect();
+        let bars: Vec<Bar> = (0..60)
+            .map(|index| bar(100.0 + index as f64, 2.0))
+            .collect();
         assert!(vwap(&bars, 48).unwrap() > 0.0);
         assert!(volume_ratio(&bars, 3, 20).is_some());
     }

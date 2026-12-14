@@ -1120,7 +1120,14 @@ pub fn config_audit(source_dir: &Path, allowlist: &[&str]) -> Result<Value, Stri
             "unreferenced": [],
         }));
     }
-    let (literals, files) = scan_source_literals(source_dir)?;
+    let (mut literals, mut files) = scan_source_literals(source_dir)?;
+    // 策略配置键在共享信号库 `nanoquant-signals` 里读取；它与主服务源码一样算作已接线。
+    let shared = source_dir.join("../../nanoquant-signals/src");
+    if shared.is_dir() {
+        let (extra, count) = scan_source_literals(&shared)?;
+        literals.extend(extra);
+        files += count;
+    }
     let unreferenced: Vec<String> = keys
         .iter()
         .filter(|key| !literals.contains(*key) && !allowlist.contains(&key.as_str()))

@@ -15,7 +15,7 @@
     ],
     "schema_version": null
   },
-  "table_count": 28,
+  "table_count": 29,
   "model_table_count": 28,
   "missing_in_db": [],
   "extra_in_db": [],
@@ -4052,6 +4052,79 @@
           ]
         }
       ]
+    },
+    {
+      "name": "context_history",
+      "sql": "CREATE TABLE context_history (\n\tid INTEGER PRIMARY KEY AUTOINCREMENT,\n\tkind VARCHAR(32) NOT NULL,\n\tsymbol VARCHAR(32) NOT NULL,\n\tas_of_ms INTEGER NOT NULL,\n\tpayload TEXT NOT NULL\n)",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "kind",
+          "type": "VARCHAR(32)",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "symbol",
+          "type": "VARCHAR(32)",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "as_of_ms",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "payload",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_context_history_lookup",
+          "unique": true,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 1,
+              "name": "kind"
+            },
+            {
+              "seqno": 1,
+              "cid": 2,
+              "name": "symbol"
+            },
+            {
+              "seqno": 2,
+              "cid": 3,
+              "name": "as_of_ms"
+            }
+          ]
+        }
+      ],
+      "foreign_keys": []
     }
   ]
 }

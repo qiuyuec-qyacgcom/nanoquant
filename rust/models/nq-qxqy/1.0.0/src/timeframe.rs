@@ -45,9 +45,7 @@ pub fn bars_for_hours(interval_ms: i64, hours: f64) -> usize {
         return 1;
     }
     let interval = interval_ms.max(MIN_INTERVAL_MS);
-    ((hours * 3_600_000.0) / interval as f64)
-        .round()
-        .max(1.0) as usize
+    ((hours * 3_600_000.0) / interval as f64).round().max(1.0) as usize
 }
 
 /// 24 小时窗口对应的 bar 数。

@@ -41,7 +41,21 @@ struct Position {
 #[derive(Debug, Clone)]
 struct PendingEntry {
     execute_index: usize,
+    /// 信号生成时刻，用于查外部 p_flat 做仓位缩放。
+    signal_ts: i64,
     signal: Signal,
+}
+
+/// p_flat → 仓位倍数：≤0.25 → 1；≥0.50 → 1-alpha；中间线性。
+pub(crate) fn flat_size_multiplier(p_flat: f64, alpha: f64) -> f64 {
+    if alpha <= 0.0 || !p_flat.is_finite() {
+        return 1.0;
+    }
+    const P_LOW: f64 = 0.25;
+    const P_HIGH: f64 = 0.50;
+    let alpha = alpha.clamp(0.0, 1.0);
+    let ratio = ((p_flat - P_LOW) / (P_HIGH - P_LOW)).clamp(0.0, 1.0);
+    (1.0 - alpha * ratio).clamp(1.0 - alpha, 1.0)
 }
 
 fn side_of(action: Action) -> Option<Side> {
@@ -50,6 +64,38 @@ fn side_of(action: Action) -> Option<Side> {
         Action::Short => Some(Side::Short),
         Action::Flat => None,
     }
+}
+
+/// 按止损距离把目标名义额压到单笔/组合权益风险预算内；0 表示该维度不限制。
+fn cap_notional_by_risk(
+    equity: f64,
+    target_notional: f64,
+    stop_pct: f64,
+    max_trade_risk_pct: f64,
+    existing_risk: f64,
+    max_portfolio_risk_pct: f64,
+) -> f64 {
+    if !equity.is_finite()
+        || equity <= 0.0
+        || !target_notional.is_finite()
+        || target_notional <= 0.0
+        || !stop_pct.is_finite()
+        || stop_pct <= 0.0
+    {
+        return 0.0;
+    }
+    let mut notional = target_notional;
+    if max_trade_risk_pct > 0.0 {
+        notional = notional.min(equity * max_trade_risk_pct / stop_pct);
+    }
+    if max_portfolio_risk_pct > 0.0 {
+        let allowed_risk = equity * max_portfolio_risk_pct / 100.0 - existing_risk.max(0.0);
+        if allowed_risk <= 0.0 {
+            return 0.0;
+        }
+        notional = notional.min(allowed_risk * 100.0 / stop_pct);
+    }
+    notional.max(0.0)
 }
 
 /// 执行一次回测。任何契约/数据错误直接失败，不做静默回退。
@@ -74,8 +120,12 @@ pub fn run_with_cancel(
     let data_hash = dataset.hash();
     // ensemble 模式每次运行都重置分数校准与切片缓存，避免复用上一次运行的状态。
     crate::backtest::runtime_replay::begin_run(dataset, config);
+    let flat_probs =
+        crate::backtest::runtime_replay::load_flat_probs(config.flat_prob_path.as_deref());
     let mut wallet = config.initial_equity;
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
+    // 标的最近一次主仓离场的 bar 下标，用于冷却期内禁止重入。
+    let mut last_exit: BTreeMap<String, usize> = BTreeMap::new();
     let mut pending: Vec<PendingEntry> = Vec::new();
     let mut trades: Vec<Trade> = Vec::new();
     let mut equity_curve: Vec<(i64, f64)> =
@@ -97,11 +147,17 @@ pub fn run_with_cancel(
             let Some(side) = side_of(entry.signal.action) else {
                 continue;
             };
-            if positions
-                .values()
-                .any(|position| position.symbol == entry.signal.symbol && position.parent_key.is_none())
-            {
+            if positions.values().any(|position| {
+                position.symbol == entry.signal.symbol && position.parent_key.is_none()
+            }) {
                 continue;
+            }
+            if config.symbol_cooldown_bars > 0 {
+                if let Some(exit_index) = last_exit.get(&entry.signal.symbol) {
+                    if index.saturating_sub(*exit_index) <= config.symbol_cooldown_bars {
+                        continue;
+                    }
+                }
             }
             let Some(bar) = dataset.bar_at(&entry.signal.symbol, ts) else {
                 continue;
@@ -129,25 +185,53 @@ pub fn run_with_cancel(
             if same_direction >= config.max_same_direction {
                 continue;
             }
-            let margin = wallet * config.margin_pct / 100.0;
-            if margin <= 0.0 || wallet <= 0.0 {
-                continue;
-            }
-            let used_margin: f64 = positions.values().map(|position| position.margin).sum();
-            if used_margin + margin > wallet * 0.95 {
-                continue;
-            }
-            let leverage = config.leverage.max(1.0);
-            let notional = margin * leverage;
-            let qty = notional / opening_price;
-            if !qty.is_finite() || qty <= 0.0 {
-                continue;
-            }
             let stop_pct = if config.global_stop_pct > 0.0 {
                 config.global_stop_pct
             } else {
                 entry.signal.stop_distance_pct.clamp(0.5, 8.0)
             };
+            // 止损距离 × 杠杆超过保证金损失上限时跳过，避免高波动标的在止损前被强平。
+            if stop_pct * config.leverage.max(1.0) > config.max_stop_margin_loss_pct {
+                continue;
+            }
+            if wallet <= 0.0 {
+                continue;
+            }
+            let leverage = config.leverage.max(1.0);
+            let mut target_notional = wallet * config.margin_pct / 100.0 * leverage;
+            // Flat 仓位缩放：只读外部 p_flat；缺失时保持原仓位。
+            if config.flat_size_alpha > 0.0 {
+                if let Some(p_flat) = flat_probs
+                    .get(&(entry.signal.symbol.clone(), entry.signal_ts))
+                    .copied()
+                {
+                    target_notional *= flat_size_multiplier(p_flat, config.flat_size_alpha);
+                }
+            }
+            let existing_risk: f64 = positions
+                .values()
+                .map(|position| position.notional * position.stop_pct / 100.0)
+                .sum();
+            let notional = cap_notional_by_risk(
+                wallet,
+                target_notional,
+                stop_pct,
+                config.max_trade_risk_pct,
+                existing_risk,
+                config.max_portfolio_risk_pct,
+            );
+            if notional <= 0.0 {
+                continue;
+            }
+            let margin = notional / leverage;
+            let used_margin: f64 = positions.values().map(|position| position.margin).sum();
+            if used_margin + margin > wallet * 0.95 {
+                continue;
+            }
+            let qty = notional / opening_price;
+            if !qty.is_finite() || qty <= 0.0 {
+                continue;
+            }
             let stop_price = match side {
                 Side::Long => opening_price * (1.0 - stop_pct / 100.0),
                 Side::Short => opening_price * (1.0 + stop_pct / 100.0),
@@ -267,6 +351,9 @@ pub fn run_with_cancel(
                     continue;
                 };
                 let is_main = position.parent_key.is_none();
+                if is_main {
+                    last_exit.insert(position.symbol.clone(), index);
+                }
                 let bars = index.saturating_sub(position.entry_index);
                 let (trade, cash) = settle(position, price, ts, bars, reason, peak, trough, config);
                 wallet += cash;
@@ -283,16 +370,8 @@ pub fn run_with_cancel(
                             continue;
                         };
                         let bars = index.saturating_sub(hedge.entry_index);
-                        let (trade, cash) = settle(
-                            hedge,
-                            price,
-                            ts,
-                            bars,
-                            "hedge_orphan",
-                            peak,
-                            trough,
-                            config,
-                        );
+                        let (trade, cash) =
+                            settle(hedge, price, ts, bars, "hedge_orphan", peak, trough, config);
                         wallet += cash;
                         trades.push(trade);
                     }
@@ -361,6 +440,7 @@ pub fn run_with_cancel(
                         }
                         pending.push(PendingEntry {
                             execute_index: index + 1 + config.execution.latency_bars,
+                            signal_ts: signal_as_of,
                             signal: signal.clone(),
                         });
                     }
@@ -518,9 +598,7 @@ fn maybe_open_hedge(
     other_margin: f64,
     index: usize,
 ) -> Option<Position> {
-    if !config.profit_hedge_enabled
-        || config.profit_hedge_ratio <= 0.0
-        || position.tp_price <= 0.0
+    if !config.profit_hedge_enabled || config.profit_hedge_ratio <= 0.0 || position.tp_price <= 0.0
     {
         return None;
     }
@@ -834,6 +912,30 @@ mod tests {
         let costs = Costs::default();
         assert!(costs.taker_bps > 0.0);
         assert!(costs.maintenance_margin_rate > 0.0);
+    }
+
+    #[test]
+    fn risk_budget_caps_notional() {
+        assert!(
+            (cap_notional_by_risk(100.0, 1_000.0, 2.0, 5.0, 0.0, 0.0) - 250.0).abs() < 1e-9
+        );
+        assert!(
+            (cap_notional_by_risk(100.0, 1_000.0, 2.0, 0.0, 4.0, 5.0) - 50.0).abs() < 1e-9
+        );
+        assert!(
+            (cap_notional_by_risk(100.0, 1_000.0, 2.0, 0.0, 0.0, 0.0) - 1_000.0).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn flat_size_multiplier_clamps_at_bounds() {
+        assert!((flat_size_multiplier(0.20, 0.5) - 1.0).abs() < 1e-9);
+        assert!((flat_size_multiplier(0.25, 0.5) - 1.0).abs() < 1e-9);
+        assert!((flat_size_multiplier(0.375, 0.5) - 0.75).abs() < 1e-9);
+        assert!((flat_size_multiplier(0.50, 0.5) - 0.5).abs() < 1e-9);
+        assert!((flat_size_multiplier(0.90, 0.5) - 0.5).abs() < 1e-9);
+        assert!((flat_size_multiplier(0.375, 0.0) - 1.0).abs() < 1e-9);
+        assert!((flat_size_multiplier(f64::NAN, 0.5) - 1.0).abs() < 1e-9);
     }
 
     fn sample_position() -> Position {

@@ -964,6 +964,7 @@ dependencies = [
  "hmac",
  "libc",
  "nanoquant-model-sdk",
+ "nanoquant-signals",
  "nq-qxqy-1-0-0",
  "pbkdf2",
  "rand 0.9.5",
@@ -992,12 +993,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanoquant-signals"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nq-qxqy-1-0-0"
 version = "1.0.0"
 dependencies = [
  "nanoquant-model-sdk",
+ "nanoquant-signals",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

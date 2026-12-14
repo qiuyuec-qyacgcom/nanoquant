@@ -31,6 +31,39 @@ fn cfg() -> EnsembleConfig {
     EnsembleConfig::from_strategy(&json!({}))
 }
 
+#[test]
+fn disabled_families_only_cover_migratable_six() {
+    let config = EnsembleConfig::from_strategy(&json!({
+        "ensemble": {
+            "disabled_families": [
+                "momentum", "breakout", "mean_reversion",
+                "relative_value", "carry", "flow",
+                "news", "liquidation", "combined", "unknown"
+            ]
+        }
+    }));
+    assert_eq!(config.disabled_families.len(), 6);
+    assert!(!config.active(StrategyKind::Trend));
+    assert!(!config.active(StrategyKind::Tsmom));
+    assert!(!config.active(StrategyKind::Breakout));
+    assert!(!config.active(StrategyKind::CrossSection));
+    assert!(!config.active(StrategyKind::CarryFunding));
+    assert!(!config.active(StrategyKind::OrderFlow));
+    // 事件类与模型/综合因子不受族停用影响，保证 veto 与替代者仍在。
+    assert!(config.active(StrategyKind::NewsEvent));
+    assert!(config.active(StrategyKind::LiquidationReversal));
+    assert!(config.active(StrategyKind::NqQxqy));
+    assert!(config.active(StrategyKind::CompositeFactor));
+}
+
+#[test]
+fn empty_disabled_families_keep_all_strategies() {
+    let config = cfg();
+    assert!(config.disabled_families.is_empty());
+    assert!(config.active(StrategyKind::Trend));
+    assert!(config.active(StrategyKind::OrderFlow));
+}
+
 fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a> {
     StrategyInput {
         candles: bars,
@@ -820,4 +853,186 @@ fn best_signal_prefers_score_then_priority() {
     let signals = [high, event, low];
     let winner = best(&signals).unwrap();
     assert_eq!(winner.strategy, StrategyKind::NewsEvent);
+}
+#[test]
+fn family_regime_weights_parse_only_migratable_six() {
+    let config = EnsembleConfig::from_strategy(&json!({
+        "ensemble": {
+            "family_regime_weights": {
+                "breakout": {"risk_on": 1.0, "neutral": 0.8, "risk_off": 0.5},
+                "momentum": {"risk_off": 1.2},
+                "flow": {"risk_off": 5.0},
+                "carry": {"risk_off": -1.0},
+                "news": {"risk_off": 0.1},
+                "combined": {"risk_off": 0.1},
+                "unknown": {"risk_off": 0.1}
+            }
+        }
+    }));
+    assert_eq!(config.family_regime_weights.len(), 6);
+    assert!(
+        (config.family_regime_weight(StrategyFamily::Breakout, MarketRegime::RiskOff) - 0.5).abs()
+            < 1e-9
+    );
+    assert!(
+        (config.family_regime_weight(StrategyFamily::Momentum, MarketRegime::RiskOff) - 1.2).abs()
+            < 1e-9
+    );
+    assert!(
+        (config.family_regime_weight(StrategyFamily::Flow, MarketRegime::RiskOff) - 2.0).abs()
+            < 1e-9,
+        "权重上限应夹取到 2.0"
+    );
+    assert_eq!(
+        config.family_regime_weight(StrategyFamily::Carry, MarketRegime::RiskOff),
+        0.0,
+        "权重下限应夹取到 0.0"
+    );
+    assert_eq!(
+        config.family_regime_weight(StrategyFamily::News, MarketRegime::RiskOff),
+        1.0,
+        "事件类不受族 regime 权重影响"
+    );
+    assert_eq!(
+        config.family_regime_weight(StrategyFamily::Combined, MarketRegime::RiskOff),
+        1.0,
+        "Combined 不受族 regime 权重影响"
+    );
+}
+
+#[test]
+fn family_regime_weight_scales_cross_section_signal() {
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = base_input("SOLUSDT", &bars);
+    input.cross_section_rank = Some(0.95);
+    input.cross_section_zscore = Some(1.5);
+    input.vol_rank = Some(0.2);
+    input.return_24h_pct = Some(6.0);
+    input.btc_return_24h = Some(1.0);
+    input.atr_pct_24h = Some(12.0);
+    input.market_regime = MarketRegime::RiskOff;
+    let raw = factor_cross_section(&input, &default_cfg())
+        .expect("原模型 cross_section 因子应触发")
+        .score;
+    let config = EnsembleConfig::from_strategy(&json!({
+        "ensemble": {
+            "min_score": 0.0,
+            "family_regime_weights": {"relative_value": {"risk_off": 0.5}}
+        }
+    }));
+    let signal = evaluate(&input, &config)
+        .into_iter()
+        .find(|signal| signal.strategy == StrategyKind::CrossSection)
+        .expect("cross_section 信号应存在");
+    assert!(
+        (signal.score - raw * 0.5).abs() < 1e-9,
+        "RiskOff 下 relative_value 分数应减半：{} vs {}",
+        signal.score,
+        raw * 0.5
+    );
+    assert_eq!(signal.features["market_context"]["family_regime_weight"], 0.5);
+}
+#[test]
+fn family_condition_weights_parse_and_match() {
+    let config = EnsembleConfig::from_strategy(&json!({
+        "ensemble": {
+            "family_condition_weights": {
+                "breakout": {
+                    "btc_return_24h_max": -3.0,
+                    "breadth_max": 0.25,
+                    "weight": 0.5
+                },
+                "momentum": {"btc_return_24h_max": -3.0},
+                "news": {
+                    "btc_return_24h_max": -3.0,
+                    "breadth_max": 0.25,
+                    "weight": 0.1
+                }
+            }
+        }
+    }));
+    assert_eq!(config.family_condition_weights.len(), 1, "缺失字段与事件类应被忽略");
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = base_input("BTCUSDT", &bars);
+    input.btc_return_24h = Some(-4.0);
+    input.breadth_pct = Some(0.2);
+    assert_eq!(
+        config.family_condition_weight(StrategyFamily::Breakout, &input),
+        0.5
+    );
+    assert_eq!(
+        config.family_condition_weight(StrategyFamily::MeanReversion, &input),
+        1.0
+    );
+    assert_eq!(
+        config.family_condition_weight(StrategyFamily::News, &input),
+        1.0
+    );
+    input.btc_return_24h = Some(-2.0);
+    assert_eq!(
+        config.family_condition_weight(StrategyFamily::Breakout, &input),
+        1.0,
+        "BTC 跌幅不足时不应触发"
+    );
+    input.btc_return_24h = Some(-4.0);
+    input.breadth_pct = Some(0.3);
+    assert_eq!(
+        config.family_condition_weight(StrategyFamily::Breakout, &input),
+        1.0,
+        "breadth 不满足时不应触发"
+    );
+}
+
+#[test]
+fn family_condition_weight_scales_cross_section_signal() {
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = base_input("SOLUSDT", &bars);
+    input.cross_section_rank = Some(0.95);
+    input.cross_section_zscore = Some(1.5);
+    input.vol_rank = Some(0.2);
+    input.return_24h_pct = Some(6.0);
+    input.btc_return_24h = Some(-4.0);
+    input.breadth_pct = Some(0.2);
+    input.atr_pct_24h = Some(12.0);
+    let raw = factor_cross_section(&input, &default_cfg())
+        .expect("原模型 cross_section 因子应触发")
+        .score;
+    let config = EnsembleConfig::from_strategy(&json!({
+        "ensemble": {
+            "min_score": 0.0,
+            "family_condition_weights": {
+                "relative_value": {
+                    "btc_return_24h_max": -3.0,
+                    "breadth_max": 0.25,
+                    "weight": 0.5
+                }
+            }
+        }
+    }));
+    let signal = evaluate(&input, &config)
+        .into_iter()
+        .find(|signal| signal.strategy == StrategyKind::CrossSection)
+        .expect("cross_section 信号应存在");
+    assert!(
+        (signal.score - raw * 0.5).abs() < 1e-9,
+        "深度 RiskOff 下 relative_value 分数应减半：{} vs {}",
+        signal.score,
+        raw * 0.5
+    );
+    assert_eq!(
+        signal.features["market_context"]["family_condition_weight"],
+        0.5
+    );
 }

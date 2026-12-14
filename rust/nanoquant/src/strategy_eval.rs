@@ -115,6 +115,11 @@ fn diagnostic_config(real: &EnsembleConfig) -> EnsembleConfig {
     EnsembleConfig {
         enabled: true,
         params: real.params.clone(),
+        // 诊断视图模拟「全部策略打开」，因此不继承 T8 的族停用列表。
+        disabled_families: Vec::new(),
+        // P3 的 regime 权重与 P3b 的条件权重不是停用，保留真实配置以便诊断与线上一致。
+        family_regime_weights: real.family_regime_weights.clone(),
+        family_condition_weights: real.family_condition_weights.clone(),
         strategies: real
             .strategies
             .iter()

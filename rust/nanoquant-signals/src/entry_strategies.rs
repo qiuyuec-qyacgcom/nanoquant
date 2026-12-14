@@ -3,9 +3,11 @@
 //! 策略之间不共享打分，也不要求共振；这里只负责产出候选信号，
 //! 后续的仓位计算、败率门禁、新闻否决、AI 复核与硬风控仍由 runtime 统一执行。
 
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
-use crate::providers::CandleSnapshot;
+use crate::CandleSnapshot;
 
 /// 策略枚举。`name()` 会写进信号审计与成交的 `strategy_type`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,12 +45,59 @@ pub enum StrategyFamily {
     Liquidation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl StrategyFamily {
+    /// T8 允许被族头替代的六个族；Combined（模型/综合因子）与事件类永不在此列。
+    pub const MIGRATABLE: [StrategyFamily; 6] = [
+        StrategyFamily::Momentum,
+        StrategyFamily::Breakout,
+        StrategyFamily::MeanReversion,
+        StrategyFamily::RelativeValue,
+        StrategyFamily::Carry,
+        StrategyFamily::Flow,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::Momentum => "momentum",
+            Self::Breakout => "breakout",
+            Self::MeanReversion => "mean_reversion",
+            Self::RelativeValue => "relative_value",
+            Self::Carry => "carry",
+            Self::Flow => "flow",
+            Self::News => "news",
+            Self::Liquidation => "liquidation",
+        }
+    }
+
+    /// 只解析可迁移的六族；其他名字（含 news/liquidation/combined）一律忽略。
+    pub fn from_name(value: &str) -> Option<Self> {
+        Self::MIGRATABLE
+            .iter()
+            .copied()
+            .find(|family| family.name() == value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MarketRegime {
     #[default]
     Neutral,
     RiskOn,
     RiskOff,
+}
+
+impl MarketRegime {
+
+    /// 兼容配置里的 `risk_on/risk_off` 与日志里的 `riskon/riskoff` 写法。
+    pub fn from_name(value: &str) -> Option<Self> {
+        match value {
+            "neutral" => Some(Self::Neutral),
+            "risk_on" | "riskon" => Some(Self::RiskOn),
+            "risk_off" | "riskoff" => Some(Self::RiskOff),
+            _ => None,
+        }
+    }
 }
 
 impl StrategyKind {
@@ -156,6 +205,15 @@ impl StrategyCfg {
     }
 }
 
+/// P3b：单个族的连续条件权重（BTC 24h 收益/广度双阈值）。
+#[derive(Debug, Clone, Copy)]
+pub struct FamilyConditionWeight {
+    pub family: StrategyFamily,
+    pub btc_return_24h_max: f64,
+    pub breadth_max: f64,
+    pub weight: f64,
+}
+
 /// `strategy.ensemble` 配置；缺省时全部策略开启，保证部署后立即生效。
 #[derive(Debug, Clone)]
 pub struct EnsembleConfig {
@@ -163,6 +221,12 @@ pub struct EnsembleConfig {
     /// ensemble 根节点参数：全局修正系数、综合因子权重等。
     pub params: Value,
     pub strategies: Vec<(StrategyKind, StrategyCfg)>,
+    /// T8：被族头替代而停用的族；只能包含 `MIGRATABLE` 六族。
+    pub disabled_families: Vec<StrategyFamily>,
+    /// P3：按市场 regime 调整六族分数；缺省 1.0，事件类与 Combined 永远不受影响。
+    pub family_regime_weights: HashMap<(StrategyFamily, MarketRegime), f64>,
+    /// P3b：按连续市场条件调整六族分数；空 = 不调整。
+    pub family_condition_weights: Vec<FamilyConditionWeight>,
 }
 
 impl EnsembleConfig {
@@ -186,10 +250,84 @@ impl EnsembleConfig {
                 },
             ));
         }
+        let disabled_families = root["disabled_families"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().and_then(StrategyFamily::from_name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let family_regime_weights = root["family_regime_weights"]
+            .as_object()
+            .map(|families| {
+                let mut weights: HashMap<(StrategyFamily, MarketRegime), f64> = HashMap::new();
+                for (family_name, regimes) in families {
+                    let Some(family) = StrategyFamily::from_name(family_name) else {
+                        continue;
+                    };
+                    let Some(regimes) = regimes.as_object() else {
+                        continue;
+                    };
+                    for (regime_name, value) in regimes {
+                        let Some(regime) = MarketRegime::from_name(regime_name) else {
+                            continue;
+                        };
+                        let Some(weight) = value.as_f64().filter(|value| value.is_finite()) else {
+                            continue;
+                        };
+                        weights.insert((family, regime), weight.clamp(0.0, 2.0));
+                    }
+                }
+                weights
+            })
+            .unwrap_or_default();
+        let family_condition_weights = root["family_condition_weights"]
+            .as_object()
+            .map(|families| {
+                let mut rules = Vec::new();
+                for (family_name, rule) in families {
+                    let Some(family) = StrategyFamily::from_name(family_name) else {
+                        continue;
+                    };
+                    let Some(rule) = rule.as_object() else {
+                        continue;
+                    };
+                    let Some(btc_return_24h_max) =
+                        rule.get("btc_return_24h_max").and_then(Value::as_f64)
+                    else {
+                        continue;
+                    };
+                    let Some(breadth_max) = rule.get("breadth_max").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    let Some(weight) = rule.get("weight").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    if !btc_return_24h_max.is_finite()
+                        || !breadth_max.is_finite()
+                        || !weight.is_finite()
+                    {
+                        continue;
+                    }
+                    rules.push(FamilyConditionWeight {
+                        family,
+                        btc_return_24h_max,
+                        breadth_max: breadth_max.clamp(0.0, 1.0),
+                        weight: weight.clamp(0.0, 2.0),
+                    });
+                }
+                rules
+            })
+            .unwrap_or_default();
         Self {
             enabled,
             params: root.clone(),
             strategies,
+            disabled_families,
+            family_regime_weights,
+            family_condition_weights,
         }
     }
 
@@ -211,7 +349,34 @@ impl EnsembleConfig {
     }
 
     pub fn active(&self, kind: StrategyKind) -> bool {
-        self.enabled && self.cfg(kind).enabled
+        self.enabled
+            && self.cfg(kind).enabled
+            && !self.disabled_families.contains(&kind.family())
+    }
+
+    /// P3：按族与市场 regime 读取分数乘数；只对六族生效，事件类与 Combined 恒为 1.0。
+    pub fn family_regime_weight(&self, family: StrategyFamily, regime: MarketRegime) -> f64 {
+        self.family_regime_weights
+            .get(&(family, regime))
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.0, 2.0)
+    }
+
+    /// P3b：按连续条件读取分数乘数；数据缺失时不触发（保持 1.0）。
+    pub fn family_condition_weight(&self, family: StrategyFamily, input: &StrategyInput<'_>) -> f64 {
+        let mut multiplier: f64 = 1.0;
+        for rule in &self.family_condition_weights {
+            if rule.family != family {
+                continue;
+            }
+            let btc_return = input.btc_return_24h.unwrap_or(f64::INFINITY);
+            let breadth = input.breadth_pct.unwrap_or(f64::INFINITY);
+            if btc_return <= rule.btc_return_24h_max && breadth <= rule.breadth_max {
+                multiplier = multiplier.min(rule.weight);
+            }
+        }
+        multiplier.clamp(0.0, 2.0)
     }
 }
 
@@ -223,7 +388,7 @@ pub struct FlowInput {
     /// 最近 5 分钟 VPIN，越高代表订单流毒性越强。
     pub vpin: Option<f64>,
     /// 最近 5 分钟 footprint 前几档主动买卖额。
-    pub footprint: Vec<crate::book_stream::FootprintLevel>,
+    pub footprint: Vec<crate::FootprintLevel>,
 }
 
 #[derive(Debug, Clone)]
@@ -659,18 +824,26 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         }
     };
     for signal in &mut out {
+        let family_regime_multiplier =
+            cfg.family_regime_weight(signal.strategy.family(), input.market_regime);
+        let family_condition_multiplier =
+            cfg.family_condition_weight(signal.strategy.family(), input);
+        let family_multiplier = family_regime_multiplier * family_condition_multiplier;
         signal.score = (signal.score
             * volatility_multiplier
             * fear_greed_multiplier(signal.side)
             * crowd_multiplier(signal.side)
             * macro_multiplier(signal.side)
-            * mvrv_multiplier(signal.side))
+            * mvrv_multiplier(signal.side)
+            * family_multiplier)
         .clamp(0.0, 1.0);
         if let Some(object) = signal.features.as_object_mut() {
             object.insert(
                 "market_context".into(),
                 json!({
                     "regime": format!("{:?}", input.market_regime).to_lowercase(),
+                    "family_regime_weight": family_regime_multiplier,
+                    "family_condition_weight": family_condition_multiplier,
                     "atr_percentile": input.atr_percentile,
                     "bb_width_percentile": input.bb_width_percentile,
                     "breadth_pct": input.breadth_pct,
@@ -730,11 +903,11 @@ pub fn best(signals: &[StrategySignal]) -> Option<&StrategySignal> {
     })
 }
 
-fn closes(candles: &[CandleSnapshot]) -> Vec<f64> {
+pub fn closes(candles: &[CandleSnapshot]) -> Vec<f64> {
     candles.iter().map(|candle| candle.close).collect()
 }
 
-fn ema(values: &[f64], period: usize) -> Option<f64> {
+pub fn ema(values: &[f64], period: usize) -> Option<f64> {
     if period == 0 || values.len() < period {
         return None;
     }
@@ -746,7 +919,7 @@ fn ema(values: &[f64], period: usize) -> Option<f64> {
     Some(value)
 }
 
-fn rsi(closes: &[f64], period: usize) -> Option<f64> {
+pub fn rsi(closes: &[f64], period: usize) -> Option<f64> {
     if period == 0 || closes.len() <= period {
         return None;
     }
@@ -769,7 +942,7 @@ fn rsi(closes: &[f64], period: usize) -> Option<f64> {
 }
 
 /// 简化 ADX：用最近 `period` 根的方向运动与真实波幅估算趋势强度。
-fn adx(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+pub fn adx(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     if period == 0 || candles.len() <= period + 1 {
         return None;
     }
@@ -802,7 +975,7 @@ fn adx(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     Some(100.0 * (plus_di - minus_di).abs() / sum)
 }
 
-fn bollinger_z(closes: &[f64], period: usize) -> Option<f64> {
+pub fn bollinger_z(closes: &[f64], period: usize) -> Option<f64> {
     if period == 0 || closes.len() < period {
         return None;
     }
@@ -821,7 +994,7 @@ fn bollinger_z(closes: &[f64], period: usize) -> Option<f64> {
 }
 
 /// 收盘价在最近 `period` 根（不含最后一根）高低区间中的位置。
-fn donchian_position(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+pub fn donchian_position(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     if period == 0 || candles.len() < period + 1 {
         return None;
     }
@@ -841,7 +1014,7 @@ fn donchian_position(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     Some((last - low) / (high - low))
 }
 
-fn change_pct(candles: &[CandleSnapshot], bars: usize) -> Option<f64> {
+pub fn change_pct(candles: &[CandleSnapshot], bars: usize) -> Option<f64> {
     if bars == 0 || candles.len() <= bars {
         return None;
     }
@@ -917,19 +1090,19 @@ pub fn bb_width_percentile(
     Some(rank as f64 / window.len() as f64)
 }
 
-fn last_bullish(candles: &[CandleSnapshot]) -> bool {
+pub fn last_bullish(candles: &[CandleSnapshot]) -> bool {
     candles
         .last()
         .is_some_and(|candle| candle.close >= candle.open)
 }
 
-fn last_bearish(candles: &[CandleSnapshot]) -> bool {
+pub fn last_bearish(candles: &[CandleSnapshot]) -> bool {
     candles
         .last()
         .is_some_and(|candle| candle.close <= candle.open)
 }
 
-fn stddev(values: &[f64], period: usize) -> Option<f64> {
+pub fn stddev(values: &[f64], period: usize) -> Option<f64> {
     if period == 0 || values.len() < period {
         return None;
     }
@@ -943,7 +1116,7 @@ fn stddev(values: &[f64], period: usize) -> Option<f64> {
     Some(variance.sqrt())
 }
 
-fn bollinger_bands(values: &[f64], period: usize) -> Option<(f64, f64)> {
+pub fn bollinger_bands(values: &[f64], period: usize) -> Option<(f64, f64)> {
     if period == 0 || values.len() < period {
         return None;
     }
@@ -954,7 +1127,7 @@ fn bollinger_bands(values: &[f64], period: usize) -> Option<(f64, f64)> {
 }
 
 /// 随机指标 %K：收盘价在最近 N 根高低区间中的位置。
-fn stochastic_k(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+pub fn stochastic_k(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     if period == 0 || candles.len() < period {
         return None;
     }
@@ -976,7 +1149,7 @@ fn stochastic_k(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
 }
 
 /// 波动率压缩指数：高值=震荡，低值=趋势。
-fn choppiness(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
+pub fn choppiness(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
     if period < 2 || candles.len() < period + 1 {
         return None;
     }
@@ -1713,7 +1886,7 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     ))
 }
 
-fn footprint_bias(levels: &[crate::book_stream::FootprintLevel]) -> f64 {
+fn footprint_bias(levels: &[crate::FootprintLevel]) -> f64 {
     let mut buy = 0.0;
     let mut sell = 0.0;
     for level in levels {

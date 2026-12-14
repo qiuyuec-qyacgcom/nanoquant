@@ -198,6 +198,18 @@ fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
     }
 }
 
+fn verify_model_weights(path: &std::path::Path, expected: &str) -> Result<(), String> {
+    use sha2::Digest;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
+    let actual = hex::encode(sha2::Sha256::digest(&bytes));
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!("SHA256 不匹配：期望 {expected}，实际 {actual}"))
+    }
+}
+
 struct EntryDraft {
     symbol: String,
     side: String,
@@ -1662,6 +1674,7 @@ fn synthesize_strategy_entry(
         nanoquant_model_sdk::Action::Short
     };
     let signal = nanoquant_model_sdk::Signal {
+        plan: None,
         symbol: symbol.to_string(),
         action,
         score: winner.score.clamp(0.0, 1.0),
@@ -2562,10 +2575,8 @@ impl EngineRuntime {
                     filter.qty_step,
                     filter.min_qty,
                 );
-                let (stop_pct, tp_pct) =
-                    crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
-                let (tp, sl) =
-                    crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
+                let (stop_pct, tp_pct) = crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
+                let (tp, sl) = crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
                 if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
                     if sl > 0.0 {
                         plans.push(LivePlan {
@@ -5315,6 +5326,28 @@ impl EngineRuntime {
             let features_text = serde_json::to_string(&features_value)
                 .unwrap_or_else(|_| draft.features_text.clone());
             draft.features_text = features_text.clone();
+            // 风险预算（默认 0 关闭）：用实盘止损距离口径，与回测 engine 同公式。
+            // 组合预算按现有持仓名义额 × 本次止损距离估算已占用风险
+            // （PositionSnapshot 不带逐仓止损价，只能同口径近似）。
+            let stop_pct = if draft.mark_price > 0.0 && stop_price > 0.0 {
+                ((draft.mark_price - stop_price).abs() / draft.mark_price * 100.0).clamp(0.05, 50.0)
+            } else {
+                0.0
+            };
+            let existing_risk: f64 = snapshot
+                .positions
+                .iter()
+                .filter(|position| position.symbol != draft.symbol)
+                .map(|position| position.qty.abs() * position.entry_price * stop_pct / 100.0)
+                .sum();
+            let max_trade_risk_pct = cfg["max_trade_risk_pct"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0);
+            let max_portfolio_risk_pct = cfg["max_portfolio_risk_pct"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0);
             let (base_qty, _) = crate::risk::estimate_qty(
                 snapshot.account.equity,
                 draft.mark_price,
@@ -5322,6 +5355,10 @@ impl EngineRuntime {
                 &crate::risk::SizeParams {
                     margin_pct,
                     min_notional_buffer: cfg["min_notional_buffer"].as_f64().unwrap_or(1.05),
+                    max_trade_risk_pct,
+                    max_portfolio_risk_pct,
+                    stop_pct,
+                    existing_risk,
                 },
                 &draft.filter,
                 Some(available),
@@ -6156,10 +6193,8 @@ impl EngineRuntime {
                     cfg.qty_step,
                     cfg.min_qty,
                 );
-                let (stop_pct, tp_pct) =
-                    crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
-                let (tp, sl) =
-                    crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
+                let (stop_pct, tp_pct) = crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
+                let (tp, sl) = crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
                 if qty > 0.0 && sl > 0.0 {
                     let id = Self::insert_demo_leg(
                         tx,
@@ -7866,6 +7901,16 @@ impl EngineRuntime {
                 }
             })?;
         self.record_phase("snapshot", elapsed_ms(t_snapshot));
+        // 上下文历史：把本轮用到的内存态上下文落库，供回测帧按 as_of 取回。失败只告警。
+        if let Ok(conn) = self.db.conn.lock() {
+            if let Err(error) = crate::signal_model::context_history::record_live(
+                &conn,
+                &snapshot.markets,
+                crate::now_millis(),
+            ) {
+                tracing::warn!(%error, "上下文历史写入失败");
+            }
+        }
         let model_state = self.model_signals(mode, &snapshot, provider).await;
         if let Err(error) = self.store_model_signals(mode, &model_state) {
             tracing::warn!(%error, "模型信号状态写入失败，本轮按模型不可用处理");
@@ -7897,15 +7942,48 @@ impl EngineRuntime {
             return model_unavailable("没有 active 模型版本");
         };
         let full_version = format!("{}-{}", version.model_name, version.version);
-        let model_params_json =
-            serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(&version.manifest_json)
-                .ok()
-                .filter(|manifest| !manifest.parameters.is_empty())
-                .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
+        let manifest =
+            serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(&version.manifest_json).ok();
+        let model_params_json = manifest
+            .as_ref()
+            .filter(|manifest| !manifest.parameters.is_empty())
+            .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
         let binary = PathBuf::from(&version.binary_path);
         if !binary.is_file() {
             return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
         }
+        // 声明式插件：版本目录内的 plugins.json；没有则只有内置的 8 因子与 14 策略。
+        let plugins_path = crate::signal_model::client::plugins_beside(&binary);
+        if let Some(path) = &plugins_path {
+            tracing::info!(plugins = %path.display(), "模型声明式插件已启用");
+        }
+        let weights_path = match manifest
+            .as_ref()
+            .and_then(|manifest| manifest.weights.as_ref())
+        {
+            Some(reference) => {
+                let Some(directory) = binary.parent() else {
+                    return model_unavailable("模型路径没有父目录，无法定位权重");
+                };
+                let path = directory.join(&reference.file);
+                if let Err(error) = verify_model_weights(&path, &reference.sha256) {
+                    return model_unavailable(format!("模型权重校验失败: {error}"));
+                }
+                Some(path)
+            }
+            None => None,
+        };
+        // 权重文件被进化流程替换后，指纹变化触发重启，让模型进程加载新权重。
+        let weights_fingerprint = weights_path
+            .as_deref()
+            .and_then(crate::signal_model::client::file_fingerprint);
+        // 联网：把当前模式的公开行情地址交给模型进程，由它后台刷新标的市场状态。
+        let market = self
+            .db
+            .setting("data")
+            .ok()
+            .flatten()
+            .and_then(|data| crate::signal_model::client::market_endpoints(&data, mode));
         let strategy = self
             .db
             .setting("strategy")
@@ -7933,7 +8011,7 @@ impl EngineRuntime {
             .load_universe_extras(mode, provider, &snapshot.markets)
             .await;
         let as_of = crate::now_millis();
-        let build = match crate::signal_model::adapter::build_frame(
+        let mut build = match crate::signal_model::adapter::build_frame(
             as_of,
             "live",
             &snapshot.markets,
@@ -7947,6 +8025,23 @@ impl EngineRuntime {
             Ok(build) => build,
             Err(error) => return model_unavailable(format!("特征帧构建失败: {error}")),
         };
+        // 扩展输入：订单流/新闻/清算/宏观，与多策略评估同源；采集失败不影响主流程。
+        if let Ok(conn) = self.db.conn.lock() {
+            let stats = crate::signal_model::extras::apply_live_extras(
+                &conn,
+                &strategy,
+                &timeframe,
+                &snapshot.markets,
+                as_of,
+                &mut build.frame,
+            );
+            tracing::debug!(
+                market_keys = stats.market_keys,
+                symbols = stats.symbols,
+                footprint_symbols = stats.footprint_symbols,
+                "模型帧扩展输入已写入"
+            );
+        }
         if build.dropped_future_bars > 0 {
             tracing::warn!(
                 dropped = build.dropped_future_bars,
@@ -7962,7 +8057,12 @@ impl EngineRuntime {
         self.persist_feature_frame(mode, &build, decision_ms);
         let mut guard = self.model_client.lock().await;
         let restart = guard.as_ref().is_none_or(|client| {
-            client.version() != full_version || client.params_json() != model_params_json.as_deref()
+            client.version() != full_version
+                || client.params_json() != model_params_json.as_deref()
+                || client.weights_path() != weights_path.as_deref()
+                || client.plugins_path() != plugins_path.as_deref()
+                || client.market() != market.as_ref()
+                || client.weights_fingerprint() != weights_fingerprint.as_deref()
         });
         if restart {
             if let Some(mut old) = guard.take() {
@@ -7973,6 +8073,9 @@ impl EngineRuntime {
                 full_version.clone(),
                 crate::signal_model::client::DEFAULT_TIMEOUT,
                 model_params_json,
+                weights_path.clone(),
+                plugins_path.clone(),
+                market.clone(),
             ) {
                 Ok(client) => *guard = Some(client),
                 Err(error) => {
@@ -8477,6 +8580,126 @@ impl EngineRuntime {
         });
     }
 
+
+    /// 权重进化：每小时评估一次触发条件；触发且没有任务在跑时，后台启动编排脚本
+    /// （导出 → 重训 → 门禁 → 通过才换权重）。任务登记与权重替换都由脚本完成。
+    fn maybe_evolve_weights(&self, mode: &str) {
+        const CHECK_INTERVAL_SEC: i64 = 3_600;
+        const LOCK_STALE_SEC: u64 = 6 * 3_600;
+        let script = std::env::var("NQ_EVOLVE_SCRIPT")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nanoquant-training/evolve_weights.py")
+            });
+        if !script.is_file() {
+            return;
+        }
+        let work = std::env::var("NQ_EVOLVE_WORK_DIR")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                script
+                    .parent()
+                    .map(|parent| parent.join("evolution"))
+                    .unwrap_or_else(|| PathBuf::from("evolution"))
+            });
+        if lock_is_fresh(&work.join("evolution.lock"), LOCK_STALE_SEC) {
+            return;
+        }
+        let reasons = {
+            let Ok(conn) = self.db.conn.lock() else {
+                return;
+            };
+            let now = crate::now();
+            let last_check: Option<i64> = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='evolution.last_check_at'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|raw| raw.parse().ok());
+            if last_check.is_some_and(|ts| now.saturating_sub(ts) < CHECK_INTERVAL_SEC) {
+                return;
+            }
+            let _ = upsert_state(&conn, "evolution.last_check_at", &now.to_string());
+            if crate::signal_model::evolve::ensure_tables(&conn).is_err() {
+                return;
+            }
+            let Ok(mut state) = crate::signal_model::evolve::load_state(&conn) else {
+                return;
+            };
+            let since_sec = state.last_run_ms.div_euclid(1_000);
+            state.closed_trades_since_last = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL AND closed_at > ?1",
+                    rusqlite::params![since_sec],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let equity = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key=?1",
+                    [format!("snapshot.{mode}")],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|value| value["account"]["equity"].as_f64())
+                .unwrap_or(0.0);
+            let peak: f64 = conn
+                .query_row(
+                    "SELECT value FROM engine_state WHERE key='equity_peak'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(0.0);
+            if peak > 0.0 && equity > 0.0 {
+                state.last_drawdown_pct = ((peak - equity) / peak * 100.0).max(0.0);
+            }
+            if let Ok(Some((version, _))) = crate::signal_model::registry::active(&conn, MODEL_NAME) {
+                state.active_version = format!("{}-{}", version.model_name, version.version);
+            }
+            let drift = crate::signal_model::evolve::DriftSnapshot {
+                alert: state.last_drift_alert,
+                ece: state.last_ece,
+            };
+            crate::signal_model::evolve::evaluate_triggers(
+                &state,
+                crate::now_millis(),
+                &drift,
+                &crate::signal_model::evolve::EvolutionConfig::default(),
+            )
+        };
+        if reasons.is_empty() {
+            return;
+        }
+        let python = std::env::var("NQ_EVOLVE_PYTHON").unwrap_or_else(|_| "python".to_string());
+        let mut command = std::process::Command::new(python);
+        command
+            .arg(&script)
+            .env("NQ_BIN", std::env::current_exe().unwrap_or_default())
+            .env("NQ_WORK_DIR", &work)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // 低优先级 + 独立进程组：训练不抢占交易引擎，也不随引擎退出而中断。
+            command.creation_flags(0x0000_4000 | 0x0000_0200);
+        }
+        match command.spawn() {
+            Ok(_) => tracing::info!(?reasons, script = %script.display(), "权重进化已后台启动"),
+            Err(error) => tracing::warn!(%error, "权重进化启动失败"),
+        }
+    }
+
     async fn sync_exchange(&self) -> Result<(String, Vec<LivePlan>), String> {
         let engine = self
             .db
@@ -8738,6 +8961,7 @@ impl EngineRuntime {
                     }
                     if outcome.is_ok() {
                         self.maybe_generate_model(&mode).await;
+                        self.maybe_evolve_weights(&mode);
                     }
                     outcome
                 }
@@ -9099,6 +9323,15 @@ fn record_regimes(
         ),
     }
     Ok(())
+}
+
+/// 锁文件是否仍在有效期内（存在且未过期）。
+fn lock_is_fresh(path: &Path, stale_sec: u64) -> bool {
+    path.metadata()
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|age| age.as_secs() < stale_sec)
 }
 
 fn upsert_state(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {

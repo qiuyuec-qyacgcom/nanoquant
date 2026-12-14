@@ -80,6 +80,18 @@ struct RunRequest {
     take_profit_pct: f64,
     #[serde(default)]
     take_profit_rr: f64,
+    #[serde(default = "default_max_stop_margin_loss")]
+    max_stop_margin_loss_pct: f64,
+    #[serde(default)]
+    max_trade_risk_pct: f64,
+    #[serde(default)]
+    max_portfolio_risk_pct: f64,
+    #[serde(default)]
+    symbol_cooldown_bars: usize,
+    #[serde(default)]
+    min_signal_margin: f64,
+    #[serde(default)]
+    btc_trend_filter: bool,
     #[serde(default)]
     costs: Option<Costs>,
     #[serde(default)]
@@ -319,6 +331,56 @@ pub(crate) fn load_dataset(
         .with_universe(universe))
 }
 
+/// 按显式区间加载某个周期的 K 线，供路径模拟等需要跨月高频数据的场景使用。
+///
+/// 与 `load_dataset` 不同：不做「最近 N 根」截断，也不构造 4h/1d/资金费，
+/// 只返回区间内的原始 bar。
+pub(crate) fn load_bars_window(
+    conn: &rusqlite::Connection,
+    symbols: &[String],
+    timeframe: &str,
+    start_ts: i64,
+    end_ts: i64,
+) -> Result<Dataset, String> {
+    let step = crate::history::interval_ms(timeframe)
+        .ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
+    let mut bars = BTreeMap::new();
+    for symbol in symbols {
+        let expected = ((end_ts - start_ts) / step).max(1) as usize + 8;
+        let candles = crate::market_store::load_candles_between(
+            conn,
+            symbol,
+            timeframe,
+            start_ts,
+            end_ts,
+            expected.max(64),
+        )?;
+        if candles.is_empty() {
+            continue;
+        }
+        let converted: Vec<Bar> = candles
+            .into_iter()
+            .map(|candle| Bar {
+                open_time: candle.close_time - step + 1,
+                close_time: candle.close_time,
+                open: candle.open,
+                high: candle.high,
+                low: candle.low,
+                close: candle.close,
+                volume: candle.volume,
+            })
+            .collect();
+        bars.insert(symbol.clone(), converted);
+    }
+    if bars.is_empty() {
+        return Err("所选区间没有任何 K 线".into());
+    }
+    Ok(Dataset::new(
+        Dataset::build_meta("binance", timeframe, start_ts, end_ts, "market_candles"),
+        bars,
+    ))
+}
+
 fn valid_run_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -378,6 +440,10 @@ fn resolve_symbols(db: &Db, requested: &[String]) -> Result<Vec<String>, ApiErro
     Ok(values)
 }
 
+fn default_max_stop_margin_loss() -> f64 {
+    100.0
+}
+
 fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
     RunConfig {
         symbols,
@@ -393,10 +459,27 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         global_stop_pct: request.global_stop_pct,
         take_profit_pct: request.take_profit_pct,
         take_profit_rr: request.take_profit_rr,
+        max_stop_margin_loss_pct: request.max_stop_margin_loss_pct,
+        max_trade_risk_pct: request.max_trade_risk_pct,
+        max_portfolio_risk_pct: request.max_portfolio_risk_pct,
+        symbol_cooldown_bars: request.symbol_cooldown_bars,
+        min_signal_margin: request.min_signal_margin,
+        btc_trend_filter: request.btc_trend_filter,
+        model_veto_threshold: 0.0,
+        model_flat_veto: 0.0,
+        flat_prob_path: None,
+        meta_prob_path: None,
+        meta_min_prob: 0.0,
+        flat_size_alpha: 0.0,
+        disabled_families: Vec::new(),
+        family_regime_weights: BTreeMap::new(),
+        family_condition_weights: BTreeMap::new(),
+        signal_snapshot_path: None,
         costs: request.costs.clone().unwrap_or_default(),
         execution: request.execution.clone().unwrap_or_default(),
         model_version: request.model_version.clone(),
         model_params: Default::default(),
+        model_weights_path: None,
         entry_mode: request.entry_mode,
         allow_partial_universe: request.allow_partial_universe,
         decision_interval: request.decision_interval.max(1),
@@ -427,7 +510,7 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
     }
     let symbols = resolve_symbols(db, &request.symbols)?;
     let config = config_from(request, symbols.clone());
-    let dataset = {
+    let mut dataset = {
         let conn = db.lock();
         load_dataset(
             &conn,
@@ -438,6 +521,7 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
         )
         .map_err(bad)?
     };
+    attach_context(&mut dataset, db);
     Ok((dataset, config))
 }
 
@@ -718,3 +802,12 @@ async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {
 
 /// 让 clippy 知道时间单位常量被有意保留给后续 walk-forward。
 const _: Duration = Duration::from_secs(1);
+
+/// 给数据集挂上上下文历史读取器：回测帧按 `as_of` 取扩展输入（上下文历史 + 新闻）。
+pub(crate) fn attach_context(dataset: &mut Dataset, db: &crate::db::Db) {
+    dataset.context_loader = Some(crate::backtest::data::ContextLoaderHandle::new(
+        std::sync::Arc::new(crate::signal_model::context_history::DbContextLoader::new(
+            db.conn.clone(),
+        )),
+    ));
+}

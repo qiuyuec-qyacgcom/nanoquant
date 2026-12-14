@@ -99,6 +99,8 @@ pub fn timeout_error(message: impl Into<String>) -> ModelError {
 #[cfg(test)]
 pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
     FeatureFrame {
+        footprints: Default::default(),
+        extras: Default::default(),
         as_of,
         mode: "live".into(),
         symbols: vec![nanoquant_model_sdk::SymbolFeatures {
@@ -141,6 +143,7 @@ mod tests {
             as_of,
             model_version: "nq-qxqy-1.0.0".into(),
             signals: vec![Signal {
+                plan: None,
                 symbol: "BTCUSDT".into(),
                 action: Action::Flat,
                 score: 0.5,

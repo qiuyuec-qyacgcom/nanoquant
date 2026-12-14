@@ -400,7 +400,7 @@ fn create_backup_inner(
         .into_iter()
         .filter(|table| BACKUP_TABLES.contains(&table.as_str()))
         .collect();
-    let files: Vec<String> = input.files.unwrap_or_default();
+    let files: Vec<String> = input.files.unwrap_or_else(|| default_model_files(&db));
     let started = crate::now_millis();
     let ts = started / 1000;
     drop(conn);
@@ -702,6 +702,7 @@ fn restore_inner(
         .unwrap_or(Value::Null);
     let restore_settings = input["restore_settings"].as_bool().unwrap_or(true);
     let restore_tables = input["restore_tables"].as_bool().unwrap_or(true);
+    let restore_files = input["restore_files"].as_bool().unwrap_or(true);
     let mut restored = Map::new();
     let mut conn = db.lock();
     let tx = conn
@@ -755,6 +756,38 @@ fn restore_inner(
     tx.commit()
         .map_err(|error| bad(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     drop(conn);
+    if restore_files {
+        let home = home_dir(&db);
+        for relative in manifest["files"].as_array().into_iter().flatten() {
+            let Some(relative) = relative.as_str() else {
+                continue;
+            };
+            if !is_model_backup_file(relative) {
+                continue;
+            }
+            let Some(entry) = archive::find(&entries, &format!("files/{relative}")) else {
+                continue;
+            };
+            let Some(path) = safe_join(&home, relative) else {
+                continue;
+            };
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    bad(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("创建权重目录失败: {error}"),
+                    )
+                })?;
+            }
+            std::fs::write(&path, &entry.data).map_err(|error| {
+                bad(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("还原权重文件 {relative} 失败: {error}"),
+                )
+            })?;
+            restored.insert(format!("files:{relative}"), json!(entry.data.len()));
+        }
+    }
     state.events.record(
         "warn",
         "backup",
@@ -905,6 +938,20 @@ fn usage(db: &Db) -> (i64, i64) {
         }
     }
     (files, bytes)
+}
+
+/// 只有模型版本目录里的权重和 manifest 允许自动备份/恢复。
+fn is_model_backup_file(relative: &str) -> bool {
+    let relative = relative.replace('\\', "/");
+    relative.starts_with("data/models/")
+        && (relative.ends_with("/weights.json") || relative.ends_with("/manifest.json"))
+}
+
+fn default_model_files(db: &Db) -> Vec<String> {
+    list_files(db, false)
+        .into_iter()
+        .filter(|relative| is_model_backup_file(relative))
+        .collect()
 }
 
 fn list_files(db: &Db, include_logs: bool) -> Vec<String> {
@@ -1851,6 +1898,24 @@ mod tests {
         );
         drop(conn);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_model_weight_and_manifest_files_are_restorable() {
+        assert!(is_model_backup_file(
+            "data/models/nq-qxqy/1.0.1/weights.json"
+        ));
+        assert!(is_model_backup_file(
+            "data/models/nq-qxqy/1.0.1/manifest.json"
+        ));
+        assert!(!is_model_backup_file(
+            "data/models/nq-qxqy/1.0.1/source.tar.gz"
+        ));
+        assert!(!is_model_backup_file("data/backups/weights.json"));
+        assert!(!is_model_backup_file("../weights.json"));
+        assert!(!is_model_backup_file(
+            "data/models/nq-qxqy/1.0.1/other.json"
+        ));
     }
 
     fn test_state(db: Db) -> AppState {

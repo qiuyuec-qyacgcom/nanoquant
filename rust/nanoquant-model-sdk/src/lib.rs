@@ -57,7 +57,6 @@ pub struct Bar {
     pub close: f64,
     /// 基础资产成交量（例如 BTC 数量）。
     pub volume: f64,
-
 }
 
 impl Bar {
@@ -75,7 +74,6 @@ impl Bar {
             ("low", self.low),
             ("close", self.close),
             ("volume", self.volume),
-
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(ModelError::invalid_frame(format!(
@@ -94,6 +92,17 @@ impl Bar {
         }
         Ok(())
     }
+}
+
+/// 一个价格档位上的主动买卖成交额（订单流 footprint）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FootprintLevel {
+    /// 档位价格，USDT。
+    pub price: f64,
+    /// 该档位主动买入成交额，USD。
+    pub buy_usd: f64,
+    /// 该档位主动卖出成交额，USD。
+    pub sell_usd: f64,
 }
 
 /// 单标的特征。多周期 K 线均只包含已收盘 bar。
@@ -150,7 +159,10 @@ impl SymbolFeatures {
         ] {
             for bar in bars {
                 bar.validate().map_err(|error| {
-                    ModelError::invalid_frame(format!("{} {timeframe}: {}", self.symbol, error.message))
+                    ModelError::invalid_frame(format!(
+                        "{} {timeframe}: {}",
+                        self.symbol, error.message
+                    ))
                 })?;
             }
         }
@@ -161,16 +173,36 @@ impl SymbolFeatures {
             self.funding_percentile,
             Some((0.0, 1.0)),
         )?;
-        check_optional_range(&self.symbol, "open_interest", self.open_interest, Some((0.0, f64::MAX)))?;
-        check_optional_range(&self.symbol, "book_imbalance", self.book_imbalance, Some((-1.0, 1.0)))?;
+        check_optional_range(
+            &self.symbol,
+            "open_interest",
+            self.open_interest,
+            Some((0.0, f64::MAX)),
+        )?;
+        check_optional_range(
+            &self.symbol,
+            "book_imbalance",
+            self.book_imbalance,
+            Some((-1.0, 1.0)),
+        )?;
         check_optional_range(
             &self.symbol,
             "taker_buy_sell_delta",
             self.taker_buy_sell_delta,
             Some((-1.0, 1.0)),
         )?;
-        check_optional_range(&self.symbol, "spread_bps", self.spread_bps, Some((0.0, f64::MAX)))?;
-        check_optional_range(&self.symbol, "depth_usd", self.depth_usd, Some((0.0, f64::MAX)))?;
+        check_optional_range(
+            &self.symbol,
+            "spread_bps",
+            self.spread_bps,
+            Some((0.0, f64::MAX)),
+        )?;
+        check_optional_range(
+            &self.symbol,
+            "depth_usd",
+            self.depth_usd,
+            Some((0.0, f64::MAX)),
+        )?;
         check_optional_range(
             &self.symbol,
             "quote_volume_24h",
@@ -183,7 +215,12 @@ impl SymbolFeatures {
             self.cross_section_rank,
             Some((0.0, 1.0)),
         )?;
-        check_optional_range(&self.symbol, "cross_section_zscore", self.cross_section_zscore, None)?;
+        check_optional_range(
+            &self.symbol,
+            "cross_section_zscore",
+            self.cross_section_zscore,
+            None,
+        )?;
         if let Some(days) = self.listing_age_days {
             if days < 0 {
                 return Err(ModelError::invalid_frame(format!(
@@ -206,7 +243,9 @@ fn check_optional_range(
         return Ok(());
     };
     if !value.is_finite() {
-        return Err(ModelError::invalid_frame(format!("{symbol} {name} 非有限值")));
+        return Err(ModelError::invalid_frame(format!(
+            "{symbol} {name} 非有限值"
+        )));
     }
     if let Some((min, max)) = range {
         if value < min || value > max {
@@ -259,6 +298,11 @@ impl MarketContext {
     }
 }
 
+/// `FeatureFrame::extras` 中承载市场级输入的保留键。
+pub const MARKET_EXTRAS_KEY: &str = "__market__";
+/// 单标的 footprint 的最大档位数；超出视为帧异常。
+pub const MAX_FOOTPRINT_LEVELS: usize = 64;
+
 /// 特征帧：主进程 -> 模型进程。
 ///
 /// `as_of` 是点时数据的唯一基准；任何晚于 `as_of` 的 bar 都属于未来数据。
@@ -272,6 +316,15 @@ pub struct FeatureFrame {
     pub symbols: Vec<SymbolFeatures>,
     /// 全市场上下文。
     pub market: MarketContext,
+    /// 扩展输入：`标的符号 → 键 → 数值`；市场级输入放在保留键 [`MARKET_EXTRAS_KEY`] 下。
+    ///
+    /// 承载策略/因子插件需要、但无法由 `SymbolFeatures` 表达的上下文（如 VPIN、
+    /// 清算流、新闻、宏观、盘口墙）。缺失键一律按 `None` 处理，不得当作 0。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<String, BTreeMap<String, f64>>,
+    /// 标的级订单流 footprint：`标的符号 → 价格档位`（可选，按主动成交额降序）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub footprints: BTreeMap<String, Vec<FootprintLevel>>,
 }
 
 impl FeatureFrame {
@@ -315,8 +368,61 @@ impl FeatureFrame {
             }
         }
         self.market.validate()?;
+        for (key, values) in &self.extras {
+            if key.trim().is_empty() {
+                return Err(ModelError::invalid_frame("extras 含空键"));
+            }
+            for (name, value) in values {
+                if name.trim().is_empty() || !value.is_finite() {
+                    return Err(ModelError::invalid_frame(format!(
+                        "extras {key}.{name} 非法"
+                    )));
+                }
+            }
+        }
+        for (key, levels) in &self.footprints {
+            if key.trim().is_empty() {
+                return Err(ModelError::invalid_frame("footprints 含空键"));
+            }
+            if levels.len() > MAX_FOOTPRINT_LEVELS {
+                return Err(ModelError::invalid_frame(format!(
+                    "footprints {key} 档位过多: {} > {MAX_FOOTPRINT_LEVELS}",
+                    levels.len()
+                )));
+            }
+            for level in levels {
+                if !level.price.is_finite()
+                    || level.price <= 0.0
+                    || !level.buy_usd.is_finite()
+                    || level.buy_usd < 0.0
+                    || !level.sell_usd.is_finite()
+                    || level.sell_usd < 0.0
+                {
+                    return Err(ModelError::invalid_frame(format!(
+                        "footprints {key} 档位非法"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
+}
+
+/// 交易计划：模型给出的入场价、目标价、预期到达时间与时机分。
+///
+/// 只在方向性信号上出现；`flat` 信号不带计划。价格单位与 `invalidation_price` 一致（USDT）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TradePlan {
+    /// 建议入场价（限价）；允许等于现价（市价入场）。
+    pub entry_price: f64,
+    /// 目标价；多头高于入场价，空头低于入场价。
+    pub target_price: f64,
+    /// 预期到达目标价的 bar 数，至少 1。
+    pub expected_hold_bars: i64,
+    /// 时机分 `[0,1]`：现在入场相对等待的优势。
+    pub timing_score: f64,
+    /// 计划盈亏比：目标距离 / 止损距离。
+    pub reward_risk: f64,
 }
 
 /// 单标的信号。方向、评分与风险建议均由模型给出，风险层保留裁剪权。
@@ -340,6 +446,9 @@ pub struct Signal {
     pub max_hold_minutes: i64,
     /// 因子评分：`(因子名, score)`，score ∈ `[-1,1]`。
     pub factor_scores: Vec<(String, f64)>,
+    /// 交易计划（可选）：旧模型与旧权重不产出该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<TradePlan>,
 }
 
 impl Signal {
@@ -395,6 +504,58 @@ impl Signal {
                     "{} factor {name} score 越界: {score}",
                     self.symbol
                 )));
+            }
+        }
+        match (&self.plan, self.action) {
+            (None, _) => {}
+            (Some(_), Action::Flat) => {
+                return Err(ModelError::invalid_output(format!(
+                    "{} flat 信号不应带交易计划",
+                    self.symbol
+                )));
+            }
+            (Some(plan), _) => {
+                if !plan.entry_price.is_finite() || plan.entry_price <= 0.0 {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} plan.entry_price 必须为正",
+                        self.symbol
+                    )));
+                }
+                if !plan.target_price.is_finite() || plan.target_price <= 0.0 {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} plan.target_price 必须为正",
+                        self.symbol
+                    )));
+                }
+                if plan.expected_hold_bars < 1 {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} plan.expected_hold_bars 必须 ≥ 1",
+                        self.symbol
+                    )));
+                }
+                if !(0.0..=1.0).contains(&plan.timing_score) {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} plan.timing_score 越界",
+                        self.symbol
+                    )));
+                }
+                if !plan.reward_risk.is_finite() || plan.reward_risk <= 0.0 {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} plan.reward_risk 必须为正",
+                        self.symbol
+                    )));
+                }
+                let geometry_ok = if self.action == Action::Long {
+                    plan.target_price > plan.entry_price && self.invalidation_price < plan.entry_price
+                } else {
+                    plan.target_price < plan.entry_price && self.invalidation_price > plan.entry_price
+                };
+                if !geometry_ok {
+                    return Err(ModelError::invalid_output(format!(
+                        "{} 计划几何与方向不一致",
+                        self.symbol
+                    )));
+                }
             }
         }
         Ok(())
@@ -469,7 +630,6 @@ pub struct ReviewReply {
     pub action: String,
     pub reason: String,
     #[serde(default)]
-
     pub invalidation_price: Option<f64>,
     #[serde(default)]
     pub valid_bars: Option<i64>,
@@ -552,6 +712,43 @@ impl fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
+/// 模型权重文件引用；权重本体放在模型版本目录，不塞进 manifest。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelWeightsRef {
+    /// 版本目录内的文件名，例如 `weights.json`；不允许路径分隔符。
+    pub file: String,
+    /// 权重文件内容的 SHA256，小写十六进制。
+    pub sha256: String,
+    /// 权重格式标识，例如 `nq-seq-tcn-v1`。
+    pub format: String,
+}
+
+impl ModelWeightsRef {
+    pub fn validate(&self) -> Result<(), ModelError> {
+        let file = self.file.trim();
+        if file.is_empty()
+            || file == "."
+            || file == ".."
+            || file.contains('/')
+            || file.contains('\\')
+        {
+            return Err(ModelError::invalid_output(
+                "weights.file 必须是版本目录内的文件名",
+            ));
+        }
+        let sha = self.sha256.trim();
+        if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ModelError::invalid_output(
+                "weights.sha256 必须是 64 位十六进制",
+            ));
+        }
+        if self.format.trim().is_empty() {
+            return Err(ModelError::invalid_output("weights.format 为空"));
+        }
+        Ok(())
+    }
+}
+
 /// 模型版本 manifest，存放在模型目录与 `model_versions.manifest_json`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelManifest {
@@ -572,6 +769,9 @@ pub struct ModelManifest {
     pub dependencies: Vec<String>,
     /// 模型参数（此前 AI 可调的 `strategy` 字段），不包含全局风控。
     pub parameters: BTreeMap<String, f64>,
+    /// 可选权重文件引用；旧 manifest 缺省为 `None`。
+    #[serde(default)]
+    pub weights: Option<ModelWeightsRef>,
 }
 
 impl ModelManifest {
@@ -602,6 +802,9 @@ impl ModelManifest {
                 "manifest entrypoint 不允许包含路径",
             ));
         }
+        if let Some(weights) = &self.weights {
+            weights.validate()?;
+        }
         Ok(())
     }
 }
@@ -629,12 +832,13 @@ mod tests {
             low: close - 1.0,
             close,
             volume: 10.0,
-
         }
     }
 
     fn frame(as_of: i64) -> FeatureFrame {
         FeatureFrame {
+            footprints: Default::default(),
+            extras: Default::default(),
             as_of,
             mode: "live".into(),
             symbols: vec![SymbolFeatures {
@@ -678,7 +882,9 @@ mod tests {
     #[test]
     fn future_bar_is_rejected() {
         let mut frame = frame(1_800_000_000_000);
-        frame.symbols[0].candles_1h.push(bar(frame.as_of + 1, 101.0));
+        frame.symbols[0]
+            .candles_1h
+            .push(bar(frame.as_of + 1, 101.0));
         let error = frame.validate().unwrap_err();
         assert_eq!(error.code, ModelErrorCode::InvalidFrame);
         assert!(error.message.contains("未来 bar"));
@@ -687,6 +893,7 @@ mod tests {
     #[test]
     fn out_of_range_scores_are_rejected() {
         let signal = Signal {
+            plan: None,
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 1.5,
@@ -706,6 +913,7 @@ mod tests {
     #[test]
     fn flat_signal_allows_zero_protection_fields() {
         let signal = Signal {
+            plan: None,
             symbol: "BTCUSDT".into(),
             action: Action::Flat,
             score: 0.9,
@@ -748,10 +956,236 @@ mod tests {
             entrypoint: "../evil".into(),
             dependencies: vec!["serde".into()],
             parameters: BTreeMap::new(),
+            weights: None,
         };
         assert_eq!(
             manifest.validate().unwrap_err().code,
             ModelErrorCode::InvalidOutput
         );
+    }
+
+    #[test]
+    fn manifest_weights_are_optional_and_validated() {
+        let mut manifest = ModelManifest {
+            model_name: "nq-qxqy".into(),
+            role: "signal_generation".into(),
+            version: "1.0.0".into(),
+            sdk_version: SDK_VERSION.into(),
+            description: "test".into(),
+            entrypoint: "nq-signal-model".into(),
+            dependencies: vec!["serde".into()],
+            parameters: BTreeMap::new(),
+            weights: None,
+        };
+        assert!(manifest.validate().is_ok());
+
+        manifest.weights = Some(ModelWeightsRef {
+            file: "weights.json".into(),
+            sha256: "a".repeat(64),
+            format: "nq-seq-tcn-v1".into(),
+        });
+        assert!(manifest.validate().is_ok());
+
+        manifest.weights = Some(ModelWeightsRef {
+            file: "../weights.json".into(),
+            sha256: "a".repeat(64),
+            format: "nq-seq-tcn-v1".into(),
+        });
+        assert_eq!(
+            manifest.validate().unwrap_err().code,
+            ModelErrorCode::InvalidOutput
+        );
+
+        manifest.weights = Some(ModelWeightsRef {
+            file: "weights.json".into(),
+            sha256: "not-a-sha".into(),
+            format: "nq-seq-tcn-v1".into(),
+        });
+        assert_eq!(
+            manifest.validate().unwrap_err().code,
+            ModelErrorCode::InvalidOutput
+        );
+    }
+
+    fn long_signal_with_plan(plan: Option<TradePlan>) -> Signal {
+        Signal {
+            symbol: "BTCUSDT".into(),
+            action: Action::Long,
+            score: 0.7,
+            expected_edge_bps: 12.0,
+            horizon_bars: 8,
+            stop_distance_pct: 1.5,
+            invalidation_price: 98.5,
+            max_hold_minutes: 480,
+            factor_scores: vec![("trend".into(), 0.8)],
+            plan,
+        }
+    }
+
+    fn valid_plan() -> TradePlan {
+        TradePlan {
+            entry_price: 100.0,
+            target_price: 103.0,
+            expected_hold_bars: 5,
+            timing_score: 0.6,
+            reward_risk: 2.0,
+        }
+    }
+
+    #[test]
+    fn plan_is_optional_and_backward_compatible() {
+        // 旧 JSON 没有 plan 字段时必须照常反序列化。
+        let json = r#"{"symbol":"BTCUSDT","action":"long","score":0.7,"expected_edge_bps":12.0,
+            "horizon_bars":8,"stop_distance_pct":1.5,"invalidation_price":98.5,
+            "max_hold_minutes":480,"factor_scores":[["trend",0.8]]}"#;
+        let signal: Signal = serde_json::from_str(json).unwrap();
+        assert!(signal.plan.is_none());
+        assert!(signal.validate().is_ok());
+        // 没有计划时序列化不应出现 plan 键。
+        let text = serde_json::to_string(&signal).unwrap();
+        assert!(!text.contains("\"plan\""), "{text}");
+    }
+
+    #[test]
+    fn valid_plan_passes_and_roundtrips() {
+        let signal = long_signal_with_plan(Some(valid_plan()));
+        assert!(signal.validate().is_ok());
+        let decoded: Signal = serde_json::from_str(&serde_json::to_string(&signal).unwrap()).unwrap();
+        assert_eq!(decoded, signal);
+    }
+
+    #[test]
+    fn plan_geometry_must_match_direction() {
+        let mut plan = valid_plan();
+        plan.target_price = 99.0; // 多头目标低于入场
+        let error = long_signal_with_plan(Some(plan)).validate().unwrap_err();
+        assert!(error.message.contains("几何"), "{error}");
+
+        let mut plan = valid_plan();
+        plan.entry_price = 97.0; // 入场低于失效价
+        let error = long_signal_with_plan(Some(plan)).validate().unwrap_err();
+        assert!(error.message.contains("几何"), "{error}");
+
+        let mut short = long_signal_with_plan(Some(TradePlan {
+            entry_price: 100.0,
+            target_price: 97.0,
+            expected_hold_bars: 5,
+            timing_score: 0.6,
+            reward_risk: 2.0,
+        }));
+        short.action = Action::Short;
+        short.invalidation_price = 101.5;
+        assert!(short.validate().is_ok());
+    }
+
+    #[test]
+    fn plan_fields_are_range_checked() {
+        for mutate in [
+            (|plan: &mut TradePlan| plan.expected_hold_bars = 0) as fn(&mut TradePlan),
+            |plan| plan.timing_score = 1.5,
+            |plan| plan.reward_risk = 0.0,
+            |plan| plan.entry_price = f64::NAN,
+            |plan| plan.target_price = -1.0,
+        ] {
+            let mut plan = valid_plan();
+            mutate(&mut plan);
+            assert!(long_signal_with_plan(Some(plan)).validate().is_err());
+        }
+    }
+
+    #[test]
+    fn flat_signal_must_not_carry_plan() {
+        let mut signal = long_signal_with_plan(Some(valid_plan()));
+        signal.action = Action::Flat;
+        let error = signal.validate().unwrap_err();
+        assert!(error.message.contains("flat"), "{error}");
+    }
+
+    #[test]
+    fn frame_extras_roundtrip_and_validate() {
+        let mut frame = frame(1_800_000_000_000);
+        frame
+            .extras
+            .entry("BTCUSDT".into())
+            .or_default()
+            .insert("vpin".into(), 0.42);
+        frame
+            .extras
+            .entry(MARKET_EXTRAS_KEY.into())
+            .or_default()
+            .insert("fear_greed".into(), 55.0);
+        assert!(frame.validate().is_ok());
+        let decoded: FeatureFrame =
+            serde_json::from_str(&serde_json::to_string(&frame).unwrap()).unwrap();
+        assert_eq!(decoded, frame);
+
+        frame.extras.get_mut("BTCUSDT").unwrap().insert("vpin".into(), f64::INFINITY);
+        assert_eq!(
+            frame.validate().unwrap_err().code,
+            ModelErrorCode::InvalidFrame
+        );
+    }
+
+    #[test]
+    fn footprints_roundtrip_and_validate() {
+        let mut base = frame(1_800_000_000_000);
+        base.footprints.insert(
+            "BTCUSDT".into(),
+            vec![FootprintLevel {
+                price: 100.0,
+                buy_usd: 12_000.0,
+                sell_usd: 3_000.0,
+            }],
+        );
+        assert!(base.validate().is_ok());
+        let decoded: FeatureFrame =
+            serde_json::from_str(&serde_json::to_string(&base).unwrap()).unwrap();
+        assert_eq!(decoded, base);
+
+        for mutate in [
+            (|level: &mut FootprintLevel| level.price = 0.0) as fn(&mut FootprintLevel),
+            |level| level.buy_usd = -1.0,
+            |level| level.sell_usd = f64::NAN,
+        ] {
+            let mut bad = frame(1_800_000_000_000);
+            let mut level = FootprintLevel {
+                price: 100.0,
+                buy_usd: 1.0,
+                sell_usd: 1.0,
+            };
+            mutate(&mut level);
+            bad.footprints.insert("BTCUSDT".into(), vec![level]);
+            assert_eq!(bad.validate().unwrap_err().code, ModelErrorCode::InvalidFrame);
+        }
+
+        let mut many = frame(1_800_000_000_000);
+        many.footprints.insert(
+            "BTCUSDT".into(),
+            vec![
+                FootprintLevel {
+                    price: 100.0,
+                    buy_usd: 1.0,
+                    sell_usd: 1.0,
+                };
+                MAX_FOOTPRINT_LEVELS + 1
+            ],
+        );
+        assert!(many.validate().is_err());
+    }
+
+    #[test]
+    fn frame_without_footprints_omits_the_field() {
+        let frame = frame(1_800_000_000_000);
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(!text.contains("footprints"), "{text}");
+    }
+
+    #[test]
+    fn frame_without_extras_omits_the_field() {
+        let frame = frame(1_800_000_000_000);
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(!text.contains("extras"), "{text}");
+        let decoded: FeatureFrame = serde_json::from_str(&text).unwrap();
+        assert!(decoded.extras.is_empty());
     }
 }

@@ -160,6 +160,8 @@ pub fn build_frame(
         });
     }
     let frame = FeatureFrame {
+        footprints: Default::default(),
+        extras: Default::default(),
         as_of: as_of_ms,
         mode: mode.to_string(),
         symbols,
@@ -181,7 +183,8 @@ pub fn frame_hash(frame: &FeatureFrame) -> Result<String, String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn summary(symbol: &SymbolFeatures) -> serde_json::Value {
+/// 单标的的特征摘要；带上该标的的扩展输入与市场级扩展输入，便于事后审计与将来训练取数。
+fn summary(frame: &FeatureFrame, symbol: &SymbolFeatures) -> serde_json::Value {
     serde_json::json!({
         "symbol": symbol.symbol,
         "bars_1h": symbol.candles_1h.len(),
@@ -201,6 +204,9 @@ fn summary(symbol: &SymbolFeatures) -> serde_json::Value {
         "listing_age_days": symbol.listing_age_days,
         "cross_section_rank": symbol.cross_section_rank,
         "cross_section_zscore": symbol.cross_section_zscore,
+        "extras": frame.extras.get(&symbol.symbol),
+        "market_extras": frame.extras.get(nanoquant_model_sdk::MARKET_EXTRAS_KEY),
+        "footprint_levels": frame.footprints.get(&symbol.symbol).map(Vec::len),
     })
 }
 
@@ -254,7 +260,7 @@ pub fn persist(
             symbol.candles_1h.len(),
             symbol.candles_4h.len(),
             symbol.candles_1d.len(),
-            summary(symbol).to_string(),
+            summary(frame, symbol).to_string(),
             hash,
             now_sec
         ])

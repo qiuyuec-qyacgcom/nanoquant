@@ -246,6 +246,44 @@ pub(crate) fn load_candles(
     Ok(out)
 }
 
+/// 读回某个标的在指定区间内的 K 线，按 close_time 升序，最多 `limit` 根。
+///
+/// 与 `load_candles` 的区别：不是「最近 N 根」，而是严格按区间取，
+/// 5m 这类高频周期跨 45 天会超过 20000 根，必须用区间查询。
+pub(crate) fn load_candles_between(
+    conn: &Connection,
+    symbol: &str,
+    interval: &str,
+    start_ts: i64,
+    end_ts: i64,
+    limit: usize,
+) -> Result<Vec<CandleSnapshot>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT close_time, open, high, low, close, volume FROM market_candles \
+             WHERE symbol=?1 AND interval=?2 AND close_time>=?3 AND close_time<=?4 \
+             ORDER BY close_time ASC LIMIT ?5",
+        )
+        .map_err(|e| format!("准备读取行情失败: {e}"))?;
+    let rows = stmt
+        .query_map(
+            params![symbol, interval, start_ts, end_ts, limit as i64],
+            |r| {
+                Ok(CandleSnapshot {
+                    close_time: r.get(0)?,
+                    open: r.get(1)?,
+                    high: r.get(2)?,
+                    low: r.get(3)?,
+                    close: r.get(4)?,
+                    volume: r.get(5)?,
+                })
+            },
+        )
+        .map_err(|e| format!("读取行情失败: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("解析行情失败: {e}"))
+}
+
 /// 读回某个标的后于指定收盘时间的 K 线，按 close_time 升序，最多 `limit` 根。
 /// 影子回测必须从信号之后的第一根开始，不能只取“最新 N 根”，否则窗口会错位。
 pub(crate) fn load_candles_after(

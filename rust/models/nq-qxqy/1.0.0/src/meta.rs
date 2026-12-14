@@ -226,10 +226,7 @@ impl MetaParams {
         map.insert("max_hold_minutes".into(), self.max_hold_minutes as f64);
         for (row, regime) in REGIME_ROWS.iter().enumerate() {
             for (col, factor) in FACTOR_ORDER.iter().enumerate() {
-                map.insert(
-                    format!("weight.{regime}.{factor}"),
-                    self.weights[row][col],
-                );
+                map.insert(format!("weight.{regime}.{factor}"), self.weights[row][col]);
             }
         }
         for spec in TRAINABLE_PARAMS {
@@ -364,6 +361,7 @@ pub fn signal(symbol: &str, decision: &Decision) -> Signal {
 
 pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Signal {
     Signal {
+        plan: None,
         symbol: symbol.to_string(),
         action: decision.action,
         score: decision.score,

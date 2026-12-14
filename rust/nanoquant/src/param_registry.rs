@@ -105,6 +105,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "strategy_low_profit_threshold", -100.0, 100.0, 0.5),
     ("risk", "strategy_cooldown_minutes", 0.0, 1440.0, 5.0),
     ("risk", "min_notional_buffer", 1.0, 10.0, 0.01),
+    // 实盘开仓风险预算：按本次止损距离把名义额压到权益风险上限内；0 = 关闭。
+    ("risk", "max_trade_risk_pct", 0.0, 20.0, 0.5),
+    ("risk", "max_portfolio_risk_pct", 0.0, 40.0, 0.5),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
     // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。
@@ -621,10 +624,7 @@ mod tests {
         assert_eq!(defaults["symbol_scan"]["max_scan_symbols"], json!(0));
         assert_eq!(defaults["symbol_scan"]["min_listing_days"], json!(30));
         assert_eq!(defaults["symbol_scan"]["min_depth_usd"], json!(50000));
-        assert_eq!(
-            defaults["symbol_scan"]["min_resolved_samples"],
-            json!(20)
-        );
+        assert_eq!(defaults["symbol_scan"]["min_resolved_samples"], json!(20));
         assert_eq!(
             defaults["symbol_scan"]["universe_retention_days"],
             json!(365)

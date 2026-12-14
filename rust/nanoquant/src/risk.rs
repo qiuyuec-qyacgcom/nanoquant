@@ -127,6 +127,14 @@ pub fn global_gates(input: &RiskInput) -> Gate {
 pub struct SizeParams {
     pub margin_pct: f64,
     pub min_notional_buffer: f64,
+    /// 单笔最大权益风险（按止损距离计，%）；0 = 不限制。
+    pub max_trade_risk_pct: f64,
+    /// 全部持仓合计最大权益风险（%）；0 = 不限制。
+    pub max_portfolio_risk_pct: f64,
+    /// 本次开仓的止损距离（%）；<=0 时风险预算不生效。
+    pub stop_pct: f64,
+    /// 现有持仓已占用的权益风险（USDT），仅组合预算启用时使用。
+    pub existing_risk: f64,
 }
 
 /// 交易所按 `availableBalance` 校验初始保证金，留 10% 安全垫。
@@ -171,6 +179,22 @@ pub fn estimate_qty(
     }
     let margin_cap = equity * params.margin_pct / 100.0 * leverage;
     let mut notional = margin_cap;
+    // 风险预算（默认 0 关闭）：按止损距离把名义额压到权益风险上限内。
+    // 与回测 engine 同口径：notional = equity × risk_pct / stop_pct。
+    if params.stop_pct.is_finite() && params.stop_pct > 0.0 {
+        let stop_fraction = (params.stop_pct / 100.0).max(1e-6);
+        if params.max_trade_risk_pct.is_finite() && params.max_trade_risk_pct > 0.0 {
+            notional = notional.min(equity * params.max_trade_risk_pct / 100.0 / stop_fraction);
+        }
+        if params.max_portfolio_risk_pct.is_finite() && params.max_portfolio_risk_pct > 0.0 {
+            let allowed =
+                equity * params.max_portfolio_risk_pct / 100.0 - params.existing_risk.max(0.0);
+            if allowed <= 0.0 {
+                return (0.0, "组合风险预算已用尽".into());
+            }
+            notional = notional.min(allowed / stop_fraction);
+        }
+    }
 
     let mut affordable = 0.0;
     if let Some(available) = available {
@@ -261,6 +285,10 @@ mod tests {
         SizeParams {
             margin_pct: 50.0,
             min_notional_buffer: 1.05,
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 0.0,
+            stop_pct: 0.0,
+            existing_risk: 0.0,
         }
     }
 
@@ -287,6 +315,10 @@ mod tests {
         let params = SizeParams {
             margin_pct: 50.0,
             min_notional_buffer: 1.05,
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 0.0,
+            stop_pct: 0.0,
+            existing_risk: 0.0,
         };
         let (qty, _) = estimate_qty(10.0, 100.0, 1.0, &params, &filter(), None);
         assert!((qty - 0.053).abs() < 1e-9, "实际 {qty}");
@@ -304,10 +336,59 @@ mod tests {
         let params = SizeParams {
             margin_pct: 5.0,
             min_notional_buffer: 1.05,
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 0.0,
+            stop_pct: 0.0,
+            existing_risk: 0.0,
         };
         let (qty, note) = estimate_qty(10.0, 100.0, 1.0, &params, &filter(), None);
         assert_eq!(qty, 0.0);
         assert!(note.contains("不足"), "{note}");
+    }
+
+    #[test]
+    fn risk_budget_caps_notional_by_stop_distance() {
+        // 权益 100 × 50% × 10x = 500 名义额；单笔风险 2% / 止损 2% → 压到 100。
+        let params = SizeParams {
+            margin_pct: 50.0,
+            min_notional_buffer: 1.05,
+            max_trade_risk_pct: 2.0,
+            max_portfolio_risk_pct: 0.0,
+            stop_pct: 2.0,
+            existing_risk: 0.0,
+        };
+        let (qty, _) = estimate_qty(100.0, 100.0, 10.0, &params, &filter(), None);
+        assert!((qty - 1.0).abs() < 1e-9, "实际 {qty}");
+    }
+
+    #[test]
+    fn portfolio_risk_budget_can_reject_the_trade() {
+        let params = SizeParams {
+            margin_pct: 50.0,
+            min_notional_buffer: 1.05,
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 5.0,
+            stop_pct: 2.0,
+            existing_risk: 5.0,
+        };
+        let (qty, note) = estimate_qty(100.0, 100.0, 10.0, &params, &filter(), None);
+        assert_eq!(qty, 0.0);
+        assert!(note.contains("组合风险预算"), "{note}");
+    }
+
+    #[test]
+    fn disabled_risk_budget_keeps_legacy_sizing() {
+        // 预算关时 existing_risk 与 stop_pct 都不应影响结果。
+        let params = SizeParams {
+            margin_pct: 50.0,
+            min_notional_buffer: 1.05,
+            max_trade_risk_pct: 0.0,
+            max_portfolio_risk_pct: 0.0,
+            stop_pct: 2.0,
+            existing_risk: 999.0,
+        };
+        let (qty, _) = estimate_qty(100.0, 100.0, 10.0, &params, &filter(), None);
+        assert!((qty - 5.0).abs() < 1e-9, "实际 {qty}");
     }
 
     fn healthy() -> RiskInput {
