@@ -20,7 +20,7 @@ use crate::backtest::data::{Bar, Dataset, FlowPoint};
 use crate::backtest::{EntryMode, RunConfig};
 use crate::entry_strategies::{
     best, dedup_by_family, evaluate, EnsembleConfig, FactorSignal, FlowInput, MarketContextInput,
-    MarketRegime, ModelSignalInput, StrategyInput,
+    MarketRegime, ModelSignalInput, StrategyInput, StrategySignal,
 };
 use crate::providers::{candle_metrics, CandleSnapshot};
 use crate::score_calibration::{CalibrationCfg, ScoreCalibrator};
@@ -416,30 +416,35 @@ fn correlation_with_btc(
     crate::market_context::pearson(&returns, btc)
 }
 
-/// 生成 `as_of` 的 ensemble 信号；只返回通过门禁的胜出策略。
-pub(crate) fn signals_at(
-    dataset: &Dataset,
-    config: &RunConfig,
-    as_of: i64,
-) -> Result<BTreeMap<String, Signal>, String> {
-    let state = state_for(dataset, config);
-    let mut state = state
-        .lock()
-        .map_err(|_| "runtime replay 状态锁不可用".to_string())?;
-    let prepared = state.prepared.clone();
-    let mut snapshot_writer = config
-        .signal_snapshot_path
-        .as_deref()
-        .map(|path| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-        })
-        .transpose()
-        .map_err(|error| format!("打开信号快照文件失败: {error}"))?;
+/// 单个标的在一轮里的纯计算结果；不含校准器状态。
+struct SymbolWork {
+    symbol: String,
+    atr_pct: f64,
+    vol_ratio: f64,
+    quote_volume: f64,
+    funding_rate: Option<f64>,
+    oi_change_4h_pct: Option<f64>,
+    range_pos_24h: f64,
+    prior_24h_trend_pct: f64,
+    signals: Vec<StrategySignal>,
+    model: Option<Signal>,
+    snapshot_row: Option<Value>,
+}
 
-    let model_signals = crate::backtest::strategy::model_signals_at(dataset, config, as_of)?;
+/// 一轮（一个 `as_of`）的纯计算结果。
+struct RoundWork {
+    symbols: Vec<SymbolWork>,
+}
+
+/// 一轮里只读的配置：策略、校准、扫描闸门与入场闸门。
+struct RoundConfigs {
+    ensemble: EnsembleConfig,
+    calibration: CalibrationCfg,
+    scan_gates: crate::scan::ScanGates,
+    guard_cfg: crate::scan::EntryGuardCfg,
+}
+
+fn round_configs(config: &RunConfig) -> RoundConfigs {
     let mut strategy_cfg = crate::settings_api::defaults_of("strategy");
     if !config.disabled_families.is_empty() {
         strategy_cfg["ensemble"]["disabled_families"] =
@@ -455,58 +460,136 @@ pub(crate) fn signals_at(
             serde_json::to_value(&config.family_condition_weights)
                 .unwrap_or(serde_json::Value::Null);
     }
-    let ensemble = EnsembleConfig::from_strategy(&strategy_cfg);
-    if !ensemble.enabled {
-        return Ok(BTreeMap::new());
+    RoundConfigs {
+        ensemble: EnsembleConfig::from_strategy(&strategy_cfg),
+        calibration: CalibrationCfg::from_strategy(&strategy_cfg),
+        scan_gates: crate::scan::ScanGates {
+            atr_pct_min: crate::scan::ATR_PCT_MIN,
+            atr_pct_max: crate::scan::ATR_PCT_MAX,
+            volume_ratio_min: crate::scan::VOLUME_RATIO_MIN,
+            min_24h_quote_volume: crate::scan::MIN_24H_QUOTE_VOLUME,
+            spread_bps_max: crate::scan::SPREAD_BPS_MAX,
+            funding_veto_bps: crate::scan::FUNDING_VETO_BPS,
+        },
+        guard_cfg: crate::scan::EntryGuardCfg {
+            tradfi_entry_enabled: strategy_cfg["tradfi_entry_enabled"]
+                .as_bool()
+                .unwrap_or(false),
+            extreme_move_pct: strategy_cfg["entry_extreme_move_pct"]
+                .as_f64()
+                .unwrap_or(15.0)
+                .max(0.0),
+            chase_guard_enabled: strategy_cfg["entry_chase_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true),
+            chase_range_pos: strategy_cfg["entry_chase_range_pos"]
+                .as_f64()
+                .unwrap_or(0.75)
+                .clamp(0.5, 1.0),
+            chase_trend_pct: strategy_cfg["entry_chase_trend_pct"]
+                .as_f64()
+                .unwrap_or(5.0)
+                .max(0.0),
+            oi_surge_guard_enabled: strategy_cfg["oi_surge_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true),
+            oi_surge_4h_pct: strategy_cfg["oi_surge_4h_pct"]
+                .as_f64()
+                .unwrap_or(20.0)
+                .max(0.0),
+            top_ratio_guard_enabled: strategy_cfg["top_ratio_guard_enabled"]
+                .as_bool()
+                .unwrap_or(true),
+            top_ratio_short_low_pct: strategy_cfg["top_ratio_short_low_pct"]
+                .as_f64()
+                .unwrap_or(0.1),
+            top_ratio_short_high_pct: strategy_cfg["top_ratio_short_high_pct"]
+                .as_f64()
+                .unwrap_or(0.85),
+            top_ratio_long_high_pct: strategy_cfg["top_ratio_long_high_pct"]
+                .as_f64()
+                .unwrap_or(0.9),
+        },
     }
-    let calibration_cfg = CalibrationCfg::from_strategy(&strategy_cfg);
-    let scan_gates = crate::scan::ScanGates {
-        atr_pct_min: crate::scan::ATR_PCT_MIN,
-        atr_pct_max: crate::scan::ATR_PCT_MAX,
-        volume_ratio_min: crate::scan::VOLUME_RATIO_MIN,
-        min_24h_quote_volume: crate::scan::MIN_24H_QUOTE_VOLUME,
-        spread_bps_max: crate::scan::SPREAD_BPS_MAX,
-        funding_veto_bps: crate::scan::FUNDING_VETO_BPS,
+}
+
+/// 生成 `as_of` 的 ensemble 信号；只返回通过门禁的胜出策略。
+pub(crate) fn signals_at(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_of: i64,
+) -> Result<BTreeMap<String, Signal>, String> {
+    let mut batch = signals_batch(dataset, config, &[as_of])?;
+    Ok(batch.pop().unwrap_or_default())
+}
+
+/// 批量生成信号。
+///
+/// 纯计算阶段（模型信号、截面上下文、策略评估）按 `as_of` 并行；
+/// 校准与门禁阶段按「轮次 → 标的」原顺序串行，保证校准器看到的样本顺序与单轮调用完全一致。
+pub(crate) fn signals_batch(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_ofs: &[i64],
+) -> Result<Vec<BTreeMap<String, Signal>>, String> {
+    let state = state_for(dataset, config);
+    let prepared = {
+        let guard = state
+            .lock()
+            .map_err(|_| "runtime replay 状态锁不可用".to_string())?;
+        guard.prepared.clone()
     };
-    let guard_cfg = crate::scan::EntryGuardCfg {
-        tradfi_entry_enabled: strategy_cfg["tradfi_entry_enabled"]
-            .as_bool()
-            .unwrap_or(false),
-        extreme_move_pct: strategy_cfg["entry_extreme_move_pct"]
-            .as_f64()
-            .unwrap_or(15.0)
-            .max(0.0),
-        chase_guard_enabled: strategy_cfg["entry_chase_guard_enabled"]
-            .as_bool()
-            .unwrap_or(true),
-        chase_range_pos: strategy_cfg["entry_chase_range_pos"]
-            .as_f64()
-            .unwrap_or(0.75)
-            .clamp(0.5, 1.0),
-        chase_trend_pct: strategy_cfg["entry_chase_trend_pct"]
-            .as_f64()
-            .unwrap_or(5.0)
-            .max(0.0),
-        oi_surge_guard_enabled: strategy_cfg["oi_surge_guard_enabled"]
-            .as_bool()
-            .unwrap_or(true),
-        oi_surge_4h_pct: strategy_cfg["oi_surge_4h_pct"]
-            .as_f64()
-            .unwrap_or(20.0)
-            .max(0.0),
-        top_ratio_guard_enabled: strategy_cfg["top_ratio_guard_enabled"]
-            .as_bool()
-            .unwrap_or(true),
-        top_ratio_short_low_pct: strategy_cfg["top_ratio_short_low_pct"]
-            .as_f64()
-            .unwrap_or(0.1),
-        top_ratio_short_high_pct: strategy_cfg["top_ratio_short_high_pct"]
-            .as_f64()
-            .unwrap_or(0.85),
-        top_ratio_long_high_pct: strategy_cfg["top_ratio_long_high_pct"]
-            .as_f64()
-            .unwrap_or(0.9),
+    let configs = round_configs(config);
+    let want_snapshot = config.signal_snapshot_path.is_some();
+    let rounds = crate::backtest::parallel_map(as_ofs, |&as_of| {
+        prepare_round(dataset, config, &prepared, &configs, as_of, want_snapshot)
+    });
+    let mut state = state
+        .lock()
+        .map_err(|_| "runtime replay 状态锁不可用".to_string())?;
+    let mut snapshot_writer = match config.signal_snapshot_path.as_deref() {
+        Some(path) => Some(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|error| format!("打开信号快照文件失败: {error}"))?,
+        ),
+        None => None,
     };
+    let mut out = Vec::with_capacity(as_ofs.len());
+    for (as_of, round) in as_ofs.iter().copied().zip(rounds) {
+        let round =
+            round.map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))?;
+        let signals = finish_round(
+            &mut state,
+            config,
+            &configs,
+            as_of,
+            round,
+            snapshot_writer.as_mut(),
+        )
+        .map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))?;
+        out.push(signals);
+    }
+    Ok(out)
+}
+
+/// 一轮的纯计算：模型信号、截面上下文与每个标的的策略评估。
+fn prepare_round(
+    dataset: &Dataset,
+    config: &RunConfig,
+    prepared: &Prepared,
+    configs: &RoundConfigs,
+    as_of: i64,
+    want_snapshot: bool,
+) -> Result<RoundWork, String> {
+    let model_signals = crate::backtest::strategy::model_signals_uncached(dataset, config, as_of)?;
+    if !configs.ensemble.enabled {
+        return Ok(RoundWork {
+            symbols: Vec::new(),
+        });
+    }
 
     // 截面上下文：24h 收益、排名、广度与 ATR 排名。
     let mut returns_24h: BTreeMap<String, f64> = BTreeMap::new();
@@ -569,7 +652,7 @@ pub(crate) fn signals_at(
     });
 
     let universe_size = returns_24h.len();
-    let mut out = BTreeMap::new();
+    let mut symbols = Vec::with_capacity(config.symbols.len());
     for symbol in &config.symbols {
         let Some(candles) = prepared.candles.get(symbol) else {
             continue;
@@ -652,22 +735,8 @@ pub(crate) fn signals_at(
             context,
             factor_signals: &platform_factors,
         };
-        let snapshot_context = serde_json::json!({
-            "atr_pct": input.atr_pct,
-            "atr_pct_24h": input.atr_pct * 24.0,
-            "atr_percentile": input.atr_percentile,
-            "bb_width_percentile": input.bb_width_percentile,
-            "breadth_pct": input.breadth_pct,
-            "btc_return_24h": input.btc_return_24h,
-            "vol_ratio": input.vol_ratio,
-            "range_pos_24h": input.range_pos_24h,
-            "prior_24h_trend_pct": input.prior_24h_trend_pct,
-            "funding_rate": input.funding_rate,
-            "oi_change_pct": input.oi_change_pct,
-            "quote_volume": input.quote_volume,
-        });
-        let mut signals = evaluate(&input, &ensemble);
-        if let Some(writer) = snapshot_writer.as_mut() {
+        let signals = evaluate(&input, &configs.ensemble);
+        let snapshot_row = want_snapshot.then(|| {
             let mut scores = serde_json::Map::new();
             let mut sides = serde_json::Map::new();
             for kind in crate::entry_strategies::StrategyKind::ALL {
@@ -684,20 +753,67 @@ pub(crate) fn signals_at(
             let top = signals
                 .iter()
                 .max_by(|left, right| left.score.total_cmp(&right.score));
-            let row = serde_json::json!({
+            serde_json::json!({
                 "ts": as_of,
                 "symbol": symbol,
                 "regime": format!("{:?}", market_regime).to_lowercase(),
                 "scores": scores,
                 "sides": sides,
-                "context": snapshot_context,
+                "context": serde_json::json!({
+                    "atr_pct": input.atr_pct,
+                    "atr_pct_24h": input.atr_pct * 24.0,
+                    "atr_percentile": input.atr_percentile,
+                    "bb_width_percentile": input.bb_width_percentile,
+                    "breadth_pct": input.breadth_pct,
+                    "btc_return_24h": input.btc_return_24h,
+                    "vol_ratio": input.vol_ratio,
+                    "range_pos_24h": input.range_pos_24h,
+                    "prior_24h_trend_pct": input.prior_24h_trend_pct,
+                    "funding_rate": input.funding_rate,
+                    "oi_change_pct": input.oi_change_pct,
+                    "quote_volume": input.quote_volume,
+                }),
                 "top": top.map(|signal| signal.strategy.name()).unwrap_or("none"),
                 "top_score": top.map(|signal| signal.score).unwrap_or(0.0),
-            });
+            })
+        });
+        symbols.push(SymbolWork {
+            symbol: symbol.clone(),
+            atr_pct: metric.atr_pct,
+            vol_ratio: metric.vol_ratio,
+            quote_volume,
+            funding_rate,
+            oi_change_4h_pct,
+            range_pos_24h,
+            prior_24h_trend_pct,
+            signals,
+            model: model.cloned(),
+            snapshot_row,
+        });
+    }
+    Ok(RoundWork { symbols })
+}
+
+/// 校准与门禁：校准器按「轮次 → 标的」累积样本，有顺序依赖，必须串行。
+fn finish_round(
+    state: &mut ReplayState,
+    config: &RunConfig,
+    configs: &RoundConfigs,
+    as_of: i64,
+    work: RoundWork,
+    mut snapshot_writer: Option<&mut std::fs::File>,
+) -> Result<BTreeMap<String, Signal>, String> {
+    let mut out = BTreeMap::new();
+    for work in work.symbols {
+        let symbol = work.symbol;
+        let model = work.model.as_ref();
+        if let (Some(writer), Some(row)) = (snapshot_writer.as_deref_mut(), work.snapshot_row.as_ref())
+        {
             writeln!(writer, "{}", row.to_string())
                 .map_err(|error| format!("写入信号快照失败: {error}"))?;
         }
-        state.calibrator.calibrate(&mut signals, &calibration_cfg);
+        let mut signals = work.signals;
+        state.calibrator.calibrate(&mut signals, &configs.calibration);
         let candidates = dedup_by_family(&signals);
         let Some(mut winner) = best(&candidates).cloned() else {
             continue;
@@ -726,10 +842,7 @@ pub(crate) fn signals_at(
         // Flat 门控：优先使用 GPU 预计算的外部 p_flat；没有外部文件时退回本次模型信号。
         // 只读 flat 概率，不使用方向概率，属于 RETIRED.json 允许的 flat 门控研究。
         if config.model_flat_veto > 0.0 {
-            let external = state
-                .flat_probs
-                .get(&(symbol.clone(), as_of))
-                .copied();
+            let external = state.flat_probs.get(&(symbol.clone(), as_of)).copied();
             let vetoed = match external {
                 Some(p_flat) => p_flat.is_finite() && p_flat >= config.model_flat_veto,
                 None => vetoed_by_flat(model, config.model_flat_veto),
@@ -740,10 +853,7 @@ pub(crate) fn signals_at(
         }
         // 元标签门控：按外部 p_meta 拒绝低概率入场；查不到概率时不过滤。
         if config.meta_min_prob > 0.0 {
-            let p_meta = state
-                .meta_probs
-                .get(&(symbol.clone(), as_of))
-                .copied();
+            let p_meta = state.meta_probs.get(&(symbol.clone(), as_of)).copied();
             if vetoed_by_meta(p_meta, config.meta_min_prob) {
                 continue;
             }
@@ -752,27 +862,27 @@ pub(crate) fn signals_at(
         let candidate = crate::scan::Candidate {
             symbol: symbol.clone(),
             data_ok: true,
-            atr_pct: metric.atr_pct,
-            vol_ratio: metric.vol_ratio,
-            quote_volume,
+            atr_pct: work.atr_pct,
+            vol_ratio: work.vol_ratio,
+            quote_volume: work.quote_volume,
             spread_bps: 0.0,
-            funding_rate: funding_rate.unwrap_or(0.0),
+            funding_rate: work.funding_rate.unwrap_or(0.0),
             strength: winner.score,
             preview_side,
         };
-        if !crate::scan::risk_gate(&candidate, &scan_gates).is_empty() {
+        if !crate::scan::risk_gate(&candidate, &configs.scan_gates).is_empty() {
             continue;
         }
         let entry_context = crate::scan::EntryContext {
             side: &winner.side,
-            prior_24h_trend_pct,
-            range_pos_24h,
+            prior_24h_trend_pct: work.prior_24h_trend_pct,
+            range_pos_24h: work.range_pos_24h,
             // 历史备份没有交易池备注，按非 TradFi 处理。
             is_tradfi: false,
-            oi_change_4h_pct,
+            oi_change_4h_pct: work.oi_change_4h_pct,
             top_position_ratio_pct: None,
         };
-        if crate::scan::entry_context_veto(&entry_context, &guard_cfg).is_some() {
+        if crate::scan::entry_context_veto(&entry_context, &configs.guard_cfg).is_some() {
             continue;
         }
         let action = if winner.side == "long" {
@@ -808,7 +918,7 @@ pub(crate) fn signals_at(
                 symbol: symbol.clone(),
                 action,
                 score: winner.score.clamp(0.0, 1.0),
-                expected_edge_bps: (winner.score * metric.atr_pct * 60.0).max(1.0),
+                expected_edge_bps: (winner.score * work.atr_pct * 60.0).max(1.0),
                 horizon_bars: 4,
                 max_hold_minutes: 240,
                 direction_probs: [0.0; 3],

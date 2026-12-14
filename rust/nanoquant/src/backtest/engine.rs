@@ -138,6 +138,15 @@ pub fn run_with_cancel(
     let mut equity_curve: Vec<(i64, f64)> =
         vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
     let mut previous_ts = timeline[0];
+    // 信号生成只依赖数据集与配置，与持仓状态无关：按决策点成批预取（批内并行），
+    // 引擎仍按原顺序消费，结果与逐根生成完全一致。
+    const SIGNAL_BATCH: usize = 64;
+    let is_decision = |index: usize| {
+        index + 1 + config.execution.latency_bars < timeline.len()
+            && (config.decision_interval <= 1 || index % config.decision_interval == 0)
+    };
+    let mut prefetched: BTreeMap<usize, BTreeMap<String, Signal>> = BTreeMap::new();
+    let mut prefetched_until = 0usize;
 
     for (index, ts) in timeline.iter().copied().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -438,40 +447,53 @@ pub fn run_with_cancel(
         }
 
         // 3. 收盘后用模型生成信号，下一根开盘执行。
-        if index + 1 + config.execution.latency_bars < timeline.len()
-            && (config.decision_interval <= 1 || index % config.decision_interval == 0)
-        {
+        if is_decision(index) {
+            if index >= prefetched_until {
+                let end = (index + SIGNAL_BATCH).min(timeline.len());
+                let indices: Vec<usize> = (index..end)
+                    .filter(|&candidate| is_decision(candidate))
+                    .collect();
+                let as_ofs: Vec<i64> = indices
+                    .iter()
+                    .map(|&candidate| timeline[candidate.saturating_sub(config.signal_shift_bars)])
+                    .collect();
+                let batch = crate::backtest::strategy::signals_batch(dataset, config, &as_ofs)?;
+                for (candidate, signals) in indices.into_iter().zip(batch) {
+                    prefetched.insert(candidate, signals);
+                }
+                prefetched_until = end;
+            }
             let signal_index = index.saturating_sub(config.signal_shift_bars);
             let signal_as_of = timeline[signal_index];
-            match crate::backtest::strategy::signals_at(dataset, config, signal_as_of) {
-                Ok(signals) => {
-                    // 所有标的参与竞争：按模型评分从高到低排队，分数相同按标的名稳定排序。
-                    let mut ranked: Vec<&Signal> = signals.values().collect();
-                    ranked.sort_by(|left, right| {
-                        right
-                            .score
-                            .total_cmp(&left.score)
-                            .then_with(|| left.symbol.cmp(&right.symbol))
-                    });
-                    for signal in ranked {
-                        let has_main = positions.values().any(|position| {
-                            position.parent_key.is_none() && position.symbol == signal.symbol
-                        });
-                        if has_main
-                            || pending
-                                .iter()
-                                .any(|entry| entry.signal.symbol == signal.symbol)
-                        {
-                            continue;
-                        }
-                        pending.push(PendingEntry {
-                            execute_index: index + 1 + config.execution.latency_bars,
-                            signal_ts: signal_as_of,
-                            signal: signal.clone(),
-                        });
-                    }
+            let signals = match prefetched.remove(&index) {
+                Some(signals) => signals,
+                None => crate::backtest::strategy::signals_at(dataset, config, signal_as_of)
+                    .map_err(|error| format!("回测在 {signal_as_of} 生成信号失败: {error}"))?,
+            };
+            // 所有标的参与竞争：按模型评分从高到低排队，分数相同按标的名稳定排序。
+            let mut ranked: Vec<&Signal> = signals.values().collect();
+            ranked.sort_by(|left, right| {
+                right
+                    .score
+                    .total_cmp(&left.score)
+                    .then_with(|| left.symbol.cmp(&right.symbol))
+            });
+            for signal in ranked {
+                let has_main = positions.values().any(|position| {
+                    position.parent_key.is_none() && position.symbol == signal.symbol
+                });
+                if has_main
+                    || pending
+                        .iter()
+                        .any(|entry| entry.signal.symbol == signal.symbol)
+                {
+                    continue;
                 }
-                Err(error) => return Err(format!("回测在 {signal_as_of} 生成信号失败: {error}")),
+                pending.push(PendingEntry {
+                    execute_index: index + 1 + config.execution.latency_bars,
+                    signal_ts: signal_as_of,
+                    signal: signal.clone(),
+                });
             }
         }
 

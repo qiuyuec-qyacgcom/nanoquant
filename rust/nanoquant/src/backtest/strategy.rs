@@ -298,12 +298,9 @@ pub(crate) fn model_signals_at(
     as_of: i64,
 ) -> Result<BTreeMap<String, Signal>, String> {
     let params_key = serde_json::to_string(&config.model_params).unwrap_or_default();
-    let (weights, plugins_path, weights_key) = match config.model_weights_path.as_deref() {
-        Some(path) => {
-            let (weights, plugins, fingerprint) = load_weights(path)?;
-            (Some(weights), plugins, fingerprint)
-        }
-        None => (None, None, "-".to_string()),
+    let weights_key = match config.model_weights_path.as_deref() {
+        Some(path) => load_weights(path)?.2,
+        None => "-".to_string(),
     };
     let context_key = dataset
         .context_loader
@@ -328,6 +325,31 @@ pub(crate) fn model_signals_at(
             return Ok(cached.clone());
         }
     }
+    let signals = model_signals_uncached(dataset, config, as_of)?;
+    if let Ok(mut cache) = signal_cache().lock() {
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(cache_key, signals.clone());
+    }
+    Ok(signals)
+}
+
+/// 不走进程内缓存的模型信号。
+///
+/// 回测批量预取时每个 `as_of` 只算一次，缓存不可能命中，反而让多线程争抢同一把锁。
+pub(crate) fn model_signals_uncached(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_of: i64,
+) -> Result<BTreeMap<String, Signal>, String> {
+    let (weights, plugins_path) = match config.model_weights_path.as_deref() {
+        Some(path) => {
+            let (weights, plugins, _fingerprint) = load_weights(path)?;
+            (Some(weights), plugins)
+        }
+        None => (None, None),
+    };
     let Some(frame) = build_frame(dataset, config, as_of)? else {
         return Ok(BTreeMap::new());
     };
@@ -367,13 +389,26 @@ pub(crate) fn model_signals_at(
             .fold(f64::MIN, f64::max);
         signals.retain(|_, signal| signal.score >= top - config.min_signal_margin);
     }
-    if let Ok(mut cache) = signal_cache().lock() {
-        if cache.len() > 256 {
-            cache.clear();
-        }
-        cache.insert(cache_key, signals.clone());
-    }
     Ok(signals)
+}
+
+/// 批量生成信号：单轮计算彼此独立，按 `as_of` 并行；输出顺序与输入一致。
+pub(crate) fn signals_batch(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_ofs: &[i64],
+) -> Result<Vec<BTreeMap<String, Signal>>, String> {
+    match config.entry_mode {
+        crate::backtest::EntryMode::Model => crate::backtest::parallel_map(as_ofs, |&as_of| {
+            model_signals_uncached(dataset, config, as_of)
+                .map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))
+        })
+        .into_iter()
+        .collect(),
+        crate::backtest::EntryMode::Ensemble => {
+            crate::backtest::runtime_replay::signals_batch(dataset, config, as_ofs)
+        }
+    }
 }
 
 #[cfg(test)]
