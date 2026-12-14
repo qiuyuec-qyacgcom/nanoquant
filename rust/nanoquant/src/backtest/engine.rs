@@ -188,7 +188,22 @@ pub fn run_with_cancel(
             let stop_pct = if config.global_stop_pct > 0.0 {
                 config.global_stop_pct
             } else {
-                entry.signal.stop_distance_pct.clamp(0.5, 8.0)
+                // 模型只给 ATR 区间的止损距离：取区间中点（等于原单点估计）× 信号时 ATR%，
+                // 折算成价格百分比；ATR 不可得时退回 2%。
+                let band_mid = (entry.signal.stop_atr_band[0] + entry.signal.stop_atr_band[1]) / 2.0;
+                let atr = dataset
+                    .window(
+                        &entry.signal.symbol,
+                        entry.signal_ts,
+                        config.atr_period + 1,
+                    )
+                    .and_then(|bars| {
+                        super::signal_path::atr_pct(bars, bars.len().saturating_sub(1), config.atr_period)
+                    });
+                match atr {
+                    Some(atr) => (band_mid * atr).clamp(0.5, 8.0),
+                    None => 2.0,
+                }
             };
             // 止损距离 × 杠杆超过保证金损失上限时跳过，避免高波动标的在止损前被强平。
             if stop_pct * config.leverage.max(1.0) > config.max_stop_margin_loss_pct {

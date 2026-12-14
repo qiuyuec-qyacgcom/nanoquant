@@ -283,12 +283,6 @@ fn evaluate_frame_seq(
         }
         let mut symbol_params = params.clone();
         symbol_params.horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
-        let stop_pct = (atr * params.stop_atr_multiple).clamp(0.5, 6.0);
-        let invalidation = match action {
-            Action::Long => close * (1.0 - stop_pct / 100.0),
-            Action::Short => close * (1.0 + stop_pct / 100.0),
-            Action::Flat => close,
-        };
         let mut factor_scores: Vec<(String, f64)> =
             model::evaluate_factors_with_params(symbol, &factor_context, &symbol_params)
                 .into_iter()
@@ -309,16 +303,21 @@ fn evaluate_frame_seq(
         }
         factor_scores.extend(calibration_fields);
         signals.push(Signal {
-            plan: None,
             symbol: symbol.symbol.clone(),
             action,
             score,
             expected_edge_bps,
             horizon_bars: symbol_params.horizon_bars,
-            stop_distance_pct: stop_pct,
-            invalidation_price: invalidation,
             max_hold_minutes: symbol_params.max_hold_minutes,
+            direction_probs: [p_up, p_down, p_flat],
+            direction_strength: meta::direction_strength(p_up, p_down),
+            // 旧序列路径没有计划头：止损距离只给配置几何，不含任何具体价格。
+            stop_atr_band: [
+                symbol_params.stop_atr_multiple,
+                symbol_params.stop_atr_multiple,
+            ],
             factor_scores,
+            plan_band: None,
         });
     }
     Ok(SignalBatch {

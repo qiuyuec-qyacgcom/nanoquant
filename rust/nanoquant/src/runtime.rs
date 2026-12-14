@@ -266,6 +266,7 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     let mut out = serde_json::Map::new();
     out.insert("model_action".into(), json!(signal.action.as_str()));
     out.insert("model_score".into(), json!(signal.score));
+    out.insert("model_direction_strength".into(), json!(signal.direction_strength));
     out.insert(
         "model_expected_edge_bps".into(),
         json!(signal.expected_edge_bps),
@@ -286,20 +287,42 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
             out.insert(fact.into(), json!(value));
         }
     }
-    if let Some(plan) = signal.plan {
-        out.insert("model_plan_entry_price".into(), json!(plan.entry_price));
-        out.insert("model_plan_target_price".into(), json!(plan.target_price));
+    if let Some(plan) = signal.plan_band {
+        // 计划只有区间：距离以 ATR 倍数表达，时间以 bar 区间表达，不含任何具体价格。
+        out.insert("model_plan_target_atr_low".into(), json!(plan.target_atr_band[0]));
+        out.insert("model_plan_target_atr_high".into(), json!(plan.target_atr_band[1]));
         out.insert(
-            "model_plan_expected_hold_bars".into(),
-            json!(plan.expected_hold_bars),
+            "model_plan_entry_offset_atr_low".into(),
+            json!(plan.entry_offset_atr_band[0]),
+        );
+        out.insert(
+            "model_plan_entry_offset_atr_high".into(),
+            json!(plan.entry_offset_atr_band[1]),
+        );
+        out.insert("model_plan_stop_atr_low".into(), json!(plan.stop_atr_band[0]));
+        out.insert("model_plan_stop_atr_high".into(), json!(plan.stop_atr_band[1]));
+        out.insert(
+            "model_plan_hold_bars_low".into(),
+            json!(plan.expected_hold_bars_band[0]),
+        );
+        out.insert(
+            "model_plan_hold_bars_high".into(),
+            json!(plan.expected_hold_bars_band[1]),
+        );
+        out.insert(
+            "model_plan_reward_risk_low".into(),
+            json!(plan.reward_risk_band[0]),
+        );
+        out.insert(
+            "model_plan_reward_risk_high".into(),
+            json!(plan.reward_risk_band[1]),
         );
         out.insert("model_plan_timing_score".into(), json!(plan.timing_score));
-        out.insert("model_plan_reward_risk".into(), json!(plan.reward_risk));
     }
     out.insert("evidence_top".into(), Value::Array(evidence));
     out.insert(
         "note".into(),
-        json!("模型输出仅作参考；方向、杠杆、止损止盈与保证金由量化与风控决定，AI 不得修改"),
+        json!("模型输出仅作参考且为区间估计：距离以 ATR 倍数、时间以 bar 区间表达；方向、杠杆、止损止盈与保证金由量化与风控决定，AI 不得修改"),
     );
     Value::Object(out)
 }
@@ -1811,16 +1834,17 @@ fn synthesize_strategy_entry(
         nanoquant_model_sdk::Action::Short
     };
     let signal = nanoquant_model_sdk::Signal {
-        plan: None,
         symbol: symbol.to_string(),
         action,
         score: winner.score.clamp(0.0, 1.0),
         expected_edge_bps: (winner.score * atr_pct * 60.0).max(1.0),
         horizon_bars: 4,
-        stop_distance_pct: (2.0 * atr_pct).clamp(0.5, 6.0),
-        invalidation_price: 0.0,
         max_hold_minutes: 240,
+        direction_probs: [0.0; 3],
+        direction_strength: 0,
+        stop_atr_band: [2.0, 2.0],
         factor_scores: vec![(winner.strategy.name().to_string(), winner.score)],
+        plan_band: None,
     };
     let input = crate::quant::ModelEntryInput {
         signal: &signal,
@@ -4767,8 +4791,8 @@ impl EngineRuntime {
                                 "expected_edge_bps".into(),
                                 json!(model_signal.expected_edge_bps),
                             );
-                            // 交易计划只落审计：U5 预注册未通过前不得用于下单。
-                            object.insert("model_plan".into(), json!(model_signal.plan));
+                            // 模糊计划只落审计：区间估计不参与下单。
+                            object.insert("model_plan_band".into(), json!(model_signal.plan_band));
                             // 模型方向：与最终开仓方向可能不同（多策略竞争），用于归因。
                             object.insert("model_action".into(), json!(model_signal.action.as_str()));
                             // 轨迹展平成数值键：思考层、序列概率与注意力最高的证据。

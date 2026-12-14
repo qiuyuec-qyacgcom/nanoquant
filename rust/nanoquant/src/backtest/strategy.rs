@@ -635,10 +635,10 @@ mod tests {
         let expected =
             nq_qxqy::evaluate_frame_with_plugins(&frame, &meta, Some(&weights), &engine).unwrap();
         assert_eq!(routed, expected);
-        // 统一路径的信号带交易计划；旧入口在统一权重上只会用到全零的旧头。
-        assert!(routed.signals.iter().all(|signal| signal.plan.is_some()));
+        // 统一路径的信号带模糊计划；旧入口在统一权重上只会用到全零的旧头。
+        assert!(routed.signals.iter().all(|signal| signal.plan_band.is_some()));
         let legacy = nq_qxqy::evaluate_frame_with_weights(&frame, &meta, Some(&weights)).unwrap();
-        assert!(legacy.signals.iter().all(|signal| signal.plan.is_none()));
+        assert!(legacy.signals.iter().all(|signal| signal.plan_band.is_none()));
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //!
 //! 训练侧（Python/GPU）必须逐式复刻本文件的 `forward`。
 
-use nanoquant_model_sdk::{Action, FeatureFrame, ModelError, Signal, SignalBatch, TradePlan};
+use nanoquant_model_sdk::{Action, FeatureFrame, ModelError, PlanBand, Signal, SignalBatch};
 use nanoquant_signals::plugin::PluginOutput;
 
 use crate::evidence::EvidenceEngine;
@@ -383,22 +383,39 @@ fn process_symbol(
         return Ok(None);
     }
 
-    let stop_pct = (atr * params.stop_atr_multiple).clamp(0.5, 6.0);
-    let entry_price = close * (1.0 + direction * output.plan.entry_offset_atr as f64 * atr / 100.0);
-    let invalidation = entry_price * (1.0 - direction * stop_pct / 100.0);
-    let target_price = entry_price * (1.0 + direction * output.plan.target_atr as f64 * atr / 100.0);
-    let expected_hold_bars = (output.plan.eta_bars as f64)
+    // 模糊化：计划头不再折算成具体价格，只给 ATR/bar 区间；
+    // 区间宽度来自方向不确定度（方向概率熵与证据分歧各占一半）。
+    let stop_atr = params.stop_atr_multiple.max(1e-6);
+    let target_atr = (output.plan.target_atr as f64).max(1e-6);
+    let offset_atr = (output.plan.entry_offset_atr as f64).min(0.0);
+    let eta_bars = (output.plan.eta_bars as f64)
+        .round()
+        .clamp(1.0, horizon as f64);
+    let entropy = {
+        let term = |p: f64| if p > 1e-12 { -p * p.ln() } else { 0.0 };
+        ((term(p_up) + term(p_down) + term(p_flat)) / 3f64.ln()).clamp(0.0, 1.0)
+    };
+    let uncertainty =
+        (0.5 * (output.dispersion as f64).clamp(0.0, 1.0) + 0.5 * entropy).clamp(0.05, 0.9);
+    let target_atr_band = [target_atr * (1.0 - uncertainty), target_atr * (1.0 + uncertainty)];
+    let stop_atr_band = [stop_atr * (1.0 - uncertainty), stop_atr * (1.0 + uncertainty)];
+    let reward_risk_band = [target_atr_band[0] / stop_atr, target_atr_band[1] / stop_atr];
+    let entry_offset_atr_band = [
+        offset_atr * (1.0 + uncertainty),
+        (offset_atr * (1.0 - uncertainty)).min(0.0),
+    ];
+    let hold_low = (eta_bars * (1.0 - uncertainty)).round().max(1.0) as i64;
+    let hold_high = (eta_bars * (1.0 + uncertainty))
         .round()
         .clamp(1.0, horizon as f64) as i64;
-    if !(entry_price.is_finite() && target_price.is_finite() && invalidation.is_finite()) {
-        return Ok(None);
-    }
-    let plan = TradePlan {
-        entry_price,
-        target_price,
-        expected_hold_bars,
+    let expected_hold_bars_band = [hold_low.min(hold_high), hold_low.max(hold_high)];
+    let plan = PlanBand {
+        target_atr_band,
+        entry_offset_atr_band,
+        stop_atr_band,
+        expected_hold_bars_band,
+        reward_risk_band,
         timing_score: timing,
-        reward_risk,
     };
 
     // 推理轨迹：8 因子沿用旧名，其余全部带前缀；所有值都在 `[-1,1]` 内。
@@ -453,11 +470,12 @@ fn process_symbol(
         score,
         expected_edge_bps,
         horizon_bars: symbol_params.horizon_bars,
-        stop_distance_pct: stop_pct,
-        invalidation_price: invalidation,
         max_hold_minutes: symbol_params.max_hold_minutes,
+        direction_probs: [p_up, p_down, p_flat],
+        direction_strength: meta::direction_strength(p_up, p_down),
+        stop_atr_band,
         factor_scores,
-        plan: Some(plan),
+        plan_band: Some(plan),
     };
     if signal.validate().is_err() {
         return Ok(None);
@@ -629,14 +647,15 @@ mod tests {
         let signal = batch.signals.first().expect("统一路径应产出信号");
         assert_eq!(signal.action, Action::Long);
         assert!(signal.validate().is_ok());
-        let plan = signal.plan.expect("必须带交易计划");
-        let close = *uptrend().last().unwrap();
-        assert!(plan.entry_price <= close, "多头入场价不应高于现价");
-        assert!(plan.target_price > plan.entry_price);
-        assert!(signal.invalidation_price < plan.entry_price);
+        let plan = signal.plan_band.expect("必须带模糊计划");
+        assert!(plan.target_atr_band[0] > 0.0 && plan.target_atr_band[0] <= plan.target_atr_band[1]);
+        assert!(plan.entry_offset_atr_band[1] <= 0.0);
         assert!(plan.timing_score >= 0.5);
-        assert!((1..=signal.horizon_bars).contains(&plan.expected_hold_bars));
-        assert!(plan.reward_risk >= 1.0);
+        assert!(plan.expected_hold_bars_band[0] >= 1);
+        assert!(plan.expected_hold_bars_band[0] <= plan.expected_hold_bars_band[1]);
+        assert!(plan.expected_hold_bars_band[1] <= signal.horizon_bars);
+        assert!(plan.reward_risk_band[0] >= 1.0);
+        assert!(signal.direction_strength <= 3);
 
         assert!(field(signal, "ev.strategy.tsmom").unwrap() > 0.0);
         let attention_sum: f64 = signal
@@ -674,9 +693,9 @@ mod tests {
         let batch = evaluate_frame_unified(&input, &params, &short, &engine).unwrap();
         let signal = batch.signals.first().expect("方向一致时应产出信号");
         assert_eq!(signal.action, Action::Short);
-        let plan = signal.plan.unwrap();
-        assert!(plan.target_price < plan.entry_price);
-        assert!(signal.invalidation_price > plan.entry_price);
+        let plan = signal.plan_band.expect("方向一致时应带模糊计划");
+        assert!(plan.target_atr_band[0] <= plan.target_atr_band[1]);
+        assert!(plan.stop_atr_band[0] > 0.0);
     }
 
     #[test]

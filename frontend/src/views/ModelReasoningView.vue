@@ -10,14 +10,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
 import { useSilentRefresh } from '../composables/silentRefresh'
-import { fmt, px, timeStr } from '../utils/format'
+import { fmt, timeStr } from '../utils/format'
 
-interface TradePlan {
-  entry_price: number
-  target_price: number
-  expected_hold_bars: number
+interface PlanBand {
+  target_atr_band: [number, number]
+  entry_offset_atr_band: [number, number]
+  stop_atr_band: [number, number]
+  expected_hold_bars_band: [number, number]
+  reward_risk_band: [number, number]
   timing_score: number
-  reward_risk: number
 }
 
 interface ModelSignal {
@@ -26,11 +27,12 @@ interface ModelSignal {
   score: number
   expected_edge_bps: number
   horizon_bars: number
-  stop_distance_pct: number
-  invalidation_price: number
   max_hold_minutes: number
+  direction_probs: [number, number, number]
+  direction_strength: number
+  stop_atr_band: [number, number]
   factor_scores: [string, number][]
-  plan?: TradePlan | null
+  plan_band?: PlanBand | null
 }
 
 interface RuntimeState {
@@ -101,10 +103,10 @@ interface DirectionStats {
 interface PlanEval {
   mode: string
   samples: number
-  target_hit: number
-  target_hit_rate: number
-  entry_gap_bps_median: number | null
-  eta_error_bars_median: number | null
+  target_band_touch: number
+  target_band_touch_rate: number
+  hold_in_band: number
+  hold_in_band_rate: number
   net_pnl: number
   win_rate: number
 }
@@ -216,6 +218,17 @@ function signClass(value: number | null | undefined): string {
   return value > 0 ? 'up' : 'down'
 }
 
+const STRENGTH_LABEL = ['中性', '弱', '中', '强']
+
+function strengthText(level: number | undefined): string {
+  return STRENGTH_LABEL[level ?? 0] || '—'
+}
+
+function bandText(band: [number, number] | undefined, digits = 2): string {
+  if (!band) return '—'
+  return `${fmt(band[0], digits)} ~ ${fmt(band[1], digits)}`
+}
+
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
@@ -322,24 +335,16 @@ useSilentRefresh(() => load(true), 20_000)
           </div>
 
           <div class="sub-panel">
-            <div class="sub-title">交易计划（仅监控）</div>
+            <div class="sub-title">交易计划（区间估计 · 仅监控）</div>
             <div class="stack" style="gap: 6px">
               <div class="kv"><span class="muted">样本</span><span class="mono">{{ planEval?.samples ?? 0 }}</span></div>
               <div class="kv">
-                <span class="muted">目标命中率</span>
-                <span class="mono">{{ planEval ? fmt(planEval.target_hit_rate * 100, 1) + '%' : '—' }}</span>
+                <span class="muted">目标区间触及率</span>
+                <span class="mono">{{ planEval ? fmt(planEval.target_band_touch_rate * 100, 1) + '%' : '—' }}</span>
               </div>
               <div class="kv">
-                <span class="muted">ETA 误差中位</span>
-                <span class="mono">
-                  {{ planEval?.eta_error_bars_median === null || planEval?.eta_error_bars_median === undefined ? '—' : fmt(planEval.eta_error_bars_median, 1) + ' bar' }}
-                </span>
-              </div>
-              <div class="kv">
-                <span class="muted">入场偏离中位</span>
-                <span class="mono">
-                  {{ planEval?.entry_gap_bps_median === null || planEval?.entry_gap_bps_median === undefined ? '—' : fmt(planEval.entry_gap_bps_median, 1) + ' bps' }}
-                </span>
+                <span class="muted">持有区间命中率</span>
+                <span class="mono">{{ planEval ? fmt(planEval.hold_in_band_rate * 100, 1) + '%' : '—' }}</span>
               </div>
               <div class="kv">
                 <span class="muted">该组净盈亏 / 胜率</span>
@@ -388,13 +393,14 @@ useSilentRefresh(() => load(true), 20_000)
                 <th style="width: 64px">方向</th>
                 <th style="width: 70px">评分</th>
                 <th style="width: 84px">边际 bps</th>
+                <th style="width: 64px">强度</th>
                 <th style="width: 76px">共识</th>
                 <th style="width: 76px">分歧</th>
                 <th style="width: 76px">时机</th>
-                <th style="width: 76px">ETA bar</th>
-                <th style="width: 76px">盈亏比</th>
+                <th style="width: 96px">持有 bar</th>
+                <th style="width: 96px">盈亏比</th>
                 <th style="width: 76px">证据</th>
-                <th>计划</th>
+                <th>目标距离（ATR）</th>
               </tr>
             </thead>
             <tbody>
@@ -408,19 +414,17 @@ useSilentRefresh(() => load(true), 20_000)
                 <td><span class="tag" :class="actionLabel(row.action).cls">{{ actionLabel(row.action).text }}</span></td>
                 <td class="mono">{{ fmt(row.score, 3) }}</td>
                 <td class="mono">{{ fmt(row.expected_edge_bps, 1) }}</td>
+                <td class="mono">{{ strengthText(row.direction_strength) }}</td>
                 <td class="mono" :class="thinkValueFor(row, 'think.consensus') >= 0 ? 'up' : 'down'">
                   {{ fmt(thinkValueFor(row, 'think.consensus'), 3) }}
                 </td>
                 <td class="mono">{{ fmt(thinkValueFor(row, 'think.dispersion'), 3) }}</td>
                 <td class="mono">{{ fmt(thinkValueFor(row, 'think.timing'), 3) }}</td>
-                <td class="mono">{{ row.plan ? row.plan.expected_hold_bars : '—' }}</td>
-                <td class="mono">{{ row.plan ? fmt(row.plan.reward_risk, 2) : '—' }}</td>
+                <td class="mono">{{ row.plan_band ? bandText(row.plan_band.expected_hold_bars_band, 0) : '—' }}</td>
+                <td class="mono">{{ row.plan_band ? bandText(row.plan_band.reward_risk_band) : '—' }}</td>
                 <td class="mono">{{ evidenceCount(row) }}</td>
                 <td class="mono muted" style="font-size: 10.5px">
-                  <template v-if="row.plan">
-                    入 {{ px(row.plan.entry_price) }} → 标 {{ px(row.plan.target_price) }}
-                  </template>
-                  <template v-else>—</template>
+                  {{ row.plan_band ? bandText(row.plan_band.target_atr_band) + ' ATR' : '—' }}
                 </td>
               </tr>
             </tbody>
@@ -440,15 +444,16 @@ useSilentRefresh(() => load(true), 20_000)
         <div class="panel-body">
           <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px">
             <div class="sub-panel">
-              <div class="sub-title">交易计划（仅监控）</div>
-              <div v-if="current.plan" class="stack" style="gap: 6px">
-                <div class="kv"><span class="muted">入场价</span><span class="mono">{{ px(current.plan.entry_price) }}</span></div>
-                <div class="kv"><span class="muted">目标价</span><span class="mono">{{ px(current.plan.target_price) }}</span></div>
-                <div class="kv"><span class="muted">失效价</span><span class="mono">{{ px(current.invalidation_price) }}</span></div>
-                <div class="kv"><span class="muted">预期到达</span><span class="mono">{{ current.plan.expected_hold_bars }} bar</span></div>
-                <div class="kv"><span class="muted">时机分</span><span class="mono">{{ fmt(current.plan.timing_score, 3) }}</span></div>
-                <div class="kv"><span class="muted">盈亏比</span><span class="mono">{{ fmt(current.plan.reward_risk, 2) }}</span></div>
-                <div class="kv"><span class="muted">止损距离</span><span class="mono">{{ fmt(current.stop_distance_pct, 2) }}%</span></div>
+              <div class="sub-title">交易计划（区间估计 · 仅监控）</div>
+              <div v-if="current.plan_band" class="stack" style="gap: 6px">
+                <div class="kv"><span class="muted">方向强度</span><span class="mono">{{ strengthText(current.direction_strength) }}</span></div>
+                <div class="kv"><span class="muted">方向概率 up/down/flat</span><span class="mono">{{ fmt(current.direction_probs?.[0], 2) }} / {{ fmt(current.direction_probs?.[1], 2) }} / {{ fmt(current.direction_probs?.[2], 2) }}</span></div>
+                <div class="kv"><span class="muted">目标距离</span><span class="mono">{{ bandText(current.plan_band.target_atr_band) }} ATR</span></div>
+                <div class="kv"><span class="muted">止损/失效距离</span><span class="mono">{{ bandText(current.plan_band.stop_atr_band) }} ATR</span></div>
+                <div class="kv"><span class="muted">入场偏移</span><span class="mono">{{ bandText(current.plan_band.entry_offset_atr_band) }} ATR</span></div>
+                <div class="kv"><span class="muted">预期持有</span><span class="mono">{{ bandText(current.plan_band.expected_hold_bars_band, 0) }} bar</span></div>
+                <div class="kv"><span class="muted">盈亏比</span><span class="mono">{{ bandText(current.plan_band.reward_risk_band) }}</span></div>
+                <div class="kv"><span class="muted">时机分</span><span class="mono">{{ fmt(current.plan_band.timing_score, 3) }}</span></div>
               </div>
               <div v-else class="hint">该信号不带交易计划（flat 或旧权重）。</div>
             </div>

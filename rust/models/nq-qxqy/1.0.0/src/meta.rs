@@ -354,6 +354,20 @@ pub fn combine_with(
     })
 }
 
+/// 方向强度分档：0 中性、1 弱、2 中、3 强（按 `|p_up − p_down|`）。
+pub fn direction_strength(p_up: f64, p_down: f64) -> u8 {
+    let edge = (p_up - p_down).abs();
+    if edge >= 0.30 {
+        3
+    } else if edge >= 0.15 {
+        2
+    } else if edge >= 0.05 {
+        1
+    } else {
+        0
+    }
+}
+
 /// 组装最终信号；测试与主流程共用，避免字段遗漏。
 pub fn signal(symbol: &str, decision: &Decision) -> Signal {
     signal_with(&MetaParams::default(), symbol, decision)
@@ -361,16 +375,18 @@ pub fn signal(symbol: &str, decision: &Decision) -> Signal {
 
 pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Signal {
     Signal {
-        plan: None,
         symbol: symbol.to_string(),
         action: decision.action,
         score: decision.score,
         expected_edge_bps: decision.edge_bps,
         horizon_bars: params.horizon_bars,
-        stop_distance_pct: decision.stop_pct,
-        invalidation_price: decision.invalidation,
         max_hold_minutes: params.max_hold_minutes,
+        // 启发式决策没有方向概率；止损距离只来自配置几何，不含任何具体价格。
+        direction_probs: [0.0; 3],
+        direction_strength: 0,
+        stop_atr_band: [params.stop_atr_multiple, params.stop_atr_multiple],
         factor_scores: decision.factors.clone(),
+        plan_band: None,
     }
 }
 

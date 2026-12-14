@@ -143,16 +143,17 @@ mod tests {
             as_of,
             model_version: "nq-qxqy-1.0.0".into(),
             signals: vec![Signal {
-                plan: None,
                 symbol: "BTCUSDT".into(),
                 action: Action::Flat,
                 score: 0.5,
                 expected_edge_bps: 0.0,
                 horizon_bars: 0,
-                stop_distance_pct: 0.0,
-                invalidation_price: 0.0,
                 max_hold_minutes: 0,
+                direction_probs: [0.2, 0.2, 0.6],
+                direction_strength: 0,
+                stop_atr_band: [0.0, 0.0],
                 factor_scores: vec![],
+                plan_band: None,
             }],
         }
     }

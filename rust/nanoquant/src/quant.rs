@@ -241,8 +241,8 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
             "factor_scores": votes,
             "expected_edge_bps": input.signal.expected_edge_bps,
             "horizon_bars": input.signal.horizon_bars,
-            "suggested_stop_pct": input.signal.stop_distance_pct,
-            "invalidation_price": input.signal.invalidation_price,
+            "suggested_stop_atr_band": input.signal.stop_atr_band,
+            "direction_strength": input.signal.direction_strength,
         }),
     }
 }
@@ -301,16 +301,17 @@ mod tests {
 
     fn signal(action: Action) -> Signal {
         Signal {
-            plan: None,
             symbol: "BTCUSDT".into(),
             action,
             score: 0.8,
             expected_edge_bps: 18.0,
             horizon_bars: 8,
-            stop_distance_pct: 1.5,
-            invalidation_price: 98.5,
             max_hold_minutes: 480,
+            direction_probs: [0.6, 0.3, 0.1],
+            direction_strength: 2,
+            stop_atr_band: [1.8, 2.2],
             factor_scores: vec![("trend".into(), 0.7)],
+            plan_band: None,
         }
     }
 
@@ -448,7 +449,7 @@ mod tests {
     #[test]
     fn model_entry_short_stop_is_above_price() {
         let mut signal = signal(Action::Short);
-        signal.stop_distance_pct = 2.0;
+        signal.stop_atr_band = [2.0, 2.0];
         let entry = evaluate_model_entry(&ModelEntryInput {
             signal: &signal,
             mark_price: 100.0,

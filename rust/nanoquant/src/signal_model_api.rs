@@ -492,22 +492,8 @@ pub(crate) fn model_direction_stats(
     }))
 }
 
-fn median(mut values: Vec<f64>) -> Option<f64> {
-    values.retain(|value| value.is_finite());
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    Some(if values.len() % 2 == 1 {
-        values[middle]
-    } else {
-        (values[middle - 1] + values[middle]) / 2.0
-    })
-}
-
-/// 计划评估（只读）：用已平仓持仓里落库的 `features.model_plan`
-/// 评估目标命中、到达时间误差与入场偏离。仅用于监控，计划字段不参与下单。
+/// 计划评估（只读）：用已平仓持仓里落库的 `features.model_plan_band`
+/// 评估目标区间触及率与持有区间命中率。仅用于监控，区间计划不参与下单。
 async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>, ApiError> {
     let mode = crate::symbols::current_mode(&state.db);
     let conn = state.db.lock();
@@ -515,10 +501,10 @@ async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>,
         return Ok(Json(json!({
             "mode": mode,
             "samples": 0,
-            "target_hit": 0,
-            "target_hit_rate": 0.0,
-            "entry_gap_bps_median": Value::Null,
-            "eta_error_bars_median": Value::Null,
+            "target_band_touch": 0,
+            "target_band_touch_rate": 0.0,
+            "hold_in_band": 0,
+            "hold_in_band_rate": 0.0,
             "net_pnl": 0.0,
             "win_rate": 0.0,
         })));
@@ -531,7 +517,7 @@ async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>,
         .prepare(
             "SELECT side, entry_price, exit_price, opened_at, closed_at, realized_pnl, features \
              FROM positions WHERE mode=?1 AND status='closed' AND features IS NOT NULL \
-             AND json_extract(features, '$.model_plan') IS NOT NULL",
+             AND json_extract(features, '$.model_plan_band') IS NOT NULL",
         )
         .map_err(|error| internal(format!("准备计划评估查询失败: {error}")))?;
     let rows = stmt
@@ -547,21 +533,20 @@ async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>,
             ))
         })
         .map_err(|error| internal(format!("查询计划评估失败: {error}")))?;
-    let (mut samples, mut target_hit, mut wins) = (0i64, 0i64, 0i64);
+    let (mut samples, mut target_touch, mut hold_in_band, mut wins) = (0i64, 0i64, 0i64, 0i64);
     let mut net_pnl = 0.0f64;
-    let mut entry_gaps: Vec<f64> = Vec::new();
-    let mut eta_errors: Vec<f64> = Vec::new();
     for row in rows {
         let (side, entry, exit, opened_at, closed_at, pnl, features) =
             row.map_err(|error| internal(format!("读取计划评估失败: {error}")))?;
         let Ok(value) = serde_json::from_str::<Value>(&features) else {
             continue;
         };
-        let plan = &value["model_plan"];
-        let (Some(plan_entry), Some(target), Some(hold_bars)) = (
-            plan["entry_price"].as_f64(),
-            plan["target_price"].as_f64(),
-            plan["expected_hold_bars"].as_f64(),
+        let plan = &value["model_plan_band"];
+        let (Some(target_low), Some(hold_min), Some(hold_max), Some(atr_pct)) = (
+            plan["target_atr_band"][0].as_f64(),
+            plan["expected_hold_bars_band"][0].as_i64(),
+            plan["expected_hold_bars_band"][1].as_i64(),
+            value["atr_pct"].as_f64(),
         ) else {
             continue;
         };
@@ -570,27 +555,33 @@ async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>,
         if pnl > 0.0 {
             wins += 1;
         }
-        let hit = if side == "long" {
-            exit >= target
+        // 目标区间下沿对应的价格（ATR 倍数 × 入场 ATR%）。
+        let target_price = if side == "long" {
+            entry * (1.0 + target_low * atr_pct / 100.0)
         } else {
-            exit <= target
+            entry * (1.0 - target_low * atr_pct / 100.0)
         };
-        if hit {
-            target_hit += 1;
+        let touched = if side == "long" {
+            exit >= target_price
+        } else {
+            exit <= target_price
+        };
+        if touched {
+            target_touch += 1;
         }
-        if entry > 0.0 {
-            entry_gaps.push((entry - plan_entry).abs() / entry * 10_000.0);
+        let actual_bars =
+            ((closed_at - opened_at).max(0) as f64 * 1_000.0 / interval_ms as f64).round() as i64;
+        if actual_bars >= hold_min && actual_bars <= hold_max {
+            hold_in_band += 1;
         }
-        let actual_bars = (closed_at - opened_at).max(0) as f64 * 1_000.0 / interval_ms as f64;
-        eta_errors.push((actual_bars - hold_bars).abs());
     }
     Ok(Json(json!({
         "mode": mode,
         "samples": samples,
-        "target_hit": target_hit,
-        "target_hit_rate": if samples > 0 { target_hit as f64 / samples as f64 } else { 0.0 },
-        "entry_gap_bps_median": median(entry_gaps),
-        "eta_error_bars_median": median(eta_errors),
+        "target_band_touch": target_touch,
+        "target_band_touch_rate": if samples > 0 { target_touch as f64 / samples as f64 } else { 0.0 },
+        "hold_in_band": hold_in_band,
+        "hold_in_band_rate": if samples > 0 { hold_in_band as f64 / samples as f64 } else { 0.0 },
         "net_pnl": net_pnl,
         "win_rate": if samples > 0 { wins as f64 / samples as f64 } else { 0.0 },
     })))

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub mod protocol;
 
 /// SDK 契约版本。主服务与模型 manifest 必须声明同一版本。
-pub const SDK_VERSION: &str = "1.1.0";
+pub const SDK_VERSION: &str = "1.2.0";
 
 /// 交易方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -408,21 +408,24 @@ impl FeatureFrame {
     }
 }
 
-/// 交易计划：模型给出的入场价、目标价、预期到达时间与时机分。
+/// 模糊交易计划：只给区间，不给任何具体价格。
 ///
-/// 只在方向性信号上出现；`flat` 信号不带计划。价格单位与 `invalidation_price` 一致（USDT）。
+/// 距离一律以 ATR 倍数表达，时间以 bar 区间表达；区间宽度来自方向不确定度
+/// （方向概率熵与证据分歧）。只在方向性信号上出现，`flat` 信号不带计划。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct TradePlan {
-    /// 建议入场价（限价）；允许等于现价（市价入场）。
-    pub entry_price: f64,
-    /// 目标价；多头高于入场价，空头低于入场价。
-    pub target_price: f64,
-    /// 预期到达目标价的 bar 数，至少 1。
-    pub expected_hold_bars: i64,
+pub struct PlanBand {
+    /// 目标距离区间（ATR 倍数，相对入场）：`0 < low ≤ high`。
+    pub target_atr_band: [f64; 2],
+    /// 入场偏移区间（ATR 倍数，相对现价，恒 ≤ 0）：`low ≤ high ≤ 0`。
+    pub entry_offset_atr_band: [f64; 2],
+    /// 止损/失效距离区间（ATR 倍数，相对入场）：`0 < low ≤ high`。
+    pub stop_atr_band: [f64; 2],
+    /// 预期持有区间（bar）：`1 ≤ min ≤ max`。
+    pub expected_hold_bars_band: [i64; 2],
+    /// 计划盈亏比区间（目标距离 / 止损距离）：`0 < low ≤ high`。
+    pub reward_risk_band: [f64; 2],
     /// 时机分 `[0,1]`：现在入场相对等待的优势。
     pub timing_score: f64,
-    /// 计划盈亏比：目标距离 / 止损距离。
-    pub reward_risk: f64,
 }
 
 /// 单标的信号。方向、评分与风险建议均由模型给出，风险层保留裁剪权。
@@ -438,17 +441,22 @@ pub struct Signal {
     pub expected_edge_bps: f64,
     /// 预期持有周期数，以输入主周期 bar 计；1h 周期下即 1h bar。
     pub horizon_bars: i64,
-    /// 建议止损距离，百分比；`1.8` = 1.8%。Flat 时为 0。
-    pub stop_distance_pct: f64,
-    /// 信号失效价，USDT；Flat 时为 0。
-    pub invalidation_price: f64,
     /// 最长持有分钟数。
     pub max_hold_minutes: i64,
+    /// 方向概率 `[p_up, p_down, p_flat]`；旧模型不回该字段时为全 0。
+    #[serde(default)]
+    pub direction_probs: [f64; 3],
+    /// 方向强度分档：`0` 中性、`1` 弱、`2` 中、`3` 强。
+    #[serde(default)]
+    pub direction_strength: u8,
+    /// 止损/失效距离区间（ATR 倍数，相对入场）；旧模型不回该字段时为全 0。
+    #[serde(default)]
+    pub stop_atr_band: [f64; 2],
     /// 因子评分：`(因子名, score)`，score ∈ `[-1,1]`。
     pub factor_scores: Vec<(String, f64)>,
-    /// 交易计划（可选）：旧模型与旧权重不产出该字段。
+    /// 模糊交易计划（区间）；旧模型的精确价格计划不再解析。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<TradePlan>,
+    pub plan_band: Option<PlanBand>,
 }
 
 impl Signal {
@@ -474,17 +482,38 @@ impl Signal {
                 self.symbol
             )));
         }
-        if self.action.is_directional() {
-            if !self.stop_distance_pct.is_finite() || self.stop_distance_pct <= 0.0 {
+        if self.direction_strength > 3 {
+            return Err(ModelError::invalid_output(format!(
+                "{} direction_strength 越界: {}",
+                self.symbol, self.direction_strength
+            )));
+        }
+        // 方向概率：旧模型不回该字段（全 0）时跳过；给了就必须自洽。
+        let prob_sum: f64 = self.direction_probs.iter().sum();
+        if prob_sum > 0.0 {
+            if self
+                .direction_probs
+                .iter()
+                .any(|prob| !prob.is_finite() || !(0.0..=1.0).contains(prob))
+            {
                 return Err(ModelError::invalid_output(format!(
-                    "{} stop_distance_pct 必须为正",
+                    "{} direction_probs 越界: {:?}",
+                    self.symbol, self.direction_probs
+                )));
+            }
+            if (prob_sum - 1.0).abs() > 1e-6 {
+                return Err(ModelError::invalid_output(format!(
+                    "{} direction_probs 之和必须为 1: {prob_sum}",
                     self.symbol
                 )));
             }
-            if !self.invalidation_price.is_finite() || self.invalidation_price <= 0.0 {
+        }
+        if self.action.is_directional() {
+            let [low, high] = self.stop_atr_band;
+            if !(low.is_finite() && high.is_finite() && low >= 0.0 && low <= high) {
                 return Err(ModelError::invalid_output(format!(
-                    "{} invalidation_price 必须为正",
-                    self.symbol
+                    "{} stop_atr_band 非法: {:?}",
+                    self.symbol, self.stop_atr_band
                 )));
             }
         }
@@ -506,7 +535,7 @@ impl Signal {
                 )));
             }
         }
-        match (&self.plan, self.action) {
+        match (&self.plan_band, self.action) {
             (None, _) => {}
             (Some(_), Action::Flat) => {
                 return Err(ModelError::invalid_output(format!(
@@ -515,44 +544,36 @@ impl Signal {
                 )));
             }
             (Some(plan), _) => {
-                if !plan.entry_price.is_finite() || plan.entry_price <= 0.0 {
-                    return Err(ModelError::invalid_output(format!(
-                        "{} plan.entry_price 必须为正",
-                        self.symbol
-                    )));
+                for (name, band, positive) in [
+                    ("target_atr_band", plan.target_atr_band, true),
+                    ("stop_atr_band", plan.stop_atr_band, true),
+                    ("reward_risk_band", plan.reward_risk_band, true),
+                    ("entry_offset_atr_band", plan.entry_offset_atr_band, false),
+                ] {
+                    let [low, high] = band;
+                    let ordered = low.is_finite() && high.is_finite() && low <= high;
+                    let sign_ok = if positive {
+                        low > 0.0
+                    } else {
+                        high <= 0.0
+                    };
+                    if !(ordered && sign_ok) {
+                        return Err(ModelError::invalid_output(format!(
+                            "{} plan.{name} 非法: {band:?}",
+                            self.symbol
+                        )));
+                    }
                 }
-                if !plan.target_price.is_finite() || plan.target_price <= 0.0 {
+                let [min_bars, max_bars] = plan.expected_hold_bars_band;
+                if min_bars < 1 || min_bars > max_bars {
                     return Err(ModelError::invalid_output(format!(
-                        "{} plan.target_price 必须为正",
-                        self.symbol
-                    )));
-                }
-                if plan.expected_hold_bars < 1 {
-                    return Err(ModelError::invalid_output(format!(
-                        "{} plan.expected_hold_bars 必须 ≥ 1",
-                        self.symbol
+                        "{} plan.expected_hold_bars_band 非法: {:?}",
+                        self.symbol, plan.expected_hold_bars_band
                     )));
                 }
                 if !(0.0..=1.0).contains(&plan.timing_score) {
                     return Err(ModelError::invalid_output(format!(
                         "{} plan.timing_score 越界",
-                        self.symbol
-                    )));
-                }
-                if !plan.reward_risk.is_finite() || plan.reward_risk <= 0.0 {
-                    return Err(ModelError::invalid_output(format!(
-                        "{} plan.reward_risk 必须为正",
-                        self.symbol
-                    )));
-                }
-                let geometry_ok = if self.action == Action::Long {
-                    plan.target_price > plan.entry_price && self.invalidation_price < plan.entry_price
-                } else {
-                    plan.target_price < plan.entry_price && self.invalidation_price > plan.entry_price
-                };
-                if !geometry_ok {
-                    return Err(ModelError::invalid_output(format!(
-                        "{} 计划几何与方向不一致",
                         self.symbol
                     )));
                 }
@@ -893,16 +914,17 @@ mod tests {
     #[test]
     fn out_of_range_scores_are_rejected() {
         let signal = Signal {
-            plan: None,
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 1.5,
             expected_edge_bps: 10.0,
             horizon_bars: 8,
-            stop_distance_pct: 1.5,
-            invalidation_price: 90.0,
             max_hold_minutes: 480,
+            direction_probs: [0.6, 0.3, 0.1],
+            direction_strength: 2,
+            stop_atr_band: [1.8, 2.2],
             factor_scores: vec![("trend".into(), 0.8)],
+            plan_band: None,
         };
         assert_eq!(
             signal.validate().unwrap_err().code,
@@ -913,18 +935,41 @@ mod tests {
     #[test]
     fn flat_signal_allows_zero_protection_fields() {
         let signal = Signal {
-            plan: None,
             symbol: "BTCUSDT".into(),
             action: Action::Flat,
             score: 0.9,
             expected_edge_bps: 0.0,
             horizon_bars: 0,
-            stop_distance_pct: 0.0,
-            invalidation_price: 0.0,
             max_hold_minutes: 0,
+            direction_probs: [0.2, 0.2, 0.6],
+            direction_strength: 0,
+            stop_atr_band: [0.0, 0.0],
             factor_scores: vec![],
+            plan_band: None,
         };
         assert!(signal.validate().is_ok());
+    }
+
+    #[test]
+    fn direction_probs_must_sum_to_one_when_present() {
+        let mut signal = Signal {
+            symbol: "BTCUSDT".into(),
+            action: Action::Long,
+            score: 0.7,
+            expected_edge_bps: 10.0,
+            horizon_bars: 8,
+            max_hold_minutes: 480,
+            direction_probs: [0.6, 0.3, 0.1],
+            direction_strength: 2,
+            stop_atr_band: [1.8, 2.2],
+            factor_scores: vec![],
+            plan_band: None,
+        };
+        assert!(signal.validate().is_ok());
+        signal.direction_probs = [0.6, 0.6, 0.1];
+        assert!(signal.validate().is_err());
+        signal.direction_strength = 4;
+        assert!(signal.validate().is_err());
     }
 
     #[test]
@@ -1007,43 +1052,45 @@ mod tests {
         );
     }
 
-    fn long_signal_with_plan(plan: Option<TradePlan>) -> Signal {
+    fn long_signal_with_plan(plan: Option<PlanBand>) -> Signal {
         Signal {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 0.7,
             expected_edge_bps: 12.0,
             horizon_bars: 8,
-            stop_distance_pct: 1.5,
-            invalidation_price: 98.5,
             max_hold_minutes: 480,
+            direction_probs: [0.6, 0.3, 0.1],
+            direction_strength: 2,
+            stop_atr_band: [1.8, 2.2],
             factor_scores: vec![("trend".into(), 0.8)],
-            plan,
+            plan_band: plan,
         }
     }
 
-    fn valid_plan() -> TradePlan {
-        TradePlan {
-            entry_price: 100.0,
-            target_price: 103.0,
-            expected_hold_bars: 5,
+    fn valid_plan() -> PlanBand {
+        PlanBand {
+            target_atr_band: [2.4, 3.6],
+            entry_offset_atr_band: [-0.3, 0.0],
+            stop_atr_band: [1.8, 2.2],
+            expected_hold_bars_band: [3, 7],
+            reward_risk_band: [1.2, 1.8],
             timing_score: 0.6,
-            reward_risk: 2.0,
         }
     }
 
     #[test]
     fn plan_is_optional_and_backward_compatible() {
-        // 旧 JSON 没有 plan 字段时必须照常反序列化。
+        // 旧 JSON 带精确价格字段、没有 plan_band 时必须照常反序列化（未知字段忽略）。
         let json = r#"{"symbol":"BTCUSDT","action":"long","score":0.7,"expected_edge_bps":12.0,
             "horizon_bars":8,"stop_distance_pct":1.5,"invalidation_price":98.5,
             "max_hold_minutes":480,"factor_scores":[["trend",0.8]]}"#;
         let signal: Signal = serde_json::from_str(json).unwrap();
-        assert!(signal.plan.is_none());
+        assert!(signal.plan_band.is_none());
         assert!(signal.validate().is_ok());
-        // 没有计划时序列化不应出现 plan 键。
+        // 没有计划时序列化不应出现 plan_band 键。
         let text = serde_json::to_string(&signal).unwrap();
-        assert!(!text.contains("\"plan\""), "{text}");
+        assert!(!text.contains("\"plan_band\""), "{text}");
     }
 
     #[test]
@@ -1055,37 +1102,32 @@ mod tests {
     }
 
     #[test]
-    fn plan_geometry_must_match_direction() {
+    fn plan_bands_must_be_ordered_and_signed() {
         let mut plan = valid_plan();
-        plan.target_price = 99.0; // 多头目标低于入场
-        let error = long_signal_with_plan(Some(plan)).validate().unwrap_err();
-        assert!(error.message.contains("几何"), "{error}");
+        plan.target_atr_band = [3.6, 2.4]; // 下沿大于上沿
+        assert!(long_signal_with_plan(Some(plan)).validate().is_err());
 
         let mut plan = valid_plan();
-        plan.entry_price = 97.0; // 入场低于失效价
-        let error = long_signal_with_plan(Some(plan)).validate().unwrap_err();
-        assert!(error.message.contains("几何"), "{error}");
+        plan.entry_offset_atr_band = [-0.3, 0.5]; // 入场偏移必须 ≤ 0
+        assert!(long_signal_with_plan(Some(plan)).validate().is_err());
 
-        let mut short = long_signal_with_plan(Some(TradePlan {
-            entry_price: 100.0,
-            target_price: 97.0,
-            expected_hold_bars: 5,
-            timing_score: 0.6,
-            reward_risk: 2.0,
-        }));
+        let mut plan = valid_plan();
+        plan.target_atr_band = [0.0, 2.0]; // 目标距离必须为正
+        assert!(long_signal_with_plan(Some(plan)).validate().is_err());
+
+        let mut short = long_signal_with_plan(Some(valid_plan()));
         short.action = Action::Short;
-        short.invalidation_price = 101.5;
-        assert!(short.validate().is_ok());
+        assert!(short.validate().is_ok(), "区间计划与方向无关");
     }
 
     #[test]
     fn plan_fields_are_range_checked() {
         for mutate in [
-            (|plan: &mut TradePlan| plan.expected_hold_bars = 0) as fn(&mut TradePlan),
+            (|plan: &mut PlanBand| plan.expected_hold_bars_band = [0, 5]) as fn(&mut PlanBand),
+            |plan| plan.expected_hold_bars_band = [7, 3],
             |plan| plan.timing_score = 1.5,
-            |plan| plan.reward_risk = 0.0,
-            |plan| plan.entry_price = f64::NAN,
-            |plan| plan.target_price = -1.0,
+            |plan| plan.reward_risk_band = [0.0, 1.0],
+            |plan| plan.stop_atr_band = [f64::NAN, 1.0],
         ] {
             let mut plan = valid_plan();
             mutate(&mut plan);

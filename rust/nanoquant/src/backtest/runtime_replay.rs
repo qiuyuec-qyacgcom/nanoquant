@@ -792,16 +792,17 @@ pub(crate) fn signals_at(
         out.insert(
             symbol.clone(),
             Signal {
-                plan: None,
                 symbol: symbol.clone(),
                 action,
                 score: winner.score.clamp(0.0, 1.0),
                 expected_edge_bps: (winner.score * metric.atr_pct * 60.0).max(1.0),
                 horizon_bars: 4,
-                stop_distance_pct: (2.0 * metric.atr_pct).clamp(0.5, 6.0),
-                invalidation_price: 0.0,
                 max_hold_minutes: 240,
+                direction_probs: [0.0; 3],
+                direction_strength: 0,
+                stop_atr_band: [2.0, 2.0],
                 factor_scores,
+                plan_band: None,
             },
         );
     }
@@ -880,16 +881,17 @@ mod tests {
             factor_scores.push(("seq.p_flat".to_string(), value));
         }
         Signal {
-            plan: None,
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 0.6,
             expected_edge_bps: 10.0,
             horizon_bars: 4,
-            stop_distance_pct: 2.0,
-            invalidation_price: 0.0,
             max_hold_minutes: 240,
+            direction_probs: [0.0; 3],
+            direction_strength: 0,
+            stop_atr_band: [2.0, 2.0],
             factor_scores,
+            plan_band: None,
         }
     }
 
