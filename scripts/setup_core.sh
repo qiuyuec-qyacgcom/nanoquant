@@ -2,7 +2,7 @@
 # 部署 Rust 执行内核 exec-core（默认组件）
 #
 # exec-core 负责签名校验与七段延迟指标聚合。systemd 模式通过 UDS 与主服务通信；
-# nohup/容器模式通过 EXEC_TCP 通信。
+# nohup 模式通过 EXEC_TCP 通信。
 #
 # 用法（仓库根目录）：
 #   sudo bash scripts/setup_core.sh --from-settings

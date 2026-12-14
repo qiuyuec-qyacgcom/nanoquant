@@ -280,8 +280,6 @@ fn is_text_file(name: &str) -> bool {
     ]
     .iter()
     .any(|suffix| lower.ends_with(suffix))
-        || lower.starts_with("dockerfile")
-        || lower.starts_with("docker-compose")
         || lower == "makefile"
 }
 

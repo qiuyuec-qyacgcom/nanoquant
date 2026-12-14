@@ -224,14 +224,6 @@ async fn main() {
         .parse()
         .expect("NANOQUANT_HOST/NANOQUANT_PORT 不是合法地址");
 
-    if args.iter().any(|arg| arg == "--healthcheck") {
-        let ok = reqwest::get(healthcheck_target(config.port))
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-        std::process::exit(if ok { 0 } else { 1 });
-    }
-
     let data_dir = config.data_dir.clone();
     let db_path = config.db_path.clone();
     std::fs::create_dir_all(&data_dir)
@@ -761,11 +753,6 @@ fn default_auth() -> auth::AuthState {
     }
 }
 
-/// 容器 HEALTHCHECK 用：本机探活地址。走 127.0.0.1 而不是 0.0.0.0。
-fn healthcheck_target(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/api/v1/health")
-}
-
 pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -963,14 +950,6 @@ mod tests {
                 auth.security.lock().unwrap().token_version += 1;
             }
         }
-    }
-
-    #[test]
-    fn healthcheck_targets_local_health_endpoint() {
-        assert_eq!(
-            healthcheck_target(8899),
-            "http://127.0.0.1:8899/api/v1/health"
-        );
     }
 
     #[tokio::test]

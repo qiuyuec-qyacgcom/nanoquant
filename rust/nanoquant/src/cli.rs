@@ -123,7 +123,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
 
     (
         "zero-python",
-        "零解释器门禁：仓库/运行时/镜像/文本/归档分层检索",
+        "零解释器门禁：仓库/运行时/文本/归档分层检索",
     ),
 ];
 
@@ -151,7 +151,6 @@ struct Options {
     kind: Option<String>,
     checksum: Option<String>,
     file: Option<String>,
-    manifest: Option<String>,
     scope: String,
     exceptions: Option<String>,
     archive_root: Option<String>,
@@ -300,7 +299,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut kind = None;
     let mut checksum = None;
     let mut file = None;
-    let mut manifest = None;
     let mut scope = "repo".to_string();
 
     let mut interval = None;
@@ -474,10 +472,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--file" => {
                 index += 1;
                 file = argv.get(index).cloned();
-            }
-            "--manifest" => {
-                index += 1;
-                manifest = argv.get(index).cloned();
             }
             "--scope" => {
                 index += 1;
@@ -941,7 +935,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
         kind,
         checksum,
         file,
-        manifest,
         scope,
         interval,
         entry_mode,
@@ -3438,7 +3431,7 @@ fn archive_replay(options: &Options) -> Result<(i32, Value), (i32, String)> {
 
 fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32, String)> {
     let scope = options.scope.as_str();
-    const VALID_SCOPES: &[&str] = &["repo", "runtime", "image", "text", "docs", "all"];
+    const VALID_SCOPES: &[&str] = &["repo", "runtime", "text", "docs", "all"];
     if !VALID_SCOPES.contains(&scope) {
         return Ok((
             2,
@@ -3446,7 +3439,7 @@ fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32,
                 "ok": false,
                 "scope": scope,
                 "rules_version": crate::interpreter_refs::rules::rules_version(),
-                "error": format!("非法 scope：{scope}（允许 repo/runtime/image/text/docs/all）"),
+                "error": format!("非法 scope：{scope}（允许 repo/runtime/text/docs/all）"),
                 "result": "hit",
                 "exit_code": 2,
             }),
@@ -3460,8 +3453,6 @@ fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32,
     let mut checks = Vec::new();
     let mut repo_hits: Vec<Value> = Vec::new();
     let mut process: Vec<String> = Vec::new();
-    let mut image: Vec<Value> = Vec::new();
-    let mut image_error = String::new();
     let mut scan_report = scanner::ScanReport::default();
     let mut registry = exceptions::Registry::default();
     let mut archive_report = archive::ArchiveReport::default();
@@ -3475,22 +3466,6 @@ fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32,
         process = python_processes();
         checks
             .push(json!({"check": "runtime", "exit_code": if process.is_empty() { 0 } else { 3 }}));
-    }
-    let manifest = options
-        .manifest
-        .clone()
-        .or_else(|| std::env::var("NANOQUANT_IMAGE_MANIFEST").ok());
-    if matches!(scope, "image" | "all") {
-        match image_hits(manifest.as_deref()) {
-            Ok(hits) => image = hits,
-            Err(error) => image_error = error,
-        }
-        let image_code = if image.is_empty() && image_error.is_empty() {
-            0
-        } else {
-            4
-        };
-        checks.push(json!({"check": "image", "exit_code": image_code}));
     }
     if matches!(scope, "text" | "all") {
         let exceptions_path = options
@@ -3541,7 +3516,7 @@ fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32,
     }
 
     let mut code: i32 = 0;
-    for candidate in [2_i32, 3, 4, 5, 6, 7] {
+    for candidate in [2_i32, 3, 5, 6, 7] {
         if checks
             .iter()
             .any(|check| check["exit_code"].as_i64() == Some(i64::from(candidate)))
@@ -3577,8 +3552,6 @@ fn zero_python(options: &Options, config: &Config) -> Result<(i32, Value), (i32,
         &hits_value,
         &scan_report,
         &process,
-        &image,
-        &image_error,
         &registry.to_json(),
         &archive_report.to_json(),
         &json!(checks),
@@ -3679,8 +3652,6 @@ fn is_scannable(name: &str) -> bool {
         || lower.ends_with(".toml")
         || lower.ends_with(".cfg")
         || lower.ends_with(".ini")
-        || lower.starts_with("dockerfile")
-        || lower.starts_with("docker-compose")
         || lower == "makefile"
         || name == "README.md"
         || lower == "runbook.md"
@@ -3700,8 +3671,6 @@ fn scan_text_file(root: &Path, path: &Path, hits: &mut Vec<Value>) {
             ("python -m nanoquant", "python_module"),
             ("python -c", "python_inline"),
             ("python3 -c", "python_inline"),
-            ("python:", "python_image"),
-            ("python3:", "python_image"),
             ("pip install", "pip_install"),
             ("pip3 install", "pip_install"),
             ("import nanoquant", "import_nanoquant"),
@@ -3732,22 +3701,6 @@ fn python_processes() -> Vec<String> {
             .map(str::to_string)
             .collect()
     }
-}
-
-fn image_hits(path: Option<&str>) -> Result<Vec<Value>, String> {
-    let Some(path) = path else {
-        return Err("镜像清单缺失（--manifest 或 NANOQUANT_IMAGE_MANIFEST）".to_string());
-    };
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("读取镜像清单 {path} 失败: {error}"))?;
-    let mut hits = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let lower = line.to_lowercase();
-        if lower.contains("python") || lower.contains("pip") {
-            hits.push(json!({"file": path, "line": index + 1, "rule": "image_python"}));
-        }
-    }
-    Ok(hits)
 }
 
 #[cfg(test)]
@@ -4234,39 +4187,6 @@ mod tests {
                 .any(|path| path.extension().is_some_and(|ext| ext == "enc")),
             "默认应生成加密备份包: {files:?}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn zero_python_image_scope_flags_python_layers_and_missing_manifest() {
-        let dir = std::env::temp_dir().join(format!("nq-cli-zero-image-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let manifest = dir.join("manifest.txt");
-        std::fs::write(&manifest, "debian:bookworm-slim\n/app/nanoquant\n").unwrap();
-        let cfg = config();
-        let args = vec![
-            "ops".to_string(),
-            "zero-python".to_string(),
-            "--scope".to_string(),
-            "image".to_string(),
-            "--manifest".to_string(),
-            manifest.to_string_lossy().into_owned(),
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        assert_eq!(run(&args, &cfg), 0, "干净镜像清单应通过");
-        std::fs::write(&manifest, "python:3.12-slim\n").unwrap();
-        assert_eq!(run(&args, &cfg), 4, "镜像含 python 必须命中");
-        let missing = vec![
-            "ops".to_string(),
-            "zero-python".to_string(),
-            "--scope".to_string(),
-            "image".to_string(),
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        assert_eq!(run(&missing, &cfg), 4, "缺少镜像清单必须失败而非假通过");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

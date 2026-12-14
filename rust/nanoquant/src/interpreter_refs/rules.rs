@@ -1,4 +1,4 @@
-pub(crate) const RULES_VERSION: &str = "3.0.0";
+pub(crate) const RULES_VERSION: &str = "3.1.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Grade {
@@ -39,11 +39,6 @@ pub(crate) const RULES: &[Rule] = &[
         code: "exec.python_inline",
         grade: Grade::Exec,
         description: "解释器内联执行命令",
-    },
-    Rule {
-        code: "exec.python_image",
-        grade: Grade::Exec,
-        description: "解释器基础镜像标签",
     },
     Rule {
         code: "exec.pip_install",
@@ -201,7 +196,6 @@ pub(crate) fn matches_line(rule: &Rule, line: &str) -> bool {
     match rule.code {
         "exec.python_module" => lower.contains("python -m") || lower.contains("python3 -m"),
         "exec.python_inline" => lower.contains("python -c") || lower.contains("python3 -c"),
-        "exec.python_image" => lower.contains("python:") || lower.contains("python3:"),
         "exec.pip_install" => lower.contains("pip install") || lower.contains("pip3 install"),
         "exec.import_nanoquant" => lower.contains("import nanoquant"),
         "exec.rollback_switch" => lower.contains("nanoquant_rollback_kernel"),
@@ -265,9 +259,9 @@ mod tests {
 
     #[test]
     fn rule_set_has_expected_grades_and_unique_ids() {
-        assert_eq!(rules_version(), "3.0.0");
+        assert_eq!(rules_version(), "3.1.0");
         let counts = [
-            (Grade::Exec, 14),
+            (Grade::Exec, 13),
             (Grade::Text, 4),
             (Grade::Naming, 4),
             (Grade::Artifact, 3),

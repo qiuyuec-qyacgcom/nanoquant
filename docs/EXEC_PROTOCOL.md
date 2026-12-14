@@ -9,7 +9,7 @@
 | 环境 | 端点 | 说明 |
 |---|---|---|
 | Linux / 生产 | `unix:/run/nanoquant/exec.sock` | AF_UNIX，权限 0600，由 systemd `RuntimeDirectory` 创建 |
-| 容器联调 | `tcp:127.0.0.1:9101` | UDS 路径不便共享时，使用回环 TCP 联调 |
+| 无 systemd（nohup） | `tcp:127.0.0.1:9101` | 不经 systemd 部署时使用回环 TCP |
 
 主服务从 `EXEC_SOCKET`（unix）或 `EXEC_TCP`（tcp）读取端点；两者都未配置时交易引擎不启动。
 
@@ -102,7 +102,7 @@ systemctl status nanoquant-exec-core
 
 ```bash
 nanoquant ops verify-exec-core --target unix:/run/nanoquant/exec.sock --secret '<密钥>'
-# 容器联调
+# 无 systemd（nohup）联调
 nanoquant ops verify-exec-core --target tcp:127.0.0.1:9101 --secret '<密钥>'
 ```
 

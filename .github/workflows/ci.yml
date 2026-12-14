@@ -10,7 +10,6 @@ name: CI
 #   零 Python 运行时 nanoquant ops zero-python --scope runtime                      P2~P5
 #   零 Python 文本   nanoquant ops zero-python --scope text                         P4~P5
 #   零 Python 归档   nanoquant ops zero-python --scope docs                         P4~P5
-#   镜像断言         镜像清单检索解释器 / pip / Python 目录                          P4~P5
 # P4 之前 backend/、scripts/ 等退役范围内的 Python 残留由
 # .github/ci/zero-python-allowlist.txt 登记；清单外的新增残留会直接失败。
 #
@@ -392,40 +391,3 @@ jobs:
           rust/nanoquant/target/release/nanoquant ops contract-diff \
             --baseline .codeartsdoer/specs/rust_full_migration/baseline/contract_baseline.json \
             --format json
-
-  docker-image-assert:
-    name: docker (build + image assert)
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            rust/nanoquant
-            rust/exec-core
-
-      - name: Build Rust binary for manifest scan
-        run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
-
-      - name: Build image
-        # 校验 Dockerfile 与 .dockerignore 没被改坏：能构建出来就算过，不推送。
-        run: docker build -t nanoquant:ci .
-
-      - name: Export image filesystem manifest
-        run: |
-          cid=$(docker create nanoquant:ci)
-          docker export "$cid" | tar -tf - > image-manifest.txt
-          docker rm "$cid" > /dev/null
-          wc -l image-manifest.txt
-
-      - name: Assert no interpreter / pip / Python dirs
-        # 0 命中才通过；注入 Python 层时本步失败（tasks.md 11.3）
-        env:
-          NANOQUANT_HOME: ${{ github.workspace }}
-        run: |
-          rust/nanoquant/target/release/nanoquant ops zero-python \
-            --scope image --manifest image-manifest.txt --format json

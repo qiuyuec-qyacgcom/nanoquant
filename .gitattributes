@@ -1,7 +1,7 @@
 # 仓库行尾统一为 LF。
 #
 # 事实依据：HEAD 中所有文本 blob 均为 LF（git grep -P '\r' HEAD 无命中），
-# Linux / Docker / systemd 部署链路要求 LF；检出若被转成 CRLF，
+# Linux / systemd 部署链路要求 LF；检出若被转成 CRLF，
 # 会让整个仓库出现「整文件 diff」，掩盖真实改动。
 #
 # text=auto  : 自动识别二进制文件并跳过行尾转换

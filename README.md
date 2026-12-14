@@ -124,25 +124,7 @@ bash scripts/start.sh --daemon                          # 有 unit 自动 system
 bash scripts/update.sh --check                          # 只读检查更新
 ```
 
-### 方式三：Docker
-
-`docker-compose.yml` 包含主服务与 `exec-core` sidecar。没有 `EXEC_SECRET` 时 exec-core 会退出，
-主服务仍可打开 Web，但交易引擎不会启动：
-
-```bash
-# 先设置与交易所 API secret 相同的执行内核密钥
-EXEC_SECRET='<base64 PKCS#8 或 HMAC secret>' docker compose up -d
-# http://127.0.0.1:8899
-```
-
-配置好面板 API 凭证后再启动/重启执行内核：
-
-```bash
-EXEC_SECRET='<secret>' docker compose up -d exec-core
-docker compose restart nanoquant
-```
-
-### 方式四：手动
+### 方式三：手动
 
 ```bash
 cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
@@ -179,7 +161,7 @@ curl http://127.0.0.1:8899/api/v1/health
 | `NANOQUANT_KEY_FILE` | `data/.master_key` | 加密密钥；丢失后已保存的 API Key 无法解密 |
 | `NANOQUANT_ADMIN_PASSWORD` | 空 | 仅首次建管理员时生效 |
 | `EXEC_SOCKET` | `/run/nanoquant/exec.sock` | 执行内核 UDS 地址（Linux 生产；仅由部署环境提供） |
-| `EXEC_TCP` | 空 | 执行内核回环 TCP 地址（容器联调，如 `127.0.0.1:9101`） |
+| `EXEC_TCP` | 空 | 执行内核回环 TCP 地址（无 systemd 的 nohup 模式，如 `127.0.0.1:9101`） |
 | `EXEC_SECRET` | 无 | 执行内核签名 Secret，生产放权限 0600 的 `EnvironmentFile` |
 | `NANOQUANT_BACKUP_MIRROR` | 空 | 备份异盘副本目录，如 `/mnt/nanoquant-backups` |
 
@@ -225,9 +207,7 @@ nanoquant/
 ├── scripts/               # install / start / stop / update / setup_core
 ├── deploy/                # systemd unit 模板与部署说明
 ├── docs/                  # RUNBOOK / MAINNET_DRILL / EXEC_PROTOCOL / STRATEGY / RESEARCH / 历史归档
-├── .github/workflows/     # Rust、前端、Playwright、零解释器门禁
-├── Dockerfile
-└── docker-compose.yml
+└── .github/workflows/     # Rust、前端、Playwright、零解释器门禁
 ```
 
 **数据层**：SQLite（WAL），Rust `rusqlite` 访问；运行态、事件、信号、成交、心法、经验全部可追溯。
@@ -286,8 +266,8 @@ bash scripts/start.sh --no-systemd
 # 主网演练前只读预检
 nanoquant ops preflight --yes
 
-# 零解释器门禁（仓库 / 运行时 / 镜像 / 文本 / 归档）
-nanoquant ops zero-python --scope all --manifest image-manifest.txt
+# 零解释器门禁（仓库 / 运行时 / 文本 / 归档）
+nanoquant ops zero-python --scope all
 
 # 契约与签名检查
 

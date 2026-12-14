@@ -1638,7 +1638,7 @@ async fn exec_reset(State(state): State<SystemState>) -> Json<Value> {
     }))
 }
 
-/// 执行内核端点。Linux 生产用 UDS（EXEC_SOCKET），容器联调用 TCP（EXEC_TCP）；
+/// 执行内核端点。Linux 生产用 UDS（EXEC_SOCKET），无 systemd 的 nohup 模式用 TCP（EXEC_TCP）；
 /// 只认 TCP 会让 UDS 部署永远显示「未配置」。
 fn exec_endpoint() -> Option<String> {
     exec_endpoint_from(

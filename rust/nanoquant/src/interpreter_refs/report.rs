@@ -9,8 +9,6 @@ pub(crate) fn build(
     hits: &Value,
     scan: &ScanReport,
     process: &[String],
-    image: &[Value],
-    image_error: &str,
     exceptions: &Value,
     archive: &Value,
     checks: &Value,
@@ -38,8 +36,6 @@ pub(crate) fn build(
         "archive": archive,
         "checks": checks,
         "process": process,
-        "image": image,
-        "image_error": image_error,
         "report_sha256": report_sha256,
         "exit_code": exit_code,
         "result": if exit_code == 0 { "pass" } else { "hit" },
@@ -82,14 +78,12 @@ mod tests {
             &hits,
             &scan,
             &[],
-            &[],
-            "",
             &json!([]),
             &json!([]),
             &json!([]),
             5,
         );
-        assert_eq!(report["rules_version"], "3.0.0");
+        assert_eq!(report["rules_version"], "3.1.0");
         assert_eq!(report["exit_code"], 5);
         assert_eq!(report["unregistered_text"], 1);
         assert_eq!(report["report_sha256"].as_str().unwrap().len(), 64);
