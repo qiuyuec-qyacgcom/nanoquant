@@ -99,7 +99,7 @@ C 和 D 不做成两套割裂的系统，而是同一套编码器的两个阶段
 
 `nanoquant ops zero-python` 会扫描仓库、镜像和运行进程。训练器必须用 Rust 实现，不能引入 Python 训练脚本。允许在独立的 Rust 训练器 crate 中使用轻量数学库，但第一版优先手写，避免大依赖进入主服务。
 
-**研究例外（2026-12-12 补充）：** 允许在仓库外的独立研究目录（`f:\nanoquant-training`）使用 Python/GPU 脚本做离线加速分析，但必须满足：
+**研究例外（2026-12-12 补充）：** 允许在仓库外的独立研究目录（`<训练目录>`）使用 Python/GPU 脚本做离线加速分析，但必须满足：
 
 - Python 只做加速器，不作为模型训练/推理的权威实现；
 - 仓库内 `signal-path` 等 Rust 实现为权威口径，Python 结果必须与 Rust 逐笔对齐（`net_r` 最大差 < 1e-3，出场原因与持仓根数完全一致）；
@@ -454,7 +454,7 @@ pub struct ModelManifest {
 
 ```
 data/models/nq-qxqy/<version>/
-  nq-signal-model[.exe]
+  nq-signal-model
   weights.json
   manifest.json
   source.tar.gz
@@ -633,7 +633,7 @@ runtime 候选 = 序列模型（族头 + 门控）
 | Breakout 极端 regime 条件化（P3b） | P3 单族诊断后的条件化方案 | `docs/superpowers/specs/2026-12-13-breakout-extreme-regime.md`；`data/backtest/family_regime/` | 2026-12-13 运行：窗口 A 0.00pp（V1 FAIL）、窗口 B -45.44pp（V3 FAIL），V2/V4 回撤通过；p3b_b 与 sens_breakout_b 一致，深度条件未区分误伤 | P3b 未通过（观察） |
 | 策略族贡献归因（P4a：stacking 前置） | 组合层借鉴（Qlib/WorldQuant 弱信号组合） | `docs/superpowers/specs/2026-12-13-family-attribution.md`；`data/backtest/family_regime/family_attribution.json` | 2026-12-13 归因：momentum 唯一跨窗口符号翻转（A -10.22 / B +33.84），breakout/mean_reversion 两窗口均正；P3/P3b 降 breakout 方向与归因相反 | 研究记录 |
 | Momentum regime 权重（P4b） | P4a 归因后的条件化方案 | `docs/superpowers/specs/2026-12-13-momentum-regime-weights.md`；`data/backtest/family_regime/` | 2026-12-13 运行：窗口 C 收益 -3.04pp（V1 FAIL）、回撤 -6.28pp（V2 PASS）、Sharpe -1.03（V3 FAIL）；窗口 C baseline 本身 -69.54%/回撤 80.56% | P4b 未通过（观察） |
-| 全策略信号快照 + 二级 stacking（P5） | 组合层 stacking（业界弱信号组合路线） | `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md`；`data/backtest/stacking/`；训练脚本 `F:\nanoquant-training\stacking_train.py` | 2026-12-13：30 天快照 71,900 行、触发样本 26,534；上下文特征 Ridge 单次 OOS RankIC 0.3083 / 方向 58.54%；walk-forward 三折 Ridge 0.186/0.347/0.422；推荐 neutral: cross_section 0.63 / trend_pullback 0.37 | 研究验证（30 天候选） |
+| 全策略信号快照 + 二级 stacking（P5） | 组合层 stacking（业界弱信号组合路线） | `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md`；`data/backtest/stacking/`；训练脚本 `<训练目录>/stacking_train.py` | 2026-12-13：30 天快照 71,900 行、触发样本 26,534；上下文特征 Ridge 单次 OOS RankIC 0.3083 / 方向 58.54%；walk-forward 三折 Ridge 0.186/0.347/0.422；推荐 neutral: cross_section 0.63 / trend_pullback 0.37 | 研究验证（30 天候选） |
 | 二级 stacking 90 天扩窗（P5b） | P5 的独立扩窗复核 | `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md` §7；`data/backtest/stacking/stacking_report_90d.json` | 2026-12-13：90 天快照 215,900 行、触发 76,906；单次 Ridge RankIC 0.1086 / 方向 53.53%，GBDT -0.0352；5 折 Ridge RankIC -0.122~0.222、GBDT -0.035~0.168；10bps RankIC 不变 | P5b 未通过（观察） |
 | 二级 stacking 多模型对比（P5c） | P5b 的模型族对比 | `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md` §8；`data/backtest/stacking/stacking_report_30d_models.json`、`stacking_report_90d_models.json` | 2026-12-13：30 天 ElasticNet 0.3097 最优；90 天 ElasticNet 0.1116、Ridge 0.1086，树模型/GBM 全部 -0.07~0.03；线性模型跨窗口最稳，但 90 天仍弱 | 研究记录（不通过） |
 | 另类指标测试（P5d） | `ALT_METRICS_CATALOG.md` 高优先级 1/2/16/23 | `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md` §9；`data/backtest/stacking/stacking_report_30d_alt.json`、`stacking_report_90d_alt.json`、`candidates.json` | 2026-12-13：30 天 ElasticNet MI 0.1387/dCor 0.3118/分位 spread 205.63bps；90 天 MI 0.0728/dCor 0.2167/spread 88.68bps；PnL ts×strategy IC 0.08；候选 Ridge/ElasticNet/Linear | 研究记录（候选保留，不上线） |
@@ -650,7 +650,7 @@ runtime 候选 = 序列模型（族头 + 门控）
 
 | 1h 反转规则（R1 线，独立窗口） | 由 U 线评估中的基线观察引出；新批次，不复用 U 线结果 | `docs/superpowers/specs/2026-12-14-reversal-rule-prereg.md`；`docs/superpowers/specs/2026-12-14-reversal-rule-eval.md` | 主窗口两段净期望 −15.6 / −12.8 bps，CI 上界 < 0，正收益标的 3/30 与 5/31，q = 1.000 | 关闭（按预注册） |
 | 统一模型以 1.0.0 部署（2026-12-14） | 用户决定：统一模型直接以 1.0.0 部署，引擎启动时自动注册激活；未通过门禁的旧版本 1.0.1–1.0.5 删除，不并入 | 部署目录 `data/models/nq-qxqy/1.0.0`（manifest、weights = builtin_s42、源码包）；删除清单 `data/models/nq-qxqy/cleanup-2026-12-14.json` | 覆盖 U 线 §8.6「不得上线」与 `RETIRED.json` override 的范围限制；权重门禁未通过，线上是否按模型信号开仓由用户决定；验证时启动过引擎，主库已自动登记并激活 1.0.0，同一次启动的自动换池改了交易标的池（3 → 12 个标的） | 用户决定（已激活） |
-| 联网市场状态与权重进化闭环（2026-12-14） | U 线的扩展；用户决定：模型联网取标的市场状态，进化时改权重（重训 + 门禁通过才换） | U 线预注册 §15；`F:/nanoquant-training/evolve_weights.py` | 模型进程联网（公开行情、后台缓存、失败退化）已验证测试网；`ops model-gate` / `ops model-weights-install` 已实现并验证；真实重训替换未执行 | 已实现（未跑真实进化） |
+| 联网市场状态与权重进化闭环（2026-12-14） | U 线的扩展；用户决定：模型联网取标的市场状态，进化时改权重（重训 + 门禁通过才换） | U 线预注册 §15；`<训练目录>/evolve_weights.py` | 模型进程联网（公开行情、后台缓存、失败退化）已验证测试网；`ops model-gate` / `ops model-weights-install` 已实现并验证；真实重训替换未执行 | 已实现（未跑真实进化） |
 
 **治理规则（今后生效）**
 

@@ -2,7 +2,7 @@
 
 - 状态：预注册试验矩阵 6 次训练与评估全部完成；按 §8 冻结口径判定。
 - 协议：U 线预注册 v1.1（见 `2026-12-14-unified-signal-model-prereg.md` §13）。
-- 产物：`F:\nanoquant\data\backtest\unified\`（导出、6 次运行、`summary.json`、`protocol.json`、`plugins.json`）；脚本在 `F:\nanoquant-training\`（`unified_train_gpu.py`、`unified_eval.py`、`unified_parity.py`、`run_all_unified.py`）。
+- 产物：`data/backtest/unified/`（导出、6 次运行、`summary.json`、`protocol.json`、`plugins.json`）；脚本在 `<训练目录>/`（`unified_train_gpu.py`、`unified_eval.py`、`unified_parity.py`、`run_all_unified.py`）。
 - 权重未注册、未激活；线上配置未改。
 
 ## 1. 结论

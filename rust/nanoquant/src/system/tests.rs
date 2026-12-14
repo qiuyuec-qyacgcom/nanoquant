@@ -864,7 +864,6 @@ fn exec_endpoint_accepts_tcp_or_unix_socket() {
     assert_eq!(exec_endpoint_from(Some("  ".into()), Some("".into())), None);
 }
 
-#[cfg(unix)]
 #[test]
 fn unix_socket_endpoint_is_probed() {
     let dir = std::env::temp_dir().join(format!("nq-exec-{}", crate::now_millis()));
@@ -982,7 +981,6 @@ async fn the_logs_endpoint_refuses_to_read_outside_the_log_directory() {
     for uri in [
         "/api/v1/system/logs?path=%2Fetc%2Fpasswd",
         "/api/v1/system/logs?path=..%2F..%2Fetc%2Fpasswd",
-        "/api/v1/system/logs?path=C%3A%5CWindows%5Cwin.ini",
     ] {
         let (status, body) = request_json(app.clone(), "GET", uri).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} 不该被放行: {body}");

@@ -73,7 +73,7 @@
 - 需要不同阈值时：`python recal_write_weights.py --source <源权重> --out <路径> --temperature <T> --threshold <阈值>`
 - 激活方式（由用户执行）：`nanoquant ops model-register --weights <新权重> --interval 1h --mode live`；
   本轮未注册、未激活、未写线上库。
-- 脚本：`F:\nanoquant-training\recal_symbols.py`、`recal_fit.py`、`recal_write_weights.py`
+- 脚本：`<训练目录>/recal_symbols.py`、`recal_fit.py`、`recal_write_weights.py`
 - 产物：`data/backtest/recalibration/`（`fit_results.json`、`symbol_lists.json`、6 组预测导出与日志）
 
 ## 7. 运行后修订（均不改变判定口径）
@@ -97,7 +97,7 @@
 首次试跑导出时漏了 `ops` 前缀，命令把服务以**服务器模式**启动了三次（约 10 分钟与两次 30 秒）。事实如下：
 
 - 监听 `0.0.0.0:8899`，连接了 Binance 公共行情 WebSocket；日志显示“执行内核未连接，交易引擎不启动”，`orders` / `positions` / `trades` 均为 0 行。
-- 在本机 `F:\nanoquant\data\nanoquant.db` 初始化/写入了默认数据：`app_settings` 15 行、`engine_state` 12 行、
+- 在本机 `data/nanoquant.db` 初始化/写入了默认数据：`app_settings` 15 行、`engine_state` 12 行、
   `trading_symbols` 3 行（BTC/ETH/SOL 默认）、`loss_signatures` 6 行（S1–S6，status=pending、enabled=0）；
   并创建了 `data/.master_key`、`data/backups/nanoquant-auto-1797205029.zip.enc`。
 - 所有进程已结束，端口已释放；未删除任何文件（无法证明该库此前不存在，故不做清理）。

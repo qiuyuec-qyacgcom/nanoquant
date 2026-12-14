@@ -2,7 +2,7 @@
 
 - 日期：2026-12-13
 - 状态：研究验证（30 天候选；90 天扩窗未通过；22 模型对比已完成，观察）
-- 范围：Rust 回测新增 `--signal-snapshot`；Python 训练脚本位于 `F:\nanoquant-training\stacking_train.py`（zero-python 研究例外，不进入仓库）
+- 范围：Rust 回测新增 `--signal-snapshot`；Python 训练脚本位于 `<训练目录>/stacking_train.py`（zero-python 研究例外，不进入仓库）
 - 关联文档：
   - `docs/superpowers/specs/2026-12-10-signal-model-e-c-d-design.md` §12.5
   - `docs/superpowers/specs/2026-12-13-family-attribution.md`（P4a 归因）
@@ -30,7 +30,7 @@ P3/P3b/P4b 的手工族权重均失败。本批改为真正的组合层 stacking
 
 ### Python：二级模型
 
-`F:\nanoquant-training\stacking_train.py`：
+`<训练目录>/stacking_train.py`：
 
 - 读取快照 JSONL，匹配 `market_candles` 的 1h `open`；
 - 每个触发的策略建一个样本：特征 = 16 策略分数 + regime one-hot + strategy one-hot + 当前策略分数/top 分数 + ATR/breadth/波动率等市场上下文 + regime×score 交互；
@@ -40,7 +40,7 @@ P3/P3b/P4b 的手工族权重均失败。本批改为真正的组合层 stacking
 
 ## 3. 数据与运行
 
-- 数据：`F:\nanoquant-training\backtest_nq.db`；`universe_gate.json` 前 100 标的；1h；
+- 数据：`<训练目录>/backtest_nq.db`；`universe_gate.json` 前 100 标的；1h；
 - 快照窗口：2026-09-23 → 2026-10-23（30 天）；
 - 快照规模：**71,900 行**（100 标的 × 719 个 bar）；
 - 触发样本：**26,534**；训练/测试：**18,772 / 7,762**；
@@ -88,7 +88,7 @@ Walk-forward（3 折扩展窗口）：
 | `data/backtest/stacking/snapshot_2026q3.jsonl` | 全策略信号快照（71,900 行） |
 | `data/backtest/stacking/snapshot_run.json` | 采集回测结果 |
 | `data/backtest/stacking/stacking_report.json` | 二级模型完整报告（模型指标、regime×strategy、推荐权重） |
-| `F:\nanoquant-training\stacking_train.py` | 可复现训练脚本（外部研究目录，zero-python 例外） |
+| `<训练目录>/stacking_train.py` | 可复现训练脚本（外部研究目录，zero-python 例外） |
 ## 7. P5b：90 天扩窗与 5 折 walk-forward（2026-12-13）
 
 **数据**：2026-08-25 → 2026-10-23（90 天）；100 标的；1h；快照 **215,900 行**、触发样本 **76,906**；训练/测试 53,373 / 23,533。

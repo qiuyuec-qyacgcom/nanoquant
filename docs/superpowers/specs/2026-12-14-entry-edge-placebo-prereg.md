@@ -19,7 +19,7 @@
 | 项 | 值 |
 | --- | --- |
 | 信号快照 | `data/backtest/meta_gbdt/snapshot_oos.jsonl` |
-| 价格库 | `F:\nanoquant-training\backtest_nq.db`（1h） |
+| 价格库 | `<训练目录>/backtest_nq.db`（1h） |
 | 窗口 | `2026-09-15 00:00 +08` → `2026-11-15 00:00 +08`（start `1789401600000`，end `1794671999999`） |
 | 样本 | `top != "none"` 且 `sides[top] ∈ {long, short}` |
 | 入场 | 信号后下一根 1h 开盘价 |
@@ -173,7 +173,7 @@
 | `data/backtest/entry_edge/summary.json` | 样本、5 个几何、两类安慰剂、配对差异、判定 |
 | `data/backtest/entry_edge/side_split.json` | 多空拆分与同时间戳随机方向对照（描述性） |
 | `data/backtest/entry_edge/run.log` | 运行日志 |
-| `f:\nanoquant-training\entry_edge_placebo.py` | 审计脚本（研究工具） |
+| `<训练目录>/entry_edge_placebo.py` | 审计脚本（研究工具） |
 
 ### 8.6 限制
 

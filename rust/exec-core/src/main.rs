@@ -4,7 +4,6 @@
 //! 二期预留 order_open / order_close / protection_place（本期收到即报 reserved）。
 //!
 //! 运行（Linux，UDS）：EXEC_SECRET=... EXEC_SOCKET=/run/nanoquant/exec.sock ./exec-core
-//! 运行（Windows 联调）：EXEC_SECRET=... EXEC_TCP=127.0.0.1:9101 ./exec-core
 //! 协议见 docs/EXEC_PROTOCOL.md（v1.0）。
 
 mod metrics;
@@ -18,7 +17,6 @@ use std::time::Instant;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-#[cfg(unix)]
 use tokio::net::UnixListener;
 
 use metrics::MetricsHub;
@@ -211,7 +209,6 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
-    #[cfg(unix)]
     {
         if cfg.socket.exists() {
             let _ = std::fs::remove_file(&cfg.socket);
@@ -237,19 +234,6 @@ async fn main() -> std::io::Result<()> {
                 }
                 Err(exc) => eprintln!("uds accept failed: {exc}"),
             }
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        if cfg.tcp.is_none() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Windows 无 UDS 支持：请设置 EXEC_TCP=127.0.0.1:9101",
-            ));
-        }
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     }
 }

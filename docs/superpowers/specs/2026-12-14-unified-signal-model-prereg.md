@@ -2,7 +2,7 @@
 
 - 日期：2026-12-14
 - 状态：**预注册，训练与评估运行前冻结**；实现已完成第一阶段（见 §11）
-- 授权：用户 2026-12-14 指示四条：① 信号模型具备自主思考并随市场进化迭代；② 策略与 8 因子全部整合进模型并保留快捷扩展接口；③ 方向更准且在正确的价格和时间点给出方向；④ 所有新产生的数据只落在 F 盘。
+- 授权：用户 2026-12-14 指示四条：① 信号模型具备自主思考并随市场进化迭代；② 策略与 8 因子全部整合进模型并保留快捷扩展接口；③ 方向更准且在正确的价格和时间点给出方向；④ 所有新产生的数据只落在数据盘（不写系统盘）。
 - 范围：实现 + 离线训练 + 评估。**不注册权重、不激活、不改线上配置、不做生产在线训练。**
 - 与主线关系：本文档是 `2026-12-10-signal-model-e-c-d-design.md` 的**新支线**（U 线），按该文档 §12 治理规则登记。支线只能否决假设，不能替代 §11.2 门禁，也不能作为上线依据。
 
@@ -15,7 +15,7 @@
 | U3 | 策略与 8 因子整合 + 快捷扩展 | 模型进程内部运行 8 因子与 14 策略；新增策略/因子只需一条 JSON 声明或一个 trait 实现，训练与推理证据逐位一致 |
 | U4 | 方向更准 | 在同一覆盖率下，方向命中率与方向收益率同时优于四基线（§8） |
 | U5 | 正确的价格与时间 | 入场价、目标价、失效价、预期到达时间、时机分构成的计划，在真实成本下净期望为正且时间可校准（§8） |
-| C1 | 数据只落 F 盘 | 构建、测试、训练、评估的全部产物与缓存路径在 F 盘 |
+| C1 | 数据只落数据盘 | 构建、测试、训练、评估的全部产物与缓存路径都在数据盘，不写系统盘 |
 
 ## 2. 已知事实与边界（不重复已否证的实验）
 
@@ -205,7 +205,7 @@ up/down 两窗口、生产 universe、真实 taker 成本、线上几何（SL 2.
 - 进化控制器：`signal_model/evolve.rs`（触发判定、任务规划、门禁裁决、SQLite 持久化；24 个测试通过）。**未接入运行时与 CLI，不执行激活。**
 - 帧扩展输入：`signal_model/extras.rs` 在实盘模型帧上写入订单流（`taker_delta_usd`、`vpin`）、新闻（`news_score` 等）、清算（就绪开关、5m/15m 金额、密集区、盘口墙）、宏观（恐惧贪婪、稳定币、MVRV、DXY、US10Y、VIX、基差、多空比、相关性、广度）；与多策略评估同源，采集失败退化为缺失。4 个测试通过。
 - 训练导出在 `dataset.json` 记录每条证据的 `support`。
-- GPU 训练器统一分支（`F:/nanoquant-training/unified_train_gpu.py`）、评估（`unified_eval.py`）、前向核对（`unified_parity.py`）与推理耗时基准（`unified-bench`）。
+- GPU 训练器统一分支（`<训练目录>/unified_train_gpu.py`）、评估（`unified_eval.py`）、前向核对（`unified_parity.py`）与推理耗时基准（`unified-bench`）。
 - 上下文历史：`signal_model/context_history.rs`（8 类快照落库、60 秒节流与分类心跳、30 天保留、按 `as_of` 与有效期回放、新闻按 `as_of` 批量聚合）；回测数据集挂读取器后 `build_frame` 写入扩展输入；实盘每次刷新快照后录制。
 - 订单流 footprint：SDK 新增可选 `FeatureFrame.footprints`，主进程取每标的前 5 档写入，模型侧 order_flow / flow_absorption 策略据此计分。
 - 新闻批量查询：`news::event_signals_batch` 一次查询覆盖全部标的，语义与逐标的 `event_signal` 一致（测试逐标的比对），窗口按 `as_of` 取。
@@ -226,7 +226,7 @@ up/down 两窗口、生产 universe、真实 taker 成本、线上几何（SL 2.
 ## 14. 部署（2026-12-14，用户决定）
 
 - 用户决定：统一模型直接以 1.0.0 部署，线上按 1.0.0 运行；未通过门禁的旧版本 1.0.1–1.0.5 删除，不并入 1.0.0；旧信号模型代码保留，不删除。
-- 部署目录 `data/models/nq-qxqy/1.0.0`：`nq-signal-model.exe`、`manifest.json`（`weights` 引用同目录 `weights.json`）、`weights.json`（builtin_s42，16 个证据名）、`source.tar.gz`。
+- 部署目录 `data/models/nq-qxqy/1.0.0`：`nq-signal-model`、`manifest.json`（`weights` 引用同目录 `weights.json`）、`weights.json`（builtin_s42，16 个证据名）、`source.tar.gz`。
 - 激活方式：引擎启动时 `signal_model/builtin.rs::ensure_builtin_active` 发现 manifest 与可执行文件后自动注册并激活 1.0.0。2026-12-14 21:34 验证 release 构建时启动过一次引擎（随后已停止）：主库 `model_versions` / `model_active` 已登记并激活 1.0.0（trigger=builtin）。同一次启动的自动换池（`symbol_scan.enabled=true`）把 `trading_symbols` 从 3 个标的（BTCUSDT、ETHUSDT、SOLUSDT）改成 12 个：保留 BTC/ETH，SOLUSDT 因当时行情数据不完整被移除，新增 10 个 tier_2_momentum 标的。没有成交，也没有生成模型信号（引擎 `enabled=false`、`mode=demo`、未接执行内核）。
 - 权重选择：6 份统一权重按预注册标准都未过门禁，预注册也没有指定生产候选；按推荐默认部署 builtin_s42（不依赖插件文件），需要换成 extended_* 时把对应权重与 `plugins.json` 放进同一目录并更新 manifest 的 sha256。
 - 该决定覆盖 §8.6 的「不得上线」结论与 `data/models/nq-qxqy/RETIRED.json` override 的范围限制；台账见 `2026-12-10-signal-model-e-c-d-design.md` 的登记行。
@@ -248,8 +248,7 @@ up/down 两窗口、生产 universe、真实 taker 成本、线上几何（SL 2.
 
 ## 13. 修订 v1.1（2026-12-14，运行前；无任何结果产生前冻结）
 
-训练库 `F:
-anoquant-trainingacktest_nq.db` 的实际数据范围与 v1.0 的冻结口径有出入，按「运行前可修订、运行后不得改判定」处理：
+训练库 `<训练目录>/backtest_nq.db` 的实际数据范围与 v1.0 的冻结口径有出入，按「运行前可修订、运行后不得改判定」处理：
 
 | 项 | v1.0 | v1.1（本修订） | 原因 |
 | --- | --- | --- | --- |
@@ -283,6 +282,6 @@ anoquant-trainingacktest_nq.db` 的实际数据范围与 v1.0 的冻结口径�
 - 触发：沿用进化控制器（平仓笔数、回撤、版本年龄、漂移、ECE；冷却 24 小时）。
 - 流程：导出训练窗口 → `unified_train_gpu.py` 重训 → `ops model-gate`（候选与当前权重同一 90 天窗口回测，走 `gate::gate`）→ 通过才 `ops model-weights-install` 替换权重；不通过保留旧权重并登记结果。
 - 权重不原地覆盖：新文件 `weights-<sha8>.json`，manifest 指向它；`weights_history.json` 保留最近 5 份；`--rollback` 指回上一份。
-- 引擎侧：权重文件指纹变化时自动重启模型进程；每小时评估一次触发，触发且无任务在跑时以低优先级后台启动 `F:/nanoquant-training/evolve_weights.py`。
+- 引擎侧：权重文件指纹变化时自动重启模型进程；每小时评估一次触发，触发且无任务在跑时以低优先级后台启动 `<训练目录>/evolve_weights.py`。
 - 边界：门禁是相对门禁（不劣于当前权重），不是绝对边际为正；主库写入只经 `ops model-weights-install`。
 - 验证：`ops model-gate` 同权重对比 pass（763 笔 / 收益 −10.07% / Sharpe −0.278，26 标的 90 天）；安装与回滚单测通过；未做真实重训替换（先跑 `python evolve_weights.py --no-install` 可验证到门禁为止）。

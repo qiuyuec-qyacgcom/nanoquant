@@ -13,8 +13,8 @@
 | 模型 | `NeoQuasar/Kronos-small` + `NeoQuasar/Kronos-Tokenizer-base`（本地 HF 缓存，`HF_HUB_OFFLINE=1`） |
 | 结构 | `d_model=512`、8 层、8 头、`s1_bits=s2_bits=10`（见 `config.json`） |
 | 推理 | `KronosPredictor.predict_batch`，`max_context=512`，device=cuda（RTX 4060 8GB，实测占用 <2GB） |
-| 价格库 | `F:\nanoquant-training\backtest_nq.db` → `market_candles`，`interval='1h'` |
-| 标的池 | `F:\nanoquant-training\edge_universe.json`（52 个） |
+| 价格库 | `<训练目录>/backtest_nq.db` → `market_candles`，`interval='1h'` |
+| 标的池 | `<训练目录>/edge_universe.json`（52 个） |
 | 主窗口 | `2026-09-15 00:00` → `2026-11-15 23:00`（+08） |
 | 上下文 / 预测 | 512 根历史 → 48 根未来；采样步长 24 根；要求窗口内 K 线严格连续（`diff == 1h`） |
 | 采样 | `T=1.0`、`top_p=0.9`、`sample_count=1`（主运行）；对照见 §4 |
@@ -153,13 +153,13 @@ IC 正负各半。
 
 ## 8. 产物
 
-- 脚本：`F:\nanoquant-training\kronos_forecast_eval.py`（本轮改动：matplotlib 导入可选、新增 `--temp/--top-p/--sample-count`、落盘 `paths_*.jsonl`）
-- 主运行：`F:\nanoquant\data\backtest\kronos_forecast\`
+- 脚本：`<训练目录>/kronos_forecast_eval.py`（本轮改动：matplotlib 导入可选、新增 `--temp/--top-p/--sample-count`、落盘 `paths_*.jsonl`）
+- 主运行：`data/backtest/kronos_forecast/`
   - `summary_small.json`、`samples_small.csv`、`paths_small.jsonl`
   - `diagnostics.json`
   - `pred_vs_actual_BTCUSDT.png`、`pred_vs_actual_ETHUSDT.png`、`pred_vs_actual_SOLUSDT.png`
   - `scatter_24.png`、`scatter_48.png`
-- 采样稳健性：`F:\nanoquant\data\backtest\kronos_forecast_robust\{t10_sc1,t10_sc8,t03_sc1,t03_sc8}\`
-- 多窗口扫描：`F:\nanoquant\data\backtest\kronos_forecast_windows\w01..w08\` 与 `pooled.json`
+- 采样稳健性：`data/backtest/kronos_forecast_robust/{t10_sc1,t10_sc8,t03_sc1,t03_sc8}/`
+- 多窗口扫描：`data/backtest/kronos_forecast_windows/w01..w08/` 与 `pooled.json`
 - 环境变更：`matplotlib 3.11.2`（含 contourpy/cycler/fonttools/kiwisolver/pyparsing）已安装到
-  `F:\nanoquant-training\miniconda`，pip 缓存位于 `F:\nanoquant-training\pip_cache`；未触碰 C 盘。
+  `<训练目录>/miniconda`，pip 缓存位于 `<训练目录>/pip_cache`；未写系统盘。

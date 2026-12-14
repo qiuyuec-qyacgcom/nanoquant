@@ -1,7 +1,7 @@
 # 1h 反转规则（R1 线）评估报告（2026-12-14）
 
 - 状态：按 `2026-12-14-reversal-rule-prereg.md` 的冻结口径运行完毕；**不通过，按预注册关闭 R1**。
-- 脚本：`F:\nanoquant-training\reversal_eval.py`；结果：`F:\nanoquant\data\backtest\reversal\reversal_eval.json`、标的池 `pool.json`。
+- 脚本：`<训练目录>/reversal_eval.py`；结果：`data/backtest/reversal/reversal_eval.json`、标的池 `pool.json`。
 - 未注册权重、未改线上配置。
 
 ## 1. 结果

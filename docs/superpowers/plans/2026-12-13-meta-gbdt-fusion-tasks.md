@@ -16,9 +16,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 仓库 | `f:\nanoquant` |
-| 回测库 | `F:\nanoquant-training\backtest_nq.db` |
-| Python | `F:\nanoquant-training\miniconda\python.exe`（torch 2.14.1+cu130、lightgbm 4.7.0、pandas/sklearn 可用） |
+| 仓库 | 仓库根目录 |
+| 回测库 | `<训练目录>/backtest_nq.db` |
+| Python | `<训练目录>/miniconda/python`（torch 2.14.1+cu130、lightgbm 4.7.0、pandas/sklearn 可用） |
 | 训练快照 | `data/backtest/stacking/snapshot_p6b_all.jsonl`（约 457k 行） |
 | 标的池（训练同源） | `data/backtest/stacking/symbols_p6b_all.json` |
 | OOS 窗口 | `2026-09-15 00:00 +08` → `2026-11-15 00:00 +08`（start `1789401600000`，end `1794671999999`） |
@@ -28,14 +28,14 @@
 
 ## 2. T1：生成 OOS 信号快照
 
-```powershell
-$exe='F:\nanoquant\rust\nanoquant\target\release\nanoquant.exe'
-$syms=(Get-Content 'f:\nanoquant\data\backtest\stacking\symbols_p6b_all.json' -Raw | ConvertFrom-Json) -join ','
-New-Item -ItemType Directory -Force -Path 'f:\nanoquant\data\backtest\meta_gbdt' | Out-Null
-& $exe ops backtest --db 'F:\nanoquant-training\backtest_nq.db' --symbols $syms --interval 1h `
-  --entry-mode ensemble --start-ts 1789401600000 --end-ts 1794671999999 `
-  --signal-snapshot 'f:\nanoquant\data\backtest\meta_gbdt\snapshot_oos.jsonl' `
-  --format json 1> 'f:\nanoquant\data\backtest\meta_gbdt\snapshot_oos_run.json'
+```bash
+exe='rust/nanoquant/target/release/nanoquant'
+syms=$(python3 -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))))' data/backtest/stacking/symbols_p6b_all.json)
+mkdir -p data/backtest/meta_gbdt
+"$exe" ops backtest --db '<训练目录>/backtest_nq.db' --symbols "$syms" --interval 1h \
+  --entry-mode ensemble --start-ts 1789401600000 --end-ts 1794671999999 \
+  --signal-snapshot data/backtest/meta_gbdt/snapshot_oos.jsonl \
+  --format json > data/backtest/meta_gbdt/snapshot_oos_run.json
 ```
 
 - 若报 `X 在所选区间没有 1h K 线`：从 `$syms` 中删除该标的并重试（最多 30 次），
@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force -Path 'f:\nanoquant\data\backtest\meta_gbdt'
 
 ## 3. T2：训练脚本
 
-新建 `f:\nanoquant-training\meta_label_gbdt.py`（研究工具，不进仓库）。
+新建 `<训练目录>/meta_label_gbdt.py`（研究工具，不进仓库）。
 
 ### 3.1 参数（冻结）
 
@@ -112,7 +112,7 @@ label        = 扣费后净收益 > 0 → 1，否则 0
 
 ```text
 baseline：不传 --meta-prob-file / --meta-min-prob
-0.55 / 0.60 / 0.65：--meta-prob-file data\backtest\meta_gbdt\meta_probs.jsonl --meta-min-prob <t>
+0.55 / 0.60 / 0.65：--meta-prob-file data/backtest/meta_gbdt/meta_probs.jsonl --meta-min-prob <t>
 ```
 
 输出到 `data/backtest/meta_gbdt/oos/{base,v055,v060,v065}.json`，汇总
@@ -139,7 +139,7 @@ baseline：不传 --meta-prob-file / --meta-min-prob
 
 ## 8. 常见坑
 
-- PowerShell 重定向可能写入 BOM/UTF-16；Python 读 JSONL 时用 `utf-8-sig`，写 JSONL 用 `utf-8` 无 BOM。
+- Shell 重定向按原字节写入，不会产生 BOM/UTF-16；Python 读 JSONL 仍用 `utf-8-sig`（兼容带 BOM 的历史文件），写 JSONL 用 `utf-8` 无 BOM。
 - 快照文件在每次回测开始会被删除；不要把输入快照放在 `--signal-snapshot` 同一路径。
 - `ts` 对齐：快照 `ts` 是 bar close；回测 `signal_as_of` 也是 close；`meta_probs` 必须用同一 `ts`。
 - 标的池差异会改变 `breadth_pct` 等上下文；OOS 快照尽量复用 `symbols_p6b_all.json`。
@@ -155,7 +155,7 @@ baseline：不传 --meta-prob-file / --meta-min-prob
 | `data/backtest/meta_gbdt/meta_probs.jsonl` | OOS `p_meta` |
 | `data/backtest/meta_gbdt/oos/*.json` | baseline + 3 阈值回测 |
 | 预注册文档 §8 | 结果与判定 |
-| `f:\nanoquant-training\meta_label_gbdt.py` | 训练脚本（研究工具） |
+| `<训练目录>/meta_label_gbdt.py` | 训练脚本（研究工具） |
 
 ## 10. 停止条件
 

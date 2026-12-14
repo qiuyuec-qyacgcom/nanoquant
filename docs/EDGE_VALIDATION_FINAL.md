@@ -132,20 +132,20 @@ ops model-register --weights .../ensemble_fix/weights.json
 
 ## 6. 复现
 
-```powershell
+```bash
 # 1. 数据（52 标的 5m，2026-08~11）
-python f:\nanoquant-training\fetch_klines_archives.py --symbols f:\nanoquant-training\edge_universe.json --intervals 5m --months 2026-08,2026-09
-python f:\nanoquant-training\fetch_klines_archives.py --symbols f:\nanoquant-training\edge_universe.json --intervals 5m --months 2026-10,2026-11
+python "<训练目录>/fetch_klines_archives.py" --symbols "<训练目录>/edge_universe.json" --intervals 5m --months 2026-08,2026-09
+python "<训练目录>/fetch_klines_archives.py" --symbols "<训练目录>/edge_universe.json" --intervals 5m --months 2026-10,2026-11
 
 # 2. 覆盖盘点
-nanoquant ops signal-path --symbols <list> --start-ts 1790812800000 --end-ts 1794700799999 --inventory-only --out data\backtest\edge_validation\inventory_down
+nanoquant ops signal-path --symbols <list> --start-ts 1790812800000 --end-ts 1794700799999 --inventory-only --out data/backtest/edge_validation/inventory_down
 
 # 3. 主实验 + 敏感性（GPU 前向 + numpy 路径）
-python f:\nanoquant-training\edge_main_gpu.py --dataset-dir f:\nanoquant-training\gpu_edge --weights f:\nanoquant-training\ensemble_fix\weights.json --window down --geometries g1,g2,g3 --costs taker,maker,maker_stress --flat-baseline --trades-csv --out data\backtest\edge_validation\down_all
-python f:\nanoquant-training\edge_main_gpu.py --dataset-dir f:\nanoquant-training\gpu_edge --weights f:\nanoquant-training\ensemble_fix\weights.json --window up --geometries g1,g2,g3 --costs taker,maker,maker_stress --flat-baseline --trades-csv --out data\backtest\edge_validation\up_all
+python "<训练目录>/edge_main_gpu.py" --dataset-dir "<训练目录>/gpu_edge" --weights "<训练目录>/ensemble_fix/weights.json" --window down --geometries g1,g2,g3 --costs taker,maker,maker_stress --flat-baseline --trades-csv --out data/backtest/edge_validation/down_all
+python "<训练目录>/edge_main_gpu.py" --dataset-dir "<训练目录>/gpu_edge" --weights "<训练目录>/ensemble_fix/weights.json" --window up --geometries g1,g2,g3 --costs taker,maker,maker_stress --flat-baseline --trades-csv --out data/backtest/edge_validation/up_all
 
 # 4. 判定
-python f:\nanoquant-training\edge_judge.py --down data\backtest\edge_validation\down_all\summary.json --up data\backtest\edge_validation\up_all\summary.json --out data\backtest\edge_validation\verdict.json
+python "<训练目录>/edge_judge.py" --down data/backtest/edge_validation/down_all/summary.json --up data/backtest/edge_validation/up_all/summary.json --out data/backtest/edge_validation/verdict.json
 ```
 
 一致性：同一窗口同一组标的，Rust `signal-path` 与 GPU/numpy 引擎逐笔 `net_r` 最大差 0.000042，出场原因与持仓根数完全一致。
@@ -167,7 +167,7 @@ python f:\nanoquant-training\edge_judge.py --down data\backtest\edge_validation\
 
 三项全不通过。方向 AUC 与零样本 0.46–0.51 基本持平，LoRA 没有带来方向增量；区间 AUC 从零样本 0.787 退化到 0.53–0.55，低于 ATR 基线 0.83–0.85，说明双头微调没有保留零样本的区间信息。即使存在 Kronos 预训练覆盖测试窗口的乐观偏差，结果仍显著为负，不是数据量问题。
 
-**产物：** `f:\nanoquant-training\kronos_lora_out\summary.json`、`predictions_down.csv`、`predictions_up.csv`、`trades_down.csv`、`trades_up.csv`。
+**产物：** `<训练目录>/kronos_lora_out/summary.json`、`predictions_down.csv`、`predictions_up.csv`、`trades_down.csv`、`trades_up.csv`。
 
 **结论：** 停止 Kronos 方向实验，不再调参、不再换头、不再重跑；方向收益源按 §5 转向 carry / 相对价值。
 
@@ -236,7 +236,7 @@ down 窗口的 +90bps 只出现在强制覆盖率档，同一排序键在 up 窗
 | `rust/nanoquant/src/signal_model/seq_train.rs` | 导出收益块与 `dataset.json` v2 |
 | `rust/nanoquant/src/signal_model/tcn_train.rs` | 新字段默认值 |
 | `data/backtest/edge_v12/`、`edge_v13/`、`flow_census/` | 验收产物与 SUMMARY |
-| `f:\nanoquant-training\` | `train_ensemble_gpu.py`、`edge_v12_eval.py`、`refit_calibration_v13.py`、`flow_census.py` |
+| `<训练目录>/` | `train_ensemble_gpu.py`、`edge_v12_eval.py`、`refit_calibration_v13.py`、`flow_census.py` |
 
 测试：`nq-qxqy` 51 项通过；`nanoquant` 1110 通过 / 2 失败（`db::reads_security_group_from_real_database`、
 `interpreter_refs::archive::committed_archive_passes`，均为改动前既有的环境依赖用例）。
@@ -247,7 +247,7 @@ down 窗口的 +90bps 只出现在强制覆盖率档，同一排序键在 up 窗
 
 人工验证假设的速度远低于假设空间，且容易事后挑结果。研究智能体把
 「提出假设 → 预注册 → 批量检验 → FDR 判定」做成可复现流水线：
-规格 `docs/superpowers/specs/2026-12-12-research-agent.md`，引擎 `f:\nanoquant-training\research_agent.py`。
+规格 `docs/superpowers/specs/2026-12-12-research-agent.md`，引擎 `<训练目录>/research_agent.py`。
 
 预注册规则：12 个原语 × 3 个持有期（4/8/24）× 两种口径（方向 / 横截面中性）；
 假设 ID 由 `sha1(名称|持有期|符号|口径|区间)` 锁定，台账只增不改，重跑自动跳过；
@@ -273,7 +273,7 @@ down 窗口的 +90bps 只出现在强制覆盖率档，同一排序键在 up 窗
 
 ### 9.3 GPU 引擎状态（未验收，不得用于结论）
 
-`f:\nanoquant-training\research_agent_gpu.py` 已把评估矩阵化（面板对齐成 `T × S`，常驻显存），
+`<训练目录>/research_agent_gpu.py` 已把评估矩阵化（面板对齐成 `T × S`，常驻显存），
 单格耗时从 CPU 的 ~30s 降到 0.01–5s。但**对拍未完成**：
 
 - 中性口径：`ret_4@h4` 的 IC 与 CPU 完全一致（0.03941 vs 0.03941），
@@ -294,7 +294,7 @@ down 窗口的 +90bps 只出现在强制覆盖率档，同一排序键在 up 窗
 
 ### 10.1 协议
 
-规格 `docs/superpowers/specs/2026-12-12-carry-census.md`，引擎 `f:\nanoquant-training\carry_census.py`。
+规格 `docs/superpowers/specs/2026-12-12-carry-census.md`，引擎 `<训练目录>/carry_census.py`。
 
 - 数据：`funding_history`（8h 一次）+ 1h K 线，131 标的；资金费用 asof 对齐到 bar 收盘；
 - 5 因子（水平 / 30 天分位 / 3 天均值 / 30 天 z / 3 天动量）× 3 持有期（8/24/72h）× 两种口径，共 24 格；
@@ -340,7 +340,7 @@ down 窗口的 +90bps 只出现在强制覆盖率档，同一排序键在 up 窗
 明细见 [execution/SUMMARY.md](../data/backtest/execution/SUMMARY.md)。
 
 **样本与数据**：`online_trades_all.json` 206 笔已平仓 live 成交（2026-11-28 → 12-09）；
-补 105 标的 1h 43,365 根 + 1m 2,047,500 根（`f:\nanoquant-training\exec_klines.db`）；
+补 105 标的 1h 43,365 根 + 1m 2,047,500 根（`<训练目录>/exec_klines.db`）；
 204 笔可回放。R 口径 1R = 2.0×ATR14(1h)，本批 1R 中位 547bps；路径用 1m 逐根推进，跳空按开盘价、同根双触按止损。
 
 ### 11.1 成本分解：成本不是主因
@@ -414,7 +414,7 @@ R 值来自 204 笔回放（2 笔缺 ATR），比例按 204 计。
 - 样本 204 笔、11 个交易日，块 bootstrap 只有 11 个块，CI 偏乐观；
 - maker 成交模型用 1m 高低价触摸判定，不含排队位置，实际成交率会低于报告值；
 - 入场滑点用 1m 开盘价做参考，精度上限就是 1 分钟，均值差 < 1bps 不具解释力；
-- 研究脚本在 `f:\nanoquant-training`（`exec_census.py`、`exec_replay.py`、`exec_stop_audit.py`、
+- 研究脚本在 `<训练目录>`（`exec_census.py`、`exec_replay.py`、`exec_stop_audit.py`、
   `exec_counterfactual.py`、`fetch_exec_klines.py`），仓库内不含 Python。
 
 ### 11.6 处置：冻结（2026-12-12 决定）
@@ -524,7 +524,7 @@ ensemble 胜出策略方向与模型相反、且模型方向概率 ≥ 阈值时
 | `rust/nanoquant/src/signal_model/seq_train.rs` | `export_dataset` 增加 `label_horizon`；`days` 下限 120→20（支持短窗口导出） |
 | `data/backtest/model_window_probe/` | 五次训练的 report、十次评估原文（AUC / 十分位 / 阈值表） |
 
-探索权重在 `f:\nanoquant-training\wf_*_w\weights.json`，**未注册、未激活、未进仓库**；
+探索权重在 `<训练目录>/wf_*_w/weights.json`，**未注册、未激活、未进仓库**；
 线上 `model_active`、manifest、风控与执行链路均未改动。
 
 测试：1112 通过 / 1 环境依赖失败（`committed_archive_passes`，仓库无归档文件）。
@@ -589,7 +589,7 @@ ensemble 胜出策略方向与模型相反、且模型方向概率 ≥ 阈值时
 | 代码 | `ops model-export` 新增 `--label-stop-atr`（`seq_dataset::build` / `label_at` 打通） |
 | 数据 | 补 30m 130 标的（2026-05→11 归档 + 12 月 REST）、15m 140 标的（2026-08→11 归档 + 12 月 REST） |
 | 产物 | `data/backtest/short_horizon_probe/`：6 组训练报告 + 12 次样本外评估原文 |
-| 权重 | `f:\nanoquant-training\sh_*_w\weights.json`，未注册、未激活 |
+| 权重 | `<训练目录>/sh_*_w/weights.json`，未注册、未激活 |
 | 评估口径 | `evaluate_ensemble.py` 修正 1R 宽度：改为读数据集 `label_stop_atr`，不再固定 1.2 ATR |
 
 测试：1112 通过 / 1 环境依赖失败。
@@ -675,7 +675,7 @@ ensemble 胜出策略方向与模型相反、且模型方向概率 ≥ 阈值时
 | --- | --- |
 | 产物 | `data/backtest/capacity_flow_probe/`、`data/backtest/objective_probe/` |
 | 脚本 | `train_ensemble_gpu.py` 新增 `--magnitude-weight`、`--magnitude-cap`、`--drop-flat` |
-| 权重 | `f:\nanoquant-training\cap_*_w\`、`obj_*_w\`、`sh_*_15m_flow_w\`，未注册、未激活 |
+| 权重 | `<训练目录>/cap_*_w/`、`obj_*_w/`、`sh_*_15m_flow_w/`，未注册、未激活 |
 
 测试：1112 通过 / 1 环境依赖失败。
 
@@ -744,8 +744,8 @@ M6 +0.051、M7 −0.034、M8 −0.054、M9 +0.023、M10 +0.034、M11 +0.032。
 | 项 | 内容 |
 | --- | --- |
 | 验收记录 | `data/backtest/depth_probe/verdict.txt`、`data/backtest/depth_probe/summary.json` |
-| 脚本 | `f:\nanoquant-training\depth_probe.py`（并发抓取 + 原子缓存写）、`depth_ic.py`、`depth_ic_stability.py`、`depth_verdict.py` |
-| 数据 | `f:\nanoquant-training\depthx.db`（104 MB，由 8 分片 `dx_0..dx_7.db` 合并）、`depth_cache`（36.5k zip，10 GB） |
+| 脚本 | `<训练目录>/depth_probe.py`（并发抓取 + 原子缓存写）、`depth_ic.py`、`depth_ic_stability.py`、`depth_verdict.py` |
+| 数据 | `<训练目录>/depthx.db`（104 MB，由 8 分片 `dx_0..dx_7.db` 合并）、`depth_cache`（36.5k zip，10 GB） |
 | 权重 | 无（未训练、未注册、未激活） |
 
 抓取侧修复：原实现单进程串行下载 + `strptime` 解析，约 1.1 s/文件（解析占大头，且 GIL 使多线程无收益）；
@@ -803,8 +803,8 @@ M6 −0.049、M7 −0.053、M8 −0.013、M9 −0.014、M10 −0.050、M11 −0.
 | 项 | 内容 |
 | --- | --- |
 | 验收记录 | `data/backtest/basis_probe/verdict.txt`、`data/backtest/basis_probe/summary.json` |
-| 脚本 | `f:\nanoquant-training\basis_probe.py`（现货月归档 + 小时对齐）、`basis_ic.py`（判据验收） |
-| 数据 | `f:\nanoquant-training\basis.db`（699,396 行、74 标的）、`spot_cache`（现货 1h 月归档） |
+| 脚本 | `<训练目录>/basis_probe.py`（现货月归档 + 小时对齐）、`basis_ic.py`（判据验收） |
+| 数据 | `<训练目录>/basis.db`（699,396 行、74 标的）、`spot_cache`（现货 1h 月归档） |
 | 权重 | 无（未训练、未注册、未激活） |
 
 测试：本轮未改 Rust 代码；Rust 测试状态仍为 1112 通过 / 1 环境依赖失败。
@@ -1003,8 +1003,8 @@ ETH 有 190 小时因 SSL 抖动（`UNEXPECTED_EOF_WHILE_READING`）缺失，是
 
 | 项 | 内容 |
 | --- | --- |
-| 脚本 | `f:\nanoquant-training\liq_fetch.py`（限速并发抓取）、`liq_audit.py`（一致性审计）、`liq_ic_quick.py`（方向探索）、`liq_ws.py`（实时流，当前环境不可用） |
-| 数据 | `f:\nanoquant-training\liq.db`（1,249 小时、107,462 条事件）、`liq_cache`（parquet 缓存） |
+| 脚本 | `<训练目录>/liq_fetch.py`（限速并发抓取）、`liq_audit.py`（一致性审计）、`liq_ic_quick.py`（方向探索）、`liq_ws.py`（实时流，当前环境不可用） |
+| 数据 | `<训练目录>/liq.db`（1,249 小时、107,462 条事件）、`liq_cache`（parquet 缓存） |
 | 结论 | 数据可用、未失真；方向探针为正但样本不足，需扩容才能定论 |
 
 测试：本轮未改 Rust 代码；Rust 测试状态仍为 1112 通过 / 1 环境依赖失败。

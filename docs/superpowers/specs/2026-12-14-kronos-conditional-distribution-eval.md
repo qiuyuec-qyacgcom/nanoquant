@@ -12,7 +12,7 @@
 | --- | --- |
 | 模型 | `NeoQuasar/Kronos-small` + `Kronos-Tokenizer-base`，`max_context=512`，cuda |
 | 采样 | 每案例 **N=8 条独立路径**（保留全部样本，不取均值）、`T=1.0`、`top_p=0.9` |
-| 数据 | `F:\nanoquant-training\backtest_nq.db` → `market_candles`，1h；标的 = `edge_universe.json` 隔一取一（26 个） |
+| 数据 | `<训练目录>/backtest_nq.db` → `market_candles`，1h；标的 = `edge_universe.json` 隔一取一（26 个） |
 | 验证窗口 | `2026-07-01 00:00` → `2026-08-31 23:00`，stride 96 → **416 案例**（仅用于拟合分布校准） |
 | OOS 窗口 | `2026-09-15 00:00` → `2026-11-15 23:00`，stride 72 → **546 案例** |
 | 上下文 / 预测 | 512 根历史 → 48 根未来；窗口内 K 线必须严格连续 |
@@ -123,8 +123,8 @@ Kronos 的离散度在 **1–8 根**上含有过去波动率之外的增量信�
 
 ## 7. 交付：全市场 1h 预测锥
 
-- 脚本：`F:\nanoquant-training\forecast_cone.py`（引擎 `boot` / `gauss`，默认零漂移）
-- 产物：`F:\nanoquant\data\backtest\forecast_cone\`
+- 脚本：`<训练目录>/forecast_cone.py`（引擎 `boot` / `gauss`，默认零漂移）
+- 产物：`data/backtest/forecast_cone/`
   - `cone.json`：每个标的未来 1–48 根收盘路径的 10/50/90 分位、1/4/8/24/48 根摘要、上下行区间分位
   - `charts/*.png`：按近 96 根中位成交额排序的前 12 个标的的扇形图
   - `index.html`：图集
@@ -156,10 +156,10 @@ Kronos 的离散度在 **1–8 根**上含有过去波动率之外的增量信�
 
 ## 10. 产物清单
 
-- `F:\nanoquant-training\kronos_dist_gen.py`：ensemble 生成（保留全部采样路径）
-- `F:\nanoquant-training\kronos_dist_eval.py`：严格评分 + 验证集校准 + 按日分块配对检验
-- `F:\nanoquant-training\drift_auc_scan.py`：上下文漂移方向预测力 10 窗口扫描
-- `F:\nanoquant-training\forecast_cone.py`：全市场预测锥
-- `F:\nanoquant\data\backtest\kronos_dist\`：`valid_T10.npz`、`oos_T10.npz`、`summary.json`、
+- `<训练目录>/kronos_dist_gen.py`：ensemble 生成（保留全部采样路径）
+- `<训练目录>/kronos_dist_eval.py`：严格评分 + 验证集校准 + 按日分块配对检验
+- `<训练目录>/drift_auc_scan.py`：上下文漂移方向预测力 10 窗口扫描
+- `<训练目录>/forecast_cone.py`：全市场预测锥
+- `data/backtest/kronos_dist/`：`valid_T10.npz`、`oos_T10.npz`、`summary.json`、
   `drift_auc.json`、`spread_partial_block.json`、`cone_scale.json`、`pit_hist.png`、`crps_coverage.png`
-- `F:\nanoquant\data\backtest\forecast_cone\`：`cone.json`、`index.html`、`charts/*.png`
+- `data/backtest/forecast_cone/`：`cone.json`、`index.html`、`charts/*.png`

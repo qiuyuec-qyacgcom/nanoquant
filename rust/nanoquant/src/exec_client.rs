@@ -62,22 +62,14 @@ impl Connection {
             });
         }
         if let Some(path) = endpoint.strip_prefix("unix:") {
-            #[cfg(unix)]
-            {
-                let stream = tokio::net::UnixStream::connect(path)
-                    .await
-                    .map_err(|e| format!("连接执行内核失败: {e}"))?;
-                let (reader, writer) = stream.into_split();
-                return Ok(Self {
-                    reader: BufReader::new(Box::new(reader)),
-                    writer: BufWriter::new(Box::new(writer)),
-                });
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = path;
-                return Err("Windows 不支持 unix socket，请使用 tcp: 端点".to_string());
-            }
+            let stream = tokio::net::UnixStream::connect(path)
+                .await
+                .map_err(|e| format!("连接执行内核失败: {e}"))?;
+            let (reader, writer) = stream.into_split();
+            return Ok(Self {
+                reader: BufReader::new(Box::new(reader)),
+                writer: BufWriter::new(Box::new(writer)),
+            });
         }
         Err(format!("无法识别的执行内核端点: {endpoint}"))
     }

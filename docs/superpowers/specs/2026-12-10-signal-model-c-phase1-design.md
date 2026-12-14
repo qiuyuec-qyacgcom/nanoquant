@@ -57,7 +57,7 @@
 
 ### 3.3 参数传输有环境变量上限
 
-runtime 目前把 `manifest.parameters` 序列化成 JSON，通过 `NQ_MODEL_PARAMS` 环境变量传给模型子进程。Windows 的进程环境块有约 32KB 上限，MLP 权重很容易接近或超过。第一期同时引入 `--params-file <path>`：runtime 把参数写到模型版本目录的 `params.json`，模型优先读文件，读不到再回退环境变量。
+runtime 目前把 `manifest.parameters` 序列化成 JSON，通过 `NQ_MODEL_PARAMS` 环境变量传给模型子进程。Linux 单个环境变量也有长度上限（`MAX_ARG_STRLEN`，4 KiB 页下约 128 KiB），MLP 权重很容易接近或超过。第一期同时引入 `--params-file <path>`：runtime 把参数写到模型版本目录的 `params.json`，模型优先读文件，读不到再回退环境变量。
 
 ### 3.4 历史数据默认只保留 30 天
 

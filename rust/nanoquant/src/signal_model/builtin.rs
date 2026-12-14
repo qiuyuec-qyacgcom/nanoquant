@@ -17,11 +17,7 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         .join(crate::signal_model::MODEL_NAME)
         .join(registry::BUILTIN_VERSION);
     let manifest_path = version_dir.join("manifest.json");
-    let binary = version_dir.join(if cfg!(windows) {
-        "nq-signal-model.exe"
-    } else {
-        "nq-signal-model"
-    });
+    let binary = version_dir.join("nq-signal-model");
     if !manifest_path.is_file() || !binary.is_file() {
         tracing::warn!(
             manifest = %manifest_path.display(),
@@ -121,11 +117,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&version_dir).unwrap();
         std::fs::copy(&deployed, version_dir.join("manifest.json")).unwrap();
-        let binary = version_dir.join(if cfg!(windows) {
-            "nq-signal-model.exe"
-        } else {
-            "nq-signal-model"
-        });
+        let binary = version_dir.join("nq-signal-model");
         std::fs::write(&binary, b"").unwrap();
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();

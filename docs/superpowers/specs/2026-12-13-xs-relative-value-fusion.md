@@ -131,7 +131,7 @@ nanoquant xs-backtest --symbols <130 标的逗号分隔> --interval 1h \
 ```
 ## 11. 运行结果（2026-12-13，P1）
 
-**数据**：`F:\nanoquant-training\backtest_nq.db`；52 标的池（`edge_universe.json`）；窗口 2025-12-01 → 2026-12-12；1h；363 个调仓点。
+**数据**：`<训练目录>/backtest_nq.db`；52 标的池（`edge_universe.json`）；窗口 2025-12-01 → 2026-12-12；1h；363 个调仓点。
 
 **命令**：`ops xs-backtest --score-mode residual --benchmark-symbol BTCUSDT --lookback-bars 24 --vol-window 24 --rebalance-bars 24 --decile 0.1 --min-symbols 40 --fee-bps 5 --slippage-bps 1`
 

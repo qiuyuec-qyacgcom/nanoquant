@@ -169,11 +169,7 @@ fn rewrite_sdk_dependency(cargo_toml: &str) -> String {
 
 /// Web 服务的 systemd PATH 通常不含 rustup/cargo；显式解析 cargo 并补进子进程 PATH。
 fn cargo_bin_name() -> &'static str {
-    if cfg!(windows) {
-        "cargo.exe"
-    } else {
-        "cargo"
-    }
+    "cargo"
 }
 
 fn cargo_candidates() -> Vec<PathBuf> {
@@ -395,11 +391,7 @@ pub fn build_version(db: &Db, models_root: &Path, version_id: i64) -> Result<Bui
             log,
         });
     }
-    let binary_name = if cfg!(windows) {
-        "nq-signal-model.exe"
-    } else {
-        "nq-signal-model"
-    };
+    let binary_name = "nq-signal-model";
     let built = target_dir.join("release").join(binary_name);
     if !built.is_file() {
         {
@@ -981,11 +973,7 @@ fn materialize_source(
     let source_path = version_dir.join("source.tar.gz");
     std::fs::write(&source_path, &source_bytes)
         .map_err(|error| format!("写入生成源码包失败: {error}"))?;
-    let binary_path = version_dir.join(if cfg!(windows) {
-        "nq-signal-model.exe"
-    } else {
-        "nq-signal-model"
-    });
+    let binary_path = version_dir.join("nq-signal-model");
     let source_sha256 = {
         use sha2::Digest;
         hex::encode(sha2::Sha256::digest(&source_bytes))
@@ -1280,11 +1268,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要先构建 data/models/nq-qxqy/1.0.0/nq-signal-model"]
     async fn contract_check_accepts_built_binary() {
-        let name = if cfg!(windows) {
-            "nq-signal-model.exe"
-        } else {
-            "nq-signal-model"
-        };
+        let name = "nq-signal-model";
         let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../data/models/nq-qxqy/1.0.0")
             .join(name);
@@ -1332,11 +1316,7 @@ mod tests {
             package_source(&source_dir, &manifest_text, "1.0.0").unwrap(),
         )
         .unwrap();
-        let binary = version_dir.join(if cfg!(windows) {
-            "nq-signal-model.exe"
-        } else {
-            "nq-signal-model"
-        });
+        let binary = version_dir.join("nq-signal-model");
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::schema::ensure_signal_model(&conn).unwrap();
         conn.execute_batch(

@@ -205,9 +205,7 @@ pub(crate) fn matches_line(rule: &Rule, line: &str) -> bool {
         "exec.pip_install" => lower.contains("pip install") || lower.contains("pip3 install"),
         "exec.import_nanoquant" => lower.contains("import nanoquant"),
         "exec.rollback_switch" => lower.contains("nanoquant_rollback_kernel"),
-        "exec.venv_path" => {
-            lower.contains(".venv/bin/python") || lower.contains(".venv\\scripts\\python")
-        }
+        "exec.venv_path" => lower.contains(".venv/bin/python"),
         "exec.shebang" => trimmed.starts_with("#!") && lower.contains("python"),
         "exec.command_line" => {
             let command = trimmed.trim_start_matches(['$', '#', '>', ' ']);

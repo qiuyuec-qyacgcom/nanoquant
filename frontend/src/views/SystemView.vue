@@ -195,8 +195,7 @@ useSilentRefresh(load, 15000)
         </div>
         <div class="hint">
           默认执行内核，主服务启动需完成握手；端点通过环境变量配置：
-          <code>EXEC_TCP=host:port</code> 或 <code>EXEC_SOCKET=/path/to.sock</code>
-          （Windows 可执行 <code>scripts\start-core.ps1</code> 拉起内核）。
+          <code>EXEC_TCP=host:port</code> 或 <code>EXEC_SOCKET=/path/to.sock</code>。
         </div>
         <table v-if="core" class="table">
           <tbody>

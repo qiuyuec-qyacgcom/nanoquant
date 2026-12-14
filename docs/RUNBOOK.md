@@ -170,7 +170,7 @@ Webhook（钉钉/飞书/企业微信机器人）或 Telegram Bot，然后用「�
 ### 8.6 备份要有第二块盘
 
 主库、日志、备份默认全在 `data/` 下，一块盘写满就是三样一起没。
-设 `NANOQUANT_BACKUP_MIRROR=F:/nanoquant-backups` 后，每次备份会多抄一份到该目录
+设 `NANOQUANT_BACKUP_MIRROR=/mnt/nanoquant-backups` 后，每次备份会多抄一份到该目录
 （镜像写失败只告警，不影响本地备份）。恢复时优先用镜像里那份 —— 它的存在本身
 就说明当时主盘还没坏。
 ### 8.7 迁移期内核回滚（已结束）

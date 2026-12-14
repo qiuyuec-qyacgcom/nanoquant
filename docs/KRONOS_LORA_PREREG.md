@@ -17,8 +17,8 @@
 
 ## 2. 数据
 
-- 数据库：`f:\nanoquant-training\backtest_nq.db`，`market_candles` 表。
-- 标的池：`f:\nanoquant-training\edge_universe.json`（52 个标的）。
+- 数据库：`<训练目录>/backtest_nq.db`，`market_candles` 表。
+- 标的池：`<训练目录>/edge_universe.json`（52 个标的）。
 - 决策周期：1h；输入窗口 512 根；预测/持有 8 根。
 - 采样步长：8 根（避免标签重叠）。
 - 划分（UTC，冻结）：
@@ -81,8 +81,8 @@
 
 ## 7. 产物
 
-- 训练/评估脚本：`f:\nanoquant-training\kronos_lora_dualhead.py`
-- 输出目录：`f:\nanoquant-training\kronos_lora_out\`
+- 训练/评估脚本：`<训练目录>/kronos_lora_dualhead.py`
+- 输出目录：`<训练目录>/kronos_lora_out/`
   - `summary.json`：全部指标、门槛判定、配置快照；
   - `predictions_down.csv` / `predictions_up.csv`：逐样本 p_up/p_down/p_flat/range/标签；
   - `trades_down.csv` / `trades_up.csv`：净期望逐笔；

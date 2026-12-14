@@ -526,7 +526,7 @@ mod tests {
         let dir = workspace("scope");
         let mut entries = four_grades();
         entries.push(entry("EX-05", &["../escape.md"], &["text"]));
-        entries.push(entry("EX-06", &["C:/abs.md"], &["text"]));
+        entries.push(entry("EX-06", &["/abs.md"], &["text"]));
         let registry = load_document(&dir, &document(entries));
         assert!(registry
             .invalid

@@ -260,7 +260,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("weights.json"), &bytes).unwrap();
-        let binary = dir.join("nq-signal-model.exe");
+        let binary = dir.join("nq-signal-model");
         std::fs::write(&binary, b"").unwrap();
         let manifest = ModelManifest {
             model_name: "nq-qxqy".to_string(),

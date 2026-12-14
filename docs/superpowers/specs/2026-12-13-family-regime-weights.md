@@ -117,7 +117,7 @@ nanoquant ops backtest --db <db> --symbols <100 标的> --interval 1h \
 ```
 ## 9. 运行结果（2026-12-13，P3）
 
-**数据**：`F:\nanoquant-training\backtest_nq.db`；`universe_gate.json` 前 100 标的；1h；固定窗口 A/B（与 T8 一致）；`entry_mode=ensemble`。
+**数据**：`<训练目录>/backtest_nq.db`；`universe_gate.json` 前 100 标的；1h；固定窗口 A/B（与 T8 一致）；`entry_mode=ensemble`。
 
 | 窗口 | 配置 | 交易数 | 总收益 | Sharpe | 最大回撤 |
 | --- | --- | --- | --- | --- | --- |

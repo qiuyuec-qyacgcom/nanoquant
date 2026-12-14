@@ -3,7 +3,7 @@ import { defineConfig } from '@playwright/test'
 /**
  * 冒烟 e2e：默认打本机已启动的服务（http://127.0.0.1:8899）。
  *
- * 本地 Windows：E2E_CHANNEL=msedge（用系统 Edge，免下载浏览器）
+ * 本地：设 E2E_CHANNEL 可改用系统已安装的浏览器渠道（免下载浏览器）
  * CI Ubuntu：默认 chromium，需先 npx playwright install chromium
  */
 export default defineConfig({

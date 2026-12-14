@@ -160,7 +160,7 @@ v1.3 引入幅度项后，`p_dir` 才会随“这笔交易预期赚多少”变�
 
 ## 7. 验收（按设计文档 §15）
 
-新脚本 `f:\nanoquant-training\edge_v12_eval.py`：
+新脚本 `<训练目录>/edge_v12_eval.py`：
 
 - 覆盖率档位 5% / 10% / 20% / 50% + 生产阈值档（0.60）；
 - 死区 `k = 0.25 ATR`，报告剔除率；
@@ -169,7 +169,7 @@ v1.3 引入幅度项后，`p_dir` 才会随“这笔交易预期赚多少”变�
 - 按入场日分块 bootstrap（1000 次，95% CI）；
 - 阈值/覆盖率格子做 BH-FDR q = 0.10，报告检验格子总数；
 - 每标的表：`n`、命中率、gross bps、`hit_rate_est`、弃权率；
-- 产物写入 `f:\nanoquant\data\backtest\edge_v12\{metrics.json,report.md}`。
+- 产物写入 `data/backtest/edge_v12/{metrics.json,report.md}`。
 
 判定：任一覆盖率档位下，模型命中率与 gross bps 必须**同时**优于全部四基线且 bootstrap CI 下界 > 0，
 才算该档位通过；生产阈值档还必须 `n ≥ 100`。

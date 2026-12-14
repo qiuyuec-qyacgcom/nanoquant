@@ -12,7 +12,7 @@
 | 信号快照（训练段） | `data/backtest/stacking/snapshot_p6b_all.jsonl`：457,185 行，2025-12-01 08:59 → 2026-06-01 02:59，664 标的，728 个时刻（约每 6 小时一轮） |
 | 信号快照（OOS） | `data/backtest/meta_gbdt/snapshot_oos.jsonl`：965,580 行，2026-09-15 00:59 → 2026-11-14 22:59，660 标的，1,463 个时刻（逐小时） |
 | 每行字段 | `ts`、`symbol`、`regime`、`top`、`top_score`、16 策略 `sides`/`scores`、12 维 `context` |
-| 价格 | `F:\nanoquant-training\backtest_nq.db` → `market_candles`（1h）；前向覆盖 99.94–99.98% |
+| 价格 | `<训练目录>/backtest_nq.db` → `market_candles`（1h）；前向覆盖 99.94–99.98% |
 | 前向收益 | `close_t → close_{t+h}`，h ∈ {1,4,8,24,48}；要求 h 根严格连续 |
 | “上涨/下跌”状态 | 过去 24 根收益 ÷ ATR14%：≥ +1 记 `after_up`，≤ −1 记 `after_down`，其余 `neutral` |
 | 去市场口径 | 同 timestamp 全部标的等权均值作为市场收益，逐行取超额（`fwd_xs`） |
@@ -133,8 +133,8 @@
 
 ## 8. 交付：每个标的的当前状态与预期价格
 
-- 脚本：`F:\nanoquant-training\current_expected_price.py`
-- 产物：`F:\nanoquant\data\backtest\expected_price\current\`
+- 脚本：`<训练目录>/current_expected_price.py`
+- 产物：`data/backtest/expected_price/current/`
   - `current_expected_price.json` / `.csv`：754 个标的在最新 K 线（数据末端 2026-12-01 07:59）的
     状态、+24/+48 根预期收益与预期价格、标的自身零漂移 80% 区间；并附逐标的收缩中位数（标注为不稳定）
   - `index.html`：按近 96 根中位成交额排序的前 30 个标的
@@ -152,7 +152,7 @@
 
 ## 10. 产物
 
-- 脚本：`F:\nanoquant-training\build_signal_dataset.py`（快照 + 前向收益 → npz）、
+- 脚本：`<训练目录>/build_signal_dataset.py`（快照 + 前向收益 → npz）、
   `expected_price_analysis.py`（全部条件表与复现检验）、`current_expected_price.py`（逐标的当前预期价格）
 - 数据集：`data/backtest/expected_price/train.npz`、`oos.npz`
 - 流动性子集（主口径）：`data/backtest/expected_price/liquid5m/`

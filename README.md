@@ -179,7 +179,7 @@ curl http://127.0.0.1:8899/api/v1/health
 | `NANOQUANT_KEY_FILE` | `data/.master_key` | 加密密钥；丢失后已保存的 API Key 无法解密 |
 | `NANOQUANT_ADMIN_PASSWORD` | 空 | 仅首次建管理员时生效 |
 | `EXEC_SOCKET` | `/run/nanoquant/exec.sock` | 执行内核 UDS 地址（Linux 生产；仅由部署环境提供） |
-| `EXEC_TCP` | 空 | 执行内核回环 TCP 地址（Windows 联调，如 `127.0.0.1:9101`） |
+| `EXEC_TCP` | 空 | 执行内核回环 TCP 地址（容器联调，如 `127.0.0.1:9101`） |
 | `EXEC_SECRET` | 无 | 执行内核签名 Secret，生产放权限 0600 的 `EnvironmentFile` |
 | `NANOQUANT_BACKUP_MIRROR` | 空 | 备份异盘副本目录，如 `/mnt/nanoquant-backups` |
 

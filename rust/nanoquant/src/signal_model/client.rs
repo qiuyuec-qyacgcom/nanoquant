@@ -364,7 +364,7 @@ mod tests {
     fn model_command_passes_plugins_and_clears_inherited_env() {
         use std::ffi::OsStr;
         let with_plugins = model_command(
-            Path::new("model.exe"),
+            Path::new("model"),
             Some("{}"),
             Some(Path::new("weights.json")),
             Some(Path::new("plugins.json")),
@@ -395,7 +395,7 @@ mod tests {
             ]
         );
 
-        let without = model_command(Path::new("model.exe"), None, None, None, None);
+        let without = model_command(Path::new("model"), None, None, None, None);
         let envs: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = without
             .get_envs()
             .map(|(key, value)| (key.to_os_string(), value.map(|value| value.to_os_string())))
@@ -441,7 +441,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nq-client-plugins-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let binary = dir.join("nq-signal-model.exe");
+        let binary = dir.join("nq-signal-model");
         std::fs::write(&binary, b"").unwrap();
         assert!(plugins_beside(&binary).is_none());
         std::fs::write(dir.join("plugins.json"), b"{}").unwrap();

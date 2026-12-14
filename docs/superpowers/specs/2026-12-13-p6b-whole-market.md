@@ -50,16 +50,16 @@ P6b 原批只使用 `universe_gate.json` 前 100 个标的；用户要求用**�
 
 ```text
 # 将 symbols_p6b_all.json 用逗号拼接后传给 --symbols（CLI 当前按逗号解析标的列表）
-nanoquant ops backtest --db F:\nanoquant-training\backtest_nq.db \
+nanoquant ops backtest --db "<训练目录>/backtest_nq.db" \
   --symbols <symbols_p6b_all.json 的逗号拼接> \
   --interval 1h --entry-mode ensemble \
   --start-ts 1764547200000 --end-ts 1780272000000 \
   --decision-interval 6h --signal-snapshot data/backtest/stacking/snapshot_p6b_all.jsonl \
   --format json
 
-python F:\nanoquant-training\stacking_train.py \
+python "<训练目录>/stacking_train.py" \
   --snapshot data/backtest/stacking/snapshot_p6b_all.jsonl \
-  --db F:\nanoquant-training\backtest_nq.db \
+  --db "<训练目录>/backtest_nq.db" \
   --out data/backtest/stacking/stacking_report_p6b_all.json \
   --horizon 8 --fee-bps 6 \
   --models ridge,elastic_net,linear_regression,huber,pls,quantile,bayesian_ridge

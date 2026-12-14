@@ -20,7 +20,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 价格库 | `F:\nanoquant-training\backtest_nq.db`，`market_candles`，1h |
+| 价格库 | `<训练目录>/backtest_nq.db`，`market_candles`，1h |
 | 标签 | 与训练一致：三重障碍 ±1.2 ATR、8 根、下一根开盘入场、同根双触记 flat（`seq_dataset.rs:label_at`） |
 | 校准窗口 | 2026-06-01 00:00 → 2026-09-14 23:59（+08） |
 | 评估窗口 A（冻结 OOS） | 2026-09-15 00:00 → 2026-11-14 23:59 |

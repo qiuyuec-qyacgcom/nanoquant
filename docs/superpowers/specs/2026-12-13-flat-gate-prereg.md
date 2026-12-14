@@ -15,7 +15,7 @@
 
 ## 2. 模型与样本
 
-- 权重：`f:\nanoquant-training\fam_gpu_w\weights_noret.json`
+- 权重：`<训练目录>/fam_gpu_w/weights_noret.json`
   （1.0.5 族模型；训练 cutoff `1783911599999` = 2026-07-13 15:59:59.999 +08；
   `return_head` 已移除，仅为回测兼容；`seq.p_flat` 来自同一 base head）。
 - 该文件**不注册、不激活**；回测 `--weights` 只读。
@@ -76,7 +76,7 @@
 - 成交记录的 `factor_scores` 写入 `veto.model_p_flat`，供离线复核；
 - `ops model-health` 新增 `flat_auc` / `flat_auc_atr` / `flat_increment` / `flat_samples` / `flat_positive`；
 - 单测：`flat_veto_reads_only_p_flat`、`binary_auc_handles_separation_ties_and_degenerate_samples`；
-- Stage 1 GPU：`f:\nanoquant-training\flat_gate_gpu.py`（torch 2.14.1+cu130、RTX 4060）；
+- Stage 1 GPU：`<训练目录>/flat_gate_gpu.py`（torch 2.14.1+cu130、RTX 4060）；
   同时导出逐样本 `flat_probs.jsonl`；
 - 回测 `--flat-prob-file`：外部预计算 p_flat 优先于模型内 p_flat，避免在 Rust 事件循环里跑 TCN；
 - 导出固定窗口：`ops model-export --start-ts/--end-ts`（新增）。
@@ -84,18 +84,18 @@
 ## 6. 复现命令
 
 ```text
-nanoquant ops model-health --db F:\nanoquant-training\backtest_nq.db ^
-  --symbols <universe_a 的 100 标的> --interval 1h ^
-  --weights F:\nanoquant-training\fam_gpu_w\weights_noret.json ^
-  --start-ts <start> --end-ts <end> --out data\backtest\flat_gate\g1.json
+nanoquant ops model-health --db "<训练目录>/backtest_nq.db" \
+  --symbols <universe_a 的 100 标的> --interval 1h \
+  --weights "<训练目录>/fam_gpu_w/weights_noret.json" \
+  --start-ts <start> --end-ts <end> --out data/backtest/flat_gate/g1.json
 ```
 
 Stage 2：
 
 ```text
-nanoquant ops backtest --db F:\nanoquant-training\backtest_nq.db ^
-  --symbols <100 标的> --interval 1h --entry-mode ensemble ^
-  --weights F:\nanoquant-training\fam_gpu_w\weights_noret.json ^
+nanoquant ops backtest --db "<训练目录>/backtest_nq.db" \
+  --symbols <100 标的> --interval 1h --entry-mode ensemble \
+  --weights "<训练目录>/fam_gpu_w/weights_noret.json" \
   --start-ts <start> --end-ts <end> --model-flat-veto 0.50 --format json
 ```
 
@@ -153,9 +153,9 @@ GPU 与 Rust CPU 的 G1 结果差 2.4e-5（AUC 0.693823 vs 0.693799），实现�
 
 | 文件 | 内容 |
 | --- | --- |
-| `f:\nanoquant-training\flat_gate\g{1,2,3}\dataset.bin/json` | 固定窗口导出数据集 |
-| `f:\nanoquant-training\flat_gate\g{1,2,3}\flat_probs.jsonl` | GPU 逐样本 p_flat |
-| `f:\nanoquant-training\flat_gate\g{1,2,3}\flat_metrics.json` | Stage 1 AUC 报告 |
+| `<训练目录>/flat_gate/g{1,2,3}/dataset.bin/json` | 固定窗口导出数据集 |
+| `<训练目录>/flat_gate/g{1,2,3}/flat_probs.jsonl` | GPU 逐样本 p_flat |
+| `<训练目录>/flat_gate/g{1,2,3}/flat_metrics.json` | Stage 1 AUC 报告 |
 | `data/backtest/flat_gate/stage2/*.json` | 12 份门控回测报告与 summary |
 
 → 后续课题：[`2026-12-13-meta-gbdt-fusion-prereg.md`](2026-12-13-meta-gbdt-fusion-prereg.md)（GBDT 元标签融合，2026-12-13 已运行；其 §8 判定为否证）。

@@ -280,9 +280,9 @@ data/backtest/edge_validation/<run_id>/
 
 验证命令：
 
-```powershell
-C:\Users\Administrator\.cargo\bin\cargo.exe test --bin nanoquant signal_path
-C:\Users\Administrator\.cargo\bin\cargo.exe test --bin nanoquant
+```bash
+cargo test --bin nanoquant signal_path
+cargo test --bin nanoquant
 ```
 
 ---
@@ -329,7 +329,7 @@ net_r   = gross_r − cost_r
 
 ### 7.3 导入命令
 
-```powershell
+```bash
 nanoquant import-klines --symbols <list> --interval 5m --start-ts <ms> --end-ts <ms>
 ```
 
@@ -393,7 +393,7 @@ nanoquant import-klines --symbols <list> --interval 5m --start-ts <ms> --end-ts 
 
 ## 11. 复现命令
 
-```powershell
+```bash
 # 1. 导入 5m 数据
 nanoquant import-klines --symbols <list> --interval 5m --start-ts <ms> --end-ts <ms>
 

@@ -16,7 +16,7 @@
 
 ## 2. 模型与样本
 
-- 权重：`f:\nanoquant-training\fam_gpu_w\weights_noret.json`（1.0.5 族模型，训练 cutoff 2026-07-13）；
+- 权重：`<训练目录>/fam_gpu_w/weights_noret.json`（1.0.5 族模型，训练 cutoff 2026-07-13）；
 - p_flat：GPU 预计算的 `flat_probs.jsonl`（逐 `symbol/ts`）；
 - 标的：`data/backtest/risk_budget/universe_a.txt` 的 100 标的；1h；`entry-mode ensemble`；默认参数；
 - 窗口：
@@ -82,15 +82,15 @@ notional = notional_base * m
 ## 8. 复现命令
 
 ```text
-nanoquant ops backtest --db F:\nanoquant-training\backtest_nq.db ^
-  --symbols <100 标的> --interval 1h --entry-mode ensemble ^
-  --start-ts <G4 start> --end-ts <G4 end> ^
-  --flat-prob-file f:\nanoquant-training\flat_gate\g4\flat_probs.jsonl ^
+nanoquant ops backtest --db "<训练目录>/backtest_nq.db" \
+  --symbols <100 标的> --interval 1h --entry-mode ensemble \
+  --start-ts <G4 start> --end-ts <G4 end> \
+  --flat-prob-file "<训练目录>/flat_gate/g4/flat_probs.jsonl" \
   --flat-size-alpha 0.50 --format json
 ```
 
 G4 的 p_flat 需先用 `ops model-export --start-ts/--end-ts` 导出数据集，再用
-`F:\nanoquant-training\miniconda\python.exe flat_gate_gpu.py --prob-out ...` 生成。
+`<训练目录>/miniconda/python flat_gate_gpu.py --prob-out ...` 生成。
 
 ## 9. 结果（2026-12-13）
 
@@ -150,6 +150,6 @@ G4 全部 18 笔 baseline 入场的 p_flat 只有 0.044–0.337，按预注册�
 | --- | --- |
 | `data/backtest/flat_gate/sizing/*.json` | 9 份回测报告（G4 三档 + G1–G3 两档） |
 | `data/backtest/flat_gate/sizing/summary.json` | 汇总 |
-| `f:\nanoquant-training\flat_gate\g4\dataset.bin/json` | G4 固定窗口数据集 |
-| `f:\nanoquant-training\flat_gate\g4\flat_probs.jsonl` | G4 GPU p_flat |
-| `f:\nanoquant-training\flat_gate\g4\flat_metrics.json` | G4 Stage 1 指标（AUC 0.714） |
+| `<训练目录>/flat_gate/g4/dataset.bin/json` | G4 固定窗口数据集 |
+| `<训练目录>/flat_gate/g4/flat_probs.jsonl` | G4 GPU p_flat |
+| `<训练目录>/flat_gate/g4/flat_metrics.json` | G4 Stage 1 指标（AUC 0.714） |

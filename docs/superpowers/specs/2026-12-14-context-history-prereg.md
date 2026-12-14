@@ -66,7 +66,7 @@ CREATE UNIQUE INDEX ix_context_history_lookup ON context_history (kind, symbol, 
 
 ## 6. 与训练、评估的关系
 
-- 历史从启用之日起积累；训练库 `F:\nanoquant-training\backtest_nq.db` 没有 `context_history` 与 `news_messages`，训练数据里这些证据没有支持。
+- 历史从启用之日起积累；训练库 `<训练目录>/backtest_nq.db` 没有 `context_history` 与 `news_messages`，训练数据里这些证据没有支持。
 - 按 U 线 §4 的规则，`support` 不足的证据名不得写进 `weights.evidence.names`；在训练数据具备支持之前，这些证据在模型里按不可用屏蔽。
 - 要让训练数据带上这些输入，需要把历史数据落到训练所用的库（回填或同步），属另立预注册。
 
@@ -108,6 +108,6 @@ ops context-sync --db <主库> --to <训练库> [--start-ts ms --end-ts ms] [--d
 
 现状：主库与训练库都是 0 行。积累的前提是引擎实际运行（实盘每次刷新快照后录制）。
 
-用户决定（2026-12-14）：不创建定时同步任务。下次训练前手动运行一次 `ops context-sync --db F:/nanoquant/data/nanoquant.db --to F:/nanoquant-training/backtest_nq.db` 即可。
+用户决定（2026-12-14）：不创建定时同步任务。下次训练前手动运行一次 `ops context-sync --db data/nanoquant.db --to <训练目录>/backtest_nq.db` 即可。
 
 离线核对：`live_record_sync_replay_roundtrip` 用实盘同一套写入入口（清算、强平就绪开关、主动成交、盘口）造数据，走「采集 → 录制 → 同步 → 回放」全链路，核对回放值与实盘采集逐键一致、训练库与主库一致、新闻随行同步。footprint 价格经 JSON 往返后可能差 1 个最低有效位，按相对误差 1e-12 比较；其余键逐位相等。

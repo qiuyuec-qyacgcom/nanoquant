@@ -76,7 +76,7 @@
 ## 4. 复现命令
 
 ```text
-nanoquant ops backtest --db F:\nanoquant-training\backtest_nq.db \
+nanoquant ops backtest --db "<训练目录>/backtest_nq.db" \
   --symbols <100 标的> --interval 1h --entry-mode ensemble \
   --start-ts 1795327199999 --end-ts 1796083199999 \
   --max-trade-risk-pct 3 --max-portfolio-risk-pct 6 \
@@ -245,7 +245,7 @@ hash `9d2c7126…`，与 `baseline_a.json` 逐位一致，确认还原正确。
 5. **口径提醒**：风险预算会改变交易数（如 W1 20→14、C 26→30），说明它改变了并发持仓与入场序列，
    差值里含路径依赖；样本仍小（每窗口 7–33 笔、单一标的池），只能作为「回撤优先」候选。默认继续 `0/0`。
 
-**复现注意**：2026-12-13 10:06 构建的 `target/release/nanoquant.exe` 早于风险预算实现，
+**复现注意**：2026-12-13 10:06 构建的 `target/release/nanoquant` 早于风险预算实现，
 用旧二进制跑 `--max-trade-risk-pct` 会被**静默忽略**（指标与 baseline 逐位一致，极易误判）。
 跑之前先 `cargo build --release`（本次已重建）。现版本已改为未知参数直接报错（exit 2），
 不会再静默忽略；但 10:06 的旧二进制仍然会。判断是否生效：结果与 baseline 完全一致即说明参数没进 engine。
@@ -271,7 +271,7 @@ hash `9d2c7126…`，与 `baseline_a.json` 逐位一致，确认还原正确。
 - 同一 `entry_ts` 的多笔信号按 **pro-rata** 分配组合预算（artifact 没有引擎候选排序，
   统一处理可避免「谁先谁得」的顺序优势）；
 - 权益按已实现盈亏滚动，PnL/手续费/资金费按名义额比例缩放；
-- 脚本：`f:\nanoquant-training\overlay_risk_budget.mjs`，产物 `data/backtest/risk_budget/overlay/summary.json`。
+- 脚本：`<训练目录>/overlay_risk_budget.mjs`，产物 `data/backtest/risk_budget/overlay/summary.json`。
 
 口径说明：overlay 是**平仓后权益**（trade-level），§11 的实际回测是 bar-level（含窗口末浮盈/浮亏），
 两者绝对水平不可直接对齐，只比较「相对 baseline 的差值」。

@@ -64,7 +64,7 @@
 
 ## 6. 实现方案
 
-- 训练：`f:\nanoquant-training\meta_label_gbdt.py`（新增）
+- 训练：`<训练目录>/meta_label_gbdt.py`（新增）
   - 读取 `--signal-snapshot` JSONL；
   - 三重障碍标签、purged walk-forward、LightGBM 二分类；
   - 输出 `meta_report.json` 与逐样本 `meta_probs.jsonl`（`symbol/ts/p_meta`）。
@@ -176,7 +176,7 @@
 | `data/backtest/meta_gbdt/oos/summary.json` | trade/return/drawdown/sharpe/win_rate 汇总 |
 | `data/backtest/meta_gbdt/oos/verdict.json` | M1–M5 机器可读判定 |
 | `data/backtest/meta_gbdt/repro/` | 第二次训练产物（样本数一致、probs SHA256 一致） |
-| `f:\nanoquant-training\meta_label_gbdt.py` | 训练脚本（研究工具，不进仓库） |
+| `<训练目录>/meta_label_gbdt.py` | 训练脚本（研究工具，不进仓库） |
 
 ### 8.8 复现与验证
 

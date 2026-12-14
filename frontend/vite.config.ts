@@ -24,7 +24,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return
           if (id.includes('klinecharts')) return 'klinecharts'
-          if (/(vue|pinia)[\\/]/.test(id)) return 'vendor'
+          if (/(vue|pinia)\//.test(id)) return 'vendor'
         },
       },
     },

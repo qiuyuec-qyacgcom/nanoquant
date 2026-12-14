@@ -1638,7 +1638,7 @@ async fn exec_reset(State(state): State<SystemState>) -> Json<Value> {
     }))
 }
 
-/// 执行内核端点。Linux 生产用 UDS（EXEC_SOCKET），Windows/容器联调用 TCP（EXEC_TCP）；
+/// 执行内核端点。Linux 生产用 UDS（EXEC_SOCKET），容器联调用 TCP（EXEC_TCP）；
 /// 只认 TCP 会让 UDS 部署永远显示「未配置」。
 fn exec_endpoint() -> Option<String> {
     exec_endpoint_from(
@@ -1661,15 +1661,7 @@ fn exec_endpoint_from(tcp: Option<String>, socket: Option<String>) -> Option<Str
 
 fn endpoint_reachable(endpoint: &str) -> bool {
     if let Some(path) = endpoint.strip_prefix("unix:") {
-        #[cfg(unix)]
-        {
-            return std::os::unix::net::UnixStream::connect(path).is_ok();
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            return false;
-        }
+        return std::os::unix::net::UnixStream::connect(path).is_ok();
     }
     tcp_reachable(endpoint.strip_prefix("tcp:").unwrap_or(endpoint))
 }
@@ -2456,7 +2448,6 @@ fn round(value: f64, digits: u32) -> f64 {
 }
 
 fn disk_free_bytes(path: &std::path::Path) -> u64 {
-    #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -2467,34 +2458,6 @@ fn disk_free_bytes(path: &std::path::Path) -> u64 {
             return 0;
         }
         (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut free = 0_u64;
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if ok != 0 {
-            free
-        } else {
-            0
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        0
     }
 }
 

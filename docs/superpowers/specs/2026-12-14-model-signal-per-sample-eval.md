@@ -10,7 +10,7 @@
 | 项 | 值 |
 | --- | --- |
 | 模型输出来源 | 信号快照中 `nq_qxqy` 策略的 `score` 与方向；`rust/nanoquant/src/backtest/runtime_replay.rs:383` 表明只有模型给出方向时才写入。**2026-12-14 更正**：快照运行记录 `model_version = nq-qxqy-1.0.0`（`data/backtest/stacking/snapshot_p6b_all_run.json`），注册权重 `data/models/nq-qxqy/1.0.1–1.0.5` **不含 `calibration` 段**，因此 `score` 是分类头的**原始方向概率**（≥ `threshold` 0.55），不是 `p_dir` |
-| 校准层现状 | 研究权重（`F:\nanoquant-training\ensemble_v12` / `ensemble_v13`）含 `calibration`，但斜率接近 0（`margin_slope 0.001`、`abs_return_slope 0.00153`、`margin_intercept −0.0017`），即 `p_dir ≈ 0.5`；阈值 `min_p_dir 0.5`、`min_expected_return_bps 10`、`min_hit_rate 0.5` |
+| 校准层现状 | 研究权重（`<训练目录>/ensemble_v12` / `ensemble_v13`）含 `calibration`，但斜率接近 0（`margin_slope 0.001`、`abs_return_slope 0.00153`、`margin_intercept −0.0017`），即 `p_dir ≈ 0.5`；阈值 `min_p_dir 0.5`、`min_expected_return_bps 10`、`min_hit_rate 0.5` |
 | 训练段 | `snapshot_p6b_all.jsonl`：457,185 行，2025-12-01 → 2026-06-01；模型触发 **29,920** 行（6.5%），多头占 17.3% |
 | OOS | `snapshot_oos.jsonl`：965,580 行，2026-09-15 → 2026-11-14；模型触发 **64,093** 行（6.6%），多头占 11.5% |
 | 模型标签口径 | 8 根（`LABEL_HORIZON_BARS`）、三重障碍止损 1.2 ATR（`seq_dataset.rs:15,17`） |
@@ -135,6 +135,6 @@ Platt 系数只有 0.257（若分数已是校准概率应为 1.0），说明分�
 
 ## 9. 产物
 
-- 脚本：`F:\nanoquant-training\model_signal_eval.py`
+- 脚本：`<训练目录>/model_signal_eval.py`
 - 数据集：`data/backtest/expected_price/train.npz`、`oos.npz`（本轮新增每行的预测锥宽度 `cone_w`）
 - 结果：`data/backtest/expected_price/model_signal/model_signal_summary.json`、`model_signal_eval.png`

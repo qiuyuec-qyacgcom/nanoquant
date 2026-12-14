@@ -275,8 +275,8 @@ fn file_rule(name: &str) -> Option<(&'static str, Grade)> {
 fn is_text_file(name: &str) -> bool {
     let lower = name.to_lowercase();
     [
-        ".sh", ".ps1", ".yml", ".yaml", ".service", ".toml", ".cfg", ".ini", ".md", ".rs", ".ts",
-        ".vue", ".json", ".txt", ".html", ".css", ".js",
+        ".sh", ".yml", ".yaml", ".service", ".toml", ".cfg", ".ini", ".md", ".rs", ".ts", ".vue",
+        ".json", ".txt", ".html", ".css", ".js",
     ]
     .iter()
     .any(|suffix| lower.ends_with(suffix))

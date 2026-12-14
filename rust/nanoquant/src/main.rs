@@ -781,7 +781,6 @@ pub(crate) fn now() -> i64 {
 }
 
 async fn shutdown_signal() {
-    #[cfg(unix)]
     match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(mut terminate) => tokio::select! {
             _ = tokio::signal::ctrl_c() => {},
@@ -792,8 +791,6 @@ async fn shutdown_signal() {
             let _ = tokio::signal::ctrl_c().await;
         }
     }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
     info!("收到停止信号，正在退出");
 }
 

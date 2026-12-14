@@ -449,7 +449,7 @@
 | 12-04 10:02 | MINIMAXUSDT | long | 股票代币 | 4.062 | +56.80% | 0.959 |
 | 12-04 10:02 | CSOPSKHYNIX2LUSDT | long | 股票代币 | 3.266 | +15.37% | 0.883 |
 
-## 附录 C：复现方式与产物
+## 附录 C：产物
 
 | 文件 | 说明 |
 |---|---|
@@ -457,11 +457,6 @@
 | `data/analysis/klines/` | 27 个标的的 5m/1h K 线 |
 | `data/analysis/sim_detail.csv` | 1716 条“逐信号 × 杠杆”明细 |
 | `data/analysis/sim_summary.json` | 汇总结果 |
-| `data/analysis/backtest.ps1` | 回测脚本 |
-
-复现命令：
-
-    powershell -NoProfile -ExecutionPolicy Bypass -File F:\nanoquant\data\analysis\backtest.ps1
 
 ---
 

@@ -123,7 +123,7 @@ Freqtrade、Jesse、OctoBot、Nautilus、hftbacktest、两个 LLM 多智能体�
 
 | 接口诊断 | `ai/diagnostics.py` + `system/diagnostics` | 与"误判"冲突 → 区分"必须通过"（凭据/地址/基础对话）与"可选"（models/JSON 模式），后者失败给降级说明 |
 | 任意配置备份 | `services/backup.py` | 与"一致性"冲突 → 单事务读表 + manifest 记录范围 + 还原前 pre-restore 快照 |
-| 一键安装 | `scripts/install.sh` / `install.ps1` / Dockerfile | 与"跨平台"冲突 → Linux systemd + Windows 前台 + 容器三套并行，共用同一 `.venv` 依赖清单 |
+| 一键安装 | `scripts/install.sh` / Dockerfile | 与"跨平台"冲突 → Linux systemd + 容器两套并行，共用同一 `.venv` 依赖清单 |
 
 ## 5. 刻意未实现的部分（及原因）
 

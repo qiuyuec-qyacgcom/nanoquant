@@ -8688,11 +8688,10 @@ impl EngineRuntime {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            // 低优先级 + 独立进程组：训练不抢占交易引擎，也不随引擎退出而中断。
-            command.creation_flags(0x0000_4000 | 0x0000_0200);
+            use std::os::unix::process::CommandExt;
+            // 独立进程组：训练不随引擎退出而中断。
+            command.process_group(0);
         }
         match command.spawn() {
             Ok(_) => tracing::info!(?reasons, script = %script.display(), "权重进化已后台启动"),
@@ -9423,33 +9422,10 @@ pub(crate) fn acquire_lock(data_dir: &Path) -> io::Result<File> {
         .read(true)
         .write(true)
         .open(data_dir.join("engine.lock"))?;
-    #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-        };
-        let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED =
-            unsafe { std::mem::zeroed() };
-        let result = unsafe {
-            LockFileEx(
-                file.as_raw_handle() as _,
-                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                0,
-                1,
-                0,
-                &mut overlapped,
-            )
-        };
-        if result == 0 {
             return Err(io::Error::last_os_error());
         }
     }

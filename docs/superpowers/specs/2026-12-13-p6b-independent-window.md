@@ -2,7 +2,7 @@
 
 - 日期：2026-12-13
 - 状态：运行完成：P6b 未通过（观察）
-- 范围：研究轨道；复用 `F:\nanoquant-training\stacking_train.py` 与现有 `--signal-snapshot`，不改线上引擎、不注册权重、不改 `model_active`
+- 范围：研究轨道；复用 `<训练目录>/stacking_train.py` 与现有 `--signal-snapshot`，不改线上引擎、不注册权重、不改 `model_active`
 - 关联文档：
   - `docs/superpowers/specs/2026-12-13-stacking-signal-snapshot.md`（P5/P5e）
   - `docs/superpowers/specs/2026-12-10-signal-model-e-c-d-design.md` §12.5
@@ -58,10 +58,10 @@
 ## 6. 复现命令
 
 ```text
-python F:\nanoquant-training\stacking_train.py \
-  --snapshot F:\nanoquant\data\backtest\stacking\snapshot_p6b.jsonl \
-  --db F:\nanoquant-training\backtest_nq.db \
-  --out F:\nanoquant\data\backtest\stacking\stacking_report_p6b.json \
+python "<训练目录>/stacking_train.py" \
+  --snapshot data/backtest/stacking/snapshot_p6b.jsonl \
+  --db "<训练目录>/backtest_nq.db" \
+  --out data/backtest/stacking/stacking_report_p6b.json \
   --horizon 8 --fee-bps 6 \
   --models ridge,elastic_net,linear_regression,huber,pls,quantile,bayesian_ridge
 ```

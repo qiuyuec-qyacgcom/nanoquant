@@ -3673,7 +3673,6 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, hits: &mut Vec<Value>) {
 fn is_scannable(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.ends_with(".sh")
-        || lower.ends_with(".ps1")
         || lower.ends_with(".yml")
         || lower.ends_with(".yaml")
         || lower.ends_with(".service")
@@ -3718,22 +3717,6 @@ fn scan_text_file(root: &Path, path: &Path, hits: &mut Vec<Value>) {
 }
 
 fn python_processes() -> Vec<String> {
-    #[cfg(windows)]
-    {
-        let output = std::process::Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .output();
-        let Ok(output) = output else {
-            return Vec::new();
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.lines()
-            .filter(|line| line.to_lowercase().contains("python"))
-            .take(20)
-            .map(str::to_string)
-            .collect()
-    }
-    #[cfg(not(windows))]
     {
         let output = std::process::Command::new("ps")
             .args(["-eo", "comm="])
@@ -4196,7 +4179,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".codeartsdoer/temp/accept")).unwrap();
         std::fs::write(
-            dir.join(".codeartsdoer/temp/accept/x.original.ps1"),
+            dir.join(".codeartsdoer/temp/accept/x.original.sh"),
             "pip install nanoquant\npython -m nanoquant\n",
         )
         .unwrap();
