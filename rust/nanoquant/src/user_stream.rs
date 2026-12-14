@@ -342,7 +342,10 @@ fn apply_message(raw: &str) {
             if let Some(order) = order {
                 cache.0.insert(order.snapshot.order_id, order);
             } else if let Ok(message) = serde_json::from_str::<Value>(raw) {
-                if let Some(order_id) = message
+                // 与 `parse_order_update` 同形：组合流带 `data` 包装，裸 listenKey 流没有。
+                // 只读顶层 `o` 的话，一旦换成组合流，已成交/已撤的订单永远不会从缓存里移除。
+                let data = message.get("data").unwrap_or(&message);
+                if let Some(order_id) = data
                     .get("o")
                     .and_then(|order| order.get("i"))
                     .and_then(Value::as_i64)

@@ -175,6 +175,14 @@ impl Db {
     }
 
     fn shared(&self) -> Result<DbRead<'_>, String> {
+        // 回退主连接锁：调用方若同时持有这把锁，同线程重入必死锁（历史事故）。
+        // 内存库是正常路径；文件库回退说明只读连接打不开（库被替换/移动/schema 不符），必须留痕。
+        if !self.path.is_empty() && self.path != ":memory:" {
+            tracing::warn!(
+                path = %self.path,
+                "只读连接不可用，回退主连接锁；持有主连接锁时调用 read() 会死锁"
+            );
+        }
         Ok(DbRead::Shared(self.lock()))
     }
 

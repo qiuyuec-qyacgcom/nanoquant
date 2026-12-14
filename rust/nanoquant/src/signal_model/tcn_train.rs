@@ -1256,7 +1256,7 @@ fn fit_gate(
                 }
             }
             let mixed_label = mixed[label].max(1e-9);
-            let mut dweights = vec![0.0f64; FAMILY_COUNT];
+            let mut dweights = [0.0f64; FAMILY_COUNT];
             for family in 0..FAMILY_COUNT {
                 dweights[family] = -probs[family][label] / mixed_label;
             }
@@ -1355,8 +1355,8 @@ fn evaluate_families(
     let mut loss = 0.0;
     let mut correct = 0usize;
     let mut scores: Vec<Vec<(f64, bool)>> = vec![Vec::new(); NUM_CLASSES];
-    let mut family_loss = vec![0.0f64; FAMILY_COUNT];
-    let mut family_correct = vec![0usize; FAMILY_COUNT];
+    let mut family_loss = [0.0f64; FAMILY_COUNT];
+    let mut family_correct = [0usize; FAMILY_COUNT];
     let mut family_scores: Vec<Vec<Vec<(f64, bool)>>> = (0..FAMILY_COUNT)
         .map(|_| vec![Vec::new(); NUM_CLASSES])
         .collect();

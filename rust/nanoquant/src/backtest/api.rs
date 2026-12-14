@@ -345,7 +345,15 @@ pub(crate) fn load_dataset(
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         }) {
             for (as_of, symbol) in rows.flatten() {
-                universe.entry(as_of).or_default().push(symbol);
+                // 表里 as_of 是秒（`signal_model::universe` 用 `crate::now()` 落库），Dataset 内部一律毫秒。
+                // 不换算的话 `universe_at(as_of_ms)` 的区间查询永远命中最后一条：回测每根 bar 都在用
+                // 「未来」的标的池（前视偏差），`validate` 里「历史 universe 是否覆盖回测起点」的守卫也恒为真。
+                let as_of_ms = if as_of.abs() < 1_000_000_000_000 {
+                    as_of * 1_000
+                } else {
+                    as_of
+                };
+                universe.entry(as_of_ms).or_default().push(symbol);
             }
         }
     }

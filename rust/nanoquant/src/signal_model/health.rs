@@ -272,8 +272,8 @@ fn auc_three_class(rows: &[(Vec<f32>, usize)]) -> f64 {
                 end += 1;
             }
             let average_rank = (index + end) as f64 / 2.0 + 1.0;
-            for slot in index..=end {
-                if pairs[slot].1 {
+            for (_, hit) in &pairs[index..=end] {
+                if *hit {
                     rank_sum += average_rank;
                 }
             }
@@ -315,8 +315,8 @@ fn binary_auc(scores: &[f64], positives: &[bool]) -> f64 {
             end += 1;
         }
         let average_rank = (index + end) as f64 / 2.0 + 1.0;
-        for slot in index..=end {
-            if pairs[slot].1 {
+        for (_, hit) in &pairs[index..=end] {
+            if *hit {
                 rank_sum += average_rank;
             }
         }
@@ -544,7 +544,7 @@ pub fn build(
     }
     if gate_weights.is_empty() {
         let uniform = 1.0 / weights.heads.len().max(1) as f64;
-        for (name, _) in &weights.heads {
+        for name in weights.heads.keys() {
             gate_weights.push((name.clone(), uniform));
         }
     }

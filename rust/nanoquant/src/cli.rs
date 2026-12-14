@@ -3703,6 +3703,213 @@ fn python_processes() -> Vec<String> {
     }
 }
 
+/// 权重门禁：候选权重与基线权重在同一 90 天窗口回测对比（复用 forge 的候选门禁）。
+///
+/// `--weights` 是候选；`--baseline-weights` 缺省时取库里 active 版本的权重。
+/// 只读数据库，不注册、不激活；退出码恒为 0，判定看 `pass`。
+fn model_gate_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    use crate::signal_model::forge::{gate_metrics_json, GateDecision};
+
+    let candidate = options
+        .weights
+        .clone()
+        .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
+    let candidate_path = PathBuf::from(&candidate);
+    if !candidate_path.is_file() {
+        return Err((2, format!("候选权重不存在: {candidate}")));
+    }
+    let db = open_db(&options.db_path)?;
+    let (baseline_path, params, active_version) = {
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+        crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
+        let active = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
+            .map_err(|error| (1, error))?;
+        let explicit = options.baseline_weights.clone().map(PathBuf::from);
+        match active {
+            Some((version, _)) => {
+                let manifest: nanoquant_model_sdk::ModelManifest =
+                    serde_json::from_str(&version.manifest_json)
+                        .map_err(|error| (1, format!("active manifest 非法: {error}")))?;
+                let params = if manifest.parameters.is_empty() {
+                    nq_qxqy::meta::MetaParams::default().to_map()
+                } else {
+                    manifest.parameters.clone()
+                };
+                let baseline = explicit.or_else(|| {
+                    manifest.weights.as_ref().and_then(|reference| {
+                        Path::new(&version.binary_path)
+                            .parent()
+                            .map(|directory| directory.join(&reference.file))
+                    })
+                });
+                (
+                    baseline,
+                    params,
+                    Some(format!("{}-{}", version.model_name, version.version)),
+                )
+            }
+            None => (
+                explicit,
+                nq_qxqy::meta::MetaParams::default().to_map(),
+                None,
+            ),
+        }
+    };
+    if let Some(path) = &baseline_path {
+        if !path.is_file() {
+            return Err((2, format!("基线权重不存在: {}", path.display())));
+        }
+    }
+    let symbols: Vec<String> = options
+        .symbols
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_uppercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
+    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
+    let out_baseline = baseline_path.as_ref().map(|path| path.display().to_string());
+    let out_candidate = candidate_path.display().to_string();
+    let out_symbols = symbols.len();
+    let out_timeframe = timeframe.clone();
+    // 命令入口本身在异步上下文里，门禁放到独立线程的运行时中执行。
+    let gate_db = db.clone();
+    let decision = std::thread::spawn(move || -> Result<_, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("创建运行时失败: {error}"))?;
+        Ok(runtime.block_on(crate::signal_model::forge::run_candidate_gate(
+            &gate_db,
+            &mode,
+            &params,
+            &params,
+            baseline_path.as_deref(),
+            Some(&candidate_path),
+            &symbols,
+            Some(&timeframe),
+        )))
+    })
+    .join()
+    .map_err(|_| (1, "门禁线程异常".to_string()))?
+    .map_err(|error| (1, error))?;
+    let (name, pass, reason, baseline, candidate_metrics) = match decision {
+        GateDecision::Pass(baseline, candidate_metrics) => (
+            "pass",
+            true,
+            String::new(),
+            Some(gate_metrics_json(&baseline)),
+            Some(gate_metrics_json(&candidate_metrics)),
+        ),
+        GateDecision::Rejected(reason) => ("rejected", false, reason, None, None),
+        GateDecision::Skip(reason) => ("skipped", false, reason, None, None),
+    };
+    Ok((
+        0,
+        serde_json::json!({
+            "decision": name,
+            "pass": pass,
+            "reason": reason,
+            "baseline": baseline,
+            "candidate": candidate_metrics,
+            "baseline_weights": out_baseline,
+            "candidate_weights": out_candidate,
+            "active_version": active_version,
+            "window_days": 90,
+            "timeframe": out_timeframe,
+            "symbols": out_symbols,
+        }),
+    ))
+}
+
+fn parse_evolution_decision(
+    text: Option<&str>,
+) -> Result<crate::signal_model::evolve::Decision, (i32, String)> {
+    use crate::signal_model::evolve::Decision;
+    match text {
+        Some("promote") => Ok(Decision::Promote),
+        Some("rejected") => Ok(Decision::Rejected),
+        Some("skipped") => Ok(Decision::Skipped),
+        Some("await_approval") => Ok(Decision::AwaitApproval),
+        Some("shadow") => Ok(Decision::Shadow),
+        Some("no_trigger") => Ok(Decision::NoTrigger),
+        _ => Err((
+            2,
+            "--decision 必须是 promote/rejected/skipped/await_approval/shadow/no_trigger".to_string(),
+        )),
+    }
+}
+
+/// 权重安装/回滚：把候选权重装进 active 版本（`--rollback` 回滚到上一份）。
+///
+/// 权重不原地覆盖，manifest 指向新文件；带 `--job-id` 时把进化任务的最终判定一并登记。
+fn model_weights_install_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    use crate::signal_model::evolve;
+    use crate::signal_model::weights_install;
+
+    let db = open_db(&options.db_path)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
+    crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
+    let (version, _) = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
+        .map_err(|error| (1, error))?
+        .ok_or((1, "没有 active 模型版本".to_string()))?;
+    let now_ms = crate::now_millis();
+    let result = if options.rollback {
+        weights_install::rollback(&conn, &version, now_ms, options.dry_run)
+    } else {
+        let candidate = options
+            .weights
+            .clone()
+            .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
+        weights_install::install(
+            &conn,
+            &version,
+            std::path::Path::new(&candidate),
+            now_ms,
+            options.dry_run,
+        )
+    }
+    .map_err(|error| (1, error))?;
+    if let Some(job_id) = options.job_id.as_deref() {
+        if !options.dry_run {
+            let decision = parse_evolution_decision(options.decision.as_deref().or(if options.rollback {
+                None
+            } else {
+                Some("promote")
+            }))?;
+            let detail = options.detail.clone().unwrap_or_else(|| {
+                if options.rollback {
+                    "已回滚到上一份权重".to_string()
+                } else {
+                    "门禁通过，权重已替换".to_string()
+                }
+            });
+            evolve::ensure_tables(&conn).map_err(|error| (1, error))?;
+            evolve::record_outcome(
+                &conn,
+                job_id,
+                decision,
+                &detail,
+                Some(&format!("{}-{}", version.model_name, version.version)),
+            )
+            .map_err(|error| (1, error))?;
+        }
+    }
+    Ok((0, result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4301,212 +4508,4 @@ mod tests {
             "非法 scope 必须退出 2"
         );
     }
-}
-
-
-/// 权重门禁：候选权重与基线权重在同一 90 天窗口回测对比（复用 forge 的候选门禁）。
-///
-/// `--weights` 是候选；`--baseline-weights` 缺省时取库里 active 版本的权重。
-/// 只读数据库，不注册、不激活；退出码恒为 0，判定看 `pass`。
-fn model_gate_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
-    use crate::signal_model::forge::{gate_metrics_json, GateDecision};
-
-    let candidate = options
-        .weights
-        .clone()
-        .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
-    let candidate_path = PathBuf::from(&candidate);
-    if !candidate_path.is_file() {
-        return Err((2, format!("候选权重不存在: {candidate}")));
-    }
-    let db = open_db(&options.db_path)?;
-    let (baseline_path, params, active_version) = {
-        let conn = db
-            .conn
-            .lock()
-            .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
-        crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
-        let active = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
-            .map_err(|error| (1, error))?;
-        let explicit = options.baseline_weights.clone().map(PathBuf::from);
-        match active {
-            Some((version, _)) => {
-                let manifest: nanoquant_model_sdk::ModelManifest =
-                    serde_json::from_str(&version.manifest_json)
-                        .map_err(|error| (1, format!("active manifest 非法: {error}")))?;
-                let params = if manifest.parameters.is_empty() {
-                    nq_qxqy::meta::MetaParams::default().to_map()
-                } else {
-                    manifest.parameters.clone()
-                };
-                let baseline = explicit.or_else(|| {
-                    manifest.weights.as_ref().and_then(|reference| {
-                        Path::new(&version.binary_path)
-                            .parent()
-                            .map(|directory| directory.join(&reference.file))
-                    })
-                });
-                (
-                    baseline,
-                    params,
-                    Some(format!("{}-{}", version.model_name, version.version)),
-                )
-            }
-            None => (
-                explicit,
-                nq_qxqy::meta::MetaParams::default().to_map(),
-                None,
-            ),
-        }
-    };
-    if let Some(path) = &baseline_path {
-        if !path.is_file() {
-            return Err((2, format!("基线权重不存在: {}", path.display())));
-        }
-    }
-    let symbols: Vec<String> = options
-        .symbols
-        .as_deref()
-        .map(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(str::to_uppercase)
-                .collect()
-        })
-        .unwrap_or_default();
-    let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
-    let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
-    let out_baseline = baseline_path.as_ref().map(|path| path.display().to_string());
-    let out_candidate = candidate_path.display().to_string();
-    let out_symbols = symbols.len();
-    let out_timeframe = timeframe.clone();
-    // 命令入口本身在异步上下文里，门禁放到独立线程的运行时中执行。
-    let gate_db = db.clone();
-    let decision = std::thread::spawn(move || -> Result<_, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("创建运行时失败: {error}"))?;
-        Ok(runtime.block_on(crate::signal_model::forge::run_candidate_gate(
-            &gate_db,
-            &mode,
-            &params,
-            &params,
-            baseline_path.as_deref(),
-            Some(&candidate_path),
-            &symbols,
-            Some(&timeframe),
-        )))
-    })
-    .join()
-    .map_err(|_| (1, "门禁线程异常".to_string()))?
-    .map_err(|error| (1, error))?;
-    let (name, pass, reason, baseline, candidate_metrics) = match decision {
-        GateDecision::Pass(baseline, candidate_metrics) => (
-            "pass",
-            true,
-            String::new(),
-            Some(gate_metrics_json(&baseline)),
-            Some(gate_metrics_json(&candidate_metrics)),
-        ),
-        GateDecision::Rejected(reason) => ("rejected", false, reason, None, None),
-        GateDecision::Skip(reason) => ("skipped", false, reason, None, None),
-    };
-    Ok((
-        0,
-        serde_json::json!({
-            "decision": name,
-            "pass": pass,
-            "reason": reason,
-            "baseline": baseline,
-            "candidate": candidate_metrics,
-            "baseline_weights": out_baseline,
-            "candidate_weights": out_candidate,
-            "active_version": active_version,
-            "window_days": 90,
-            "timeframe": out_timeframe,
-            "symbols": out_symbols,
-        }),
-    ))
-}
-
-fn parse_evolution_decision(
-    text: Option<&str>,
-) -> Result<crate::signal_model::evolve::Decision, (i32, String)> {
-    use crate::signal_model::evolve::Decision;
-    match text {
-        Some("promote") => Ok(Decision::Promote),
-        Some("rejected") => Ok(Decision::Rejected),
-        Some("skipped") => Ok(Decision::Skipped),
-        Some("await_approval") => Ok(Decision::AwaitApproval),
-        Some("shadow") => Ok(Decision::Shadow),
-        Some("no_trigger") => Ok(Decision::NoTrigger),
-        _ => Err((
-            2,
-            "--decision 必须是 promote/rejected/skipped/await_approval/shadow/no_trigger".to_string(),
-        )),
-    }
-}
-
-/// 权重安装/回滚：把候选权重装进 active 版本（`--rollback` 回滚到上一份）。
-///
-/// 权重不原地覆盖，manifest 指向新文件；带 `--job-id` 时把进化任务的最终判定一并登记。
-fn model_weights_install_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
-    use crate::signal_model::evolve;
-    use crate::signal_model::weights_install;
-
-    let db = open_db(&options.db_path)?;
-    let conn = db
-        .conn
-        .lock()
-        .map_err(|_| (1, "数据库连接锁被占用".to_string()))?;
-    crate::schema::ensure_signal_model(&conn).map_err(|error| (1, error))?;
-    let (version, _) = crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME)
-        .map_err(|error| (1, error))?
-        .ok_or((1, "没有 active 模型版本".to_string()))?;
-    let now_ms = crate::now_millis();
-    let result = if options.rollback {
-        weights_install::rollback(&conn, &version, now_ms, options.dry_run)
-    } else {
-        let candidate = options
-            .weights
-            .clone()
-            .ok_or((2, "缺少 --weights <候选权重>".to_string()))?;
-        weights_install::install(
-            &conn,
-            &version,
-            std::path::Path::new(&candidate),
-            now_ms,
-            options.dry_run,
-        )
-    }
-    .map_err(|error| (1, error))?;
-    if let Some(job_id) = options.job_id.as_deref() {
-        if !options.dry_run {
-            let decision = parse_evolution_decision(options.decision.as_deref().or(if options.rollback {
-                None
-            } else {
-                Some("promote")
-            }))?;
-            let detail = options.detail.clone().unwrap_or_else(|| {
-                if options.rollback {
-                    "已回滚到上一份权重".to_string()
-                } else {
-                    "门禁通过，权重已替换".to_string()
-                }
-            });
-            evolve::ensure_tables(&conn).map_err(|error| (1, error))?;
-            evolve::record_outcome(
-                &conn,
-                job_id,
-                decision,
-                &detail,
-                Some(&format!("{}-{}", version.model_name, version.version)),
-            )
-            .map_err(|error| (1, error))?;
-        }
-    }
-    Ok((0, result))
 }

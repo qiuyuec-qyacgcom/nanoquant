@@ -630,7 +630,7 @@ mod tests {
         let mut frame = crate::signal_model::forge::contract_frame(as_of);
         let bars: Vec<SdkBar> = (0..200)
             .map(|index| {
-                let close = 100.0 * 1.003f64.powi(index as i32);
+                let close = 100.0 * 1.003f64.powi(index);
                 let close_time = as_of - (199 - index) as i64 * interval_ms;
                 SdkBar {
                     open_time: close_time - interval_ms + 1,

@@ -112,7 +112,12 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 fn persist(db: &Db, item: &Value) -> Result<(), String> {
-    let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    // 与 `Db::lock()` 一致：忽略中毒标记继续用。把中毒当错误的话，任意线程持锁 panic 一次
+    // 之后事件流就永久静默停写（只剩一条 warn），而系统其余部分照常运行，极难定位。
+    let conn = db
+        .conn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let payload = item
         .get("payload")
         .map(|value| value.to_string())

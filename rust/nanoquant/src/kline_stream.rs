@@ -226,7 +226,9 @@ impl KlineHub {
         interval: &str,
     ) -> Result<broadcast::Receiver<KlineBar>, HubError> {
         let key = (symbol.to_uppercase(), interval.to_string());
-        {
+        // 接收端必须在同一段临界区里拿到：放锁后再按 key 查一次，会和并发的 unsubscribe
+        // （clients 归零即 remove）撞上，那时 expect 会把 WS 任务带崩。
+        let receiver = {
             let mut streams = self.inner.streams.lock().expect("streams");
             match streams.get_mut(&key) {
                 Some(entry) => {
@@ -234,21 +236,21 @@ impl KlineHub {
                         return Err(HubError::TooManyClients);
                     }
                     entry.clients += 1;
+                    entry.tx.subscribe()
                 }
                 None => {
                     if streams.len() >= MAX_STREAMS {
                         return Err(HubError::TooManyStreams);
                     }
-                    let (tx, _) = broadcast::channel(BAR_CHANNEL_CAPACITY);
+                    let (tx, receiver) = broadcast::channel(BAR_CHANNEL_CAPACITY);
                     streams.insert(key.clone(), StreamEntry { tx, clients: 1 });
+                    receiver
                 }
             }
-        }
+        };
         self.bump_notify();
         self.ensure_manager();
-        let streams = self.inner.streams.lock().expect("streams");
-        let entry = streams.get(&key).expect("订阅刚登记过，不会消失");
-        Ok(entry.tx.subscribe())
+        Ok(receiver)
     }
 
     /// 退订一路 K 线。最后一个订阅者离开时清掉流，上游也会收到 UNSUBSCRIBE。

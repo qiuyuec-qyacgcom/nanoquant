@@ -243,11 +243,10 @@ fn protection_item(row: Value, marks: &std::collections::HashMap<String, f64>) -
             .or_else(|| object.get("stopPrice")),
     );
     let mark_price = marks.get(symbol).copied().unwrap_or(0.0);
-    let distance_pct = if mark_price > 0.0 && trigger_price > 0.0 {
-        ((trigger_price - mark_price) / mark_price * 10_000.0).round() / 100.0
-    } else {
-        0.0
-    };
+    // 标记价或触发价缺失时给 null：填 0 会和「刚好在触发价上」混淆，
+    // 而这正是面板要暴露的裸仓场景（交易所挂着保护单、本地没有对应持仓）。
+    let distance_pct = (mark_price > 0.0 && trigger_price > 0.0)
+        .then(|| ((trigger_price - mark_price) / mark_price * 10_000.0).round() / 100.0);
     Some(json!({
         "algo_id": algo_id_of(&row).unwrap_or_default(),
         "client_algo_id": object.get("clientAlgoId").and_then(Value::as_str).unwrap_or_default(),

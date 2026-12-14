@@ -80,6 +80,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "margin_pct", 1.0, 100.0, 1.0),
     ("risk", "trend_max_leverage", 1.0, 20.0, 1.0),
     ("risk", "trend_global_stop_mult", 1.0, 4.0, 0.1),
+    // 全局资金止损/止盈（单仓保证金收益率%），0.5 秒扫描；0 = 关闭该侧保护。
+    ("risk", "global_stop_loss_pct", 0.0, 100.0, 1.0),
+    ("risk", "global_take_profit_pct", 0.0, 100.0, 1.0),
     ("risk", "local_leverage_base", 1.0, 25.0, 1.0),
     ("risk", "local_leverage_score_weight", 0.0, 20.0, 1.0),
     // ATR 动态杠杆：allowed = 100 / (stop_atr_mult × ATR% + buffer%)。

@@ -447,13 +447,11 @@ struct RoundConfigs {
 fn round_configs(config: &RunConfig) -> RoundConfigs {
     let mut strategy_cfg = crate::settings_api::defaults_of("strategy");
     if !config.disabled_families.is_empty() {
-        strategy_cfg["ensemble"]["disabled_families"] =
-            serde_json::json!(config.disabled_families);
+        strategy_cfg["ensemble"]["disabled_families"] = serde_json::json!(config.disabled_families);
     }
     if !config.family_regime_weights.is_empty() {
         strategy_cfg["ensemble"]["family_regime_weights"] =
-            serde_json::to_value(&config.family_regime_weights)
-                .unwrap_or(serde_json::Value::Null);
+            serde_json::to_value(&config.family_regime_weights).unwrap_or(serde_json::Value::Null);
     }
     if !config.family_condition_weights.is_empty() {
         strategy_cfg["ensemble"]["family_condition_weights"] =
@@ -559,8 +557,7 @@ pub(crate) fn signals_batch(
     };
     let mut out = Vec::with_capacity(as_ofs.len());
     for (as_of, round) in as_ofs.iter().copied().zip(rounds) {
-        let round =
-            round.map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))?;
+        let round = round.map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))?;
         let signals = finish_round(
             &mut state,
             config,
@@ -590,6 +587,11 @@ fn prepare_round(
             symbols: Vec::new(),
         });
     }
+    // 与线上同口径：线上按策略周期换算 24h ATR 尺度与 interval_hours（默认周期是 4h），
+    // 回测写死 1h 会让同一特征在两边差好几倍，信号不可比。
+    let interval_ms = crate::history::interval_ms(&config.timeframe).unwrap_or(3_600_000) as f64;
+    let atr_24h_scale = 24.0 * 3_600_000.0 / interval_ms.max(1.0);
+    let interval_hours = interval_ms / 3_600_000.0;
 
     // 截面上下文：24h 收益、排名、广度与 ATR 排名。
     let mut returns_24h: BTreeMap<String, f64> = BTreeMap::new();
@@ -715,7 +717,7 @@ fn prepare_round(
             range_pos_24h,
             prior_24h_trend_pct,
             return_24h_pct: returns_24h.get(symbol).copied(),
-            atr_pct_24h: Some(metric.atr_pct * 24.0),
+            atr_pct_24h: Some(metric.atr_pct * atr_24h_scale),
             btc_return_24h,
             cross_section_rank: cross_ranks.get(symbol).copied(),
             cross_section_zscore: cross_zscores.get(symbol).copied(),
@@ -723,7 +725,7 @@ fn prepare_round(
             vol_rank: atr_ranks.get(symbol).copied(),
             funding_rate,
             funding_percentile,
-            interval_hours: 1.0,
+            interval_hours,
             now_sec: as_of / 1000,
             atr_percentile: crate::entry_strategies::atr_percentile(slice, 14, 100),
             bb_width_percentile: crate::entry_strategies::bb_width_percentile(slice, 20, 100),
@@ -807,13 +809,15 @@ fn finish_round(
     for work in work.symbols {
         let symbol = work.symbol;
         let model = work.model.as_ref();
-        if let (Some(writer), Some(row)) = (snapshot_writer.as_deref_mut(), work.snapshot_row.as_ref())
+        if let (Some(writer), Some(row)) =
+            (snapshot_writer.as_deref_mut(), work.snapshot_row.as_ref())
         {
-            writeln!(writer, "{}", row.to_string())
-                .map_err(|error| format!("写入信号快照失败: {error}"))?;
+            writeln!(writer, "{row}").map_err(|error| format!("写入信号快照失败: {error}"))?;
         }
         let mut signals = work.signals;
-        state.calibrator.calibrate(&mut signals, &configs.calibration);
+        state
+            .calibrator
+            .calibrate(&mut signals, &configs.calibration);
         let candidates = dedup_by_family(&signals);
         let Some(mut winner) = best(&candidates).cloned() else {
             continue;

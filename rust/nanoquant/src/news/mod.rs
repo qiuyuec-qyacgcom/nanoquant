@@ -857,6 +857,7 @@ pub(crate) struct NewsSignal {
 /// - 窗口为 `[as_of_ms − window_min, as_of_ms]`；实盘传当前时间。
 /// - 逐标的版用 `symbols LIKE '%"SYM"%'` 匹配；这里优先解析 JSON 数组，解析失败退回子串匹配。
 /// - 单次最多取 `BATCH_LIMIT` 行；超出时按重要度、时间倒序保留，结果可能少于逐标的版。
+///
 /// 一条新闻的判定输入；批量查询与按 `as_of` 聚合共用。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NewsRow {

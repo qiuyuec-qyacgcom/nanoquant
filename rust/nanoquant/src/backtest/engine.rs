@@ -143,7 +143,8 @@ pub fn run_with_cancel(
     const SIGNAL_BATCH: usize = 64;
     let is_decision = |index: usize| {
         index + 1 + config.execution.latency_bars < timeline.len()
-            && (config.decision_interval <= 1 || index % config.decision_interval == 0)
+            && (config.decision_interval <= 1
+                || index.is_multiple_of(config.decision_interval))
     };
     let mut prefetched: BTreeMap<usize, BTreeMap<String, Signal>> = BTreeMap::new();
     let mut prefetched_until = 0usize;
@@ -206,13 +207,10 @@ pub fn run_with_cancel(
             } else {
                 // 模型只给 ATR 区间的止损距离：取区间中点（等于原单点估计）× 信号时 ATR%，
                 // 折算成价格百分比；ATR 不可得时退回 2%。
-                let band_mid = (entry.signal.stop_atr_band[0] + entry.signal.stop_atr_band[1]) / 2.0;
+                let band_mid =
+                    (entry.signal.stop_atr_band[0] + entry.signal.stop_atr_band[1]) / 2.0;
                 let atr = dataset
-                    .window(
-                        &entry.signal.symbol,
-                        entry.signal_ts,
-                        MODEL_ATR_PERIOD + 1,
-                    )
+                    .window(&entry.signal.symbol, entry.signal_ts, MODEL_ATR_PERIOD + 1)
                     .and_then(|bars| {
                         super::signal_path::atr_pct(
                             bars,

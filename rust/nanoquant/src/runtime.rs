@@ -230,7 +230,7 @@ fn model_feature_keys(signal: &nanoquant_model_sdk::Signal) -> Vec<(String, f64)
         .collect();
     evidence.sort_by(|left, right| right.2.total_cmp(&left.2));
     for (key, score, attention) in evidence.into_iter().take(5) {
-        let safe = key.replace('.', "_").replace('-', "_");
+        let safe = key.replace(['.', '-'], "_");
         out.push((format!("model_ev_{safe}"), score));
         out.push((format!("model_att_{safe}"), attention));
     }
@@ -3795,14 +3795,35 @@ impl EngineRuntime {
                 .and_then(|raw| raw.parse::<i64>().ok())
                 .unwrap_or(0))
         };
-        let risk = crate::risk::RiskInput {
-            equity: snapshot.account.equity,
-            day_start_equity: if state("day_anchor")?.as_deref() == Some(today.as_str()) {
-                equity_state("day_start_equity")?
+        // 日切锚点与权益峰值必须在这里维护。历史实现只读不写：`day_anchor` 从未落库，
+        // `day_start_equity` 恒为 0，日内亏损闸门因此从未触发；`equity_peak` 只在手动重置时更新，
+        // 最大回撤闸门用的是陈旧峰值（没点过重置就是 0，闸门整条跳过）。
+        let equity = snapshot.account.equity;
+        let day_start_equity = if state("day_anchor")?.as_deref() == Some(today.as_str()) {
+            equity_state("day_start_equity")?
+        } else {
+            let anchor = if equity.is_finite() && equity > 0.0 {
+                equity
             } else {
                 0.0
-            },
-            peak_equity: equity_state("equity_peak")?,
+            };
+            upsert_state(tx, "day_anchor", &today)?;
+            upsert_state(tx, "day_start_equity", &anchor.to_string())?;
+            anchor
+        };
+        let peak_equity = {
+            let stored = equity_state("equity_peak")?;
+            if equity.is_finite() && equity > stored {
+                upsert_state(tx, "equity_peak", &equity.to_string())?;
+                equity
+            } else {
+                stored
+            }
+        };
+        let risk = crate::risk::RiskInput {
+            equity,
+            day_start_equity,
+            peak_equity,
             min_equity: risk_cfg["min_equity_usdt"].as_f64().unwrap_or(0.5),
             daily_loss_limit_pct: risk_cfg["daily_loss_limit_pct"].as_f64().unwrap_or(25.0),
             max_drawdown_pct: risk_cfg["max_drawdown_pct"].as_f64().unwrap_or(50.0),

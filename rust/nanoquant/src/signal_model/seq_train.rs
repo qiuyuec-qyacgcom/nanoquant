@@ -722,7 +722,7 @@ pub fn export_dataset(
             .map_err(|error| error.to_string())?;
         file.write_all(&(index.end as u32).to_le_bytes())
             .map_err(|error| error.to_string())?;
-        file.write_all(&(index.ts as i64).to_le_bytes())
+        file.write_all(&index.ts.to_le_bytes())
             .map_err(|error| error.to_string())?;
     }
     file.flush().map_err(|error| error.to_string())?;
@@ -743,7 +743,7 @@ pub fn export_dataset(
                 .map_err(|error| format!("创建计划文件失败: {error}"))?,
         );
         let mut builder = seq_dataset::EvidenceFrameBuilder::new();
-        let horizon = data.label_horizon.max(1) as usize;
+        let horizon = data.label_horizon.max(1);
         let mut rows = 0usize;
         // 每条证据带观点的行数：训练侧据此决定哪些证据名可以写进 weights.evidence.names。
         let mut support = vec![0usize; names.len()];
@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(map.get(&(1, 100)).unwrap()[0], 0.0);
         assert_eq!(map.get(&(1, 100)).unwrap()[5], 5.0);
         assert_eq!(map.get(&(0, 200)).unwrap()[3], 3.0);
-        assert!(map.get(&(0, 100)).is_none());
+        assert!(!map.contains_key(&(0, 100)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -992,7 +992,7 @@ mod tests {
         let weights = nq_qxqy::weights::Weights::load(&weights_path).unwrap();
         assert_eq!(weights.encoder.blocks.len(), 1);
         assert_eq!(weights.members.len(), 2);
-        assert!(weights.members[1].encoder.blocks.len() >= 1);
+        assert!(!weights.members[1].encoder.blocks.is_empty());
         assert!(outcome.report_path.expect("必须写出报告").is_file());
         let _ = std::fs::remove_dir_all(&out_dir);
         let _ = std::fs::remove_file(&path);
@@ -1078,15 +1078,20 @@ mod tests {
 
         let evidence = std::fs::read(summary.evidence_path.as_ref().unwrap()).unwrap();
         assert_eq!(evidence.len(), summary.bars * dim * 4);
-        for chunk in evidence.chunks_exact(4) {
+        for chunk in evidence.as_chunks::<4>().0 {
             let value = f32_at(chunk);
             assert!(value.is_finite() && (-1.0..=1.0).contains(&value), "{value}");
         }
         let plan = std::fs::read(summary.plan_path.as_ref().unwrap()).unwrap();
         assert_eq!(plan.len(), summary.bars * 4 * 4);
         let mut finite_rows = 0usize;
-        for row in plan.chunks_exact(16) {
-            let values: Vec<f32> = row.chunks_exact(4).map(f32_at).collect();
+        for row in plan.as_chunks::<16>().0 {
+            let values: Vec<f32> = row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| f32_at(bytes))
+                .collect();
             if values[0].is_nan() {
                 assert!(values.iter().all(|value| value.is_nan()), "{values:?}");
                 continue;

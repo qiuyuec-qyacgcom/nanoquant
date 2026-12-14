@@ -29,11 +29,9 @@ struct ColumnSpec {
     name: String,
     #[serde(rename = "type")]
     column_type: String,
-    // 建表/补列只用 name+type；这三列只有基线比对测试要读，正式构建不编译。
-    #[cfg(test)]
+    /// 补列时用于还原约束：`NOT NULL` 必须在有默认值时才能加（SQLite 不允许给已有行补无默认的非空列）。
     #[serde(default)]
     notnull: bool,
-    #[cfg(test)]
     #[serde(default, rename = "default")]
     default_value: Option<String>,
     #[cfg(test)]
@@ -89,9 +87,17 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
                 if existing.contains(&column.name) {
                     continue;
                 }
+                // 有默认值的列按基线补成 NOT NULL DEFAULT：只补 name+type 会让老库的这列可空且无默认，
+                // 与新建库行为不一致（漏写时新库报错、老库写进 NULL，之后按非 Option 读会直接失败）。
+                let constraint = match (&column.default_value, column.notnull) {
+                    (Some(default), true) => format!(" NOT NULL DEFAULT {default}"),
+                    (Some(default), false) => format!(" DEFAULT {default}"),
+                    // 无默认值的 NOT NULL 列无法给已有行补，SQLite 会拒绝，只能留成可空。
+                    (None, _) => String::new(),
+                };
                 let sql = format!(
-                    "ALTER TABLE \"{}\" ADD COLUMN \"{}\" {}",
-                    table.name, column.name, column.column_type
+                    "ALTER TABLE \"{}\" ADD COLUMN \"{}\" {}{}",
+                    table.name, column.name, column.column_type, constraint
                 );
                 conn.execute_batch(&sql)
                     .map_err(|e| format!("补列 {}.{} 失败: {e}", table.name, column.name))?;
@@ -577,6 +583,37 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(columns.contains(&"invalidation_price".to_string()));
+    }
+
+    #[test]
+    fn migrate_restores_not_null_and_default_for_added_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 老库：positions 缺 regime（基线里是 NOT NULL DEFAULT 'unknown'），且已有数据。
+        conn.execute_batch(
+            "CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT NOT NULL); \
+             INSERT INTO positions(id, symbol) VALUES (1, 'BTCUSDT');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let (notnull, default_value): (bool, Option<String>) = conn
+            .query_row(
+                "SELECT \"notnull\", \"dflt_value\" FROM pragma_table_info('positions') \
+                 WHERE name='regime'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(
+            notnull,
+            "补列必须带上 NOT NULL：只补类型会让老库这列可空且无默认，与新建库行为不一致"
+        );
+        assert_eq!(default_value.as_deref(), Some("'unknown'"));
+        let regime: String = conn
+            .query_row("SELECT regime FROM positions WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(regime, "unknown", "已有行必须按默认值回填");
     }
 
     #[test]

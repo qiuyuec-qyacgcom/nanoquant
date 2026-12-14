@@ -668,7 +668,7 @@ pub fn run(dataset: &Dataset, config: &XsConfig) -> Result<XsReport, String> {
     } else {
         0.0
     };
-    let mut decile_sums = vec![0.0f64; 10];
+    let mut decile_sums = [0.0f64; 10];
     let mut decile_count = 0usize;
     for point in &ic_points {
         if point.decile_returns_pct.len() != 10 {
@@ -774,7 +774,11 @@ mod tests {
         (0..count)
             .map(|index| {
                 let half = (noise_period / 2).max(1);
-                let sign = if (index / half) % 2 == 0 { 1.0 } else { -1.0 };
+                let sign = if (index / half).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 price *= (log_return + sign * noise).exp();
                 Bar {
                     open_time: index as i64 * 3_600_000,

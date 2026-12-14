@@ -119,7 +119,9 @@ pub fn entry_context_veto(ctx: &EntryContext<'_>, cfg: &EntryGuardCfg) -> Option
         return Some("TradFi 标的暂停开仓（股票/商品类永续）".to_string());
     }
     if !ctx.prior_24h_trend_pct.is_finite() || !ctx.range_pos_24h.is_finite() {
-        return None;
+        // 语境数值不可用（行情脏数据）时必须拒单：原来的 `return None` 会把极端涨跌、
+        // 高位追多、OI 暴增、大户持仓比四道门禁一起跳过，等于静默放行。
+        return Some("24h 区间位置或涨跌不可用，无法判定开仓语境".to_string());
     }
     if cfg.extreme_move_pct > 0.0 && ctx.prior_24h_trend_pct.abs() >= cfg.extreme_move_pct {
         return Some(format!(
@@ -393,15 +395,15 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_context_is_never_rejected() {
-        assert_eq!(
-            entry_context_veto(&context("long", f64::NAN, 0.9, false), &guard_cfg()),
-            None
-        );
-        assert_eq!(
-            entry_context_veto(&context("long", 20.0, f64::NAN, false), &guard_cfg()),
-            None
-        );
+    fn non_finite_context_is_rejected_instead_of_skipping_every_gate() {
+        // 语境数值不可用时必须拒单：放行等于把极端涨跌、高位追多、OI 暴增、大户持仓比四道门禁一起跳过。
+        for ctx in [
+            context("long", f64::NAN, 0.9, false),
+            context("long", 20.0, f64::NAN, false),
+        ] {
+            let veto = entry_context_veto(&ctx, &guard_cfg()).expect("非有限语境必须拒单");
+            assert!(veto.contains("不可用"), "{veto}");
+        }
     }
 
     #[test]

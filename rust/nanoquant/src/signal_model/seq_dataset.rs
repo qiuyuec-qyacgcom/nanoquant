@@ -740,7 +740,7 @@ fn build_inner(
             side_inputs.push(work.inputs);
         }
     }
-    let side = with_side.then(|| SideInputs {
+    let side = with_side.then_some(SideInputs {
         bars: side_bars,
         inputs: side_inputs,
     });
