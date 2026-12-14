@@ -63,12 +63,14 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'ai',
     label: 'AI 相关',
-    hint: '供应商接入、复核参数、信号模型与影子验证',
+    hint: '供应商接入、复核参数、信号模型推理与进化、影子验证',
     ico: '◉',
     root: '/admin/ai',
     tabs: [
       { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
       { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
+      { path: '/admin/ai/model-reasoning', name: 'ai-model-reasoning', label: '模型推理' },
+      { path: '/admin/ai/model-evolution', name: 'ai-model-evolution', label: '模型进化' },
       { path: '/admin/ai/shadow', name: 'ai-shadow', label: '影子回测' },
       { path: '/admin/ai/loss-signatures', name: 'ai-loss-signatures', label: '败率特征库' },
     ],

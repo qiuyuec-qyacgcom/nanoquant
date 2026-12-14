@@ -2538,6 +2538,8 @@ fn score_draft(score: f64) -> EntryDraft {
 
         gate_hits: serde_json::Value::Null,
         ai_side: String::new(),
+        close_time: 0,
+        model_signal: None,
     }
 }
 

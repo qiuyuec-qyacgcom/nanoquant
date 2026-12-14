@@ -653,12 +653,14 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         Some(tf @ ("15m" | "30m" | "1h" | "4h" | "1d")) => tf.to_string(),
         _ => "4h".to_string(),
     };
-    // 目标池大小同时受每轮上限与手动添加池上限约束，前后端 full 判定必须一致。
+    // 目标池大小只由换池自己的参数决定：`symbol_scan.target_pool_size` 缺省时回落到
+    // 手动添加池上限 `data.max_pool_size`，并且永远不超过该上限（前后端 full 判定必须一致）。
+    // `engine.max_symbols_per_cycle` 只表示每轮扫描预算，不再影响池子大小。
     let pool_max = data["max_pool_size"].as_i64().unwrap_or(20).clamp(1, 200) as usize;
-    let target = (engine["max_symbols_per_cycle"]
+    let target = scan["target_pool_size"]
         .as_i64()
-        .unwrap_or(12)
-        .clamp(1, 100) as usize)
+        .map(|value| value.clamp(1, 200) as usize)
+        .unwrap_or(pool_max)
         .min(pool_max)
         .max(1);
 

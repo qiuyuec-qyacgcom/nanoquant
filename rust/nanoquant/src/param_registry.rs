@@ -177,6 +177,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("symbol_scan", "interval_hours", 1.0, 24.0, 1.0),
     // 0=全市场；>0 时按成交额截断，仅作为请求保护。
     ("symbol_scan", "max_scan_symbols", 0.0, 800.0, 10.0),
+    // 自动换池的目标池大小；缺省回落到 data.max_pool_size，且不超过它。
+    ("symbol_scan", "target_pool_size", 1.0, 200.0, 1.0),
     ("symbol_scan", "min_listing_days", 0.0, 365.0, 1.0),
     ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
     // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。

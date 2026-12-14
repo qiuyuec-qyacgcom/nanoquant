@@ -120,6 +120,14 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
     if market.candles.len() < 30 {
         return Err("K 线不足，无法复核".to_string());
     }
+    // 行情对齐：复核侧快照不得落后于本轮信号所用的 K 线，否则 AI 看到的是旧行情。
+    let last_close = market.candles.last().map(|candle| candle.close_time).unwrap_or(0);
+    if proposal.close_time > 0 && last_close < proposal.close_time {
+        return Err(format!(
+            "AI 复核行情快照落后于本轮信号 K 线（{last_close} < {}）",
+            proposal.close_time
+        ));
+    }
     let features = crate::ai_analysis::feature_snapshot(
         market,
         &interval,
@@ -219,6 +227,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         "analysis_order": [
             "loss_signature",
             "symbol_analysis",
+            "model_signal",
             "oi",
             "news_sentiment",
             "quant_signal"
@@ -262,6 +271,7 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         },
 
         "news": news,
+        "model_signal": proposal.model_signal.clone(),
         "quant_signal": quant_signal,
         "proposal": {
             "side": proposal.side,
@@ -467,6 +477,14 @@ fn build_facts(context: &Value) -> serde_json::Map<String, Value> {
             .filter(|n| n.is_finite())
         {
             facts.insert(fact_key.to_string(), json!(number));
+        }
+    }
+    // 模型信号：扁平 `model_*` 键，AI 可逐字引用，数值必须与上下文一致。
+    if let Some(object) = context.get("model_signal").and_then(Value::as_object) {
+        for (key, value) in object {
+            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
+                facts.insert(key.clone(), json!(number));
+            }
         }
     }
     facts
@@ -857,6 +875,8 @@ mod tests {
             breakout_risk: false,
             lower_distance: 0.2,
             upper_distance: 0.2,
+            close_time: 0,
+            model_signal: None,
         }
     }
 

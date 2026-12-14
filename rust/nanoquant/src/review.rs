@@ -143,6 +143,10 @@ pub(crate) struct EntryProposal {
     pub breakout_risk: bool,
     pub lower_distance: f64,
     pub upper_distance: f64,
+    /// 本轮主进程 K 线的收盘时间；复核侧用它校验行情快照没有落后。
+    pub close_time: i64,
+    /// 模型信号摘要（方向、评分、轨迹、计划）；只读参考，AI 不得据此改交易参数。
+    pub model_signal: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -558,6 +562,8 @@ mod tests {
             breakout_risk: false,
             lower_distance: 0.2,
             upper_distance: 0.2,
+            close_time: 0,
+            model_signal: None,
         }
     }
 

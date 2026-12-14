@@ -198,6 +198,137 @@ fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
     }
 }
 
+/// 模型轨迹的数值映射（`factor_scores`）。
+fn model_score_map(signal: &nanoquant_model_sdk::Signal) -> std::collections::BTreeMap<String, f64> {
+    signal
+        .factor_scores
+        .iter()
+        .map(|(name, value)| (name.clone(), *value))
+        .collect()
+}
+
+/// 把模型轨迹展平成数值特征键：供败率特征库按 `feature_key` 取值。
+///
+/// 这些值都在入场时可得且已归一化（`[-1,1]`）。只取思考层、序列概率与注意力最高的
+/// 5 条证据，避免候选特征维度爆炸。
+fn model_feature_keys(signal: &nanoquant_model_sdk::Signal) -> Vec<(String, f64)> {
+    let map = model_score_map(signal);
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for (name, value) in &map {
+        if name.starts_with("think.") || name.starts_with("seq.") {
+            out.push((format!("model_{}", name.replace('.', "_")), *value));
+        }
+    }
+    let mut evidence: Vec<(String, f64, f64)> = map
+        .iter()
+        .filter(|(name, _)| name.starts_with("ev."))
+        .map(|(name, score)| {
+            let key = name.trim_start_matches("ev.").to_string();
+            let attention = map.get(&format!("att.{key}")).copied().unwrap_or(0.0);
+            (key, *score, attention)
+        })
+        .collect();
+    evidence.sort_by(|left, right| right.2.total_cmp(&left.2));
+    for (key, score, attention) in evidence.into_iter().take(5) {
+        let safe = key.replace('.', "_").replace('-', "_");
+        out.push((format!("model_ev_{safe}"), score));
+        out.push((format!("model_att_{safe}"), attention));
+    }
+    out
+}
+
+/// 注入 AI 复核的模型信号摘要：只读参考，AI 不得据此修改方向与交易参数。
+///
+/// 数值一律用扁平稳定键（`model_*`），与 `build_facts` 的可引用键名逐字一致，
+/// AI 引用这些数字时才能通过事实校验。
+fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
+    let map = model_score_map(signal);
+    let number = |key: &str| map.get(key).copied();
+    let mut evidence: Vec<Value> = map
+        .iter()
+        .filter(|(name, _)| name.starts_with("ev."))
+        .map(|(name, score)| {
+            let key = name.trim_start_matches("ev.");
+            json!({
+                "name": key,
+                "score": score,
+                "attention": map.get(&format!("att.{key}")).copied().unwrap_or(0.0),
+            })
+        })
+        .collect();
+    evidence.sort_by(|left, right| {
+        right["attention"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&left["attention"].as_f64().unwrap_or(0.0))
+    });
+    evidence.truncate(5);
+    let mut out = serde_json::Map::new();
+    out.insert("model_action".into(), json!(signal.action.as_str()));
+    out.insert("model_score".into(), json!(signal.score));
+    out.insert(
+        "model_expected_edge_bps".into(),
+        json!(signal.expected_edge_bps),
+    );
+    out.insert("model_horizon_bars".into(), json!(signal.horizon_bars));
+    for (key, fact) in [
+        ("seq.p_up", "model_p_up"),
+        ("seq.p_down", "model_p_down"),
+        ("seq.p_flat", "model_p_flat"),
+        ("seq.p_dir", "model_p_dir"),
+        ("think.consensus", "model_think_consensus"),
+        ("think.dispersion", "model_think_dispersion"),
+        ("think.mass", "model_think_mass"),
+        ("think.timing", "model_think_timing"),
+        ("think.reward_risk_norm", "model_think_reward_risk_norm"),
+    ] {
+        if let Some(value) = number(key) {
+            out.insert(fact.into(), json!(value));
+        }
+    }
+    if let Some(plan) = signal.plan {
+        out.insert("model_plan_entry_price".into(), json!(plan.entry_price));
+        out.insert("model_plan_target_price".into(), json!(plan.target_price));
+        out.insert(
+            "model_plan_expected_hold_bars".into(),
+            json!(plan.expected_hold_bars),
+        );
+        out.insert("model_plan_timing_score".into(), json!(plan.timing_score));
+        out.insert("model_plan_reward_risk".into(), json!(plan.reward_risk));
+    }
+    out.insert("evidence_top".into(), Value::Array(evidence));
+    out.insert(
+        "note".into(),
+        json!("模型输出仅作参考；方向、杠杆、止损止盈与保证金由量化与风控决定，AI 不得修改"),
+    );
+    Value::Object(out)
+}
+
+/// 主周期 K 线对齐：模型帧与主进程快照取「最后一根收盘更晚」的一份，避免同一轮两套 K 线。
+///
+/// 只在快照不短于已拉取序列时才替换，避免把模型的序列窗口截短。
+fn prefer_freshest_candles(
+    fetched: std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+    markets: &[crate::providers::MarketSnapshot],
+) -> std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>> {
+    let mut out = fetched;
+    for market in markets {
+        let Some(snapshot_last) = market.candles.last().map(|candle| candle.close_time) else {
+            continue;
+        };
+        let fetched_len = out.get(&market.symbol).map(|bars| bars.len()).unwrap_or(0);
+        let fetched_last = out
+            .get(&market.symbol)
+            .and_then(|bars| bars.last())
+            .map(|candle| candle.close_time)
+            .unwrap_or(0);
+        if snapshot_last > fetched_last && market.candles.len() >= fetched_len {
+            out.insert(market.symbol.clone(), market.candles.clone());
+        }
+    }
+    out
+}
+
 fn verify_model_weights(path: &std::path::Path, expected: &str) -> Result<(), String> {
     use sha2::Digest;
     let bytes =
@@ -245,6 +376,10 @@ struct EntryDraft {
     gate_hits: Value,
     /// AI 给出的最终方向；审计行自动带上。
     ai_side: String,
+    /// 本轮主进程 K 线的收盘时间；AI 复核据此校验自己的行情快照没有落后。
+    close_time: i64,
+    /// 模型信号摘要（方向、评分、轨迹、计划）：注入 AI 复核上下文，只读参考。
+    model_signal: Option<Value>,
 }
 
 impl EntryDraft {
@@ -304,6 +439,8 @@ impl EntryDraft {
             upper_distance: self.regime_metrics["upper_distance"]
                 .as_f64()
                 .unwrap_or(0.0),
+            close_time: self.close_time,
+            model_signal: self.model_signal.clone(),
         }
     }
 
@@ -4630,6 +4767,14 @@ impl EngineRuntime {
                                 "expected_edge_bps".into(),
                                 json!(model_signal.expected_edge_bps),
                             );
+                            // 交易计划只落审计：U5 预注册未通过前不得用于下单。
+                            object.insert("model_plan".into(), json!(model_signal.plan));
+                            // 模型方向：与最终开仓方向可能不同（多策略竞争），用于归因。
+                            object.insert("model_action".into(), json!(model_signal.action.as_str()));
+                            // 轨迹展平成数值键：思考层、序列概率与注意力最高的证据。
+                            for (key, value) in model_feature_keys(model_signal) {
+                                object.insert(key, json!(value));
+                            }
                         }
                         features_text = value.to_string();
                     }
@@ -4694,6 +4839,12 @@ impl EngineRuntime {
 
                 gate_hits: Value::Null,
                 ai_side: String::new(),
+                close_time,
+                model_signal: model_state
+                    .as_ref()
+                    .filter(|state| state.available)
+                    .and_then(|state| state.signals.iter().find(|signal| signal.symbol == *symbol))
+                    .map(model_signal_summary),
             });
         }
         Ok(drafts)
@@ -8000,6 +8151,8 @@ impl EngineRuntime {
             return model_unavailable("交易池为空");
         }
         let candles_primary = Self::fetch_candles(provider, &symbols, &timeframe, 200).await;
+        // 与主进程快照对齐：同一轮里模型与多策略评估必须看到同一根收盘 K 线。
+        let candles_primary = prefer_freshest_candles(candles_primary, &snapshot.markets);
         // 4h K 线同时缓存给多策略使用；拉取失败时策略自动退回 1h 代理。
         let candles_4h = Self::fetch_candles(provider, &symbols, "4h", 200).await;
         if let Ok(mut cache) = self.candles_4h_cache.lock() {
@@ -8370,7 +8523,39 @@ impl EngineRuntime {
             .lock()
             .map_err(|_| "数据库锁不可用".to_string())?;
         let payload = serde_json::to_string(state).map_err(|error| error.to_string())?;
-        upsert_state(&conn, &format!("model_signals.{mode}"), &payload)
+        upsert_state(&conn, &format!("model_signals.{mode}"), &payload)?;
+        if state.available {
+            // 评估成功：连续失败与连续不可用计数清零。
+            let _ = upsert_state(&conn, &format!("model_failures.{mode}"), "0");
+            let _ = upsert_state(&conn, &format!("model_unavailable_streak.{mode}"), "0");
+            return Ok(());
+        }
+        // 连续不可用：保持 fail-closed 不开新仓，并在第 3 轮与之后每 10 轮升级告警。
+        let key = format!("model_unavailable_streak.{mode}");
+        let streak: i64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM engine_state WHERE key=?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            + 1;
+        let _ = upsert_state(&conn, &key, &streak.to_string());
+        if streak == 3 || (streak > 3 && streak % 10 == 0) {
+            let _ = conn.execute(
+                "INSERT INTO engine_events(ts, level, category, message, payload) \
+                 VALUES(?1, 'error', 'signal_model', ?2, ?3)",
+                rusqlite::params![
+                    crate::now(),
+                    format!("模型连续 {streak} 轮不可用，按 fail-closed 不开新仓"),
+                    json!({"mode": mode, "reason": state.reason}).to_string()
+                ],
+            );
+        }
+        Ok(())
     }
 
     /// 连续 3 次失败自动回滚到上一版本；没有上一版本时只记录事件。
@@ -8381,6 +8566,10 @@ impl EngineRuntime {
         error: &nanoquant_model_sdk::ModelError,
     ) {
         tracing::warn!(%error, failures, "模型请求失败");
+        // 连续失败次数落库，供面板展示「距离自动回滚还差几次」。
+        if let Ok(conn) = self.db.conn.lock() {
+            let _ = upsert_state(&conn, &format!("model_failures.{mode}"), &failures.to_string());
+        }
         if failures != 3 {
             return;
         }
@@ -8393,16 +8582,20 @@ impl EngineRuntime {
             &format!("模型连续失败 3 次: {error}"),
             "auto",
         ) {
-            Ok(activation) => (
-                "error",
-                "模型连续失败已自动回滚",
-                json!({
-                    "mode": mode,
-                    "from_version_id": activation.retired_version_id,
-                    "to_version_id": activation.version_id,
-                    "error": error.to_string(),
-                }),
-            ),
+            Ok(activation) => {
+                // 回滚成功后重新计数：换版本后的失败要重新累积到 3 次才会再次回滚。
+                let _ = upsert_state(&conn, &format!("model_failures.{mode}"), "0");
+                (
+                    "error",
+                    "模型连续失败已自动回滚",
+                    json!({
+                        "mode": mode,
+                        "from_version_id": activation.retired_version_id,
+                        "to_version_id": activation.version_id,
+                        "error": error.to_string(),
+                    }),
+                )
+            }
             Err(rollback_error) => (
                 "error",
                 "模型连续失败但自动回滚失败",

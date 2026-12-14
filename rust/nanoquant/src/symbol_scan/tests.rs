@@ -568,7 +568,8 @@ fn load_config_follows_strategy_timeframe_with_fallback() {
 }
 
 #[test]
-fn load_config_caps_target_by_pool_size() {
+fn load_config_target_pool_size_is_independent_of_cycle_budget() {
+    // 每轮扫描预算不再影响池子大小：只配 engine.max_symbols_per_cycle 时，池子取池上限。
     let db = memory_db(&[
         ("engine", json!({"max_symbols_per_cycle": 50})),
         ("data", json!({"max_pool_size": 20})),
@@ -576,7 +577,25 @@ fn load_config_caps_target_by_pool_size() {
     assert_eq!(
         load_config(&db).unwrap().target,
         20,
-        "每轮上限不能超过手动添加的标的池上限"
+        "未配置 target_pool_size 时回落到手动添加的标的池上限"
+    );
+
+    // 显式目标池大小生效，且仍受池上限约束。
+    let db = memory_db(&[
+        ("symbol_scan", json!({"target_pool_size": 8})),
+        ("engine", json!({"max_symbols_per_cycle": 50})),
+        ("data", json!({"max_pool_size": 20})),
+    ]);
+    assert_eq!(load_config(&db).unwrap().target, 8);
+
+    let db = memory_db(&[
+        ("symbol_scan", json!({"target_pool_size": 50})),
+        ("data", json!({"max_pool_size": 20})),
+    ]);
+    assert_eq!(
+        load_config(&db).unwrap().target,
+        20,
+        "目标池大小不能超过手动添加的标的池上限"
     );
 }
 

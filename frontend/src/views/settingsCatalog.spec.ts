@@ -146,6 +146,7 @@ describe('参数配置目录', () => {
       'min_resolved_samples',
       'min_tp_hit_rate',
       'min_tp_hits',
+      'target_pool_size',
       'universe_retention_days',
     ])
   })

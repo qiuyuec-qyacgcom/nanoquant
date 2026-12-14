@@ -109,6 +109,20 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 100,
     hint: '每笔开仓占用权益的比例；名义额 = 权益 × 该比例 × 杠杆，并受可用余额约束',
   },
+  max_trade_risk_pct: {
+    label: '单笔风险预算',
+    unit: '%',
+    min: 0,
+    max: 100,
+    hint: '单笔开仓的风险上限 = 权益 × 该比例，按实盘止损距离反推名义额上限；0 = 关闭',
+  },
+  max_portfolio_risk_pct: {
+    label: '组合风险预算',
+    unit: '%',
+    min: 0,
+    max: 100,
+    hint: '在途仓位合计风险上限 = 权益 × 该比例，超出部分不再开新仓；0 = 关闭',
+  },
   trend_max_leverage: {
     label: '趋势/突破杠杆上限',
     unit: 'x',
@@ -561,6 +575,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     enabled: { label: '启用自动换池', widget: 'switch', hint: '开启后按间隔自动扫描并替换标的' },
     interval_hours: { label: '扫描间隔', unit: '小时', min: 1, max: 24, hint: '范围 1–24 小时' },
     max_scan_symbols: { label: '全市场扫描上限', unit: '个', min: 0, max: 800, step: 10, hint: '0=全市场；大于 0 时按 24h 成交额截断，仅作为请求保护' },
+    target_pool_size: { label: '目标池大小', unit: '个', min: 1, max: 200, step: 1, hint: '自动换池把标的池补到该数量；缺省回落到「标的池上限」且不超过它。与「每轮扫描标的」互不影响' },
     min_resolved_samples: { label: '速度样本下限', unit: '次', min: 1, max: 500, step: 1, hint: 'TP 速度回放至少需要多少次入场样本，默认 20' },
     min_tp_hits: { label: 'TP 命中下限', unit: '次', min: 0, max: 500, step: 1, hint: '回放中至少命中多少次止盈；不足视为不可入池，默认 5' },
     min_tp_hit_rate: { label: 'TP 命中率下限', unit: '比例', min: 0, max: 1, step: 0.01, hint: '0=不设死线；达标候选不足时会自动放宽并按速度补位' },

@@ -426,6 +426,7 @@
     "enabled": true,
     "interval_hours": 3,
     "max_scan_symbols": 0,
+    "target_pool_size": 20,
     "min_listing_days": 30,
     "min_depth_usd": 50000,
     "universe_retention_days": 365,

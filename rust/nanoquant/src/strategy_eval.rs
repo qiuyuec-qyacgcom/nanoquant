@@ -754,12 +754,21 @@ async fn list(
     for name in FACTOR_NAMES {
         push_module("factor", name);
     }
+    // 综合因子的有效权重：主进程固定权重 + 配置覆盖，与模型权重文件无关。
+    let strategy = crate::settings_api::group_value_public(&conn, "strategy");
+    let ensemble = EnsembleConfig::from_strategy(&strategy);
+    let composite_weights: Vec<Value> =
+        entry_strategies::composite_factor_weights(ensemble.cfg(StrategyKind::CompositeFactor))
+            .into_iter()
+            .map(|(factor, weight)| json!({"factor": factor, "weight": weight}))
+            .collect();
     Ok(Json(json!({
         "mode": mode,
         "limit": limit,
         "rounds": rounds,
         "symbols": symbols,
         "modules": modules,
+        "composite_weights": composite_weights,
     })))
 }
 

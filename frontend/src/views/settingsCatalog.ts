@@ -136,7 +136,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
   ],
   symbol_scan: [
-    { title: '扫描与换池', fields: ['enabled', 'interval_hours', 'max_scan_symbols'] },
+    { title: '扫描与换池', fields: ['enabled', 'interval_hours', 'max_scan_symbols', 'target_pool_size'] },
     { title: '标的质量门槛', hint: '上市时间不足或盘口深度不够的标的不进入交易池', fields: ['min_listing_days', 'min_depth_usd'] },
     {
       title: 'TP 速度门槛',

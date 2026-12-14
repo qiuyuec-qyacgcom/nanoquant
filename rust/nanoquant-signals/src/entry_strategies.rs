@@ -562,25 +562,40 @@ const COMPOSITE_MIN_COVERAGE: f64 = 0.40;
 /// 加权平均绝对值低于该阈值时视为没有方向。
 const COMPOSITE_MIN_SCORE: f64 = 0.15;
 
+/// 综合因子各因子的配置键；显式列出，保证配置审计能确认每个权重都已接线。
+fn composite_weight_key(name: &str) -> &'static str {
+    match name {
+        "trend" => "weight_trend",
+        "mean_reversion" => "weight_mean_reversion",
+        "cross_section" => "weight_cross_section",
+        "breakout" => "weight_breakout",
+        "carry_funding" => "weight_carry_funding",
+        "flow" => "weight_flow",
+        "reversal" => "weight_reversal",
+        "volume_vol" => "weight_volume_vol",
+        _ => "weight_unknown",
+    }
+}
+
+/// 综合因子的有效权重（配置覆盖后的实际值），供面板展示与审计。
+pub fn composite_factor_weights(cfg: &StrategyCfg) -> Vec<(&'static str, f64)> {
+    COMPOSITE_FACTOR_WEIGHTS
+        .iter()
+        .map(|(name, default_weight)| {
+            (
+                *name,
+                cfg.f64_of(composite_weight_key(name), *default_weight).max(0.0),
+            )
+        })
+        .collect()
+}
+
 /// 把 8 个内置因子加权合成一个独立候选；不修改任何策略的评分。
 fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let mut weighted = 0.0;
     let mut coverage = 0.0;
     let mut used = Vec::new();
-    for (name, default_weight) in COMPOSITE_FACTOR_WEIGHTS {
-        // 显式列出配置键，保证配置审计能确认每个权重都已接线。
-        let key = match name {
-            "trend" => "weight_trend",
-            "mean_reversion" => "weight_mean_reversion",
-            "cross_section" => "weight_cross_section",
-            "breakout" => "weight_breakout",
-            "carry_funding" => "weight_carry_funding",
-            "flow" => "weight_flow",
-            "reversal" => "weight_reversal",
-            "volume_vol" => "weight_volume_vol",
-            _ => "weight_unknown",
-        };
-        let weight = cfg.f64_of(key, default_weight).max(0.0);
+    for (name, weight) in composite_factor_weights(cfg) {
         let Some(factor) = input
             .factor_signals
             .iter()
