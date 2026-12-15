@@ -4420,6 +4420,7 @@ impl EngineRuntime {
                 model_signal: model_view,
                 context,
                 factor_signals: factor_signals.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
+                closing: crate::entry_strategies::closes(&market.candles),
                 emit_market_context: true,
             };
             let mut signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);

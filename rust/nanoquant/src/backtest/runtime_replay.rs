@@ -406,11 +406,12 @@ fn correlation_with_btc(
         return None;
     }
     let start = end.saturating_sub(49);
-    let closes: Vec<f64> = candles[start..end].iter().map(|bar| bar.close).collect();
-    let mut returns = Vec::new();
-    for pair in closes.windows(2) {
-        if pair[0] > 0.0 && pair[1] > 0.0 {
-            returns.push((pair[1] / pair[0]).ln());
+    let mut returns = Vec::with_capacity(end.saturating_sub(start).saturating_sub(1));
+    for index in start + 1..end {
+        let previous = candles[index - 1].close;
+        let current = candles[index].close;
+        if previous > 0.0 && current > 0.0 {
+            returns.push((current / previous).ln());
         }
     }
     crate::market_context::pearson(&returns, btc)
@@ -717,6 +718,7 @@ fn prepare_round(
         let quote_volume = quote_volume_24h(slice);
         let input = StrategyInput {
             candles: slice,
+            closing: crate::entry_strategies::closes(slice),
             candles_4h,
             atr_pct: metric.atr_pct,
             vol_ratio: metric.vol_ratio,

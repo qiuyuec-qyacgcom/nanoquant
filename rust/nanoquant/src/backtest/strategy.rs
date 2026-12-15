@@ -227,8 +227,16 @@ pub(crate) fn build_frame(
         if window.len() < 2 {
             continue;
         }
-        let bars_4h = dataset.window_4h(symbol, as_of, FOUR_HOUR_LOOKBACK);
-        let bars_1d = dataset.window_1d(symbol, as_of, DAY_LOOKBACK);
+        let bars_4h = if config.model_weights_path.is_some() {
+            dataset.window_4h(symbol, as_of, FOUR_HOUR_LOOKBACK)
+        } else {
+            &[]
+        };
+        let bars_1d = if config.model_weights_path.is_some() {
+            dataset.window_1d(symbol, as_of, DAY_LOOKBACK)
+        } else {
+            &[]
+        };
         let oi = dataset.open_interest_at(symbol, as_of);
         symbols.push(SymbolFeatures {
             symbol: symbol.clone(),

@@ -48,12 +48,17 @@ impl Context {
         let mut atr = BTreeMap::new();
         let mut atr_24h = BTreeMap::new();
         for symbol in symbols {
-            let closing = closes(&symbol.candles_1h);
-            let interval = infer_interval_ms(&symbol.candles_1h);
-            if let Some(value) = returns(&closing, bars_for_24h(interval)) {
-                returns_24h.insert(symbol.symbol.clone(), value);
+            let bars = &symbol.candles_1h;
+            let interval = infer_interval_ms(bars);
+            let lookback = bars_for_24h(interval);
+            if lookback > 0 && bars.len() > lookback {
+                let current = bars[bars.len() - 1].close;
+                let base = bars[bars.len() - 1 - lookback].close;
+                if base > 0.0 {
+                    returns_24h.insert(symbol.symbol.clone(), (current / base - 1.0) * 100.0);
+                }
             }
-            if let Some(value) = atr_pct(&symbol.candles_1h, 14) {
+            if let Some(value) = atr_pct(bars, 14) {
                 atr.insert(symbol.symbol.clone(), value);
                 atr_24h.insert(symbol.symbol.clone(), value * atr_to_24h_scale(interval));
             }
@@ -100,20 +105,38 @@ pub fn classify_regime_bars(bars: &[Bar], fallback: &str) -> String {
     let Some(atr) = atr_pct(bars, 14) else {
         return fallback.to_string();
     };
+    let adx14 = adx(bars, 14);
+    classify_with(bars, &closing, atr, adx14, fallback)
+}
+
+fn classify_with(
+    bars: &[Bar],
+    closing: &[f64],
+    atr: f64,
+    adx: Option<f64>,
+    fallback: &str,
+) -> String {
     let atr_1h = atr * atr_to_1h_scale(infer_interval_ms(bars));
-    let adx = adx(bars, 14).unwrap_or(0.0);
-    let Some(fast) = ema_last(&closing, 20) else {
+    let adx = adx.unwrap_or(0.0);
+    let Some(fast) = ema_last(closing, 20) else {
         return fallback.to_string();
     };
-    let Some(slow) = ema_last(&closing, 60) else {
+    let Some(slow) = ema_last(closing, 60) else {
         return fallback.to_string();
     };
     if slow <= 0.0 || !atr.is_finite() {
         return fallback.to_string();
     }
     let slope = (fast / slow - 1.0) * 100.0;
-    let hurst = hurst(&closing).unwrap_or(0.5);
-    if atr_1h > 5.0 || (hurst < 0.35 && adx < 15.0) {
+    // hurst 只影响 chaos 判定；高波动或趋势足够强时无需计算，结果完全相同。
+    let chaos = if atr_1h > 5.0 {
+        true
+    } else if adx < 15.0 {
+        hurst(closing).unwrap_or(0.5) < 0.35
+    } else {
+        false
+    };
+    if chaos {
         "chaos".to_string()
     } else if adx >= 20.0 && slope.abs() > 0.15 {
         if slope > 0.0 {
@@ -136,48 +159,135 @@ pub fn evaluate_factors_with_params(
     context: &Context,
     params: &MetaParams,
 ) -> Vec<FactorScore> {
+    let bars = &symbol.candles_1h;
+    // 各因子共用同一份收盘价与常用指标，避免逐因子重复分配与重算；
+    // 各指标的计算顺序与原逐因子实现一致，结果逐位相同。
+    let closing = closes(bars);
+    let interval = infer_interval_ms(bars);
+    let atr = atr_pct(bars, 14);
+    let adx14 = adx(bars, 14);
+    let donchian20 = donchian_position(bars, 20);
+    let momentum = returns(&closing, bars_for_24h(interval));
+    factors_from(
+        symbol,
+        context,
+        params,
+        &closing,
+        interval,
+        atr,
+        adx14,
+        donchian20,
+        momentum,
+    )
+}
+
+/// 同一标的的 regime 与因子共用一份指标，供参数模型整帧评估使用。
+pub(crate) fn evaluate_symbol_with_params(
+    symbol: &SymbolFeatures,
+    context: &Context,
+    params: &MetaParams,
+    fallback_regime: &str,
+) -> (String, Option<f64>, Vec<FactorScore>) {
+    let bars = &symbol.candles_1h;
+    let closing = closes(bars);
+    let interval = infer_interval_ms(bars);
+    let atr = atr_pct(bars, 14);
+    let adx14 = adx(bars, 14);
+    let donchian20 = donchian_position(bars, 20);
+    let momentum = returns(&closing, bars_for_24h(interval));
+    let regime = if bars.len() < 60 {
+        fallback_regime.to_string()
+    } else {
+        match atr {
+            Some(atr) => classify_with(bars, &closing, atr, adx14, fallback_regime),
+            None => fallback_regime.to_string(),
+        }
+    };
+    let factors = factors_from(
+        symbol,
+        context,
+        params,
+        &closing,
+        interval,
+        atr,
+        adx14,
+        donchian20,
+        momentum,
+    );
+    (regime, atr, factors)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn factors_from(
+    symbol: &SymbolFeatures,
+    context: &Context,
+    params: &MetaParams,
+    closing: &[f64],
+    interval: i64,
+    atr: Option<f64>,
+    adx14: Option<f64>,
+    donchian20: Option<f64>,
+    momentum: Option<f64>,
+) -> Vec<FactorScore> {
     let mut factors = Vec::with_capacity(8);
-    if let Some(factor) = trend(symbol, context.btc_return_24h) {
+    if let Some(factor) = trend(
+        symbol,
+        context.btc_return_24h,
+        closing,
+        atr,
+        adx14,
+        donchian20,
+        interval,
+        momentum,
+    ) {
         factors.push(factor);
     }
-    if let Some(factor) = mean_reversion(symbol) {
+    if let Some(factor) = mean_reversion(symbol, closing, atr, adx14, donchian20) {
         factors.push(factor);
     }
     if let Some(factor) = cross_section(symbol, context) {
         factors.push(factor);
     }
-    if let Some(factor) = breakout(symbol) {
+    if let Some(factor) = breakout(symbol, closing, donchian20) {
         factors.push(factor);
     }
-    if let Some(factor) = carry(symbol) {
+    if let Some(factor) = carry(symbol, momentum) {
         factors.push(factor);
     }
     if let Some(factor) = flow(symbol) {
         factors.push(factor);
     }
-    if let Some(factor) = reversal(symbol, params) {
+    if let Some(factor) = reversal(symbol, params, closing, atr) {
         factors.push(factor);
     }
-    if let Some(factor) = volume_vol(symbol, params) {
+    if let Some(factor) = volume_vol(symbol, params, atr) {
         factors.push(factor);
     }
     factors
 }
 
-fn trend(symbol: &SymbolFeatures, btc_return_24h: Option<f64>) -> Option<FactorScore> {
+#[allow(clippy::too_many_arguments)]
+fn trend(
+    symbol: &SymbolFeatures,
+    btc_return_24h: Option<f64>,
+    closing: &[f64],
+    atr: Option<f64>,
+    adx14: Option<f64>,
+    donchian: Option<f64>,
+    interval: i64,
+    momentum: Option<f64>,
+) -> Option<FactorScore> {
     let bars = &symbol.candles_1h;
     if bars.len() < 60 {
         return None;
     }
-    let closing = closes(bars);
-    let fast = ema_last(&closing, 12)?;
-    let slow = ema_last(&closing, 48)?;
-    let atr = atr_pct(bars, 14)?;
-    let interval = infer_interval_ms(bars);
+    let fast = ema_last(closing, 12)?;
+    let slow = ema_last(closing, 48)?;
+    let atr = atr?;
     let atr_24h = atr * atr_to_24h_scale(interval);
-    let adx = adx(bars, 14).unwrap_or(15.0);
-    let donchian = donchian_position(bars, 20)?;
-    let momentum = returns(&closing, bars_for_24h(interval))?;
+    let adx = adx14.unwrap_or(15.0);
+    let donchian = donchian?;
+    let momentum = momentum?;
     if slow <= 0.0 || !atr.is_finite() || atr <= 0.0 {
         return None;
     }
@@ -194,18 +304,23 @@ fn trend(symbol: &SymbolFeatures, btc_return_24h: Option<f64>) -> Option<FactorS
     (score.abs() >= 0.05).then(|| FactorScore::new("trend", score, weight))
 }
 
-fn mean_reversion(symbol: &SymbolFeatures) -> Option<FactorScore> {
+fn mean_reversion(
+    symbol: &SymbolFeatures,
+    closing: &[f64],
+    atr: Option<f64>,
+    adx14: Option<f64>,
+    donchian: Option<f64>,
+) -> Option<FactorScore> {
     let bars = &symbol.candles_1h;
     if bars.len() < 60 {
         return None;
     }
-    let closing = closes(bars);
-    let z = zscore(&closing, 48)?;
-    let rsi = rsi_last(&closing, 14)?;
-    let (pct_b, _) = bollinger(&closing, 20)?;
-    let atr = atr_pct(bars, 14)?;
-    let adx = adx(bars, 14).unwrap_or(0.0);
-    let donchian = donchian_position(bars, 20)?;
+    let z = zscore(closing, 48)?;
+    let rsi = rsi_last(closing, 14)?;
+    let (pct_b, _) = bollinger(closing, 20)?;
+    let atr = atr?;
+    let adx = adx14.unwrap_or(0.0);
+    let donchian = donchian?;
     let vwap = vwap(bars, 48)?;
     if vwap <= 0.0 || atr <= 0.0 {
         return None;
@@ -225,14 +340,13 @@ fn mean_reversion(symbol: &SymbolFeatures) -> Option<FactorScore> {
     (score.abs() >= 0.05).then(|| FactorScore::new("mean_reversion", score, weight))
 }
 
-fn breakout(symbol: &SymbolFeatures) -> Option<FactorScore> {
+fn breakout(symbol: &SymbolFeatures, closing: &[f64], donchian: Option<f64>) -> Option<FactorScore> {
     let bars = &symbol.candles_1h;
     if bars.len() < 60 {
         return None;
     }
-    let closing = closes(bars);
-    let donchian = donchian_position(bars, 20)?;
-    let (_, bandwidth) = bollinger(&closing, 20)?;
+    let donchian = donchian?;
+    let (_, bandwidth) = bollinger(closing, 20)?;
     let mut sum = 0.0;
     let mut count = 0;
     for end in (bars.len() - 48..bars.len()).step_by(4) {
@@ -262,15 +376,13 @@ fn breakout(symbol: &SymbolFeatures) -> Option<FactorScore> {
     (score.abs() >= 0.08).then(|| FactorScore::new("breakout", score, weight))
 }
 
-fn carry(symbol: &SymbolFeatures) -> Option<FactorScore> {
+fn carry(symbol: &SymbolFeatures, result_24h: Option<f64>) -> Option<FactorScore> {
     let percentile = symbol.funding_percentile?;
     let rate = symbol.funding_rate?;
     if !rate.is_finite() {
         return None;
     }
-    let closing = closes(&symbol.candles_1h);
-    let interval = infer_interval_ms(&symbol.candles_1h);
-    let result_24h = returns(&closing, bars_for_24h(interval))?;
+    let result_24h = result_24h?;
     let crowd = (-(percentile - 0.5) * 1.4).clamp(-1.0, 1.0);
     let heat = (rate.abs() * 10_000.0 / 5.0).min(1.0);
     let mut score = crowd * (0.6 + 0.2 * heat);
@@ -357,20 +469,24 @@ fn flow(symbol: &SymbolFeatures) -> Option<FactorScore> {
 }
 
 /// 短周期反转：1/3/6/12/24 根收益取负，按 ATR 归一化后取均值。
-fn reversal(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScore> {
+fn reversal(
+    symbol: &SymbolFeatures,
+    params: &MetaParams,
+    closing: &[f64],
+    atr: Option<f64>,
+) -> Option<FactorScore> {
     let bars = &symbol.candles_1h;
     if bars.len() < 30 {
         return None;
     }
-    let closing = closes(bars);
-    let atr = atr_pct(bars, 14)?;
+    let atr = atr?;
     if atr <= 0.0 {
         return None;
     }
     let mut sum = 0.0;
     let mut count = 0.0;
     for window in [1usize, 3, 6, 12, 24] {
-        if let Some(ret) = returns(&closing, window) {
+        if let Some(ret) = returns(closing, window) {
             // 正收益给负分（反转动量），负收益给正分。
             sum += -ret / atr.max(0.2);
             count += 1.0;
@@ -391,12 +507,16 @@ fn reversal(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScore>
 }
 
 /// 波动扩张/收缩：当前 ATR 相对最近 72 根均值，减去 24h/168h 量比。
-fn volume_vol(symbol: &SymbolFeatures, params: &MetaParams) -> Option<FactorScore> {
+fn volume_vol(
+    symbol: &SymbolFeatures,
+    params: &MetaParams,
+    atr: Option<f64>,
+) -> Option<FactorScore> {
     let bars = &symbol.candles_1h;
     if bars.len() < 80 {
         return None;
     }
-    let atr = atr_pct(bars, 14)?;
+    let atr = atr?;
     if atr <= 0.0 {
         return None;
     }

@@ -281,11 +281,11 @@ impl Dataset {
         Some(&bars[end.saturating_sub(lookback.max(1))..end])
     }
 
-    pub fn window_4h(&self, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+    pub fn window_4h(&self, symbol: &str, as_of: i64, lookback: usize) -> &[Bar] {
         window_or_empty(&self.bars_4h, symbol, as_of, lookback)
     }
 
-    pub fn window_1d(&self, symbol: &str, as_of: i64, lookback: usize) -> Vec<Bar> {
+    pub fn window_1d(&self, symbol: &str, as_of: i64, lookback: usize) -> &[Bar] {
         window_or_empty(&self.bars_1d, symbol, as_of, lookback)
     }
 
@@ -365,20 +365,20 @@ impl Dataset {
     }
 }
 
-fn window_or_empty(
-    map: &BTreeMap<String, Vec<Bar>>,
+fn window_or_empty<'a>(
+    map: &'a BTreeMap<String, Vec<Bar>>,
     symbol: &str,
     as_of: i64,
     lookback: usize,
-) -> Vec<Bar> {
+) -> &'a [Bar] {
     let Some(bars) = map.get(symbol) else {
-        return Vec::new();
+        return &[];
     };
     let end = bars.partition_point(|bar| bar.close_time <= as_of);
     if end == 0 {
-        return Vec::new();
+        return &[];
     }
-    bars[end.saturating_sub(lookback.max(1))..end].to_vec()
+    &bars[end.saturating_sub(lookback.max(1))..end]
 }
 
 #[cfg(test)]

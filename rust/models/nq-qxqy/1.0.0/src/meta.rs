@@ -118,10 +118,17 @@ pub fn is_factor_key(key: &str) -> bool {
 }
 
 fn default_factor_param(key: &str) -> f64 {
-    TRAINABLE_PARAMS
-        .iter()
-        .find(|spec| spec.key == key)
-        .map(|spec| spec.default)
+    static DEFAULTS: std::sync::OnceLock<std::collections::HashMap<&'static str, f64>> =
+        std::sync::OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            TRAINABLE_PARAMS
+                .iter()
+                .map(|spec| (spec.key, spec.default))
+                .collect()
+        })
+        .get(key)
+        .copied()
         .unwrap_or(0.0)
 }
 

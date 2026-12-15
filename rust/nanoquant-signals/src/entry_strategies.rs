@@ -120,6 +120,28 @@ impl StrategyKind {
         StrategyKind::CompositeFactor,
     ];
 
+    /// 在 `StrategyKind::ALL` 中的下标；`EnsembleConfig::strategies` 按该顺序构建。
+    fn slot(self) -> usize {
+        match self {
+            Self::NqQxqy => 0,
+            Self::Trend => 1,
+            Self::Tsmom => 2,
+            Self::RegimeSwitch => 3,
+            Self::VolatilityBreakout => 4,
+            Self::TrendPullback => 5,
+            Self::Breakout => 6,
+            Self::MeanReversion => 7,
+            Self::CrossSection => 8,
+            Self::CarryFunding => 9,
+            Self::OrderFlow => 10,
+            Self::FlowAbsorption => 11,
+            Self::QuarterHour => 12,
+            Self::NewsEvent => 13,
+            Self::LiquidationReversal => 14,
+            Self::CompositeFactor => 15,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::NqQxqy => "nq_qxqy",
@@ -341,6 +363,12 @@ impl EnsembleConfig {
     }
 
     pub fn cfg(&self, kind: StrategyKind) -> &StrategyCfg {
+        // 常规路径直接按 ALL 顺序取下标；万一调用方打乱了顺序，再退回线性查找。
+        if let Some((name, cfg)) = self.strategies.get(kind.slot()) {
+            if *name == kind {
+                return cfg;
+            }
+        }
         self.strategies
             .iter()
             .find(|(name, _)| *name == kind)
@@ -512,6 +540,8 @@ pub struct StrategyInput<'a> {
     pub context: MarketContextInput,
     /// 信号模型的 8 个内置因子；只有综合因子候选消费，其他策略不受影响。
     pub factor_signals: &'a [FactorSignal],
+    /// 与 `candles` 等长的收盘价序列，由调用方预先提取一次供所有策略复用。
+    pub closing: Vec<f64>,
     /// 是否在每个信号的 features 中写入 `market_context` 审计快照。
     /// 实盘与诊断保持 true；回测只用分数与校准字段，可传 false 省去逐信号构造 JSON。
     pub emit_market_context: bool,
@@ -597,21 +627,22 @@ pub fn composite_factor_weights(cfg: &StrategyCfg) -> Vec<(&'static str, f64)> {
 fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let mut weighted = 0.0;
     let mut coverage = 0.0;
-    let mut used = Vec::new();
-    for (name, weight) in composite_factor_weights(cfg) {
+    let mut matched: [Option<f64>; COMPOSITE_FACTOR_WEIGHTS.len()] =
+        [None; COMPOSITE_FACTOR_WEIGHTS.len()];
+    for (index, (name, default_weight)) in COMPOSITE_FACTOR_WEIGHTS.iter().enumerate() {
         let Some(factor) = input
             .factor_signals
             .iter()
-            .find(|factor| factor.name == name)
+            .find(|factor| factor.name == *name)
         else {
             continue;
         };
+        let weight = cfg
+            .f64_of(composite_weight_key(name), *default_weight)
+            .max(0.0);
         weighted += factor.score * weight;
         coverage += weight;
-        used.push(json!({
-            "name": name,
-            "score": (factor.score * 100.0).round() / 100.0,
-        }));
+        matched[index] = Some(factor.score);
     }
     if coverage < cfg.f64_of("min_coverage", COMPOSITE_MIN_COVERAGE) {
         return None;
@@ -620,6 +651,19 @@ fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Stra
     if composite.abs() < cfg.f64_of("direction_min_score", COMPOSITE_MIN_SCORE) {
         return None;
     }
+    // 只有真正产出信号时才构造特征 JSON，避免为未达阈值的候选白分配对象。
+    let used: Vec<Value> = matched
+        .iter()
+        .enumerate()
+        .filter_map(|(index, score)| {
+            score.map(|score| {
+                json!({
+                    "name": COMPOSITE_FACTOR_WEIGHTS[index].0,
+                    "score": (score * 100.0).round() / 100.0,
+                })
+            })
+        })
+        .collect();
     let side = if composite > 0.0 { "long" } else { "short" };
     Some(StrategySignal::new(
         StrategyKind::CompositeFactor,
@@ -1042,18 +1086,19 @@ pub fn bb_width_percentile(
         return None;
     }
     // 同 `atr_percentile`：只算最后 `lookback` 个窗口，不扫整段历史。
-    let start = candles.len() - (period + lookback);
-    let closing: Vec<f64> = candles[start..].iter().map(|candle| candle.close).collect();
+    // 直接在蜡烛切片上取 close，避免每轮为分位单独复制一份收盘价数组。
+    let offset = candles.len() - (period + lookback);
+    let closing = &candles[offset..];
     let mut widths = Vec::with_capacity(lookback + 1);
     for end in period..=closing.len() {
         let window = &closing[end - period..end];
-        let mean = window.iter().sum::<f64>() / period as f64;
+        let mean = window.iter().map(|candle| candle.close).sum::<f64>() / period as f64;
         if mean <= 0.0 {
             continue;
         }
         let variance = window
             .iter()
-            .map(|value| (value - mean).powi(2))
+            .map(|candle| (candle.close - mean).powi(2))
             .sum::<f64>()
             / period as f64;
         widths.push(variance.sqrt() / mean);
@@ -1217,9 +1262,9 @@ fn regime_switch(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strateg
         return None;
     }
     let choppiness = choppiness(bars, cfg.i64_of("chop_period", 14).clamp(5, 50) as usize)?;
-    let closing = closes(bars);
+    let closing = input.closing.as_slice();
     let (mean, stddev) = bollinger_bands(
-        &closing,
+        closing,
         cfg.i64_of("bollinger_period", 20).clamp(5, 100) as usize,
     )?;
     if stddev <= 0.0 {
@@ -1303,22 +1348,27 @@ fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<S
         return None;
     }
     let period = cfg.i64_of("bollinger_period", 20).clamp(5, 100) as usize;
-    let closing = closes(bars);
-    let (mean, band_stddev) = bollinger_bands(&closing, period)?;
+    let closing = input.closing.as_slice();
+    let (mean, band_stddev) = bollinger_bands(closing, period)?;
     if band_stddev <= 0.0 || mean <= 0.0 {
         return None;
     }
     // 最近若干根的最窄带宽在窗口中的分位；只有压缩后才允许突破。
     let bandwidth_window = cfg.i64_of("bandwidth_window", 50).clamp(10, 500) as usize;
-    let mut widths = Vec::new();
+    let mut widths = Vec::with_capacity(bandwidth_window);
     for end in (period..=closing.len()).rev().take(bandwidth_window) {
         let window = &closing[end - period..end];
         let window_mean = window.iter().sum::<f64>() / period as f64;
         if window_mean <= 0.0 {
             continue;
         }
-        let window_stddev = stddev(&closing[..end], period)?;
-        widths.push(window_stddev / window_mean);
+        // 与 `stddev(&closing[..end], period)` 逐项一致：窗口相同、均值复用同一累加顺序。
+        let variance = window
+            .iter()
+            .map(|value| (value - window_mean).powi(2))
+            .sum::<f64>()
+            / period as f64;
+        widths.push(variance.sqrt() / window_mean);
     }
     if widths.len() < cfg.i64_of("bandwidth_min_samples", 10).clamp(2, 500) as usize {
         return None;
@@ -1402,12 +1452,12 @@ fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     let imbalance = input.flow.imbalance.filter(|value| value.is_finite())?;
     let taker = input.flow.taker_delta.unwrap_or(0.0);
     let cvd = input.flow.cvd_usd.unwrap_or(0.0);
-    let closing = closes(input.candles);
+    let closing = input.closing.as_slice();
     if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
     let ema20 = ema(
-        &closing,
+        closing,
         cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
     )?;
     let last = *closing.last()?;
@@ -1444,9 +1494,9 @@ fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
-    let closing = closes(bars);
-    let fast = ema(&closing, cfg.i64_of("ema_fast", 12).clamp(2, 200) as usize)?;
-    let slow = ema(&closing, cfg.i64_of("ema_slow", 48).clamp(3, 400) as usize)?;
+    let closing = input.closing.as_slice();
+    let fast = ema(closing, cfg.i64_of("ema_fast", 12).clamp(2, 200) as usize)?;
+    let slow = ema(closing, cfg.i64_of("ema_slow", 48).clamp(3, 400) as usize)?;
     if slow <= 0.0 || !input.atr_pct.is_finite() || input.atr_pct <= 0.0 {
         return None;
     }
@@ -1633,18 +1683,18 @@ fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
         return None;
     }
-    let closing = closes(bars);
+    let closing = input.closing.as_slice();
     let ema_fast = cfg.i64_of("ema_fast", 20).clamp(2, 200) as usize;
     let ema_slow = cfg.i64_of("ema_slow", 50).clamp(3, 400) as usize;
     let ema_long = cfg.i64_of("ema_long", 200).clamp(3, 400) as usize;
-    let ema20 = ema(&closing, ema_fast)?;
-    let ema50 = ema(&closing, ema_slow)?;
+    let ema20 = ema(closing, ema_fast)?;
+    let ema50 = ema(closing, ema_slow)?;
     let ema200 =
-        ema(&closing, ema_long).or_else(|| ema(&closing, closing.len().min(ema_slow + 70)))?;
+        ema(closing, ema_long).or_else(|| ema(closing, closing.len().min(ema_slow + 70)))?;
     let adx_period = cfg.i64_of("adx_period", 14).clamp(5, 50) as usize;
     let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize;
     let adx = adx(bars, adx_period).unwrap_or(0.0);
-    let rsi = rsi(&closing, rsi_period)?;
+    let rsi = rsi(closing, rsi_period)?;
     let last = *closing.last()?;
     if !(last.is_finite() && ema20.is_finite() && ema50.is_finite() && input.atr_pct > 0.0) {
         return None;
@@ -1660,23 +1710,22 @@ fn trend_pullback(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     }
     // 4h 趋势过滤：有 4h 数据时要求同向；否则用 1h 长期均线代理。
     let htf_min_bars = cfg.i64_of("htf_min_bars", 50).clamp(10, 500) as usize;
-    let htf_up = if input.candles_4h.len() >= htf_min_bars {
+    let htf_relation = if input.candles_4h.len() >= htf_min_bars {
         let htf = closes(input.candles_4h);
         match (ema(&htf, ema_fast), ema(&htf, ema_slow)) {
-            (Some(fast), Some(slow)) => fast > slow,
-            _ => last > ema200,
+            (Some(fast), Some(slow)) => Some((fast > slow, fast < slow)),
+            _ => None,
         }
     } else {
-        last > ema200
+        None
     };
-    let htf_down = if input.candles_4h.len() >= htf_min_bars {
-        let htf = closes(input.candles_4h);
-        match (ema(&htf, ema_fast), ema(&htf, ema_slow)) {
-            (Some(fast), Some(slow)) => fast < slow,
-            _ => last < ema200,
-        }
-    } else {
-        last < ema200
+    let htf_up = match htf_relation {
+        Some((fast_gt, _)) => fast_gt,
+        None => last > ema200,
+    };
+    let htf_down = match htf_relation {
+        Some((_, fast_lt)) => fast_lt,
+        None => last < ema200,
     };
     let rsi_long_min = cfg.f64_of("rsi_long_min", 38.0);
     let rsi_long_max = cfg.f64_of("rsi_long_max", 65.0);
@@ -1804,10 +1853,10 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     if bars.len() < period + 20 {
         return None;
     }
-    let closing = closes(bars);
-    let z = bollinger_z(&closing, period)?;
+    let closing = input.closing.as_slice();
+    let z = bollinger_z(closing, period)?;
     let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize;
-    let rsi = rsi(&closing, rsi_period)?;
+    let rsi = rsi(closing, rsi_period)?;
     let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize).unwrap_or(100.0);
     if adx > cfg.f64_of("adx_max", 22.0) {
         return None;
@@ -1817,7 +1866,7 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     let rsi_high = cfg.f64_of("rsi_high", 68.0);
     let last = *closing.last()?;
     let ema20 = ema(
-        &closing,
+        closing,
         cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
     )
     .unwrap_or(last);
@@ -1916,12 +1965,12 @@ fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
     if input.spread_bps > cfg.f64_of("spread_max", 8.0) {
         return None;
     }
-    let closing = closes(input.candles);
+    let closing = input.closing.as_slice();
     if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
     let ema20 = ema(
-        &closing,
+        closing,
         cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
     )?;
     let last = *closing.last()?;
@@ -2052,12 +2101,12 @@ fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
     if news.importance < cfg.i64_of("min_importance", 2) {
         return None;
     }
-    let closing = closes(input.candles);
+    let closing = input.closing.as_slice();
     if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
     let ema20 = ema(
-        &closing,
+        closing,
         cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
     )?;
     let last = *closing.last()?;
@@ -2093,9 +2142,9 @@ fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
     if bars.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
         return None;
     }
-    let closing = closes(bars);
+    let closing = input.closing.as_slice();
     let rsi = rsi(
-        &closing,
+        closing,
         cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize,
     )?;
     let change_bars = cfg.i64_of("change_bars", 2).clamp(1, 20) as usize;

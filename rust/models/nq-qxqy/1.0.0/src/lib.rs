@@ -45,18 +45,22 @@ pub fn evaluate_frame_with_params(
     let context = model::Context::build(&frame.symbols, frame.market.btc_return_24h);
     let mut signals = Vec::new();
     for symbol in &frame.symbols {
-        let regime = model::classify_regime(symbol, &frame.market.regime);
         let interval = timeframe::infer_interval_ms(&symbol.candles_1h);
         // horizon_bars 以 1h 为基准配置；换到 15m/4h 等周期时按时间等价换算，
         // 保证 max_hold_minutes 对应的持仓时长不变。
         let mut symbol_params = params.clone();
         symbol_params.horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
-        let atr = indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
         let close = symbol.candles_1h.last().map(|bar| bar.close).unwrap_or(0.0);
         if close <= 0.0 {
             continue;
         }
-        let factors = model::evaluate_factors_with_params(symbol, &context, &symbol_params);
+        let (regime, atr, factors) = model::evaluate_symbol_with_params(
+            symbol,
+            &context,
+            &symbol_params,
+            &frame.market.regime,
+        );
+        let atr = atr.unwrap_or(0.0);
         if let Some(decision) = meta::combine_with(&symbol_params, &regime, &factors, atr, close) {
             signals.push(meta::signal_with(&symbol_params, &symbol.symbol, &decision));
         }

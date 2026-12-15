@@ -68,18 +68,35 @@ impl Bar {
                 self.close_time, self.open_time
             )));
         }
-        for (name, value) in [
-            ("open", self.open),
-            ("high", self.high),
-            ("low", self.low),
-            ("close", self.close),
-            ("volume", self.volume),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(ModelError::invalid_frame(format!(
-                    "bar {name} 非法: {value}"
-                )));
-            }
+        if !self.open.is_finite() || self.open < 0.0 {
+            return Err(ModelError::invalid_frame(format!(
+                "bar open 非法: {}",
+                self.open
+            )));
+        }
+        if !self.high.is_finite() || self.high < 0.0 {
+            return Err(ModelError::invalid_frame(format!(
+                "bar high 非法: {}",
+                self.high
+            )));
+        }
+        if !self.low.is_finite() || self.low < 0.0 {
+            return Err(ModelError::invalid_frame(format!(
+                "bar low 非法: {}",
+                self.low
+            )));
+        }
+        if !self.close.is_finite() || self.close < 0.0 {
+            return Err(ModelError::invalid_frame(format!(
+                "bar close 非法: {}",
+                self.close
+            )));
+        }
+        if !self.volume.is_finite() || self.volume < 0.0 {
+            return Err(ModelError::invalid_frame(format!(
+                "bar volume 非法: {}",
+                self.volume
+            )));
         }
         if self.open <= 0.0 || self.close <= 0.0 {
             return Err(ModelError::invalid_frame("bar 价格必须为正"));

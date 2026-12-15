@@ -96,6 +96,7 @@ fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a
         model_signal: None,
         context: MarketContextInput::default(),
         factor_signals: &[],
+        closing: closes(bars),
         emit_market_context: true,
     }
 }
