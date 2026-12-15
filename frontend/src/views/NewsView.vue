@@ -96,7 +96,7 @@ async function openEvent(id: number) {
   } catch (err: any) {
     error.value = err?.message || '事件详情加载失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'event') busy.value = ''
   }
 }
 
@@ -107,7 +107,7 @@ async function loadSources() {
   } catch (err: any) {
     error.value = err?.message || '来源目录加载失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'sources') busy.value = ''
   }
 }
 
@@ -118,7 +118,7 @@ async function loadDigests() {
   } catch (err: any) {
     error.value = err?.message || '每小时精选加载失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'digests') busy.value = ''
   }
 }
 
@@ -139,7 +139,7 @@ async function saveKey() {
   } catch (err: any) {
     error.value = err?.message || '保存 Key 失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'key') busy.value = ''
   }
 }
 
@@ -152,7 +152,7 @@ async function applyKey() {
   } catch (err: any) {
     error.value = err?.message || '申请 Key 失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'key') busy.value = ''
   }
 }
 
@@ -165,12 +165,14 @@ async function clearKey() {
   } catch (err: any) {
     error.value = err?.message || '清除 Key 失败'
   } finally {
-    busy.value = ''
+    if (busy.value === 'key') busy.value = ''
   }
 }
 
 onMounted(() => {
   load()
+  void loadDigests()
+  void loadSources()
   timer = window.setInterval(load, 60_000)
 })
 onBeforeUnmount(() => {
@@ -308,10 +310,10 @@ onBeforeUnmount(() => {
         <div class="panel-hd">
           <span class="panel-title">每小时精选</span>
           <div class="spacer" />
-          <button class="btn" :disabled="busy === 'digests'" @click="loadDigests">加载</button>
+          <button class="btn" :disabled="busy === 'digests'" @click="loadDigests">{{ busy === 'digests' ? '刷新中…' : '刷新' }}</button>
         </div>
         <div class="panel-body">
-          <div v-if="!digests.length" class="muted" style="font-size: 11px">点「加载」查看 1ms.news 整点精选。</div>
+          <div v-if="!digests.length" class="muted" style="font-size: 11px">{{ busy === 'digests' ? '正在加载 1ms.news 整点精选…' : '暂无整点精选（可点右上角刷新）' }}</div>
           <div v-for="digest in digests" :key="digest.hour_start" class="stack" style="gap: 6px; margin-bottom: 10px">
             <div class="muted mono" style="font-size: 11px">{{ digest.hour_start }} → {{ digest.hour_end }} · {{ digest.message_count }} 条</div>
             <div v-for="(entry, index) in digest.items" :key="index">
@@ -325,10 +327,10 @@ onBeforeUnmount(() => {
         <div class="panel-hd">
           <span class="panel-title">来源目录</span>
           <div class="spacer" />
-          <button class="btn" :disabled="busy === 'sources'" @click="loadSources">加载</button>
+          <button class="btn" :disabled="busy === 'sources'" @click="loadSources">{{ busy === 'sources' ? '刷新中…' : '刷新' }}</button>
         </div>
         <div class="panel-body">
-          <div v-if="!sources.length" class="muted" style="font-size: 11px">点「加载」查看 Telegram / 交易所 / 网站来源。</div>
+          <div v-if="!sources.length" class="muted" style="font-size: 11px">{{ busy === 'sources' ? '正在加载来源目录…' : '暂无来源目录（可点右上角刷新）' }}</div>
           <div v-for="item in sources" :key="item.id" class="row" style="gap: 8px; padding: 3px 0">
             <span class="mono" style="font-size: 11px">{{ item.id }}</span>
             <span class="muted" style="font-size: 11px">{{ item.name }}</span>

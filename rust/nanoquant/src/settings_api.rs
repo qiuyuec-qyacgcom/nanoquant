@@ -291,8 +291,9 @@ async fn write_group(
         }
     }
     let before = group_value(&conn, &group);
-    let mut candidate = defaults_of(&group);
-    deep_merge(&mut candidate, &stored(&conn, &group));
+    // 以「已过滤的当前值」为基线叠加 patch：不会把已下线字段或运行开关
+    // （如 engine.reverse_entry）重新带回配置，也不会在审计里产生空→默认的噪音。
+    let mut candidate = before.clone();
     deep_merge(&mut candidate, &Value::Object(body.patch.clone()));
     drop_removed_keys(&group, &mut candidate);
 
@@ -356,6 +357,7 @@ fn default_audit_limit() -> i64 {
 async fn audit(State(db): State<Db>, Query(q): Query<AuditQuery>) -> Json<Value> {
     let limit = q.limit.clamp(1, 200);
     let conn = db.lock();
+    let actor = current_username(&conn);
     let mut stmt = conn
         .prepare(
             "SELECT id, ts, user, group_name, changes, ip FROM settings_audit \
@@ -365,10 +367,11 @@ async fn audit(State(db): State<Db>, Query(q): Query<AuditQuery>) -> Json<Value>
     let items = stmt
         .query_map((q.group.as_str(), limit), |r| {
             let changes: String = r.get::<_, String>(4).unwrap_or_default();
+            let user: String = r.get::<_, String>(2).unwrap_or_default();
             Ok(json!({
                 "id": r.get::<_, i64>(0)?,
                 "ts": r.get::<_, i64>(1)?,
-                "user": r.get::<_, String>(2)?,
+                "user": if user.trim().is_empty() { actor.clone() } else { user },
                 "group": r.get::<_, String>(3)?,
                 "changes": serde_json::from_str::<Value>(&changes).unwrap_or(json!({})),
                 "ip": r.get::<_, String>(5)?,
@@ -650,6 +653,21 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
     }
 }
 
+/// 当前审计操作者：单管理员系统直接取 security.username，缺失时回退 admin。
+pub(crate) fn current_username(conn: &rusqlite::Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key='security'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    .and_then(|value| value.get("username").and_then(Value::as_str).map(str::to_string))
+    .map(|name| name.trim().to_string())
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "admin".to_string())
+}
+
 /// 写入配置组、记录审计差异并生成响应体。
 fn save_group(
     conn: &rusqlite::Connection,
@@ -677,8 +695,8 @@ fn save_group(
     if !changes.is_empty() {
         let blob = serde_json::to_string(&changes).unwrap_or_else(|_| "{}".to_string());
         conn.execute(
-            "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, '', ?2, ?3, '')",
-            (crate::now(), group, &blob),
+            "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, ?2, ?3, ?4, '')",
+            (crate::now(), current_username(conn), group, &blob),
         )
         .ok();
     }
@@ -1436,15 +1454,16 @@ mod tests {
             .unwrap();
         let body = crate::test_support::response_json(response).await;
         assert_eq!(body["data"]["max_leverage"], 80, "写入后立即生效");
-        let (ts, changes): (i64, String) = db
+        let (ts, user, changes): (i64, String, String) = db
             .lock()
             .query_row(
-                "SELECT ts, changes FROM settings_audit ORDER BY id DESC LIMIT 1",
+                "SELECT ts, user, changes FROM settings_audit ORDER BY id DESC LIMIT 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         assert!(ts > 0, "审计必须带时间");
+        assert_eq!(user, "admin", "审计必须记录当前管理员而非空字符串");
         assert!(
             changes.contains("50") && changes.contains("80"),
             "审计记录旧值与新值: {changes}"

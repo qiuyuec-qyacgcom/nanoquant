@@ -16,11 +16,13 @@ interface FailureRow {
   error: string
   attempts: number
   payload: any
+  resolved?: boolean
 }
 
 const app = useAppStore()
 const items = ref<FailureRow[]>([])
-const total = ref(0)
+const stats = ref<any>({ pending: 0, total: 0, resolved: 0, stuck: 0, by_kind: [], history_by_kind: [], error_breakdown: [] })
+const showResolved = ref(false)
 const loading = ref(false)
 const busyId = ref(0)
 const replayingAll = ref(false)
@@ -30,14 +32,14 @@ const KIND_LABEL: Record<string, string> = {
   _persist_close: '平仓落库',
 }
 
-const summary = computed(() => ({ pending: total.value, shown: items.value.length }))
-
-/** 按类型分组（接口只回当前页，这里按页内数据统计） */
-const byKind = computed(() => {
-  const map = new Map<string, number>()
-  for (const row of items.value) map.set(row.kind, (map.get(row.kind) || 0) + 1)
-  return [...map.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count)
-})
+const summary = computed(() => ({
+  pending: Number(stats.value?.pending ?? 0),
+  total: Number(stats.value?.total ?? 0),
+  resolved: Number(stats.value?.resolved ?? 0),
+  stuck: Number(stats.value?.stuck ?? 0),
+}))
+const historyByKind = computed<any[]>(() => stats.value?.history_by_kind || [])
+const errorBreakdown = computed<any[]>(() => stats.value?.error_breakdown || [])
 
 function cid(row: FailureRow): string {
   const args = row.payload?.args || []
@@ -47,14 +49,19 @@ function cid(row: FailureRow): string {
 async function load() {
   loading.value = true
   try {
-    const res = await http.get('/system/dead-letters?limit=50')
+    const res = await http.get(`/system/dead-letters?limit=50&include_resolved=${showResolved.value}`)
     items.value = res.items || []
-    total.value = res.total || 0
+    stats.value = res.summary || {}
   } catch (err: any) {
     app.notify(err?.message || '加载失败', 'error')
   } finally {
     loading.value = false
   }
+}
+
+function toggleResolved() {
+  showResolved.value = !showResolved.value
+  load()
 }
 
 async function replay(row: FailureRow) {
@@ -84,6 +91,8 @@ async function ignore(row: FailureRow) {
 }
 
 async function replayAll() {
+  if (!summary.value.pending) return
+  if (!confirm(`将重放当前最多 50 条未处理死信（当前待处理 ${summary.value.pending} 条）。\n重放会尝试重新写入数据库；已落库的会幂等跳过，不支持的类型会失败并保留。\n\n确认继续？`)) return
   replayingAll.value = true
   try {
     const res = await http.post('/system/dead-letters/replay-all?limit=50')
@@ -111,15 +120,18 @@ useSilentRefresh(load, 20000)
     <div class="panel">
       <div class="panel-hd">
         <span class="panel-title">落库补偿</span>
-        <div class="right">
+        <div class="right" style="flex-wrap: wrap; gap: 6px">
           <span class="tag" :class="summary.pending ? 'tag-warn' : 'tag-long'">
             {{ summary.pending ? `待处理 ${summary.pending}` : '全部已处理' }}
           </span>
-          <span v-for="row in byKind" :key="row.kind" class="tag tag-dim">
-            {{ KIND_LABEL[row.kind] || row.kind }} · {{ row.count }}
-          </span>
+          <span class="tag tag-dim">累计失败 {{ summary.total }} 条</span>
+          <span class="tag tag-dim">已处理 {{ summary.resolved }} 条</span>
+          <span v-if="summary.stuck" class="tag tag-short">卡死 {{ summary.stuck }} 条</span>
+          <button class="btn btn-sm" :class="{ 'btn-primary': showResolved }" :disabled="loading" @click="toggleResolved">
+            {{ showResolved ? '隐藏已处理' : '显示已处理' }}
+          </button>
           <button class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
-          <button class="btn btn-sm btn-primary" :disabled="replayingAll || !summary.pending" @click="replayAll">
+          <button class="btn btn-sm btn-primary" :disabled="replayingAll || !summary.pending || !items.some((row) => !row.resolved)" @click="replayAll">
             {{ replayingAll ? '重放中…' : '全部重放' }}
           </button>
         </div>
@@ -129,8 +141,21 @@ useSilentRefresh(load, 20000)
           异步落库最终失败的记录会进入这里，等待补偿。重放前会校验 <code>client_order_id</code>：
           同号订单已落库则直接结案，不会重复记账；忽略仅标记状态，不写库。
         </div>
+        <div class="row row-wrap" style="gap: 6px; margin-bottom: 10px">
+          <span class="muted" style="font-size: 11px">历史类型分布：</span>
+          <span v-for="row in historyByKind" :key="row.kind" class="tag tag-dim">
+            {{ KIND_LABEL[row.kind] || row.kind }} · {{ row.count }}
+          </span>
+          <span v-if="!historyByKind.length" class="muted" style="font-size: 11px">暂无</span>
+        </div>
+        <div v-if="errorBreakdown.length" class="row row-wrap" style="gap: 6px; margin-bottom: 10px">
+          <span class="muted" style="font-size: 11px">失败原因分布：</span>
+          <span v-for="item in errorBreakdown" :key="item.error" class="tag tag-warn" :title="item.error">
+            {{ item.error }} · {{ item.count }}
+          </span>
+        </div>
         <div v-if="!items.length" class="empty" style="padding: 40px">
-          {{ loading ? '加载中…' : '没有待补偿的记录' }}
+          {{ loading ? '加载中…' : (showResolved ? '暂无落库失败记录' : `没有待补偿的记录（历史累计失败 ${summary.total} 条，已处理 ${summary.resolved} 条）`) }}
         </div>
         <div v-else class="table-scroll">
           <table class="table">
@@ -147,13 +172,19 @@ useSilentRefresh(load, 20000)
             <tbody>
               <tr v-for="row in items" :key="row.id">
                 <td class="mono muted">{{ timeStr(row.ts) }}</td>
-                <td>{{ KIND_LABEL[row.kind] || row.kind }}</td>
+                <td>
+                  {{ KIND_LABEL[row.kind] || row.kind }}
+                  <span v-if="row.resolved" class="tag tag-dim" style="margin-left: 4px">已处理</span>
+                </td>
                 <td class="mono muted">{{ cid(row) || '—' }}</td>
                 <td class="mono down" style="white-space: normal; max-width: 420px">{{ row.error }}</td>
                 <td class="mono">{{ row.attempts }}</td>
                 <td class="row" style="gap: 6px">
-                  <button class="btn btn-xs" :disabled="busyId === row.id" @click="replay(row)">重放</button>
-                  <button class="btn btn-xs" :disabled="busyId === row.id" @click="ignore(row)">忽略</button>
+                  <template v-if="!row.resolved">
+                    <button class="btn btn-xs" :disabled="busyId === row.id" @click="replay(row)">重放</button>
+                    <button class="btn btn-xs" :disabled="busyId === row.id" @click="ignore(row)">忽略</button>
+                  </template>
+                  <span v-else class="muted" style="font-size: 11px">已结案</span>
                 </td>
               </tr>
             </tbody>

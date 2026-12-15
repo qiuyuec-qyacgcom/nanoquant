@@ -419,7 +419,52 @@ fn dead_letter_summary(conn: &rusqlite::Connection) -> Value {
         .expect("query dead summary")
         .collect::<Result<_, _>>()
         .expect("dead summary rows");
-    json!({"pending": pending, "stuck": stuck, "last_ts": last_ts, "by_kind": by_kind})
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM write_failures", [], |row| row.get(0))
+        .unwrap_or(0);
+    let resolved: i64 = total.saturating_sub(pending);
+    let history_by_kind: Vec<Value> = conn
+        .prepare("SELECT kind, COUNT(*) FROM write_failures GROUP BY kind ORDER BY COUNT(*) DESC")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| {
+                Ok(json!({
+                    "kind": row.get::<_, String>(0)?,
+                    "count": row.get::<_, i64>(1)?,
+                }))
+            })
+            .ok()
+            .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    let error_breakdown: Vec<Value> = conn
+        .prepare(
+            "SELECT error, COUNT(*) FROM write_failures GROUP BY error \
+             ORDER BY COUNT(*) DESC, error LIMIT 10",
+        )
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| {
+                let error: String = row.get(0)?;
+                Ok(json!({
+                    "error": error.chars().take(120).collect::<String>(),
+                    "count": row.get::<_, i64>(1)?,
+                }))
+            })
+            .ok()
+            .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    json!({
+        "pending": pending,
+        "stuck": stuck,
+        "last_ts": last_ts,
+        "by_kind": by_kind,
+        "total": total,
+        "resolved": resolved,
+        "history_by_kind": history_by_kind,
+        "error_breakdown": error_breakdown,
+    })
 }
 
 async fn replay_one_handler(State(state): State<SystemState>, Path(id): Path<i64>) -> Json<Value> {
@@ -1944,9 +1989,10 @@ fn audit_settings(conn: &rusqlite::Connection, group: &str, patch: &Map<String, 
         })
         .collect::<Map<_, _>>();
     let _ = conn.execute(
-        "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, '', ?2, ?3, '')",
+        "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, ?2, ?3, ?4, '')",
         (
             crate::now(),
+            crate::settings_api::current_username(conn),
             group,
             serde_json::to_string(&changes).unwrap_or_else(|_| "{}".to_string()),
         ),

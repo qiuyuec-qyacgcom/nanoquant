@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayDirection, displayScore, isPreview } from './signalAudit'
+import { displayDirection, displayScore, flatReasonText, isPreview } from './signalAudit'
 
 describe('signal audit row rendering', () => {
   it('shows a preview direction and score when quant missed the entry threshold', () => {
@@ -36,5 +36,22 @@ describe('signal audit row rendering', () => {
     }
     expect(displayScore(row)).toEqual({ text: '—', cls: 'flat' })
     expect(displayDirection(row)).toEqual({ text: '—', cls: 'flat' })
+  })
+})
+describe('flatReasonText', () => {
+  it('展示后端返回的平盘真实原因', () => {
+    expect(
+      flatReasonText({
+        flat_reasons: [
+          { reason: '多策略无入场信号，按 fail-closed 不开仓', count: 900 },
+          { reason: '模型不可用，fail-closed 不开仓', count: 12 },
+        ],
+      }),
+    ).toBe('多策略无入场信号，按 fail-closed 不开仓 900 · 模型不可用，fail-closed 不开仓 12')
+  })
+
+  it('没有原因分布时给出通用说明', () => {
+    expect(flatReasonText(null)).toBe('无入场信号')
+    expect(flatReasonText({ flat_reasons: [] })).toBe('无入场信号')
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getToken, http } from '../api/client'
+import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
 import { timeStr } from '../utils/format'
 
@@ -14,6 +15,8 @@ const encrypt = ref(true)
 const selectedGroups = ref<string[]>([])
 const selectedTables = ref<string[]>([])
 const selectedFiles = ref<string[]>([])
+const restoreTarget = ref<any>(null)
+const restoring = ref(false)
 
 const sizeText = computed(() => {
   const bytes = usage.value?.bytes || 0
@@ -29,6 +32,7 @@ const GROUP_LABELS: Record<string, string> = {
 
 async function load() {
   try {
+    const firstLoad = !options.value
     const [opt, job, diag] = await Promise.all([
       http.get('/backup/options'),
       http.get('/backup/jobs'),
@@ -40,9 +44,10 @@ async function load() {
       ...(job.usage || {}),
       free_bytes: diag?.free_bytes ?? job.usage?.free_bytes ?? 0,
     }
-    if (!selectedGroups.value.length) selectedGroups.value = [...opt.settings_groups]
-    if (!selectedTables.value.length) selectedTables.value = [...opt.default_tables]
-    if (encrypt.value === undefined) encrypt.value = true
+    if (firstLoad) {
+      selectedGroups.value = [...opt.settings_groups]
+      selectedTables.value = [...opt.default_tables]
+    }
   } catch (err: any) {
     app.notify(err.message, 'error')
   }
@@ -74,18 +79,37 @@ async function create() {
   }
 }
 
-async function restore(job: any) {
-  if (!confirm(`确认从备份 #${job.id} 还原? 当前数据会被覆盖, 系统会自动先做一次还原前备份。`)) return
-  busy.value = true
+function openRestore(job: any) {
+  restoreTarget.value = job
+}
+
+async function confirmRestore() {
+  const job = restoreTarget.value
+  if (!job) return
+  restoring.value = true
   try {
-    const res = await http.post(`/backup/${job.id}/restore`, { restore_settings: true, restore_tables: true })
+    const res = await http.post(`/backup/${job.id}/restore`, { restore_settings: true, restore_tables: true, restore_files: true })
     app.notify(`还原完成: ${Object.keys(res.restored || {}).length} 项`, 'ok')
+    restoreTarget.value = null
     await load()
   } catch (err: any) {
     app.notify(err.message, 'error')
   } finally {
-    busy.value = false
+    restoring.value = false
   }
+}
+
+const restoreManifest = computed(() => restoreTarget.value?.scope?.manifest || null)
+const restoreGroups = computed<string[]>(() => restoreManifest.value?.settings_groups || [])
+const restoreTables = computed<string[]>(() => restoreManifest.value?.tables || [])
+const restoreFiles = computed<string[]>(() => restoreManifest.value?.files || [])
+const restoreRowCounts = computed<Record<string, number>>(() => restoreManifest.value?.row_counts || {})
+
+function selectAll(list: string[], values: string[]) {
+  list.splice(0, list.length, ...values)
+}
+function clearList(list: string[]) {
+  list.splice(0, list.length)
 }
 
 async function remove(job: any) {
@@ -193,7 +217,11 @@ onMounted(load)
           <div class="field"><span class="label">备份名称 (可选)</span><input v-model="name" class="input" placeholder="留空则用时间戳" /></div>
 
           <div class="field">
-            <span class="label">配置分组 <span class="muted">({{ selectedGroups.length }}/{{ options?.settings_groups?.length || 0 }})</span></span>
+            <span class="label">
+              配置分组 <span class="muted">({{ selectedGroups.length }}/{{ options?.settings_groups?.length || 0 }})</span>
+              <button class="btn btn-xs" style="margin-left: 6px" @click="selectAll(selectedGroups, options?.settings_groups || [])">全选</button>
+              <button class="btn btn-xs" style="margin-left: 4px" @click="clearList(selectedGroups)">清空</button>
+            </span>
             <div class="row row-wrap" style="gap: 5px">
               <button
                 v-for="g in options?.settings_groups || []"
@@ -208,7 +236,11 @@ onMounted(load)
           </div>
 
           <div class="field">
-            <span class="label">数据表 <span class="muted">({{ selectedTables.length }})</span></span>
+            <span class="label">
+              数据表 <span class="muted">({{ selectedTables.length }}/{{ options?.tables?.length || 0 }})</span>
+              <button class="btn btn-xs" style="margin-left: 6px" @click="selectAll(selectedTables, options?.tables || [])">全选</button>
+              <button class="btn btn-xs" style="margin-left: 4px" @click="clearList(selectedTables)">清空</button>
+            </span>
             <div class="row row-wrap" style="gap: 5px">
               <button
                 v-for="t in options?.tables || []"
@@ -238,7 +270,13 @@ onMounted(load)
             <div class="spacer" />
             <button class="btn btn-primary" :disabled="busy" @click="create">{{ busy ? '处理中…' : '立即备份' }}</button>
           </div>
-          <div class="hint">备份范围可选到任意配置分组与数据表, 还原前会自动创建 pre-restore 快照。</div>
+          <div class="hint">
+            本次范围：配置组 {{ selectedGroups.length }}/{{ options?.settings_groups?.length || 0 }} ·
+            数据表 {{ selectedTables.length }}/{{ options?.tables?.length || 0 }}
+            <template v-if="selectedTables.length < (options?.tables?.length || 0)">（未选 {{ (options?.tables?.length || 0) - selectedTables.length }} 张，<b>不是全量备份</b>）</template>
+            <template v-else>（已选全部业务表，含 orders / positions / trades）</template>
+            ；还原前会自动创建 pre-restore 快照。
+          </div>
         </div>
       </div>
 
@@ -253,7 +291,7 @@ onMounted(load)
         <input ref="fileInput" type="file" accept=".zip,.enc" style="display: none" @change="onFileChange" />
         <div class="panel-body flush table-scroll" style="max-height: 460px">
           <table class="table">
-            <thead><tr><th>#</th><th>时间</th><th>名称</th><th>大小</th><th>校验</th><th>操作</th></tr></thead>
+            <thead><tr><th>#</th><th title="列表按浏览器本地时区（北京时间）显示">时间（北京 UTC+8）</th><th>名称 / 文件名</th><th>大小</th><th>校验</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="j in jobs" :key="j.id">
                 <td class="mono">{{ j.id }}</td>
@@ -261,6 +299,7 @@ onMounted(load)
                 <td>
                   {{ j.name }}
                   <span v-if="j.encrypted" class="tag tag-blue" style="margin-left: 4px">加密</span>
+                  <div v-if="j.filename" class="muted mono" style="font-size: 10px; margin-top: 2px" :title="j.file_path">{{ j.filename }}</div>
                 </td>
                 <td class="mono">{{ (j.size / 1024).toFixed(1) }} KB</td>
                 <td>
@@ -271,7 +310,7 @@ onMounted(load)
                 <td>
                   <div class="row" style="gap: 4px">
                     <button class="btn btn-xs" :disabled="!j.exists" @click="download(j)">下载</button>
-                    <button class="btn btn-xs" :disabled="busy || !j.exists" @click="restore(j)">还原</button>
+                    <button class="btn btn-xs" :disabled="busy || !j.exists" @click="openRestore(j)">还原</button>
                     <button class="btn btn-xs btn-danger" @click="remove(j)">删</button>
                   </div>
                 </td>
@@ -281,9 +320,55 @@ onMounted(load)
           </table>
         </div>
         <div class="panel-body" style="padding-top: 0">
-          <span class="hint">已完成 {{ jobs.length }} 次备份 · 文件位于 data/backups · 单文件 SHA256 校验，防止静默损坏</span>
+          <span class="hint">
+            已完成 {{ jobs.length }} 次备份 · 文件位于 data/backups · 单文件 SHA256 校验，防止静默损坏。
+            列表时间按北京时间（UTC+8）显示；文件名由创建方命名，自动更新备份已改用北京时间。
+          </span>
         </div>
       </div>
     </div>
+
+    <Modal v-if="restoreTarget" :title="`还原备份 #${restoreTarget.id} · ${restoreTarget.name}`" wide @close="restoreTarget = null">
+      <div class="stack" style="gap: 12px">
+        <div class="note error">
+          还原会覆盖当前数据库中的对应配置分组与数据表，并写入备份中的模型文件；引擎运行中服务端会拒绝执行。
+          服务端会先自动创建一份 pre-restore 快照用于回滚。
+        </div>
+        <div v-if="!restoreManifest" class="note warn">
+          该备份包缺少可预览的 manifest，服务端只会按白名单还原包内实际存在的配置与数据表。
+        </div>
+        <template v-else>
+          <div class="stack" style="gap: 4px">
+            <span class="label">将覆盖配置分组（{{ restoreGroups.length }}）</span>
+            <div class="row row-wrap" style="gap: 5px">
+              <span v-for="group in restoreGroups" :key="group" class="tag tag-dim">{{ group }}</span>
+              <span v-if="!restoreGroups.length" class="muted" style="font-size: 11px">无</span>
+            </div>
+          </div>
+          <div class="stack" style="gap: 4px">
+            <span class="label">将覆盖数据表（{{ restoreTables.length }}）</span>
+            <div class="row row-wrap" style="gap: 5px">
+              <span v-for="table in restoreTables" :key="table" class="tag tag-warn">
+                {{ table }}<template v-if="restoreRowCounts[table] !== undefined"> · {{ restoreRowCounts[table] }} 行</template>
+              </span>
+              <span v-if="!restoreTables.length" class="muted" style="font-size: 11px">无</span>
+            </div>
+          </div>
+          <div class="stack" style="gap: 4px">
+            <span class="label">将写入模型文件（{{ restoreFiles.length }}）</span>
+            <div class="row row-wrap" style="gap: 5px">
+              <span v-for="file in restoreFiles" :key="file" class="tag tag-dim mono">{{ file }}</span>
+              <span v-if="!restoreFiles.length" class="muted" style="font-size: 11px">无</span>
+            </div>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <button class="btn btn-sm" :disabled="restoring" @click="restoreTarget = null">取消</button>
+        <button class="btn btn-sm btn-danger" :disabled="restoring" @click="confirmRestore">
+          {{ restoring ? '还原中…' : '确认还原并覆盖当前数据' }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>

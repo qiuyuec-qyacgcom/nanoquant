@@ -40,3 +40,14 @@ export function displayScore(row: SignalAuditRow): { text: string; cls: string }
   }
   return { text: '0.00', cls: 'flat' }
 }
+/** 平盘/待定的真实原因摘要，取代写死的「分数不足或结构不符」。 */
+export function flatReasonText(summary: any): string {
+  const reasons = summary?.flat_reasons
+  if (Array.isArray(reasons) && reasons.length) {
+    return reasons
+      .slice(0, 2)
+      .map((item: any) => `${item.reason} ${item.count}`)
+      .join(' · ')
+  }
+  return '无入场信号'
+}

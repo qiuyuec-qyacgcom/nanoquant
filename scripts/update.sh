@@ -87,7 +87,7 @@ git pull --ff-only
 
 if [ "$NO_BACKUP" -eq 0 ] && [ -x "$BIN" ]; then
   echo "[INFO] 更新前备份"
-  "$BIN" ops backup-create --name "pre-update-$(date +%Y%m%d%H%M%S)" 2>/dev/null \
+  "$BIN" ops backup-create --name "pre-update-$(TZ=Asia/Shanghai date +%Y%m%d%H%M%S)" 2>/dev/null \
     || echo "[WARN] 备份失败，继续更新" >&2
 fi
 

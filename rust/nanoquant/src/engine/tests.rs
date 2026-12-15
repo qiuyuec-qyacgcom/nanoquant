@@ -628,6 +628,64 @@ async fn signals_summary_weights_repeats_and_filters_decision() {
 }
 
 #[tokio::test]
+async fn signals_hide_noise_and_report_real_flat_reasons() {
+    let path = std::env::temp_dir().join("nq-signals-noise.db");
+    let db = ledger(&path);
+    {
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO signals VALUES(5,500,'BTCUSDT','flat',0.0,'{}','','0','','flat',\
+             '多策略无入场信号，按 fail-closed 不开仓','demo',4,'range','quiet_range','trend',NULL)",
+            [],
+        )
+        .unwrap();
+    }
+    let app = Router::new().nest("/api/v1", routes()).with_state(db);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/engine/signals?limit=10&hide_noise=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = crate::test_support::response_json(response).await;
+    let items = body["items"].as_array().unwrap();
+    assert!(
+        !items.iter().any(|item| item["id"] == 5),
+        "默认隐藏多策略无入场信号噪音"
+    );
+    assert_eq!(body["summary"]["total"], 3, "汇总仍计入全部平盘记录");
+    assert_eq!(
+        body["summary"]["flat_reasons"][0]["reason"],
+        "多策略无入场信号，按 fail-closed 不开仓"
+    );
+    assert_eq!(body["summary"]["flat_reasons"][0]["count"], 4);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/engine/signals?limit=10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = crate::test_support::response_json(response).await;
+    assert!(
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == 5),
+        "关闭隐藏后可以查看全量信号"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
 async fn equity_points_are_oldest_first_and_scoped_to_mode() {
     let path = std::env::temp_dir().join("nq-equity.db");
     let db = ledger(&path);

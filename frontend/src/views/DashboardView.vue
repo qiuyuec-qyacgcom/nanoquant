@@ -16,7 +16,20 @@ import { displayDirection, displayScore } from '../utils/signalAudit'
 interface EquityPoint { ts: number; wallet: number; unrealized: number; available: number; margin_used: number; positions: number }
 
 const app = useAppStore()
-const visibleAppEvents = computed(() => app.events)
+const eventLevel = ref('')
+const eventCategory = ref('')
+const hideScanEvents = ref(true)
+const eventCategories = computed(() =>
+  Array.from(new Set(app.events.map((event) => event.category).filter(Boolean))).sort(),
+)
+const visibleAppEvents = computed(() =>
+  app.events.filter((event) => {
+    if (eventLevel.value && event.level !== eventLevel.value) return false
+    if (eventCategory.value && event.category !== eventCategory.value) return false
+    if (hideScanEvents.value && !eventCategory.value && event.category === 'SYMBOL_SCAN') return false
+    return true
+  }),
+)
 const equity = ref<EquityPoint[]>([])
 const trades = ref<any[]>([])
 const signals = ref<any[]>([])
@@ -958,9 +971,24 @@ useSilentRefresh(load, 3000)
       </div>
 
       <div class="panel studio-card" data-card="events">
-        <div class="panel-hd">
+        <div class="panel-hd" style="flex-wrap: wrap; row-gap: 6px">
           <span class="panel-title">实时事件</span>
-          <div class="right"><span class="tag tag-dim">{{ visibleAppEvents.length }}</span></div>
+          <div class="right" style="flex-wrap: wrap; gap: 6px">
+            <select v-model="eventLevel" class="select" style="width: 92px; padding: 3px 6px; font-size: 11px">
+              <option value="">全部级别</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+            <select v-model="eventCategory" class="select" style="width: 120px; padding: 3px 6px; font-size: 11px">
+              <option value="">全部分类</option>
+              <option v-for="category in eventCategories" :key="category" :value="category">{{ category }}</option>
+            </select>
+            <button class="btn btn-xs" :class="{ 'btn-primary': hideScanEvents }" title="默认隐藏换池扫描噪音" @click="hideScanEvents = !hideScanEvents">
+              {{ hideScanEvents ? '隐藏换池' : '显示换池' }}
+            </button>
+            <span class="tag tag-dim">{{ visibleAppEvents.length }} / {{ app.events.length }}</span>
+          </div>
         </div>
         <div class="panel-body"><EventFeed :events="visibleAppEvents" height="260px" /></div>
       </div>

@@ -264,6 +264,20 @@ async fn dead_letters_are_sanitized_and_replay_is_idempotent() {
     );
     assert_eq!(body["summary"]["pending"], 2);
     assert_eq!(body["summary"]["by_kind"][0]["count"], 1);
+    assert_eq!(body["summary"]["total"], 2, "历史累计失败数");
+    assert_eq!(body["summary"]["resolved"], 0, "尚无已处理记录");
+    assert_eq!(
+        body["summary"]["history_by_kind"].as_array().unwrap().len(),
+        2,
+        "历史类型分布覆盖全部记录"
+    );
+    let errors = body["summary"]["error_breakdown"].as_array().unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|item| item["error"] == "write failed" && item["count"] == 1),
+        "失败原因分布应包含原始错误: {errors:?}"
+    );
 
     let (_, first) =
         request_json(app.clone(), "POST", "/api/v1/system/dead-letters/1/replay").await;

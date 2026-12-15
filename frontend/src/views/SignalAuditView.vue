@@ -8,7 +8,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
 import { pct, timeStr } from '../utils/format'
-import { displayDirection, displayScore, isGate } from '../utils/signalAudit'
+import { displayDirection, displayScore, flatReasonText, isGate } from '../utils/signalAudit'
 
 interface SignalRow {
   id: number
@@ -32,6 +32,7 @@ const loading = ref(false)
 const symbolFilter = ref('')
 const decisionFilter = ref('')
 const directionFilter = ref('')
+const hideNoise = ref(true)
 
 const DECISION_LABELS: Record<string, { text: string; cls: string }> = {
   opened: { text: '已开仓', cls: 'tag-long' },
@@ -66,6 +67,7 @@ const modelUnavailable = computed(
 )
 
 const topReasons = computed(() => summary.value?.top_reasons || [])
+const flatSummary = computed(() => flatReasonText(summary.value))
 const maxReason = computed(() =>
   Math.max(1, ...topReasons.value.map((r: any) => Number(r.count) || 0))
 )
@@ -80,6 +82,7 @@ async function load() {
   loading.value = true
   const params = new URLSearchParams()
   params.set('limit', '200')
+  if (hideNoise.value) params.set('hide_noise', 'true')
   if (symbolFilter.value) params.set('symbol', symbolFilter.value.toUpperCase())
   if (decisionFilter.value) params.set('decision', decisionFilter.value)
   if (directionFilter.value) params.set('direction', directionFilter.value)
@@ -98,6 +101,18 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function toggleHideNoise() {
+  hideNoise.value = !hideNoise.value
+  load()
+}
+
+/** 累计统计可下钻：点 KPI 直接筛选对应裁决。 */
+function drill(decision: string) {
+  decisionFilter.value = decision
+  hideNoise.value = decision === 'opened' || decision === 'rejected'
+  load()
 }
 
 onMounted(load)
@@ -126,30 +141,30 @@ onMounted(load)
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi">
+      <div class="kpi kpi-drill" title="点击查看全部信号" @click="drill('')">
         <div class="kpi-label">扫描信号</div>
         <div class="kpi-value">{{ summary?.scans ?? summary?.total ?? '--' }}</div>
-        <div class="kpi-foot">合并后 {{ summary?.total ?? 0 }} 行 · 相同信号合并计 repeats</div>
+        <div class="kpi-foot">合并后 {{ summary?.total ?? 0 }} 行 · 相同信号合并计 repeats（同状态在合并窗口内重复扫描次数）</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">模型状态</div>
         <div class="kpi-value" :class="model ? 'up' : 'down'">{{ model ? model.version || '已激活' : '未激活' }}</div>
         <div class="kpi-foot">最近 200 条中 {{ modelUnavailable }} 条模型不可用</div>
       </div>
-      <div class="kpi">
+      <div class="kpi kpi-drill" title="点击只看已开仓" @click="drill('opened')">
         <div class="kpi-label">已开仓</div>
         <div class="kpi-value up">{{ summary?.opened ?? '--' }}</div>
         <div class="kpi-foot">通过全部闸门</div>
       </div>
-      <div class="kpi">
+      <div class="kpi kpi-drill" title="点击只看被拒" @click="drill('rejected')">
         <div class="kpi-label">被拒</div>
         <div class="kpi-value down">{{ summary?.rejected ?? '--' }}</div>
         <div class="kpi-foot">含明确拒绝原因</div>
       </div>
-      <div class="kpi">
+      <div class="kpi kpi-drill" :title="flatSummary" @click="drill('flat')">
         <div class="kpi-label">平盘 / 待定</div>
         <div class="kpi-value">{{ (summary?.flat ?? 0) + (summary?.pending ?? 0) }}</div>
-        <div class="kpi-foot">分数不足或结构不符</div>
+        <div class="kpi-foot">{{ flatSummary }}</div>
       </div>
     </div>
 
@@ -178,12 +193,17 @@ onMounted(load)
             <option value="pending">挂单中</option>
           </select>
           <button class="btn btn-sm btn-primary" :disabled="loading" @click="load">应用筛选</button>
+          <button class="btn btn-sm" :class="{ 'btn-primary': hideNoise }" :title="hideNoise ? '当前隐藏无入场信号（0 分）' : '当前显示全部信号'" @click="toggleHideNoise">
+            {{ hideNoise ? '已隐藏无入场信号' : '显示全部信号' }}
+          </button>
           <span class="spacer" />
           <span class="hint">特征读数与拒绝原因完整保留，用来回答「为什么开 / 为什么没开」；读数取自已收盘 K 线，同一根 K 线内分数不会变化</span>
         </div>
         <div class="panel-body flush table-scroll">
           <div v-if="loading" class="empty" style="padding: 40px">加载中…</div>
-          <div v-else-if="!items.length" class="empty" style="padding: 40px">暂无信号记录</div>
+          <div v-else-if="!items.length" class="empty" style="padding: 40px">
+            {{ hideNoise && (summary?.total ?? 0) > 0 ? '当前筛选已隐藏无入场信号（0 分）；关闭隐藏可查看全部' : '暂无信号记录' }}
+          </div>
           <table v-else class="table audit-table">
             <thead>
               <tr>
@@ -299,6 +319,12 @@ onMounted(load)
 }
 .audit-table {
   min-width: 940px;
+}
+.kpi-drill {
+  cursor: pointer;
+}
+.kpi-drill:hover {
+  border-color: var(--accent);
 }
 .feature-cell {
   font-size: 10.5px;

@@ -224,6 +224,7 @@ a {
 
 /* ----------------------------------------------------------------- panels */
 .panel {
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -1042,6 +1043,9 @@ textarea.input:focus-visible {
 .table-scroll {
   border-radius: var(--r-md);
   overflow-x: auto;
+  overflow-y: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 /* 内容优先：滚动容器内的宽表横向滚动，而不是把列压到互相重叠 */
 .table-scroll > .table {

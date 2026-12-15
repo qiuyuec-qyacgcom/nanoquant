@@ -12,6 +12,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRoute, useRouter } from 'vue-router'
 import { http } from '../api/client'
 import EnvironmentSwitch from '../components/EnvironmentSwitch.vue'
+import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
 import { useAuthStore } from '../stores/auth'
 import { useParamCatalogStore } from '../stores/paramCatalog'
@@ -150,6 +151,7 @@ const currentGroup = computed(() => groups.find((g) => g.id === current.value))
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(baseline.value))
 const engineRunning = computed(() => !!app.status?.enabled)
 const engineLive = computed(() => app.status?.mode === 'live')
+const positionsCount = computed(() => app.status?.positions?.length ?? null)
 
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v ?? {}))
@@ -483,18 +485,32 @@ async function save() {
   }
 }
 
-async function reset() {
-  if (!confirm('恢复当前分组为默认值？')) return
-  try {
-    const data = await app.resetGroup(current.value)
-    draft.value = clone(data)
-    baseline.value = clone(data)
+const resetTarget = ref<{ id: string; label: string } | null>(null)
+const resetBusy = ref(false)
 
-    onlyDirty.value = false
-    if (current.value === 'engine' || current.value === 'data') await app.loadStatus()
-    app.notify('已恢复默认值', 'ok')
+function reset() {
+  resetTarget.value = { id: current.value, label: currentGroup.value?.label || current.value }
+}
+
+async function confirmReset() {
+  const target = resetTarget.value
+  if (!target) return
+  resetBusy.value = true
+  try {
+    const data = await app.resetGroup(target.id)
+    if (current.value === target.id) {
+      draft.value = clone(data)
+      baseline.value = clone(data)
+      onlyDirty.value = false
+    }
+    if (target.id === 'engine' || target.id === 'data') await app.loadStatus()
+    app.notify(`${target.label} 已恢复默认值`, 'ok')
+    resetTarget.value = null
+    await loadAudit()
   } catch (err: any) {
     app.notify(err.message, 'error')
+  } finally {
+    resetBusy.value = false
   }
 }
 
@@ -604,16 +620,23 @@ async function protectAll() {
  * 后端要求确认短语 FLATTEN（与切实盘的 LIVE 同款约定），避免误触清仓。
  */
 const flattenBusy = ref(false)
+const flattenOpen = ref(false)
+const flattenPhrase = ref('')
+const flattenReady = computed(() => flattenPhrase.value.trim().toUpperCase() === 'FLATTEN')
+
+function openFlatten() {
+  flattenPhrase.value = ''
+  flattenOpen.value = true
+}
+
+function closeFlatten() {
+  if (flattenBusy.value) return
+  flattenOpen.value = false
+  flattenPhrase.value = ''
+}
 
 async function flattenAll() {
-  const phrase = prompt(
-    '紧急全平：将停止引擎、撤销全部挂单，并以市价平掉当前交易环境的全部仓位。\n\n输入 FLATTEN 确认：',
-  )
-  if (phrase === null) return
-  if (phrase.trim().toUpperCase() !== 'FLATTEN') {
-    app.notify('确认短语不正确，已取消', 'error')
-    return
-  }
+  if (!flattenReady.value) return
   flattenBusy.value = true
   try {
     const res = await http.post('/engine/flatten', { confirm: 'FLATTEN', stop_engine: true })
@@ -624,6 +647,8 @@ async function flattenAll() {
       failed ? `已平 ${closed} 笔，${failed} 笔失败，请手动处理` : `已平 ${closed} 笔，引擎已停止`,
       failed ? 'error' : 'ok',
     )
+    flattenOpen.value = false
+    flattenPhrase.value = ''
   } catch (err: any) {
     app.notify(err.message, 'error')
   } finally {
@@ -752,7 +777,7 @@ onUnmounted(() => {
           <button class="btn btn-sm" :disabled="engineBusy" @click="toggleEngine">
             {{ engineBusy ? '…' : engineRunning ? '停止引擎' : '启动引擎' }}
           </button>
-          <button class="btn btn-sm btn-danger" :disabled="flattenBusy" @click="flattenAll" title="停引擎 + 撤单 + 市价平掉全部仓位">
+          <button class="btn btn-sm btn-danger" :disabled="flattenBusy" @click="openFlatten" title="停引擎 + 撤单 + 市价平掉全部仓位">
             {{ flattenBusy ? '全平中…' : '紧急全平' }}
           </button>
         </div>
@@ -992,6 +1017,48 @@ onUnmounted(() => {
         {{ saving ? '保存中…' : '保存并生效' }}
       </button>
     </div>
+
+    <Modal v-if="resetTarget" :title="`恢复默认 · ${resetTarget.label}`" @close="resetTarget = null">
+      <div class="stack" style="gap: 12px">
+        <div class="note warn">
+          将把「{{ resetTarget.label }}」分组全部参数恢复为出厂默认值并立即热生效；当前未保存的修改会丢失。
+          <template v-if="['risk', 'engine', 'strategy', 'ai', 'rl_exec', 'symbol_scan'].includes(resetTarget.id)">
+            该分组直接控制实盘风控、仓位或执行链路，恢复后可能改变实际下单行为，请确认当前环境与持仓。
+          </template>
+        </div>
+        <div class="hint">恢复前请确认需要保留的自定义参数；该操作会写入配置审计记录。</div>
+      </div>
+      <template #footer>
+        <button class="btn btn-sm" :disabled="resetBusy" @click="resetTarget = null">取消</button>
+        <button class="btn btn-sm btn-danger" :disabled="resetBusy" @click="confirmReset">
+          {{ resetBusy ? '恢复中…' : '确认恢复默认' }}
+        </button>
+      </template>
+    </Modal>
+
+    <Modal v-if="flattenOpen" title="紧急全平" @close="closeFlatten">
+      <div class="stack" style="gap: 12px">
+        <div class="note error">
+          将停止引擎、撤销全部挂单，并以市价平掉当前交易环境（{{ engineLive ? '实盘' : '模拟盘' }}）的全部仓位。
+          该操作不可撤销，可能产生滑点与手续费；另一环境的仓位不受影响。
+        </div>
+        <div class="hint">
+          确认前请核对当前持仓数量（{{ positionsCount ?? '—' }} 笔）；如只想停止新开仓，请使用上方「停止引擎」。
+        </div>
+        <input
+          v-model="flattenPhrase"
+          class="input mono"
+          placeholder="输入 FLATTEN 确认"
+          @keyup.enter="flattenAll"
+        />
+      </div>
+      <template #footer>
+        <button class="btn btn-sm" :disabled="flattenBusy" @click="closeFlatten">取消</button>
+        <button class="btn btn-sm btn-danger" :disabled="!flattenReady || flattenBusy" @click="flattenAll">
+          {{ flattenBusy ? '全平中…' : '确认紧急全平' }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>
 

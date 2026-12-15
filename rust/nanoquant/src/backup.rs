@@ -31,13 +31,7 @@ const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_LISTED_FILES: usize = 200;
 
-const DEFAULT_TABLES: [&str; 5] = [
-    "app_settings",
-    "ai_providers",
-    "trading_symbols",
-    "trades",
-    "positions",
-];
+const DEFAULT_TABLES: [&str; 21] = BACKUP_TABLES;
 const BACKUP_TABLES: [&str; 21] = [
     "app_settings",
     "ai_providers",
@@ -343,6 +337,7 @@ async fn jobs(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode,
             "created_by": created_by,
             "exists": exists,
             "file_path": file_path,
+            "filename": path.file_name().and_then(|name| name.to_str()).unwrap_or(""),
             "sha256_ok": sha256_ok,
             "progress": scope["progress"].as_i64().unwrap_or(if status == "ok" { 100 } else { 0 }),
             "duration_ms": scope["duration_ms"].as_i64().unwrap_or(0),
@@ -1522,6 +1517,21 @@ mod tests {
         assert_eq!(body["auto"]["enabled"], false);
         assert_eq!(body["auto"]["next_run_ts"], 87400);
         assert_eq!(body["available"], true);
+        assert_eq!(
+            body["default_tables"].as_array().unwrap().len(),
+            BACKUP_TABLES.len(),
+            "默认备份必须覆盖全部业务表"
+        );
+        for table in ["orders", "positions", "trades"] {
+            assert!(
+                body["default_tables"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value == table),
+                "默认备份缺少 {table}"
+            );
+        }
     }
 
     #[test]

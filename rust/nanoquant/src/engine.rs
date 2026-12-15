@@ -237,6 +237,9 @@ struct SignalsQuery {
     sub_regime: String,
     #[serde(default)]
     strategy_type: String,
+    /// 默认列表隐藏「多策略无入场信号（0 分）」噪音；显式传 false 可查看全量。
+    #[serde(default)]
+    hide_noise: bool,
 }
 
 fn default_signals_limit() -> i64 {
@@ -277,6 +280,11 @@ async fn signals(State(db): State<Db>, Query(q): Query<SignalsQuery>) -> Json<Va
     if !q.decision.is_empty() {
         args.push(q.decision.clone());
         where_sql.push_str(&format!(" AND decision = ?{}", args.len()));
+    }
+    if q.hide_noise {
+        where_sql.push_str(
+            " AND NOT (decision = 'flat' AND score = 0 AND reject_reason LIKE '%多策略无入场信号%')",
+        );
     }
     args.push(limit.to_string());
     let sql = format!(
@@ -403,6 +411,25 @@ fn signal_summary(conn: &Connection, where_sql: &str, args: &[String]) -> Value 
         .take(8)
         .map(|(reason, count)| json!({"reason": reason, "count": count}))
         .collect();
+    // 平盘/待定的真实原因分布：页面 KPI 不能再写死「分数不足或结构不符」。
+    let mut flat_stmt = conn
+        .prepare(&format!(
+            "SELECT reject_reason, COALESCE(SUM(repeats), 0) FROM signals {where_sql} \
+             AND decision = 'flat' AND reject_reason != '' GROUP BY reject_reason \
+             ORDER BY SUM(repeats) DESC LIMIT 6"
+        ))
+        .expect("prepare flat reasons");
+    let flat_rows: Vec<(String, i64)> = flat_stmt
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .expect("query flat reasons")
+        .collect::<Result<_, _>>()
+        .expect("flat reason rows");
+    let flat_reasons: Vec<Value> = flat_rows
+        .into_iter()
+        .map(|(reason, count)| json!({"reason": reason, "count": count}))
+        .collect();
     let since = crate::now() - 7 * 86400;
     let mut hour_stmt = conn
         .prepare(&format!(
@@ -439,6 +466,7 @@ fn signal_summary(conn: &Connection, where_sql: &str, args: &[String]) -> Value 
         "pending": count_of("pending"),
         "scans": scans,
         "top_reasons": top_reasons,
+        "flat_reasons": flat_reasons,
         "by_hour": by_hour,
     })
 }

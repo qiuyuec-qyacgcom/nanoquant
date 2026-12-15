@@ -169,7 +169,7 @@ onMounted(load)
 
     <div class="panel">
       <div class="panel-hd"><span class="panel-title">分组统计</span></div>
-      <div class="panel-body">
+      <div class="panel-body flush table-scroll">
         <table class="table">
           <thead>
             <tr><th>档位</th><th>杠杆</th><th>来源</th><th>时段</th><th>样本</th><th>TP 命中</th><th>超时率</th><th>止损率</th><th>平均 ROI/笔</th></tr>
@@ -206,7 +206,7 @@ onMounted(load)
           显示 {{ records.length }} 条<template v-if="freshness?.records"> / 共 {{ freshness.records }} 条</template>
         </span>
       </div>
-      <div class="panel-body" style="overflow: auto">
+      <div class="panel-body flush table-scroll" style="max-height: 520px">
         <table class="table">
           <thead>
             <tr><th>时间</th><th>标的</th><th>方向</th><th>来源</th><th>档位</th><th>杠杆</th><th>结果</th><th>ROI</th><th>ATR%</th><th>TP%</th><th>SL%</th><th>门禁命中</th></tr>
