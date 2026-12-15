@@ -68,8 +68,15 @@ async fn home(State(db): State<Db>) -> Result<Json<Value>, MarketError> {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        // 公开页也如实给出扫描周期与主周期，避免首页写死与实际配置不符的频率。
+        let strategy = db
+            .setting("strategy")
+            .map_err(|_| public_unavailable())?
+            .unwrap_or(Value::Null);
         payload["engine"] = json!({"enabled": engine["enabled"].as_bool().unwrap_or(false),
-            "mode": if engine["mode"] == "live" { "live" } else { "demo" }, "last_cycle_ts": last});
+            "mode": if engine["mode"] == "live" { "live" } else { "demo" }, "last_cycle_ts": last,
+            "cycle_interval_sec": engine["cycle_interval_sec"].as_i64().unwrap_or(300),
+            "timeframe": strategy["timeframe"].as_str().unwrap_or("15m")});
     }
     Ok(Json(payload))
 }

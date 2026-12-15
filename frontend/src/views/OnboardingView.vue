@@ -111,7 +111,7 @@ onMounted(load)
           </div>
           <div class="brand-sub" style="margin-top: 6px">PRE-TRADE CHECKS · 7 STAGES</div>
           <div class="muted" style="font-size: 11.5px; margin-top: 7px; line-height: 1.7">
-            引擎每一轮会依次通过「信号 → 风控闸门 → 仓位计算 → AI 复核 → 下单」五道关；
+            引擎每一轮会依次通过「交易通道 → 信号 → 风控闸门 → 仓位计算 → AI 复核 → 下单 → 持仓管理」七道关；
             任何一道不通过都不会开仓，原因会写入「信号审计」。
           </div>
         </div>
@@ -196,7 +196,7 @@ onMounted(load)
                 <th>标的</th>
                 <th title="交易所要求的最小下单名义额">最小名义额</th>
                 <th title="最小名义额 ÷ 当前杠杆，即账户余额至少要有这么多">所需保证金</th>
-                <th>可分配</th>
+                <th title="按当前杠杆与保证金比例能开出的名义额，不是可用余额">可分配名义额</th>
                 <th>下单量</th>
                 <th class="nowrap">结论</th>
               </tr>
@@ -226,7 +226,7 @@ onMounted(load)
                   <div v-if="!s.tradeable" class="hint" style="margin-top: 4px">{{ s.reason }}</div>
                 </td>
               </tr>
-              <tr v-if="!symbols.length"><td colspan="5" class="empty">标的池为空</td></tr>
+              <tr v-if="!symbols.length"><td colspan="6" class="empty">标的池为空</td></tr>
             </tbody>
           </table>
         </div>

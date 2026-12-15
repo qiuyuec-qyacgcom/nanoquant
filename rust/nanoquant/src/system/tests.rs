@@ -1176,3 +1176,41 @@ async fn metrics_hide_account_fields_without_token() {
     assert!(authorized.contains("nanoquant_account_equity_usdt 12345"));
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn info_exposes_runtime_facts_for_the_ops_page() {
+    let path = std::env::temp_dir().join("nq-system-info-facts.db");
+    let started = crate::now() - 600;
+    let state = SystemState::new(fixture(&path), started);
+    let app = Router::new().nest("/api/v1", routes()).with_state(state);
+    let response = app
+        .oneshot(
+            Request::get("/api/v1/system/info")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::test_support::response_json(response).await;
+    assert_eq!(
+        body["started_at"].as_i64(),
+        Some(started),
+        "启动时间要给前端真实秒数，不能是空占位符"
+    );
+    assert!(
+        body["uptime_sec"].as_i64().unwrap_or(0) >= 600,
+        "运行时长按秒给出，前端不再自己猜字段名"
+    );
+    assert!(
+        body["platform"].as_str().unwrap_or_default().contains('/'),
+        "平台要给出 OS/架构"
+    );
+    assert!(
+        body["paths"]["data"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("data"),
+        "数据目录要可定位，省得运维再去服务器上找"
+    );
+}

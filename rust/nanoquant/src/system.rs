@@ -21,6 +21,8 @@ pub struct SystemState {
     /// 日志目录：服务日志接口只允许读这个目录里的文件。
     logs_dir: std::path::PathBuf,
     logs_path: std::path::PathBuf,
+    /// 数据目录：诊断页展示，避免运维再去服务器上找路径。
+    data_dir: std::path::PathBuf,
     archives_dir: std::path::PathBuf,
     /// 告警冷却记账表：同一类别在冷却窗口内只推一次。
     alert_last: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, i64>>>,
@@ -130,6 +132,7 @@ impl SystemState {
             runtime_probe: RuntimeProbe::new(started_at),
             logs_dir: logs_dir.clone(),
             logs_path: logs_dir.join("nanoquant.log"),
+            data_dir: home.join("data"),
             archives_dir: home.join("data").join("archives"),
             alert_last: std::sync::Arc::new(
                 std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2213,7 +2216,20 @@ async fn info(State(state): State<SystemState>) -> impl IntoResponse {
         })
         .unwrap_or_default();
     Json(
-        json!({"version": env!("CARGO_PKG_VERSION"), "build_time": env!("BUILD_TIME"), "uptime_sec": crate::now().saturating_sub(state.started_at).max(0), "kernel": "rust", "engine": engine, "settings_groups": settings_groups}),
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "build_time": env!("BUILD_TIME"),
+            "started_at": state.started_at,
+            "uptime_sec": crate::now().saturating_sub(state.started_at).max(0),
+            "platform": format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+            "kernel": "rust",
+            "paths": {
+                "data": state.data_dir.to_string_lossy(),
+                "logs": state.logs_dir.to_string_lossy(),
+            },
+            "engine": engine,
+            "settings_groups": settings_groups,
+        }),
     )
     .into_response()
 }

@@ -929,3 +929,37 @@ fn leg_meta_defaults_to_main_and_reads_rescue_parent() {
         ("rescue".to_string(), 7)
     );
 }
+
+#[test]
+fn account_view_reports_the_configured_position_limit() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT); \
+             CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, \
+             entry_price REAL, mark_price REAL, margin REAL, venue_unrealized REAL, venue_ts INTEGER, \
+             status TEXT, mode TEXT); \
+             CREATE TABLE equity_points(id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, wallet REAL, available REAL); \
+             CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO app_settings VALUES('engine','{\"max_positions\":3}',0)",
+        [],
+    )
+    .unwrap();
+    let view = account_view(&conn, "live");
+    assert_eq!(
+        view["max_positions"],
+        json!(3),
+        "持仓上限必须来自 engine.max_positions，仪表盘不能拿默认值冒充"
+    );
+
+    conn.execute("DELETE FROM app_settings WHERE key='engine'", [])
+        .unwrap();
+    let fallback = account_view(&conn, "live");
+    assert_eq!(
+        fallback["max_positions"],
+        json!(2),
+        "配置缺失时沿用引擎缺省值 2"
+    );
+}

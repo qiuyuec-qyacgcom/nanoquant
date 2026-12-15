@@ -22,14 +22,17 @@ const engineOn = computed(() => !!overview.value?.engine?.enabled)
 const envLabel = computed(() => (overview.value?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网'))
 const poolCount = computed(() => overview.value?.symbol_count ?? 0)
 const sentiment = computed(() => overview.value?.news?.sentiment_index ?? 0)
+/** 公开接口给出的真实配置：主周期与扫描周期，首页文案不再写死。 */
+const timeframe = computed(() => String(overview.value?.engine?.timeframe || '15m'))
+const cycleSec = computed(() => Number(overview.value?.engine?.cycle_interval_sec || 300))
 
 
-const capabilities = [
-  { title: '5–30 分钟短线执行', desc: '主周期 5m/15m/30m，5 秒一轮扫描；盘口点差超限直接放弃，不让滑点吃掉本就微薄的利润。' },
-  { title: '五道风控闸门', desc: '权益 / 日内亏损 / 回撤 / 连亏 / 持仓数 / 冷却 / 时段，任一不通过即拒绝，并记录可读原因。' },
+const capabilities = computed(() => [
+  { title: `${timeframe.value} 周期短线执行`, desc: `主周期 ${timeframe.value}，${cycleSec.value} 秒一轮扫描；盘口点差超限直接放弃，不让滑点吃掉本就微薄的利润。` },
+  { title: '风控闸门', desc: '权益 / 日内亏损 / 回撤 / 连亏 / 持仓数 / 冷却 / 时段，任一不通过即拒绝，并记录可读原因。' },
   { title: 'AI 复核，震荡市可调结构', desc: '普通行情只决定同意、否决或降仓；震荡市可给出 ATR 止盈止损并在 1–8 倍内下调杠杆，方向与保证金仍由本地规则决定。' },
   { title: '模拟盘 / 实盘同构', desc: '模拟盘对接币安测试网，实盘对接主网，同一套风控与执行链路，切换环境不改策略。' },
-]
+])
 
 async function load() {
   const [o, p] = await Promise.allSettled([publicOverview(), publicPerformance()])
@@ -53,13 +56,13 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <div class="landing-copy">
           <div class="row" style="gap: 8px; flex-wrap: wrap">
             <span class="tag tag-blue">MICRO CAPITAL · BINANCE FUTURES</span>
-            <span class="tag tag-dim">5–30m 短线</span>
+            <span class="tag tag-dim">{{ timeframe }} 周期</span>
           </div>
           <h1 class="landing-title">
             先活下来，<br />再谈<span>收益</span>。
           </h1>
           <p class="landing-desc">
-            信号 → 五道风控闸门 → AI 复核 → 币安永续下单 → 自动复盘。
+            信号 → 风控闸门 → AI 复核 → 币安永续下单 → 自动复盘。
             每一笔“为什么没开仓”都能在信号审计里找到原因，而不是黑盒调参。
           </p>
           <div class="row" style="gap: 8px; flex-wrap: wrap">
@@ -70,7 +73,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
             <div class="landing-stat"><b>5m</b><span>主周期</span></div>
             <div class="landing-stat"><b>{{ poolCount }}</b><span>跟踪标的</span></div>
             <div class="landing-stat"><b>{{ overview?.engine?.mode === 'live' ? 'LIVE' : 'DEMO' }}</b><span>交易环境</span></div>
-            <div class="landing-stat"><b>{{ perf?.enabled ? perf.trades : '—' }}</b><span>闭环交易</span></div>
+            <div class="landing-stat"><b>{{ perf?.enabled ? perf.trades : '未公开' }}</b><span>闭环交易</span></div>
           </div>
         </div>
 
@@ -133,7 +136,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <div class="panel-body">
           <div class="entry-ico">▤</div>
           <div class="entry-title">行情终端</div>
-          <div class="entry-desc">标的池驱动的 K 线工作站：MA / BOLL / MACD / RSI，3 秒级刷新。</div>
+          <div class="entry-desc">标的池驱动的 K 线工作站：MA / BOLL / MACD / RSI，WebSocket 实时推送，断线时 20 秒兜底刷新。</div>
         </div>
       </router-link>
       <router-link to="/insights" class="panel entry">

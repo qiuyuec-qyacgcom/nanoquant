@@ -1412,12 +1412,12 @@ fn evaluate_admission(db: &Db) -> Value {
         if enabled.is_empty() {
             "标的池为空, 引擎不会扫描任何品种".into()
         } else {
+            // 标的池上限 20，直接列全，避免只显示前 6 个让人以为池里就这些。
             format!(
                 "已启用 {} 个标的: {}",
                 enabled.len(),
                 enabled
                     .iter()
-                    .take(6)
                     .map(|row| row.symbol.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -1578,6 +1578,7 @@ fn evaluate_admission(db: &Db) -> Value {
                 "symbol": symbol.symbol, "tradeable": false, "reason": "缺少交易规则或行情",
                 "max_leverage": 0, "min_notional": Value::Null, "leverage_used": 0,
                 "required_margin": 0.0, "suggested_leverage": 0,
+                "max_leverage_used": 0, "required_margin_at_max": 0.0,
             }));
             continue;
         };
@@ -1603,9 +1604,11 @@ fn evaluate_admission(db: &Db) -> Value {
             "price": price,
             "max_leverage": symbol.max_leverage,
             "leverage_used": leverage,
+            "max_leverage_used": upper,
             "min_qty": filter.effective_min_qty(price),
             "min_notional": (need * 10_000.0).round() / 10_000.0,
             "required_margin": (need / leverage as f64 * 10_000.0).round() / 10_000.0,
+            "required_margin_at_max": (need / upper as f64 * 10_000.0).round() / 10_000.0,
             "allocatable_notional": (equity * margin_pct / 100.0 * leverage as f64 * 10_000.0).round() / 10_000.0,
             "suggested_leverage": 0,
             "qty_if_open": qty,
@@ -1910,7 +1913,7 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok();
-    let initial = conn
+    let engine_settings: Value = conn
         .query_row(
             "SELECT value FROM app_settings WHERE key='engine'",
             [],
@@ -1918,8 +1921,10 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         )
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|value| value["initial_equity"].as_f64())
-        .unwrap_or(1000.0);
+        .unwrap_or(Value::Null);
+    let initial = engine_settings["initial_equity"].as_f64().unwrap_or(1000.0);
+    // 最大持仓数与开仓检查同口径：engine.max_positions，缺省 2。
+    let max_positions = engine_settings["max_positions"].as_i64().unwrap_or(2).clamp(1, 10);
     // 权益口径：实时账户快照优先，其次最近一次账户快照，最后账本/初始资金。
     // `wallet + unrealized == equity` 必须始终成立；仓位浮盈单独用
     // `positions_unrealized` 暴露，便于对账时定位交易所快照与本地持仓的差异。
@@ -1992,6 +1997,7 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         "positions_unrealized": round4(position_unrealized),
         "margin_used": round4(margin_used),
         "positions": position_count,
+        "max_positions": max_positions,
         "mode": mode,
         "source": source,
         "updated_at": updated_at,

@@ -7,7 +7,7 @@ import EnvironmentSwitch from '../components/EnvironmentSwitch.vue'
 import EventFeed from '../components/EventFeed.vue'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import { useAppStore } from '../stores/app'
-import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
+import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, positionLimitText, protectionForPosition, protectionStatus, protectionTagClass } from '../utils/dashboard'
 
 import { duration, exitLabel, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { buildPositionRows } from '../utils/positions'
@@ -436,7 +436,7 @@ useSilentRefresh(load, 3000)
       </div>
       <div class="kpi">
         <div class="kpi-label">在仓 / 上限</div>
-        <div class="kpi-value">{{ mainPositionCount }} <span class="muted" style="font-size: 14px">/ {{ account.max_positions || 1 }}</span></div>
+        <div class="kpi-value">{{ mainPositionCount }} <span class="muted" style="font-size: 14px">/ {{ positionLimitText(account) }}</span></div>
         <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 项</div>
       </div>
       <div class="kpi">

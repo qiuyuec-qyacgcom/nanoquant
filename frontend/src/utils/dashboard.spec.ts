@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeOrders, distancePct, isActiveOrder, isMakerOrder, orderPurposeLabel, protectionForPosition, protectionStatus, protectionTagClass } from './dashboard'
+import { activeOrders, distancePct, isActiveOrder, isMakerOrder, orderPurposeLabel, positionLimitText, protectionForPosition, protectionStatus, protectionTagClass } from './dashboard'
 
 describe('dashboard helpers', () => {
   it('filters final order statuses out of active orders', () => {
@@ -77,5 +77,11 @@ describe('dashboard helpers', () => {
     const missing = protectionForPosition({ symbol: 'ETHUSDT', side: 'short' }, protections)
     expect(missing.stop).toBeUndefined()
     expect(missing.takeProfit).toBeUndefined()
+  })
+  it('shows the real position limit and never fakes one', () => {
+    expect(positionLimitText({ max_positions: 2 })).toBe('2')
+    expect(positionLimitText({ max_positions: 0 })).toBe('')
+    expect(positionLimitText({})).toBe('')
+    expect(positionLimitText(null)).toBe('')
   })
 })

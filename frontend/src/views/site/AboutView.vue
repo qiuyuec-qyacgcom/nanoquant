@@ -5,7 +5,8 @@ import { publicConfig, type PublicConfig } from '../../api/public'
 const cfg = ref<PublicConfig | null>(null)
 
 const chain = [
-  { step: '行情', desc: '按 1m K 线计算 EMA / RSI / ATR / 量比 / 资金费率，合成方向分。' },
+  { step: '交易通道', desc: '凭证与接口先探活；通道不可用时本轮不开仓。' },
+  { step: '行情', desc: '按策略主周期 K 线计算 EMA / RSI / ATR / 量比 / 资金费率，合成方向分。' },
   { step: '信号', desc: '方向分与波动率、量能三重过滤，只有达标才进入下一关。' },
   { step: '风控闸门', desc: '权益、日内亏损、回撤、连亏、持仓数、冷却、交易时段逐项校验。' },
   { step: '仓位', desc: '风险预算反推名义额，再被保证金上限截断并按步进取整。' },
@@ -36,7 +37,7 @@ onMounted(async () => {
           <span class="tag" :class="cfg?.mode === 'live' ? 'tag-short' : 'tag-long'">
             {{ cfg?.mode === 'live' ? '实盘模式' : '模拟盘模式' }}
           </span>
-          <span class="tag tag-dim">FastAPI + SQLite</span>
+          <span class="tag tag-dim">Rust (axum) + SQLite</span>
           <span class="tag tag-dim">Vue 3 + ECharts</span>
         </div>
       </div>
@@ -65,7 +66,7 @@ onMounted(async () => {
           均不构成投资建议，也不承诺任何收益。
         </p>
         <p style="margin: 0 0 10px">
-          系统默认以模拟盘模式运行；切换到实盘需要管理员显式配置交易所密钥并二次确认。任何策略都可能失效，
+          新部署默认以模拟盘模式运行；切换到实盘需要管理员显式配置交易所密钥并二次确认。任何策略都可能失效，
           请自行评估风险并使用可承受损失的资金。
         </p>
         <p style="margin: 0" class="muted">

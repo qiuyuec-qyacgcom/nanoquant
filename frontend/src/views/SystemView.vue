@@ -37,6 +37,13 @@ const keyword = ref('')
 const levelFilter = ref('')
 const checking = ref(false)
 const core = ref<any>(null)
+/** 运行时探针：主循环阻塞与延迟分布，用于判断引擎是否被拖慢。 */
+const runtime = ref<any>(null)
+/** 引擎最近一轮的错误：诊断项全绿时，这一行才是真正的故障信号。 */
+const engineError = computed(() => {
+  const raw = info.value?.engine?.last_error || ''
+  return typeof raw === 'string' ? raw.trim() : ''
+})
 const testing = ref(false)
 const klines = ref<any>(null)
 
@@ -82,7 +89,7 @@ async function runDiagnostics() {
 }
 
 async function load() {
-  const [i, e, l, a, ar, sc, k] = await Promise.allSettled([
+  const [i, e, l, a, ar, sc, k, rt] = await Promise.allSettled([
     http.get('/system/info'),
     http.get('/system/events?limit=120'),
     http.get(`/system/logs?lines=300${keyword.value ? '&keyword=' + encodeURIComponent(keyword.value) : ''}`),
@@ -90,6 +97,7 @@ async function load() {
     http.get('/system/archives'),
     http.get('/system/exec-core'),
     http.get('/kline/status'),
+    http.get('/system/runtime'),
   ])
   if (i.status === 'fulfilled') info.value = i.value
   if (e.status === 'fulfilled') events.value = e.value.items
@@ -98,6 +106,7 @@ async function load() {
   if (ar.status === 'fulfilled') archives.value = ar.value.items || []
   if (sc.status === 'fulfilled') core.value = sc.value
   if (k.status === 'fulfilled') klines.value = k.value
+  if (rt.status === 'fulfilled') runtime.value = rt.value
 }
 
 async function selfTestCore() {
@@ -160,6 +169,10 @@ useSilentRefresh(load, 15000)
         </div>
       </div>
       <div class="panel-body">
+        <div v-if="engineError" class="diag-error" role="alert">
+          <strong>引擎最近一轮异常</strong>
+          <div class="mono" style="font-size: 11px; margin-top: 6px; white-space: normal">{{ engineError }}</div>
+        </div>
         <div class="grid g3" style="gap: 10px">
           <div v-for="c in diag?.checks || []" :key="c.name" class="panel panel-flat diag-card">
             <div class="panel-body diag-card-body">
@@ -395,11 +408,14 @@ useSilentRefresh(load, 15000)
         <div class="panel-hd"><span class="panel-title">运行环境</span></div>
         <div class="panel-body">
           <div class="kv-grid">
-            <div class="kv"><span>版本</span><span>{{ info?.app }} v{{ info?.version }}</span></div>
+            <div class="kv"><span>版本</span><span>v{{ info?.version || '—' }}</span></div>
             <div class="kv"><span>构建时间</span><span>{{ buildTimeText }}</span></div>
             <div class="kv"><span>平台</span><span>{{ info?.platform || '—' }}</span></div>
             <div class="kv"><span>启动时间</span><span>{{ timeStr(info?.started_at || 0) }}</span></div>
-            <div class="kv"><span>运行时长</span><span>{{ Math.floor((info?.uptime || 0) / 60) }} 分钟</span></div>
+            <div class="kv"><span>运行时长</span><span>{{ Math.floor((info?.uptime_sec || 0) / 60) }} 分钟</span></div>
+            <div class="kv"><span>主循环延迟 p99</span><span>{{ runtime?.loop_lag_ms?.p99 ?? '—' }} ms</span></div>
+            <div class="kv"><span>主循环阻塞</span><span>{{ runtime ? `>20ms ${runtime.blocked_over_20ms || 0} · >50ms ${runtime.blocked_over_50ms || 0}` : '—' }}</span></div>
+            <div class="kv"><span>GC</span><span>{{ runtime?.gc?.supported ? '启用' : '不适用（Rust 运行时）' }}</span></div>
             <div class="kv"><span>交易环境</span><span>{{ info?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网' }}</span></div>
             <div class="kv" style="grid-column: 1 / -1"><span>数据目录</span><span :title="info?.paths?.data">{{ info?.paths?.data || '—' }}</span></div>
           </div>
@@ -441,6 +457,17 @@ useSilentRefresh(load, 15000)
 <style scoped>
 .diag-card {
   min-width: 0;
+}
+/* 引擎异常横幅：诊断项全绿时，它承担「真正的故障在这里」的提示职责。 */
+.diag-error {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--down);
+  border-radius: 8px;
+  background: var(--down-soft);
+  color: var(--down);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .diag-card-body {
   padding: 12px;

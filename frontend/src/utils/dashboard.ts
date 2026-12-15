@@ -28,6 +28,15 @@ export function activeOrders<T extends { status?: string }>(orders: T[]): T[] {
   return orders.filter(isActiveOrder)
 }
 
+/**
+ * 在仓 / 上限的持仓上限：配置缺失时留空。
+ * 不用默认值冒充真实上限——线上曾把「上限 2」显示成「上限 1」，制造假超限告警。
+ */
+export function positionLimitText(account?: { max_positions?: number | null } | null): string {
+  const limit = Number(account?.max_positions)
+  return Number.isFinite(limit) && limit > 0 ? String(limit) : ''
+}
+
 export function distancePct(mark: number, trigger: number): number | null {
   if (!(mark > 0) || !(trigger > 0)) return null
   return Math.abs((trigger - mark) / mark) * 100
