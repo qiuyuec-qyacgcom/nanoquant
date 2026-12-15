@@ -528,6 +528,29 @@ fn summary_items(conn: &Connection, cutoff: i64, offset_sec: i64) -> Result<Vec<
         .map_err(|error| error.to_string())
 }
 
+/// canonical 口径全部记录数、最早与最新信号时间；用于页面标出数据实际覆盖范围。
+fn freshness_stats(conn: &Connection) -> Result<(i64, i64, i64), String> {
+    conn.query_row(
+        "WITH canonical AS ( \
+             SELECT sr.ts FROM shadow_records sr \
+             JOIN ( \
+                 SELECT MIN(id) AS id FROM shadow_records \
+                 WHERE method_version>=?1 AND leverage=?2 \
+                   AND params_hash LIKE ?3 ESCAPE '\\' \
+                 GROUP BY symbol, direction, ts \
+             ) picked ON picked.id = sr.id \
+         ) \
+         SELECT COUNT(*), COALESCE(MIN(ts),0), COALESCE(MAX(ts),0) FROM canonical",
+        rusqlite::params![
+            SHADOW_METHOD_VERSION,
+            CANONICAL_LEVERAGE,
+            CANONICAL_PARAMS_LIKE
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .map_err(|error| error.to_string())
+}
+
 async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Json<Value> {
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let offset_sec = timezone_offset_seconds(&db);
@@ -558,12 +581,18 @@ async fn summary(State(db): State<Db>, Query(query): Query<SummaryQuery>) -> Jso
             |row| row.get(0),
         )
         .unwrap_or(0);
+    let (records, earliest_ts, latest_ts) = freshness_stats(&conn).unwrap_or((0, 0, 0));
     Json(json!({
         "days": days,
         "coverage": {
             "candidate_symbols": candidate_symbols,
             "covered_symbols": covered_symbols,
-            "note": "canonical：sl2.00 + 8x，按 symbol+direction+ts 去重；仅本地策略周期缓存覆盖的标的参与重演，缺失缓存的标的自动跳过",
+            "note": "canonical：sl2.00 + 8x（固定标定口径，与实盘当前参数不同），按 symbol+direction+ts 去重；仅本地策略周期缓存覆盖的标的参与重演，缺失缓存的标的自动跳过",
+        },
+        "freshness": {
+            "records": records,
+            "earliest_ts": earliest_ts,
+            "latest_ts": latest_ts,
         },
         "items": items,
     }))
@@ -807,5 +836,17 @@ mod tests {
         assert!((row["loss_pct"].as_f64().unwrap() - 33.333).abs() < 0.01);
         assert!((row["ambiguous_pct"].as_f64().unwrap() - 25.0).abs() < 0.01);
         assert!((row["avg_roi"].as_f64().unwrap() - 2.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn freshness_stats_reports_canonical_span() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_table(&conn).unwrap();
+        insert_record(&conn, 1, "AAAUSDT", "long", 100, 8.0, "1h_tp2.50_sl2.00", "win", 10.0);
+        insert_record(&conn, 2, "AAAUSDT", "long", 100, 8.0, "1h_tp2.50_sl2.00", "win", 10.0);
+        insert_record(&conn, 3, "BBBUSDT", "short", 200, 8.0, "1h_tp2.50_sl2.00", "loss", -5.0);
+        insert_record(&conn, 4, "CCCUSDT", "short", 300, 16.0, "1h_tp2.50_sl2.00", "loss", -5.0);
+        insert_record(&conn, 5, "DDDUSDT", "long", 400, 8.0, "1h_tp2.50_sl1.60", "loss", -5.0);
+        assert_eq!(freshness_stats(&conn).unwrap(), (2, 100, 200));
     }
 }

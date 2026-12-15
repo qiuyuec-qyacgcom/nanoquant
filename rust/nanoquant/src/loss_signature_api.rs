@@ -1,5 +1,7 @@
 //! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -719,6 +721,43 @@ async fn reject_candidate(
     Ok(Json(json!({"ok": true})))
 }
 
+/// 近 N 天命中排行：附上条目当前状态，避免把已停用条目的历史命中当成仍在拦单。
+fn hit_stats(conn: &rusqlite::Connection, cutoff: i64) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT h.code, COUNT(*), AVG(h.actual_value), MAX(h.ts), \
+                    COALESCE(s.name,''), COALESCE(s.status,''), COALESCE(s.enabled,0) \
+             FROM loss_signature_hits h \
+             LEFT JOIN loss_signatures s ON s.code = h.code \
+             WHERE h.ts>=?1 GROUP BY h.code ORDER BY COUNT(*) DESC, h.code",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map([cutoff], |row| {
+            let code: String = row.get(0)?;
+            let hits: i64 = row.get(1)?;
+            let avg_value: Option<f64> = row.get(2)?;
+            let last_ts: i64 = row.get(3)?;
+            let name: String = row.get(4)?;
+            let status: String = row.get(5)?;
+            let enabled = row.get::<_, i64>(6)? != 0;
+            let active = status == "active" && enabled;
+            Ok(json!({
+                "code": code,
+                "hits": hits,
+                "avg_value": avg_value,
+                "last_ts": last_ts,
+                "name": name,
+                "status": status,
+                "enabled": enabled,
+                "active": active,
+            }))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Deserialize, Default)]
 struct HitsQuery {
     #[serde(default)]
@@ -760,24 +799,115 @@ async fn hits(
         .map_err(|error| internal(error.to_string()))?
         .flatten()
         .collect();
-    let mut stats_stmt = conn
-        .prepare(
-            "SELECT code,COUNT(*),AVG(actual_value) FROM loss_signature_hits \
-             WHERE ts>=?1 GROUP BY code ORDER BY COUNT(*) DESC",
-        )
-        .map_err(|error| internal(error.to_string()))?;
-    let stats: Vec<Value> = stats_stmt
-        .query_map([cutoff], |row| {
-            Ok(json!({
-                "code": row.get::<_, String>(0)?,
-                "hits": row.get::<_, i64>(1)?,
-                "avg_value": row.get::<_, Option<f64>>(2)?,
-            }))
-        })
-        .map_err(|error| internal(error.to_string()))?
-        .flatten()
-        .collect();
+    let stats = hit_stats(&conn, cutoff).map_err(internal)?;
     Ok(Json(json!({"days": days, "items": items, "stats": stats})))
+}
+
+fn parse_matched_codes(raw: &str) -> BTreeSet<String> {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 平仓后归因观察的统计口径：
+/// 只有至少一方命中库内判据时才构成「一致/不一致」；
+/// 双方都未命中的观察单独计数，不能把一致率抬成 100%。
+#[derive(Default)]
+struct ObservationStats {
+    total: i64,
+    with_engine_hit: i64,
+    with_ai_hit: i64,
+    both_empty: i64,
+    comparable: i64,
+    agreed: i64,
+    disagreed: i64,
+    verdicts: BTreeMap<String, i64>,
+}
+
+impl ObservationStats {
+    fn record(&mut self, verdict: &str, engine_raw: &str, ai_raw: &str) {
+        self.total += 1;
+        *self.verdicts.entry(verdict.to_string()).or_insert(0) += 1;
+        let engine = parse_matched_codes(engine_raw);
+        let ai = parse_matched_codes(ai_raw);
+        if !engine.is_empty() {
+            self.with_engine_hit += 1;
+        }
+        if !ai.is_empty() {
+            self.with_ai_hit += 1;
+        }
+        if engine.is_empty() && ai.is_empty() {
+            self.both_empty += 1;
+            return;
+        }
+        self.comparable += 1;
+        if engine == ai {
+            self.agreed += 1;
+        } else {
+            self.disagreed += 1;
+        }
+    }
+
+    fn to_json(&self, latest_ts: i64, window_latest_ts: i64) -> Value {
+        let agreement = (self.comparable > 0)
+            .then(|| (self.agreed as f64 / self.comparable as f64 * 10_000.0).round() / 100.0);
+        json!({
+            "verdicts": self.verdicts,
+            "total": self.total,
+            "with_engine_hit": self.with_engine_hit,
+            "with_ai_hit": self.with_ai_hit,
+            "both_empty": self.both_empty,
+            "comparable": self.comparable,
+            "agreed": self.agreed,
+            "disagreed": self.disagreed,
+            "ai_agreement_pct": agreement,
+            "latest_ts": latest_ts,
+            "window_latest_ts": window_latest_ts,
+        })
+    }
+}
+
+fn observation_stats(conn: &rusqlite::Connection, cutoff: i64) -> Result<Value, String> {
+    let mut stats = ObservationStats::default();
+    let mut window_latest_ts = 0_i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT verdict,engine_matched,ai_matched,ts \
+             FROM loss_signature_observations WHERE ts>=?1",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map([cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    for row in rows {
+        let (verdict, engine, ai, ts) = row.map_err(|error| error.to_string())?;
+        stats.record(&verdict, &engine, &ai);
+        if ts > window_latest_ts {
+            window_latest_ts = ts;
+        }
+    }
+    let latest_ts: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(ts),0) FROM loss_signature_observations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    Ok(stats.to_json(latest_ts, window_latest_ts))
 }
 
 #[derive(Deserialize, Default)]
@@ -823,36 +953,92 @@ async fn observations(
         .map_err(|error| internal(error.to_string()))?
         .flatten()
         .collect();
-    let mut stats_stmt = conn
-        .prepare(
-            "SELECT verdict,COUNT(*) FROM loss_signature_observations WHERE ts>=?1 GROUP BY verdict",
+    let stats = observation_stats(&conn, cutoff).map_err(internal)?;
+    Ok(Json(json!({"days": days, "items": items, "stats": stats})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn stats_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE loss_signatures(id INTEGER PRIMARY KEY, code TEXT, name TEXT, \
+             status TEXT, enabled INTEGER); \
+             CREATE TABLE loss_signature_hits(id INTEGER PRIMARY KEY, ts INTEGER, code TEXT, \
+             actual_value REAL); \
+             CREATE TABLE loss_signature_observations(id INTEGER PRIMARY KEY, ts INTEGER, \
+             verdict TEXT, engine_matched TEXT, ai_matched TEXT);",
         )
-        .map_err(|error| internal(error.to_string()))?;
-    let mut verdicts = serde_json::Map::new();
-    for row in stats_stmt
-        .query_map([cutoff], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(|error| internal(error.to_string()))?
-        .flatten()
-    {
-        verdicts.insert(row.0, json!(row.1));
+        .unwrap();
+        conn
     }
-    let (total, disagreements): (i64, i64) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(ai_disagreement),0) \
-             FROM loss_signature_observations WHERE ts>=?1",
-            [cutoff],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+
+    #[test]
+    fn hit_stats_marks_paused_signature_as_inactive() {
+        let conn = stats_conn();
+        conn.execute_batch(
+            "INSERT INTO loss_signatures VALUES(1,'S10','模型过度自信','active',1),\
+             (2,'S2','信号边际过薄','paused',0); \
+             INSERT INTO loss_signature_hits(ts,code,actual_value) \
+             VALUES(100,'S10',0.6),(101,'S10',0.7),(102,'S2',1.0);",
         )
-        .unwrap_or((0, 0));
-    Ok(Json(json!({
-        "days": days,
-        "items": items,
-        "stats": {
-            "verdicts": verdicts,
-            "total": total,
-            "ai_agreement_pct": if total > 0 { (1.0 - disagreements as f64 / total as f64) * 100.0 } else { 0.0 },
-        },
-    })))
+        .unwrap();
+        let stats = hit_stats(&conn, 0).unwrap();
+        assert_eq!(stats.len(), 2);
+        let s10 = stats.iter().find(|row| row["code"] == "S10").unwrap();
+        assert_eq!(s10["hits"], 2);
+        assert_eq!(s10["active"], true);
+        assert_eq!(s10["status"], "active");
+        assert_eq!(s10["last_ts"], 101);
+        let s2 = stats.iter().find(|row| row["code"] == "S2").unwrap();
+        assert_eq!(s2["hits"], 1);
+        assert_eq!(s2["active"], false);
+        assert_eq!(s2["status"], "paused");
+        assert_eq!(s2["name"], "信号边际过薄");
+    }
+
+    #[test]
+    fn observation_stats_exclude_both_empty_from_agreement() {
+        let conn = stats_conn();
+        conn.execute_batch(
+            "INSERT INTO loss_signature_observations(ts,verdict,engine_matched,ai_matched) VALUES \
+             (100,'new','[]','[]'), \
+             (101,'same','[\"S2\"]','[\"S2\"]'), \
+             (102,'new','[\"S10\"]','[]'), \
+             (103,'unknown','[]','[]');",
+        )
+        .unwrap();
+        let stats = observation_stats(&conn, 0).unwrap();
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["both_empty"], 2);
+        assert_eq!(stats["comparable"], 2);
+        assert_eq!(stats["agreed"], 1);
+        assert_eq!(stats["disagreed"], 1);
+        assert_eq!(stats["with_engine_hit"], 2);
+        assert_eq!(stats["with_ai_hit"], 1);
+        assert_eq!(stats["ai_agreement_pct"], 50.0);
+        assert_eq!(stats["latest_ts"], 103);
+        assert_eq!(stats["window_latest_ts"], 103);
+        assert_eq!(stats["verdicts"]["new"], 2);
+    }
+
+    #[test]
+    fn observation_stats_report_no_agreement_without_comparable_samples() {
+        let conn = stats_conn();
+        conn.execute_batch(
+            "INSERT INTO loss_signature_observations(ts,verdict,engine_matched,ai_matched) VALUES \
+             (100,'new','[]','[]'),(101,'unknown','[]','[]');",
+        )
+        .unwrap();
+        let stats = observation_stats(&conn, 0).unwrap();
+        assert_eq!(stats["comparable"], 0);
+        assert!(stats["ai_agreement_pct"].is_null());
+        let windowed = observation_stats(&conn, 200).unwrap();
+        assert_eq!(windowed["total"], 0);
+        assert_eq!(windowed["latest_ts"], 101, "窗口外也要报告最新观察时间");
+        assert_eq!(windowed["window_latest_ts"], 0);
+    }
 }

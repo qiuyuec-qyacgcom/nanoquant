@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { http } from '../api/client'
+import { freshnessInfo } from '../utils/freshness'
 import { timeStr } from '../utils/format'
+import {
+  activeEvidenceWarning,
+  agreementText,
+  evidenceOf,
+  hitRankItems,
+  scopeText,
+} from '../utils/lossSignature'
 
 interface Signature {
   id: number
@@ -61,7 +69,19 @@ const loading = ref(false)
 const error = ref('')
 
 const enabledCount = computed(() => signatures.value.filter((item) => item.enabled && item.status === 'active').length)
-const staleCount = computed(() => signatures.value.filter((item) => Boolean(item.evidence?.stale)).length)
+const staleCount = computed(() => signatures.value.filter((item) => evidenceOf(item).stale).length)
+const activeEvidenceWarnings = computed(() => activeEvidenceWarning(signatures.value))
+const hitRankings = computed(() => hitRankItems(hitsStats.value))
+const obsFreshness = computed(() => freshnessInfo(Number(observationStats.value?.latest_ts || 0)))
+const obsComparable = computed(() => Number(observationStats.value?.comparable ?? 0))
+const obsBothEmpty = computed(() => Number(observationStats.value?.both_empty ?? 0))
+const obsSmallSample = computed(() => obsComparable.value > 0 && obsComparable.value < 10)
+const obsWindowEmpty = computed(() => {
+  const latest = Number(observationStats.value?.latest_ts || 0)
+  const inWindow = Number(observationStats.value?.window_latest_ts || 0)
+  return latest > 0 && inWindow <= 0
+})
+const agreementLabel = computed(() => agreementText(observationStats.value))
 
 const STATUS_LABEL: Record<string, string> = {
   active: '生效',
@@ -206,15 +226,6 @@ function opText(operator: string) {
   return operator === 'lt' ? '<' : '>'
 }
 
-function scopeText(row: Signature) {
-  const parts: string[] = []
-  if (row.scope_side) parts.push(row.scope_side === 'long' ? '仅多' : '仅空')
-  if (row.scope_regime) parts.push(row.scope_regime)
-  if (row.scope_symbol) parts.push(row.scope_symbol)
-  if (row.scope_timeframe) parts.push(row.scope_timeframe)
-  return parts.length ? parts.join(' · ') : '全部'
-}
-
 function fmtPct(value: number | null | undefined) {
   return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)}%` : '—'
 }
@@ -255,10 +266,20 @@ onMounted(load)
         <div class="right">
           <span class="tag tag-dim">生效 {{ enabledCount }}</span>
           <span class="tag tag-short">失效提示 {{ staleCount }}</span>
+          <span
+            v-if="activeEvidenceWarnings.length"
+            class="tag tag-warn"
+            :title="`正在拦截实盘开仓但影子证据未达门槛：${activeEvidenceWarnings.join('、')}`"
+          >生效但证据不足 {{ activeEvidenceWarnings.length }}</span>
           <span class="tag tag-dim">待审 {{ pending }}</span>
           <span class="tag tag-dim">观察中 {{ watchingCount }}</span>
           <button class="btn btn-sm" :disabled="loading" @click="createSignature">新增条目</button>
           <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
+        </div>
+      </div>
+      <div v-if="activeEvidenceWarnings.length" class="panel-body" style="padding-bottom: 0">
+        <div class="note warn">
+          {{ activeEvidenceWarnings.join('、') }} 处于生效状态并会拦截实盘开仓，但影子证据未达有效性门槛（命中样本不足 20 或对照组不足 50）。证据不足不等于规则无效，是否停用需人工判断。
         </div>
       </div>
       <div v-if="error" class="panel-body"><div class="note down">{{ error }}</div></div>
@@ -279,11 +300,25 @@ onMounted(load)
               <td class="mono">{{ row.threshold }} {{ row.unit }}</td>
               <td class="mono">{{ scopeText(row) }}</td>
               <td class="mono">
-                n={{ row.evidence?.n ?? '--' }} · 亏损 {{ row.evidence?.loss_rate ?? '--' }}%
-                · 提升 {{ row.evidence?.lift_pp ?? '--' }}pp
-                <span v-if="row.evidence?.stale" class="tag tag-short" style="margin-left: 4px">stale</span>
+                <template v-if="evidenceOf(row).n !== null">
+                  n={{ evidenceOf(row).n }} · 亏损 {{ fmtPct(evidenceOf(row).loss_rate) }}
+                  · 对照 {{ fmtPct(evidenceOf(row).control_loss_rate) }}
+                  · 提升 {{ fmtLift(evidenceOf(row).lift_pp) }}
+                </template>
+                <span v-else class="muted">无影子证据</span>
+                <span v-if="evidenceOf(row).stale" class="tag tag-short" style="margin-left: 4px">stale</span>
+                <span
+                  v-else-if="evidenceOf(row).n !== null && !evidenceOf(row).valid"
+                  class="tag tag-warn"
+                  style="margin-left: 4px"
+                  :title="
+                    evidenceOf(row).hasShadow
+                      ? '影子样本或对照组不足门槛，证据不参与有效性判断，但规则仍会拦单'
+                      : '历史样本证据，尚未经过影子回测验证'
+                  "
+                >{{ evidenceOf(row).hasShadow ? '证据不足' : '未影子验证' }}</span>
               </td>
-              <td class="mono">{{ row.hits_7d }}</td>
+              <td class="mono" title="含条目停用前的历史命中；只有生效中的条目会产生新命中">{{ row.hits_7d }}</td>
               <td class="mono">
                 <template v-if="row.shadow.samples > 0">{{ row.shadow.samples }} 笔 / 亏 {{ row.shadow.loss_rate_pct.toFixed(1) }}%</template>
                 <template v-else>--</template>
@@ -375,10 +410,19 @@ onMounted(load)
 
     <div class="panel">
       <div class="panel-hd">
-        <span class="panel-title">平仓后归因观察 · 近 7 天</span>
-        <div class="right">
-          <span class="tag tag-dim">AI 一致率 {{ observationStats?.ai_agreement_pct?.toFixed?.(1) ?? '--' }}%</span>
-          <span class="tag tag-dim">总观察 {{ observationStats?.total ?? 0 }}</span>
+        <div class="stack" style="gap: 3px">
+          <span class="panel-title">平仓后归因观察 · 查询近 7 天</span>
+          <span class="hint">
+            一致率只统计至少一方命中库内判据的观察；引擎与 AI 命中集合完全相同才计为一致，双方都未命中单独计数、不计入一致率。
+          </span>
+        </div>
+        <div class="right" style="flex-wrap: wrap; gap: 6px">
+          <span class="tag" :class="obsFreshness.stale ? 'tag-warn' : 'tag-dim'">{{ obsFreshness.text }}</span>
+          <span class="tag tag-dim">总观察 {{ observationStats?.total ?? observations.length }}</span>
+          <span class="tag" :class="obsComparable > 0 ? 'tag-dim' : 'tag-warn'">AI 一致率 {{ agreementLabel }}</span>
+          <span v-if="obsSmallSample" class="tag tag-warn" title="可比样本不足 10 条，一致率仅供参考">样本少</span>
+          <span v-if="obsBothEmpty > 0" class="tag tag-dim" title="引擎与 AI 都没命中库内判据，不计入一致率">双方均无命中 {{ obsBothEmpty }}</span>
+          <span v-if="obsWindowEmpty" class="tag tag-warn">近 7 天无记录</span>
         </div>
       </div>
       <div class="panel-body" style="overflow: auto">
@@ -405,12 +449,36 @@ onMounted(load)
           </tbody>
         </table>
         <div class="hint" style="margin-top: 8px">
-          最近 7 天命中流水：{{ hits.length }} 条 · 判据排行：
-          <span v-for="item in hitsStats.slice(0, 5)" :key="item.code" class="mono" style="margin-right: 12px">
-            {{ item.code }}={{ item.hits }}
-          </span>
+          最近 7 天命中流水：{{ hits.length }} 条 · 判据排行（含停用前历史命中）：
+          <div class="hits-ranking">
+            <span
+              v-for="item in hitRankings"
+              :key="item.code"
+              class="tag"
+              :class="item.active ? 'tag-dim' : 'tag-warn'"
+              :title="
+                item.active
+                  ? `${item.code} ${item.name} 当前生效`
+                  : `${item.code} ${item.name} 已不在生效状态，此处为近 7 天历史命中，不会再产生新命中`
+              "
+            >
+              <span class="mono">{{ item.code }}</span>
+              <span class="mono">{{ item.hits }} 次</span>
+              <span v-if="!item.active">{{ item.statusLabel }}（历史）</span>
+            </span>
+            <span v-if="!hitRankings.length" class="muted">暂无命中</span>
+          </div>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.hits-ranking {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+</style>
