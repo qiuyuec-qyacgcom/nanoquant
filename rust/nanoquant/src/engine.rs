@@ -1644,14 +1644,21 @@ fn evaluate_admission(db: &Db) -> Value {
         }));
     }
     let tradeable = rows.iter().filter(|row| row["tradeable"] == true).count();
+    let all_tradeable = !rows.is_empty() && tradeable == rows.len();
     steps.push(step(
         "symbols",
         "可交易标的",
-        tradeable > 0,
-        if tradeable > 0 {
+        all_tradeable,
+        if all_tradeable {
             format!("{tradeable}/{} 个标的在当前权益下可下单", rows.len())
         } else if rows.is_empty() {
             "标的池为空".into()
+        } else if tradeable > 0 {
+            format!(
+                "{tradeable}/{} 个标的在当前权益下可下单；{} 个暂不可下单（详见下表）",
+                rows.len(),
+                rows.len() - tradeable
+            )
         } else {
             "当前权益不足以满足任何标的的最小名义额".into()
         },

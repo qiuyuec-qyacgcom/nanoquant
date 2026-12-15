@@ -835,6 +835,57 @@ async fn admission_uses_the_local_snapshot_and_marks_a_tradeable_symbol() {
 }
 
 #[tokio::test]
+async fn admission_score_drops_when_only_part_of_the_pool_is_tradeable() {
+    let db = control_db("nq-admission-partial.db");
+    {
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO trading_symbols VALUES('ETHUSDT',1,50,'0.01','0.001',100000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE engine_state SET value=?1 WHERE key='snapshot.demo'",
+            [json!({
+                "account": {"equity": 100, "available_balance": 80},
+                "markets": [
+                    {"symbol": "BTCUSDT", "mark_price": 100, "quote_volume": 100000000},
+                    {"symbol": "ETHUSDT", "mark_price": 100, "quote_volume": 100000000},
+                ]
+            })
+            .to_string()],
+        )
+        .unwrap();
+    }
+    let app = Router::new().nest("/api/v1", routes()).with_state(db);
+    let (status, body) = get(app, "/api/v1/engine/admission").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["tradeable_count"], 1);
+    assert!(body["can_open"].as_bool().unwrap(), "仍有可交易标的时可开仓");
+    assert!(body["score"].as_f64().unwrap() < 1.0, "部分标的不可交易时不能是 100%");
+    let symbols_step = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["key"] == "symbols")
+        .expect("准入检查必须有可交易标的项");
+    assert_eq!(symbols_step["ok"], json!(false), "{symbols_step}");
+    assert_eq!(symbols_step["level"], "warn", "不阻塞开仓但需提示");
+    assert!(
+        symbols_step["detail"]
+            .as_str()
+            .unwrap()
+            .contains("1/2 个标的"),
+        "{symbols_step}"
+    );
+    assert!(body["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|key| key == "symbols"));
+}
+
+#[tokio::test]
 async fn admission_blocks_when_signal_model_is_not_active() {
     let db = control_db("nq-admission-no-model.db");
     {

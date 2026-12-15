@@ -116,7 +116,7 @@ onMounted(load)
           </div>
         </div>
         <div class="row" style="gap: 18px">
-          <div class="metric">
+          <div class="metric" title="按 7 项前置检查的通过比例计算；可交易标的未全部满足时该项不计为通过">
             <span>体检得分</span>
             <span class="mono">{{ data ? (data.score * 100).toFixed(0) + '%' : '--' }}</span>
           </div>
