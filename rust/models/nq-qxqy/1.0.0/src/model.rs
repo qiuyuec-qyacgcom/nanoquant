@@ -159,6 +159,17 @@ pub fn evaluate_factors_with_params(
     context: &Context,
     params: &MetaParams,
 ) -> Vec<FactorScore> {
+    evaluate_factors_with_vol_rank(symbol, context, params, None)
+}
+
+/// 同 `evaluate_factors_with_params`，可临时覆盖单标的的 `vol_rank`
+/// （统一证据路径从 extras 注入时避免克隆整张 `Context`）。
+pub(crate) fn evaluate_factors_with_vol_rank(
+    symbol: &SymbolFeatures,
+    context: &Context,
+    params: &MetaParams,
+    vol_rank_override: Option<f64>,
+) -> Vec<FactorScore> {
     let bars = &symbol.candles_1h;
     // 各因子共用同一份收盘价与常用指标，避免逐因子重复分配与重算；
     // 各指标的计算顺序与原逐因子实现一致，结果逐位相同。
@@ -178,6 +189,7 @@ pub fn evaluate_factors_with_params(
         adx14,
         donchian20,
         momentum,
+        vol_rank_override,
     )
 }
 
@@ -213,6 +225,7 @@ pub(crate) fn evaluate_symbol_with_params(
         adx14,
         donchian20,
         momentum,
+        None,
     );
     (regime, atr, factors)
 }
@@ -228,6 +241,7 @@ fn factors_from(
     adx14: Option<f64>,
     donchian20: Option<f64>,
     momentum: Option<f64>,
+    vol_rank_override: Option<f64>,
 ) -> Vec<FactorScore> {
     let mut factors = Vec::with_capacity(8);
     if let Some(factor) = trend(
@@ -245,7 +259,7 @@ fn factors_from(
     if let Some(factor) = mean_reversion(symbol, closing, atr, adx14, donchian20) {
         factors.push(factor);
     }
-    if let Some(factor) = cross_section(symbol, context) {
+    if let Some(factor) = cross_section(symbol, context, vol_rank_override) {
         factors.push(factor);
     }
     if let Some(factor) = breakout(symbol, closing, donchian20) {
@@ -399,7 +413,11 @@ fn carry(symbol: &SymbolFeatures, result_24h: Option<f64>) -> Option<FactorScore
     (score.abs() >= 0.05).then(|| FactorScore::new("carry_funding", score, weight))
 }
 
-fn cross_section(symbol: &SymbolFeatures, context: &Context) -> Option<FactorScore> {
+fn cross_section(
+    symbol: &SymbolFeatures,
+    context: &Context,
+    vol_rank_override: Option<f64>,
+) -> Option<FactorScore> {
     let rank = symbol.cross_section_rank?;
     if context.universe < 10 {
         return None;
@@ -411,7 +429,10 @@ fn cross_section(symbol: &SymbolFeatures, context: &Context) -> Option<FactorSco
     let result_24h = context.returns_24h.get(&symbol.symbol).copied()?;
     let atr = context.atr_24h.get(&symbol.symbol).copied()?;
     let rank_score = (rank - 0.5) * 2.0;
-    let low_vol = 0.5 - context.vol_rank.get(&symbol.symbol).copied().unwrap_or(0.5);
+    let low_vol = 0.5
+        - vol_rank_override
+            .or_else(|| context.vol_rank.get(&symbol.symbol).copied())
+            .unwrap_or(0.5);
     let residual_score = match context.btc_return_24h {
         Some(btc) if btc.is_finite() => ((result_24h - btc) / atr.max(0.5) * 0.4).clamp(-1.0, 1.0),
         _ => 0.0,

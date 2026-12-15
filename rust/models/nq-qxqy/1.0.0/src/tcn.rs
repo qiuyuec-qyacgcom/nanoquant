@@ -8,8 +8,20 @@ use crate::weights::{Conv1dWeights, EncoderWeights, HeadWeights, MlpWeights, Nor
 /// 通道主序的因果卷积：输入 `in_ch × time`，输出 `out_ch × time`。
 ///
 /// 逐 `(输出通道, 输入通道, kernel)` 在时间轴上做乘加；每个输出元素的累加顺序与逐点实现一致
-/// （偏置 → 输入通道 → kernel），结果逐位相同，但内层循环连续、可向量化。
+/// （偏置 → 输入通道 → kernel），结果逐位相同。AVX2 路径只在时间维度上并行，
+/// 每个输出元素仍按相同顺序执行单精度乘、加，不做 FMA 融合。
 fn conv_causal_flat(input: &[f32], time: usize, weights: &Conv1dWeights) -> Vec<f32> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: 上面已确认 CPU 支持 AVX2。
+            return unsafe { conv_causal_flat_avx2(input, time, weights) };
+        }
+    }
+    conv_causal_flat_scalar(input, time, weights)
+}
+
+fn conv_causal_flat_scalar(input: &[f32], time: usize, weights: &Conv1dWeights) -> Vec<f32> {
     let in_ch = weights.in_channels;
     let out_ch = weights.out_channels;
     let kernel = weights.kernel;
@@ -37,6 +49,121 @@ fn conv_causal_flat(input: &[f32], time: usize, weights: &Conv1dWeights) -> Vec<
                     *out += *inp * weight;
                 }
             }
+        }
+    }
+    output
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn conv_causal_flat_avx2(
+    input: &[f32],
+    time: usize,
+    weights: &Conv1dWeights,
+) -> Vec<f32> {
+    use std::arch::x86_64::*;
+    let in_ch = weights.in_channels;
+    let out_ch = weights.out_channels;
+    let kernel = weights.kernel;
+    let dilation = weights.dilation;
+    let mut output = vec![0.0f32; out_ch * time];
+    if time == 0 || input.len() < in_ch * time {
+        return output;
+    }
+    // 每个通道前置 max_lag 个 0，使因果偏移在时间 0 附近也能按连续向量读取；
+    // 仅影响 t < lag 的输出（对应项原本不加），之后用精确路径可复现。
+    let max_lag = (kernel.saturating_sub(1)) * dilation;
+    let stride = time + max_lag;
+    let mut padded = vec![0.0f32; in_ch * stride];
+    for in_index in 0..in_ch {
+        std::ptr::copy_nonoverlapping(
+            input.as_ptr().add(in_index * time),
+            padded.as_mut_ptr().add(in_index * stride + max_lag),
+            time,
+        );
+    }
+    let padded_ptr = padded.as_ptr();
+    let output_ptr = output.as_mut_ptr();
+    for out_index in 0..out_ch {
+        let bias = weights.bias[out_index];
+        let bias_vec = _mm256_set1_ps(bias);
+        let row_ptr = output_ptr.add(out_index * time);
+        let weight_base = out_index * in_ch * kernel;
+        let mut base = 0usize;
+        // 每块 8 个向量（64 个时间点）常驻寄存器累加，避免写回再读的依赖。
+        while base + 64 <= time {
+            let mut a0 = bias_vec;
+            let mut a1 = bias_vec;
+            let mut a2 = bias_vec;
+            let mut a3 = bias_vec;
+            let mut a4 = bias_vec;
+            let mut a5 = bias_vec;
+            let mut a6 = bias_vec;
+            let mut a7 = bias_vec;
+            for in_index in 0..in_ch {
+                let channel = padded_ptr.add(in_index * stride);
+                let weight_offset = weight_base + in_index * kernel;
+                for kernel_index in 0..kernel {
+                    let lag = (kernel - 1 - kernel_index) * dilation;
+                    let weight = *weights.weight.get_unchecked(weight_offset + kernel_index);
+                    let w = _mm256_set1_ps(weight);
+                    let src = channel.add(base + max_lag - lag);
+                    a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(src), w));
+                    a1 = _mm256_add_ps(
+                        a1,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(8)), w),
+                    );
+                    a2 = _mm256_add_ps(
+                        a2,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(16)), w),
+                    );
+                    a3 = _mm256_add_ps(
+                        a3,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(24)), w),
+                    );
+                    a4 = _mm256_add_ps(
+                        a4,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(32)), w),
+                    );
+                    a5 = _mm256_add_ps(
+                        a5,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(40)), w),
+                    );
+                    a6 = _mm256_add_ps(
+                        a6,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(48)), w),
+                    );
+                    a7 = _mm256_add_ps(
+                        a7,
+                        _mm256_mul_ps(_mm256_loadu_ps(src.add(56)), w),
+                    );
+                }
+            }
+            _mm256_storeu_ps(row_ptr.add(base), a0);
+            _mm256_storeu_ps(row_ptr.add(base + 8), a1);
+            _mm256_storeu_ps(row_ptr.add(base + 16), a2);
+            _mm256_storeu_ps(row_ptr.add(base + 24), a3);
+            _mm256_storeu_ps(row_ptr.add(base + 32), a4);
+            _mm256_storeu_ps(row_ptr.add(base + 40), a5);
+            _mm256_storeu_ps(row_ptr.add(base + 48), a6);
+            _mm256_storeu_ps(row_ptr.add(base + 56), a7);
+            base += 64;
+        }
+        // 尾部不足 64 个时间点：逐点按相同累加顺序计算。
+        for t in base..time {
+            let mut value = bias;
+            for in_index in 0..in_ch {
+                let weight_offset = weight_base + in_index * kernel;
+                for kernel_index in 0..kernel {
+                    let lag = (kernel - 1 - kernel_index) * dilation;
+                    if lag >= time || t < lag {
+                        continue;
+                    }
+                    let weight = *weights.weight.get_unchecked(weight_offset + kernel_index);
+                    value += *input.as_ptr().add(in_index * time + t - lag) * weight;
+                }
+            }
+            *row_ptr.add(t) = value;
         }
     }
     output
@@ -322,6 +449,34 @@ mod tests {
         let after = conv1d_causal(&changed, &weights);
         for time in 0..7 {
             assert_eq!(before[time], after[time], "time {time} 不应受未来影响");
+        }
+    }
+
+    #[test]
+    fn optimized_conv_matches_scalar_bitwise() {
+        for &(kernel, dilation) in &[(1usize, 1usize), (3, 1), (3, 2), (3, 8)] {
+            for &time in &[1usize, 7, 8, 16, 32, 63, 64, 65, 127, 128, 130, 200] {
+                let mut weights = conv(5, 4, kernel, dilation);
+                for (index, value) in weights.weight.iter_mut().enumerate() {
+                    *value = ((index % 17) as f32 - 8.0) * 0.03;
+                }
+                for (index, value) in weights.bias.iter_mut().enumerate() {
+                    *value = (index as f32 - 1.5) * 0.2;
+                }
+                let input: Vec<f32> = (0..5 * time)
+                    .map(|index| ((index % 29) as f32 - 14.0) * 0.05)
+                    .collect();
+                let expected = conv_causal_flat_scalar(&input, time, &weights);
+                let actual = conv_causal_flat(&input, time, &weights);
+                assert_eq!(expected.len(), actual.len());
+                assert!(
+                    expected
+                        .iter()
+                        .zip(actual.iter())
+                        .all(|(left, right)| left.to_bits() == right.to_bits()),
+                    "kernel={kernel} dilation={dilation} time={time} 结果须逐位一致"
+                );
+            }
         }
     }
 

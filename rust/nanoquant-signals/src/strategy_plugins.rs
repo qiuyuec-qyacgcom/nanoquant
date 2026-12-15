@@ -120,21 +120,50 @@ impl EvidencePlugin for StrategyEnsemblePlugin {
         input: &PluginInput<'_>,
         params: &PluginParams,
     ) -> Vec<(String, PluginOutput)> {
-        let cfg = config_from_params(params);
+        let cfg = cached_config(params);
         let strategy_input = to_strategy_input(input);
         let signals = entry_strategies::evaluate(&strategy_input, &cfg);
+        let mut by_kind: [Option<&StrategySignal>; 16] = [None; 16];
+        for signal in &signals {
+            by_kind[signal.strategy.slot()] = Some(signal);
+        }
+        let names = evidence_names_cached();
         EVIDENCE_STRATEGIES
             .iter()
-            .map(|kind| {
-                let output = signals
-                    .iter()
-                    .find(|signal| signal.strategy == *kind)
+            .enumerate()
+            .map(|(index, kind)| {
+                let output = by_kind[kind.slot()]
                     .map(to_output)
                     .unwrap_or_else(|| PluginOutput::neutral("未触发"));
-                (evidence_name(*kind), output)
+                (names[index].clone(), output)
             })
             .collect()
     }
+}
+
+fn evidence_names_cached() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(evidence_names)
+}
+
+/// 策略证据配置只依赖插件参数：按参数缓存，避免每个标的每轮重新解析配置 JSON。
+type StrategyConfigCache =
+    std::sync::Mutex<Option<(PluginParams, std::sync::Arc<EnsembleConfig>)>>;
+
+fn cached_config(params: &PluginParams) -> std::sync::Arc<EnsembleConfig> {
+    static CACHE: std::sync::OnceLock<StrategyConfigCache> = std::sync::OnceLock::new();
+    let mut guard = CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_params, cfg)) = guard.as_ref() {
+        if cached_params == params {
+            return std::sync::Arc::clone(cfg);
+        }
+    }
+    let cfg = std::sync::Arc::new(config_from_params(params));
+    *guard = Some((params.clone(), std::sync::Arc::clone(&cfg)));
+    cfg
 }
 
 fn to_output(signal: &StrategySignal) -> PluginOutput {

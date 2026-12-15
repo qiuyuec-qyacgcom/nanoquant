@@ -303,7 +303,8 @@ pub fn combine_with(
     let mut used = 0.0;
     let mut positive = 0.0;
     let mut negative = 0.0;
-    let mut output = Vec::new();
+    let mut selected: [Option<(&'static str, f64)>; 8] = [None; 8];
+    let mut selected_len = 0usize;
     for (name, weight) in weights {
         let Some(factor) = factors.iter().find(|factor| factor.name == name) else {
             continue;
@@ -319,7 +320,8 @@ pub fn combine_with(
         } else {
             negative += effective;
         }
-        output.push((name.to_string(), (factor.score * 100.0).round() / 100.0));
+        selected[selected_len] = Some((name, (factor.score * 100.0).round() / 100.0));
+        selected_len += 1;
     }
     if used <= 0.0 {
         return None;
@@ -357,7 +359,11 @@ pub fn combine_with(
         edge_bps,
         stop_pct,
         invalidation,
-        factors: output,
+        factors: selected[..selected_len]
+            .iter()
+            .filter_map(|item| *item)
+            .map(|(name, score)| (name.to_string(), score))
+            .collect(),
     })
 }
 
@@ -381,18 +387,27 @@ pub fn signal(symbol: &str, decision: &Decision) -> Signal {
 }
 
 pub fn signal_with(params: &MetaParams, symbol: &str, decision: &Decision) -> Signal {
+    signal_with_horizon(params, params.horizon_bars, symbol, decision.clone())
+}
+
+/// 组装最终信号并消费决策，避免克隆 `factor_scores`；`horizon_bars` 可由调用方按周期覆盖。
+pub fn signal_with_horizon(
+    params: &MetaParams,
+    horizon_bars: i64,
+    symbol: &str,
+    decision: Decision,
+) -> Signal {
     Signal {
         symbol: symbol.to_string(),
         action: decision.action,
         score: decision.score,
         expected_edge_bps: decision.edge_bps,
-        horizon_bars: params.horizon_bars,
+        horizon_bars,
         max_hold_minutes: params.max_hold_minutes,
-        // 启发式决策没有方向概率；止损距离只来自配置几何，不含任何具体价格。
         direction_probs: [0.0; 3],
         direction_strength: 0,
         stop_atr_band: [params.stop_atr_multiple, params.stop_atr_multiple],
-        factor_scores: decision.factors.clone(),
+        factor_scores: decision.factors,
         plan_band: None,
     }
 }

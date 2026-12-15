@@ -15,7 +15,7 @@ use nanoquant_signals::strategy_plugins::StrategyEnsemblePlugin;
 use nanoquant_signals::{candle_metrics, CandleSnapshot};
 
 use crate::meta::{MetaParams, FACTOR_ORDER};
-use crate::model::{evaluate_factors_with_params, Context};
+use crate::model::{evaluate_factors_with_vol_rank, Context};
 use crate::timeframe::{atr_to_24h_scale, bars_for_24h, infer_interval_ms};
 
 /// 单标的证据可用的最大 K 线根数（策略回看上限为 500 根）。
@@ -39,19 +39,28 @@ pub struct EvidenceEngine {
     registry: PluginRegistry,
     meta: MetaParams,
     plugin_params: PluginParams,
+    names: Vec<String>,
 }
 
 impl EvidenceEngine {
+    fn collect_names(registry: &PluginRegistry) -> Vec<String> {
+        let mut names = factor_evidence_names();
+        names.extend(registry.outputs());
+        names
+    }
+
     /// 内置引擎：8 因子 + 14 策略。
     pub fn builtin(meta: MetaParams) -> Self {
         let mut registry = PluginRegistry::new();
         registry
             .register(Box::new(StrategyEnsemblePlugin))
             .expect("内置策略插件注册");
+        let names = Self::collect_names(&registry);
         Self {
             registry,
             meta,
             plugin_params: PluginParams::new(),
+            names,
         }
     }
 
@@ -61,12 +70,14 @@ impl EvidenceEngine {
         for plugin in spec.into_plugins() {
             engine.registry.register(plugin)?;
         }
+        engine.names = Self::collect_names(&engine.registry);
         Ok(engine)
     }
 
     /// 追加一个自定义插件（Rust 实现的快捷入口）。
     pub fn with_plugin(mut self, plugin: Box<dyn EvidencePlugin>) -> Result<Self, String> {
         self.registry.register(plugin)?;
+        self.names = Self::collect_names(&self.registry);
         Ok(self)
     }
 
@@ -80,9 +91,7 @@ impl EvidenceEngine {
 
     /// 全部证据名：8 因子在前，随后是注册表顺序。
     pub fn names(&self) -> Vec<String> {
-        let mut names = factor_evidence_names();
-        names.extend(self.registry.outputs());
-        names
+        self.names.clone()
     }
 
     /// 权重需要的证据名中，本引擎产不出的那些（升序、去重）。
@@ -93,11 +102,10 @@ impl EvidenceEngine {
         let Some(evidence) = weights.evidence.as_ref() else {
             return Vec::new();
         };
-        let available: std::collections::HashSet<String> = self.names().into_iter().collect();
         let mut missing: Vec<String> = evidence
             .names
             .iter()
-            .filter(|name| !available.contains(*name))
+            .filter(|name| !self.names.iter().any(|available| available == *name))
             .cloned()
             .collect();
         missing.sort();
@@ -106,7 +114,18 @@ impl EvidenceEngine {
     }
 
     /// 对整帧求证据：`标的 → 证据名 → 输出`。未产出的证据不会出现在表里。
-    pub fn evaluate_frame(&self, frame: &FeatureFrame) -> BTreeMap<String, BTreeMap<String, PluginOutput>> {
+    pub fn evaluate_frame(
+        &self,
+        frame: &FeatureFrame,
+    ) -> BTreeMap<String, BTreeMap<String, PluginOutput>> {
+        self.evaluate_frame_with_threads(frame, thread_count(frame.symbols.len()))
+    }
+
+    pub(crate) fn evaluate_frame_with_threads(
+        &self,
+        frame: &FeatureFrame,
+        threads: usize,
+    ) -> BTreeMap<String, BTreeMap<String, PluginOutput>> {
         let mut context = Context::build(&frame.symbols, frame.market.btc_return_24h);
         // 帧内标的数只是本帧实际携带的符号数；真实 universe 以 market.universe_size 为准，
         // 否则训练导出用的单标的帧会让截面因子永远不可用。
@@ -116,41 +135,57 @@ impl EvidenceEngine {
         let market_extras = frame.extras.get(MARKET_EXTRAS_KEY).cloned().unwrap_or_default();
         let empty = BTreeMap::new();
         let derived = FrameDerived::build(frame, &context, &market_extras);
-        // 标的之间互不依赖：按 CPU 核数并行（NQ_MODEL_THREADS 可覆盖），结果按标的顺序合并，逐位确定。
-        let threads = thread_count(frame.symbols.len());
+        let threads = threads.max(1).min(frame.symbols.len().max(1));
+        if threads <= 1 {
+            let mut out = BTreeMap::new();
+            for symbol in &frame.symbols {
+                let (name, map) = self.evaluate_symbol(
+                    symbol,
+                    frame,
+                    &context,
+                    &market_extras,
+                    &empty,
+                    &derived,
+                );
+                out.insert(name, map);
+            }
+            return out;
+        }
+        // 标的之间互不依赖：按线程数并行，结果按标的顺序合并，逐位确定。
         let chunk_size = frame.symbols.len().div_ceil(threads).max(1);
         let engine = &*self;
         let context_ref = &context;
         let market_extras_ref = &market_extras;
         let empty_ref = &empty;
         let derived_ref = &derived;
-        let chunks: Vec<Vec<(String, BTreeMap<String, PluginOutput>)>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = frame
-                .symbols
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|symbol| {
-                                engine.evaluate_symbol(
-                                    symbol,
-                                    frame,
-                                    context_ref,
-                                    market_extras_ref,
-                                    empty_ref,
-                                    derived_ref,
-                                )
-                            })
-                            .collect::<Vec<_>>()
+        let chunks: Vec<Vec<(String, BTreeMap<String, PluginOutput>)>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = frame
+                    .symbols
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|symbol| {
+                                    engine.evaluate_symbol(
+                                        symbol,
+                                        frame,
+                                        context_ref,
+                                        market_extras_ref,
+                                        empty_ref,
+                                        derived_ref,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
                     })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("证据线程异常"))
-                .collect()
-        });
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("证据线程异常"))
+                    .collect()
+            });
         let mut out = BTreeMap::new();
         for chunk in chunks {
             for (symbol, map) in chunk {
@@ -202,11 +237,11 @@ impl EvidenceEngine {
         for (name, output) in self.registry.evaluate(&input, &self.plugin_params) {
             map.insert(name, output);
         }
-        let mut symbol_context = context.clone();
-        if let Some(rank) = extras.get("vol_rank").filter(|value| value.is_finite()) {
-            symbol_context.vol_rank.insert(symbol.symbol.clone(), *rank);
-        }
-        for factor in evaluate_factors_with_params(symbol, &symbol_context, &self.meta) {
+        let vol_rank_override = extras
+            .get("vol_rank")
+            .copied()
+            .filter(|value| value.is_finite());
+        for factor in evaluate_factors_with_vol_rank(symbol, context, &self.meta, vol_rank_override) {
             map.insert(
                 factor_evidence_name(factor.name),
                 PluginOutput::new(factor.score, factor.weight, "内置因子")
@@ -219,10 +254,13 @@ impl EvidenceEngine {
 
 /// 并行线程数：默认按可用核数，上限为标的数；`NQ_MODEL_THREADS` 可覆盖（基准测试用）。
 pub(crate) fn thread_count(symbols: usize) -> usize {
-    let configured = std::env::var("NQ_MODEL_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0);
+    static CONFIGURED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let configured = *CONFIGURED.get_or_init(|| {
+        std::env::var("NQ_MODEL_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+    });
     configured
         .unwrap_or_else(|| {
             std::thread::available_parallelism()

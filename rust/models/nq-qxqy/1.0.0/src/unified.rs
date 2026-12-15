@@ -67,10 +67,30 @@ pub fn forward(
     weights: &EvidenceWeights,
     horizon_bars: f32,
 ) -> ThinkingOutput {
+    forward_from(
+        seq_embedding,
+        ctx_embedding,
+        |index| evidence.get(index),
+        weights,
+        horizon_bars,
+    )
+}
+
+/// 与 `forward` 逐位一致，但按需取证据，避免调用方为每个标的克隆整份证据链。
+fn forward_from<'a, F>(
+    seq_embedding: &[f32],
+    ctx_embedding: &[f32],
+    evidence: F,
+    weights: &EvidenceWeights,
+    horizon_bars: f32,
+) -> ThinkingOutput
+where
+    F: Fn(usize) -> Option<&'a PluginOutput>,
+{
     let count = weights.names.len();
     let mut flat = Vec::with_capacity(count * 2);
     for index in 0..count {
-        let output = evidence.get(index);
+        let output = evidence(index);
         let opinion = output.is_some_and(PluginOutput::has_opinion);
         let (score, confidence) = match output {
             Some(output) if opinion => (output.score as f32, output.confidence as f32),
@@ -90,7 +110,7 @@ pub fn forward(
     let mut weighted = 0.0f32;
     let mut signed = 0.0f32;
     for (index, weight) in attention.iter().enumerate().take(count) {
-        let Some(output) = evidence.get(index) else {
+        let Some(output) = evidence(index) else {
             continue;
         };
         if !output.has_opinion() {
@@ -183,7 +203,41 @@ pub fn evaluate_frame_unified(
     weights: &Weights,
     engine: &EvidenceEngine,
 ) -> Result<SignalBatch, ModelError> {
-    frame.validate()?;
+    let threads = crate::evidence::thread_count(frame.symbols.len());
+    evaluate_frame_unified_with_threads(frame, params, weights, engine, threads)
+}
+
+pub(crate) fn evaluate_frame_unified_with_threads(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: &Weights,
+    engine: &EvidenceEngine,
+    threads: usize,
+) -> Result<SignalBatch, ModelError> {
+    evaluate_frame_unified_inner(frame, params, weights, engine, threads, true)
+}
+
+pub(crate) fn evaluate_frame_unified_with_threads_prevalidated(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: &Weights,
+    engine: &EvidenceEngine,
+    threads: usize,
+) -> Result<SignalBatch, ModelError> {
+    evaluate_frame_unified_inner(frame, params, weights, engine, threads, false)
+}
+
+fn evaluate_frame_unified_inner(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: &Weights,
+    engine: &EvidenceEngine,
+    threads: usize,
+    validate: bool,
+) -> Result<SignalBatch, ModelError> {
+    if validate {
+        frame.validate()?;
+    }
     let evidence_weights = weights
         .evidence
         .as_ref()
@@ -196,9 +250,29 @@ pub fn evaluate_frame_unified(
             missing.join(", ")
         )));
     }
-    let evidence_map = engine.evaluate_frame(frame);
-    // 标的之间互不依赖：按 CPU 核数并行（NQ_MODEL_THREADS 可覆盖），结果按标的顺序合并，逐位确定。
-    let threads = crate::evidence::thread_count(frame.symbols.len());
+    let evidence_map = engine.evaluate_frame_with_threads(frame, threads);
+    let threads = threads.max(1).min(frame.symbols.len().max(1));
+    if threads <= 1 {
+        let mut signals = Vec::new();
+        for symbol in &frame.symbols {
+            if let Some(signal) = process_symbol(
+                symbol,
+                frame,
+                params,
+                weights,
+                evidence_weights,
+                &evidence_map,
+            )? {
+                signals.push(signal);
+            }
+        }
+        return Ok(SignalBatch {
+            as_of: frame.as_of,
+            model_version: crate::MODEL_VERSION.to_string(),
+            signals,
+        });
+    }
+    // 标的之间互不依赖：按线程数并行，结果按标的顺序合并，逐位确定。
     let chunk_size = frame.symbols.len().div_ceil(threads).max(1);
     let evidence_map_ref = &evidence_map;
     let chunks: Vec<Result<Vec<Signal>, ModelError>> = std::thread::scope(|scope| {
@@ -268,23 +342,18 @@ fn process_symbol(
     let (seq_embedding, ctx_embedding) = embeddings(weights, &sequence_input, &context_input);
 
     let per_symbol = evidence_map.get(&symbol.symbol);
-    let evidence: Vec<PluginOutput> = evidence_weights
-        .names
-        .iter()
-        .map(|name| {
-            per_symbol
-                .and_then(|map| map.get(name))
-                .cloned()
-                .unwrap_or_else(|| PluginOutput::unavailable("无证据"))
-        })
-        .collect();
-    let mut symbol_params = params.clone();
-    symbol_params.horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
-    let horizon = symbol_params.horizon_bars.max(1);
-    let output = forward(
+    let horizon = timeframe::scale_horizon_bars(params.horizon_bars, interval).max(1);
+    let output = forward_from(
         &seq_embedding,
         &ctx_embedding,
-        &evidence,
+        |index| {
+            per_symbol.and_then(|map| {
+                evidence_weights
+                    .names
+                    .get(index)
+                    .and_then(|name| map.get(name))
+            })
+        },
         evidence_weights,
         horizon as f32,
     );
@@ -426,8 +495,11 @@ fn process_symbol(
         }
     }
     for (index, name) in evidence_weights.names.iter().enumerate() {
-        let item = &evidence[index];
-        let masked = if item.has_opinion() { item.score } else { 0.0 };
+        let masked = per_symbol
+            .and_then(|map| map.get(name))
+            .filter(|item| item.has_opinion())
+            .map(|item| item.score)
+            .unwrap_or(0.0);
         factor_scores.push((format!("ev.{name}"), masked.clamp(-1.0, 1.0)));
         let attention = output.attention.get(index).copied().unwrap_or(0.0) as f64;
         factor_scores.push((format!("att.{name}"), attention.clamp(0.0, 1.0)));
@@ -469,8 +541,8 @@ fn process_symbol(
         action,
         score,
         expected_edge_bps,
-        horizon_bars: symbol_params.horizon_bars,
-        max_hold_minutes: symbol_params.max_hold_minutes,
+        horizon_bars: horizon,
+        max_hold_minutes: params.max_hold_minutes,
         direction_probs: [p_up, p_down, p_flat],
         direction_strength: meta::direction_strength(p_up, p_down),
         stop_atr_band,

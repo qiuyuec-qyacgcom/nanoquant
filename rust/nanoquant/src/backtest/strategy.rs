@@ -164,6 +164,7 @@ pub(crate) fn evaluate_frame_routed(
 }
 
 /// 只支持内置 1.0.0 模型；未知版本直接失败，避免回测结果贴错版本号。
+#[cfg(test)]
 fn evaluate_model(
     version: &str,
     frame: &FeatureFrame,
@@ -346,22 +347,75 @@ pub(crate) fn model_signals_at(
 /// 并行生成信号时这把锁会把 16 个线程串起来。批量路径只解析一次。
 pub(crate) struct PreparedModel {
     weights: Option<Arc<Weights>>,
-    plugins: Option<std::path::PathBuf>,
+    meta: nq_qxqy::meta::MetaParams,
+    engine: Option<nq_qxqy::evidence::EvidenceEngine>,
 }
 
 pub(crate) fn prepare_model(config: &RunConfig) -> Result<PreparedModel, String> {
+    let meta = nq_qxqy::meta::MetaParams::from_map(&config.model_params);
     match config.model_weights_path.as_deref() {
         Some(path) => {
             let (weights, plugins, _fingerprint) = load_weights(path)?;
+            // 证据引擎与插件声明只依赖权重与参数，整批构建一次，避免每个 as_of 轮次重复解析。
+            let engine = if weights.evidence.is_some() {
+                let mut engine = match &plugins {
+                    Some(path) => {
+                        let text = std::fs::read_to_string(path).map_err(|error| {
+                            format!("读取插件声明 {} 失败: {error}", path.display())
+                        })?;
+                        let spec =
+                            nanoquant_signals::declarative::DeclarativeSpec::from_json(&text)?;
+                        nq_qxqy::evidence::EvidenceEngine::with_declarative(meta.clone(), spec)?
+                    }
+                    None => nq_qxqy::evidence::EvidenceEngine::builtin(meta.clone()),
+                };
+                engine.set_plugin_params(config.model_params.clone());
+                Some(engine)
+            } else {
+                None
+            };
             Ok(PreparedModel {
                 weights: Some(weights),
-                plugins,
+                meta,
+                engine,
             })
         }
         None => Ok(PreparedModel {
             weights: None,
-            plugins: None,
+            meta,
+            engine: None,
         }),
+    }
+}
+
+impl PreparedModel {
+    /// 使用批次级预解析资源评估一帧；证据路径走单线程内部评估，避免与回测外层并行嵌套。
+    fn evaluate_frame(
+        &self,
+        version: &str,
+        frame: &nanoquant_model_sdk::FeatureFrame,
+    ) -> Result<nanoquant_model_sdk::SignalBatch, String> {
+        if version != "nq-qxqy-1.0.0" {
+            return Err(format!("回测不支持模型版本 {version}"));
+        }
+        if let (Some(weights), Some(engine)) = (self.weights.as_deref(), self.engine.as_ref()) {
+            if weights.evidence.is_some() {
+                return nq_qxqy::evaluate_frame_with_plugins_serial_prevalidated(
+                    frame,
+                    &self.meta,
+                    Some(weights),
+                    engine,
+                )
+                .map_err(|error| error.to_string());
+            }
+        }
+        // build_frame 已校验过整帧，这里使用预校验入口避免重复逐 bar 校验。
+        nq_qxqy::evaluate_frame_with_weights_prevalidated(
+            frame,
+            &self.meta,
+            self.weights.as_deref(),
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -386,14 +440,9 @@ pub(crate) fn model_signals_with(
     let Some(frame) = build_frame(dataset, config, as_of)? else {
         return Ok(BTreeMap::new());
     };
-    let batch = evaluate_model(
-        &config.model_version,
-        &frame,
-        &config.model_params,
-        model.weights.as_deref(),
-        model.plugins.as_deref(),
-    )
-    .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
+    let batch = model
+        .evaluate_frame(&config.model_version, &frame)
+        .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
     batch
         .validate(frame.as_of, &config.model_version)
         .map_err(|error| format!("NQ-QXQY 输出契约失败: {error}"))?;

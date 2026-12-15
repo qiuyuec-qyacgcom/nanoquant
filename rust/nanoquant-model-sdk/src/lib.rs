@@ -166,9 +166,16 @@ pub struct SymbolFeatures {
 impl SymbolFeatures {
     /// 校验标的自身字段，不检查跨标的去重。
     pub fn validate(&self) -> Result<(), ModelError> {
+        self.validate_with_as_of(None)
+    }
+
+    /// 单次遍历同时完成字段校验与点时约束检查；
+    /// 错误优先级与原实现一致：字段错误先于未来 bar 错误。
+    fn validate_with_as_of(&self, as_of: Option<i64>) -> Result<(), ModelError> {
         if self.symbol.trim().is_empty() {
             return Err(ModelError::invalid_frame("symbol 为空"));
         }
+        let mut future: Option<(&'static str, &Bar)> = None;
         for (timeframe, bars) in [
             ("1h", &self.candles_1h),
             ("4h", &self.candles_4h),
@@ -181,6 +188,13 @@ impl SymbolFeatures {
                         self.symbol, error.message
                     ))
                 })?;
+                if future.is_none() {
+                    if let Some(limit) = as_of {
+                        if bar.close_time > limit {
+                            future = Some((timeframe, bar));
+                        }
+                    }
+                }
             }
         }
         check_optional_range(&self.symbol, "funding_rate", self.funding_rate, None)?;
@@ -245,6 +259,12 @@ impl SymbolFeatures {
                     self.symbol
                 )));
             }
+        }
+        if let (Some(limit), Some((timeframe, bar))) = (as_of, future) {
+            return Err(ModelError::invalid_frame(format!(
+                "{} {timeframe} 含未来 bar: close_time {} > as_of {}",
+                self.symbol, bar.close_time, limit
+            )));
         }
         Ok(())
     }
@@ -370,19 +390,7 @@ impl FeatureFrame {
                     symbol.symbol
                 )));
             }
-            symbol.validate()?;
-            for (timeframe, bars) in [
-                ("1h", &symbol.candles_1h),
-                ("4h", &symbol.candles_4h),
-                ("1d", &symbol.candles_1d),
-            ] {
-                if let Some(bar) = bars.iter().find(|bar| bar.close_time > self.as_of) {
-                    return Err(ModelError::invalid_frame(format!(
-                        "{} {timeframe} 含未来 bar: close_time {} > as_of {}",
-                        symbol.symbol, bar.close_time, self.as_of
-                    )));
-                }
-            }
+            symbol.validate_with_as_of(Some(self.as_of))?;
         }
         self.market.validate()?;
         for (key, values) in &self.extras {

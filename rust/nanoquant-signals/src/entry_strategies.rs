@@ -121,7 +121,7 @@ impl StrategyKind {
     ];
 
     /// 在 `StrategyKind::ALL` 中的下标；`EnsembleConfig::strategies` 按该顺序构建。
-    fn slot(self) -> usize {
+    pub(crate) fn slot(self) -> usize {
         match self {
             Self::NqQxqy => 0,
             Self::Trend => 1,

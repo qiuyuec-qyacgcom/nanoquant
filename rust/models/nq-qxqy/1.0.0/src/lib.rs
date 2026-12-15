@@ -42,14 +42,22 @@ pub fn evaluate_frame_with_params(
     params: &meta::MetaParams,
 ) -> Result<SignalBatch, ModelError> {
     frame.validate()?;
+    evaluate_frame_with_params_prevalidated(frame, params)
+}
+
+/// 调用方已保证 `frame.validate()` 通过时的快速入口，语义与
+/// `evaluate_frame_with_params` 一致，省去一次整帧校验。
+pub fn evaluate_frame_with_params_prevalidated(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+) -> Result<SignalBatch, ModelError> {
     let context = model::Context::build(&frame.symbols, frame.market.btc_return_24h);
     let mut signals = Vec::new();
     for symbol in &frame.symbols {
         let interval = timeframe::infer_interval_ms(&symbol.candles_1h);
         // horizon_bars 以 1h 为基准配置；换到 15m/4h 等周期时按时间等价换算，
         // 保证 max_hold_minutes 对应的持仓时长不变。
-        let mut symbol_params = params.clone();
-        symbol_params.horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
+        let horizon = timeframe::scale_horizon_bars(params.horizon_bars, interval);
         let close = symbol.candles_1h.last().map(|bar| bar.close).unwrap_or(0.0);
         if close <= 0.0 {
             continue;
@@ -57,12 +65,17 @@ pub fn evaluate_frame_with_params(
         let (regime, atr, factors) = model::evaluate_symbol_with_params(
             symbol,
             &context,
-            &symbol_params,
+            params,
             &frame.market.regime,
         );
         let atr = atr.unwrap_or(0.0);
-        if let Some(decision) = meta::combine_with(&symbol_params, &regime, &factors, atr, close) {
-            signals.push(meta::signal_with(&symbol_params, &symbol.symbol, &decision));
+        if let Some(decision) = meta::combine_with(params, &regime, &factors, atr, close) {
+            signals.push(meta::signal_with_horizon(
+                params,
+                horizon,
+                &symbol.symbol,
+                decision,
+            ));
         }
     }
     Ok(SignalBatch {
@@ -78,9 +91,19 @@ pub fn evaluate_frame_with_weights(
     params: &meta::MetaParams,
     weights: Option<&weights::Weights>,
 ) -> Result<SignalBatch, ModelError> {
+    frame.validate()?;
+    evaluate_frame_with_weights_prevalidated(frame, params, weights)
+}
+
+/// 已校验帧的权重路径快速入口。
+pub fn evaluate_frame_with_weights_prevalidated(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: Option<&weights::Weights>,
+) -> Result<SignalBatch, ModelError> {
     match weights {
-        None => evaluate_frame_with_params(frame, params),
-        Some(weights) => evaluate_frame_seq(frame, params, weights),
+        None => evaluate_frame_with_params_prevalidated(frame, params),
+        Some(weights) => evaluate_frame_seq_prevalidated(frame, params, weights),
     }
 }
 
@@ -97,6 +120,39 @@ pub fn evaluate_frame_with_plugins(
             unified::evaluate_frame_unified(frame, params, weights, engine)
         }
         _ => evaluate_frame_with_weights(frame, params, weights),
+    }
+}
+
+/// 与 `evaluate_frame_with_plugins` 逐位一致，但模型内部按单线程串行评估；
+/// 供外层已按时间点并行的批处理（回测）使用，避免线程嵌套超订。
+pub fn evaluate_frame_with_plugins_serial(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: Option<&weights::Weights>,
+    engine: &evidence::EvidenceEngine,
+) -> Result<SignalBatch, ModelError> {
+    match weights {
+        Some(weights) if weights.evidence.is_some() => {
+            unified::evaluate_frame_unified_with_threads(frame, params, weights, engine, 1)
+        }
+        _ => evaluate_frame_with_weights(frame, params, weights),
+    }
+}
+
+/// 已校验帧的串行统一入口（回测批量路径使用）。
+pub fn evaluate_frame_with_plugins_serial_prevalidated(
+    frame: &FeatureFrame,
+    params: &meta::MetaParams,
+    weights: Option<&weights::Weights>,
+    engine: &evidence::EvidenceEngine,
+) -> Result<SignalBatch, ModelError> {
+    match weights {
+        Some(weights) if weights.evidence.is_some() => {
+            unified::evaluate_frame_unified_with_threads_prevalidated(
+                frame, params, weights, engine, 1,
+            )
+        }
+        _ => evaluate_frame_with_weights_prevalidated(frame, params, weights),
     }
 }
 
@@ -131,12 +187,11 @@ fn family_forward(
     Some((mixed, gate_weights, family_probs))
 }
 
-fn evaluate_frame_seq(
+fn evaluate_frame_seq_prevalidated(
     frame: &FeatureFrame,
     params: &meta::MetaParams,
     weights: &weights::Weights,
 ) -> Result<SignalBatch, ModelError> {
-    frame.validate()?;
     let factor_context = model::Context::build(&frame.symbols, frame.market.btc_return_24h);
     let mut signals = Vec::new();
     for symbol in &frame.symbols {
@@ -285,10 +340,9 @@ fn evaluate_frame_seq(
                 weights.label.version as f64,
             ));
         }
-        let mut symbol_params = params.clone();
-        symbol_params.horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
+        let horizon_bars = timeframe::scale_horizon_bars(params.horizon_bars, interval);
         let mut factor_scores: Vec<(String, f64)> =
-            model::evaluate_factors_with_params(symbol, &factor_context, &symbol_params)
+            model::evaluate_factors_with_params(symbol, &factor_context, params)
                 .into_iter()
                 .map(|factor| (factor.name.to_string(), factor.score))
                 .collect();
@@ -311,14 +365,14 @@ fn evaluate_frame_seq(
             action,
             score,
             expected_edge_bps,
-            horizon_bars: symbol_params.horizon_bars,
-            max_hold_minutes: symbol_params.max_hold_minutes,
+            horizon_bars,
+            max_hold_minutes: params.max_hold_minutes,
             direction_probs: [p_up, p_down, p_flat],
             direction_strength: meta::direction_strength(p_up, p_down),
             // 旧序列路径没有计划头：止损距离只给配置几何，不含任何具体价格。
             stop_atr_band: [
-                symbol_params.stop_atr_multiple,
-                symbol_params.stop_atr_multiple,
+                params.stop_atr_multiple,
+                params.stop_atr_multiple,
             ],
             factor_scores,
             plan_band: None,
