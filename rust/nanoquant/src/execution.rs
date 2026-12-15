@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 /// 全局冷却在 `cooldowns` 里的哨兵 symbol，与 runtime 的入口检查共用同一口径。
 pub(crate) const GLOBAL_COOLDOWN_SYMBOL: &str = "__global__";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DemoFill {
     pub client_order_id: String,
     pub exchange_order_id: String,

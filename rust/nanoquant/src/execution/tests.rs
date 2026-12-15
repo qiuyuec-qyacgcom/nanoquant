@@ -25,14 +25,13 @@ fn closing_fill_satisfies_production_trades_schema() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-cycle-42-BTCUSDT-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -85,8 +84,8 @@ fn closing_fill_carries_decision_id_into_trade() {
         qty: 1.0,
         price: 110.0,
         reduce_only: true,
-        position_id: None,
         reason: "take_profit".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 10, 0.0005, &fill)
         .unwrap()
@@ -113,14 +112,13 @@ fn closing_fill_provides_latency_ms_for_strict_schemas() {
     let conn = db();
     let fill = DemoFill {
         client_order_id: "demo-cycle-42-BTCUSDT-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     assert!(apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap().0);
     let latency: i64 = conn
@@ -166,14 +164,13 @@ fn fill_is_idempotent_and_reduces_position_atomically() {
     let conn = db();
     let fill = DemoFill {
         client_order_id: "demo-cycle-42-BTCUSDT-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     assert!(apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap().0);
     assert!(!apply_demo_fill(&conn, "demo", 43, 0.0005, &fill).unwrap().0);
@@ -213,7 +210,6 @@ fn fill_with_position_id_closes_only_the_requested_leg() {
     .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-cycle-43-BTCUSDT-partial-tp-2".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.1,
@@ -221,6 +217,7 @@ fn fill_with_position_id_closes_only_the_requested_leg() {
         reduce_only: true,
         position_id: Some(2),
         reason: "partial_take_profit".into(),
+        ..Default::default()
     };
     assert!(apply_demo_fill(&conn, "demo", 43, 0.0005, &fill).unwrap().0);
     let first: f64 = conn
@@ -250,14 +247,13 @@ fn closing_fill_copies_entry_snapshot_into_the_trade_record() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-cycle-42-BTCUSDT-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -318,14 +314,13 @@ fn seed_quality_position(conn: &Connection, side: &str, entry: f64, peak: f64, t
 fn closed_trade_features(conn: &Connection, price: f64, reason: &str) -> serde_json::Value {
     let fill = DemoFill {
         client_order_id: format!("quality-{reason}"),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 1.0,
         price,
         reduce_only: true,
-        position_id: None,
         reason: reason.into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -410,14 +405,13 @@ fn short_close_swaps_mfe_and_mae_directions() {
     seed_quality_position(&conn, "short", 100.0, 108.0, 94.0);
     let fill = DemoFill {
         client_order_id: "quality-short".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "BUY".into(),
         qty: 1.0,
         price: 96.0,
         reduce_only: true,
-        position_id: None,
         reason: "take_profit".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -486,14 +480,13 @@ fn closing_trade_inherits_ai_metadata_and_keeps_exit_reason_separate() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-ai-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 1.0,
         price: 110.0,
         reduce_only: true,
-        position_id: None,
         reason: "take_profit".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -559,14 +552,13 @@ fn closing_trade_inherits_strategy_context() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-strategy-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 1.0,
         price: 101.0,
         reduce_only: true,
-        position_id: None,
         reason: "take_profit".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -605,14 +597,13 @@ fn empty_ai_reason_is_not_replaced_by_exit_reason() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-no-ai-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 1.0,
         price: 95.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -638,14 +629,13 @@ fn closing_fill_charges_entry_and_exit_fee_in_net_pnl() {
     entry_fee_column(&conn, 1.0);
     let fill = DemoFill {
         client_order_id: "demo-fee-close".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     let trade_id = apply_demo_fill(&conn, "demo", 42, 0.0005, &fill)
         .unwrap()
@@ -719,14 +709,13 @@ fn strategy_cooldown_locks_strategy_after_stop_loss_streak() {
     }
     let fill = DemoFill {
         client_order_id: "demo-strategy-cooldown".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 0.25,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     apply_demo_fill(&conn, "demo", now, 0.0005, &fill).unwrap();
     let (until, reason, kind): (i64, String, String) = conn
@@ -759,14 +748,13 @@ fn partial_close_prorates_entry_fee_and_accumulates_exit_fees() {
         .unwrap();
     let fill = DemoFill {
         client_order_id: "demo-partial-fee".into(),
-        exchange_order_id: String::new(),
         symbol: "BTCUSDT".into(),
         side: "SELL".into(),
         qty: 1.0,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "partial_take_profit".into(),
+        ..Default::default()
     };
     apply_demo_fill(&conn, "demo", 42, 0.0005, &fill).unwrap();
     let gross = (98_500.0 - 100_000.0) * 1.0;
@@ -900,8 +888,8 @@ fn live_settlement_advances_the_reserved_order_and_clamps_overfill() {
         qty: 0.4,
         price: 98_500.0,
         reduce_only: true,
-        position_id: None,
         reason: "stop_loss".into(),
+        ..Default::default()
     };
     let tx = conn.unchecked_transaction().unwrap();
     assert!(

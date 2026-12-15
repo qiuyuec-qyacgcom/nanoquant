@@ -642,24 +642,8 @@ fn range_review_terms(
 fn reject(reason: impl Into<String>) -> ReviewDecision {
     ReviewDecision {
         action: ReviewAction::Reject,
-        side: None,
         reason: reason.into(),
-        invalidation_price: None,
-        valid_bars: None,
-        data_quality: None,
-        rr_target: None,
-        entry_price: None,
-        invalidation_text: None,
-        risk_text: None,
-        scale: None,
-        gate_hits: Vec::new(),
-        stop_price: None,
-        take_profit: None,
-        leverage: None,
-        latency: AiLatency::default(),
-        prompt_profile: None,
-        provider: None,
-        model: None,
+        ..ReviewDecision::default()
     }
 }
 
@@ -784,15 +768,7 @@ fn decision_to_review(
         entry_price: decision.entry_price,
         invalidation_text,
         risk_text,
-        scale: None,
-        gate_hits: Vec::new(),
-        stop_price: None,
-        take_profit: None,
-        leverage: None,
-        latency: AiLatency::default(),
-        prompt_profile: None,
-        provider: None,
-        model: None,
+        ..ReviewDecision::default()
     })
 }
 

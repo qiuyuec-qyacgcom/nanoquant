@@ -5,6 +5,13 @@ pub(crate) enum ReviewAction {
     Reject,
 }
 
+impl Default for ReviewAction {
+    /// 缺省按「同意」处理；只有显式拒绝才走 Reject 分支。
+    fn default() -> Self {
+        ReviewAction::Agree
+    }
+}
+
 /// 一次 AI 复核的分段耗时（毫秒）。
 /// `wall_ms` 由 runtime 在复核返回后补齐；`provider_ms` 来自供应商 HTTP 耗时，
 /// `parse_ms` 来自解析响应文本的耗时。
@@ -25,7 +32,7 @@ impl AiLatency {
 
 /// AI 复核默认只能同意/否决/降仓与补充审计信息；方向与保证金始终来自量化提案。
 /// 只有震荡市允许 AI 下调杠杆并用 ATR 倍数覆盖止损止盈，且由引擎做最终合理性校验。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ReviewDecision {
     pub action: ReviewAction,
     pub reason: String,
@@ -538,25 +545,7 @@ mod tests {
     fn decision(action: ReviewAction) -> ReviewDecision {
         ReviewDecision {
             action,
-            side: None,
-            reason: String::new(),
-
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            latency: AiLatency::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..ReviewDecision::default()
         }
     }
 
@@ -656,25 +645,8 @@ mod tests {
     fn reject_timeout_and_missing_reviewer_are_fail_closed() {
         let reject = FakeReviewer(Ok(ReviewDecision {
             action: ReviewAction::Reject,
-            side: None,
             reason: "行情不匹配".to_string(),
-
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            latency: AiLatency::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..ReviewDecision::default()
         }));
         assert!(apply_review(&proposal(), Some(&reject), false).is_err());
         let timeout = FakeReviewer(Err("timeout".to_string()));

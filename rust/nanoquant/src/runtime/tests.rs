@@ -635,49 +635,15 @@ impl crate::review::AiReviewer for TestApproveReviewer {
         let Some(_side) = proposal.quant_side.clone() else {
             return Ok(crate::review::ReviewDecision {
                 action: crate::review::ReviewAction::Reject,
-                side: None,
-
                 reason: "flat 候选不自动开仓".to_string(),
-                gate_hits: Vec::new(),
-                stop_price: None,
-                take_profit: None,
-                leverage: None,
-
-                invalidation_price: None,
-                valid_bars: None,
-                data_quality: None,
-                rr_target: None,
-                entry_price: None,
-                invalidation_text: None,
-                risk_text: None,
-                scale: None,
-                latency: Default::default(),
-                prompt_profile: None,
-                provider: None,
-                model: None,
+                ..Default::default()
             });
         };
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Agree,
-            side: None,
-
             reason: "test approve".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
             entry_price: self.0,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
@@ -1871,13 +1837,7 @@ impl crate::review::AiReviewer for RejectReviewer {
     ) -> Result<crate::review::ReviewDecision, String> {
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Reject,
-            side: None,
-
             reason: "test reject".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
             invalidation_price: Some(97.5),
             valid_bars: Some(6),
             data_quality: Some(0.3),
@@ -1885,11 +1845,7 @@ impl crate::review::AiReviewer for RejectReviewer {
             entry_price: Some(99.8),
             invalidation_text: Some("跌破 97.5 失效".to_string()),
             risk_text: Some("高位放量；资金费率抬升".to_string()),
-            scale: None,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
@@ -2487,25 +2443,8 @@ impl crate::review::AiReviewer for CountingReviewer {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Agree,
-            side: None,
-
             reason: "counted approve".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
@@ -2621,25 +2560,8 @@ impl crate::review::AiReviewer for SlowReviewer {
         std::thread::sleep(delay);
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Agree,
-            side: None,
-
             reason: "slow approve".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
@@ -2673,24 +2595,8 @@ impl crate::review::AiReviewer for AlternatingReviewer {
         }
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Agree,
-            side: None,
             reason: "alternating approve".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
-            scale: None,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
@@ -2923,25 +2829,9 @@ impl crate::review::AiReviewer for ScaleReviewer {
     ) -> Result<crate::review::ReviewDecision, String> {
         Ok(crate::review::ReviewDecision {
             action: crate::review::ReviewAction::Agree,
-            side: None,
-
             reason: "scale test".to_string(),
-            gate_hits: Vec::new(),
-            stop_price: None,
-            take_profit: None,
-            leverage: None,
-            invalidation_price: None,
-            valid_bars: None,
-            data_quality: None,
-            rr_target: None,
-            entry_price: None,
-            invalidation_text: None,
-            risk_text: None,
             scale: self.scale,
-            latency: Default::default(),
-            prompt_profile: None,
-            provider: None,
-            model: None,
+            ..Default::default()
         })
     }
 }
