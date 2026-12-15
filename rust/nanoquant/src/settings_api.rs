@@ -302,37 +302,8 @@ async fn write_group(
     if let Err(detail) = validate_cross_group(&conn, &group, &candidate) {
         return Err((StatusCode::BAD_REQUEST, json!({ "detail": detail }).into()));
     }
-    let payload = serde_json::to_string(&candidate).unwrap_or_else(|_| "{}".to_string());
-    conn.execute(
-        "INSERT INTO app_settings(key, value, updated_at) VALUES(?1, ?2, ?3) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        (&group, &payload, crate::now()),
-    )
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "detail": error.to_string() }).into(),
-        )
-    })?;
-    let changes = diff(
-        &group,
-        before.as_object().unwrap_or(&Map::new()),
-        candidate.as_object().unwrap_or(&Map::new()),
-    );
-    if !changes.is_empty() {
-        let blob = serde_json::to_string(&changes).unwrap_or_else(|_| "{}".to_string());
-        conn.execute(
-            "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, '', ?2, ?3, '')",
-            (crate::now(), &group, &blob),
-        )
-        .ok();
-    }
-    let warnings = if group == "risk" {
-        risk_warnings(&conn, &candidate)
-    } else {
-        Vec::new()
-    };
-    Ok(json!({ "ok": true, "group": group, "data": candidate, "changed": changes.keys().cloned().collect::<Vec<_>>(), "warnings": warnings }).into())
+    let response = save_group(&conn, &group, &candidate, &before)?;
+    Ok(response)
 }
 
 async fn reset_group(
@@ -366,44 +337,8 @@ async fn reset_group(
     if let Err(detail) = validate_cross_group(&conn, &group, &candidate) {
         return Err((StatusCode::BAD_REQUEST, json!({ "detail": detail }).into()));
     }
-    let payload = serde_json::to_string(&candidate).unwrap_or_else(|_| "{}".to_string());
-    conn.execute(
-        "INSERT INTO app_settings(key, value, updated_at) VALUES(?1, ?2, ?3) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        (&group, &payload, crate::now()),
-    )
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "detail": error.to_string() }).into(),
-        )
-    })?;
-    let changes = diff(
-        &group,
-        before.as_object().unwrap_or(&Map::new()),
-        candidate.as_object().unwrap_or(&Map::new()),
-    );
-    if !changes.is_empty() {
-        let blob = serde_json::to_string(&changes).unwrap_or_else(|_| "{}".to_string());
-        conn.execute(
-            "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, '', ?2, ?3, '')",
-            (crate::now(), &group, &blob),
-        )
-        .ok();
-    }
-    let warnings = if group == "risk" {
-        risk_warnings(&conn, &candidate)
-    } else {
-        Vec::new()
-    };
-    Ok(json!({
-        "ok": true,
-        "group": group,
-        "data": candidate,
-        "changed": changes.keys().cloned().collect::<Vec<_>>(),
-        "warnings": warnings,
-    })
-    .into())
+    let response = save_group(&conn, &group, &candidate, &before)?;
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -713,6 +648,53 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
             object.remove("batch_review_size");
         }
     }
+}
+
+/// 写入配置组、记录审计差异并生成响应体。
+fn save_group(
+    conn: &rusqlite::Connection,
+    group: &str,
+    candidate: &Value,
+    before: &Value,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let payload = serde_json::to_string(candidate).unwrap_or_else(|_| "{}".to_string());
+    conn.execute(
+        "INSERT INTO app_settings(key, value, updated_at) VALUES(?1, ?2, ?3) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (group, &payload, crate::now()),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "detail": error.to_string() }).into(),
+        )
+    })?;
+    let changes = diff(
+        group,
+        before.as_object().unwrap_or(&Map::new()),
+        candidate.as_object().unwrap_or(&Map::new()),
+    );
+    if !changes.is_empty() {
+        let blob = serde_json::to_string(&changes).unwrap_or_else(|_| "{}".to_string());
+        conn.execute(
+            "INSERT INTO settings_audit(ts, user, group_name, changes, ip) VALUES(?1, '', ?2, ?3, '')",
+            (crate::now(), group, &blob),
+        )
+        .ok();
+    }
+    let warnings = if group == "risk" {
+        risk_warnings(conn, candidate)
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "ok": true,
+        "group": group,
+        "data": candidate,
+        "changed": changes.keys().cloned().collect::<Vec<_>>(),
+        "warnings": warnings,
+    })
+    .into())
 }
 
 /// 只记变化的字段。命中注册表敏感词的值写成 "***"，审计日志不能变成泄密源。

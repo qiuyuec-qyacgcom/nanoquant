@@ -1014,17 +1014,7 @@ async fn alert_test(
     let results = send_alerts(&urls, &cfg, &text).await;
     let ok = !results.is_empty() && results.iter().all(|item| item["ok"] == true);
     if let Ok(conn) = state.db.conn.lock() {
-        let channels = results
-            .iter()
-            .filter_map(|item| item["channel"].as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let error = results
-            .iter()
-            .filter(|item| item["ok"] != true)
-            .filter_map(|item| item["error"].as_str())
-            .collect::<Vec<_>>()
-            .join("; ");
+        let (channels, error) = alert_channels_error(&results);
         let _ = conn.execute(
             "INSERT INTO alert_logs(ts, level, category, message, channels, ok, error) \
              VALUES(?1, ?2, 'test', ?3, ?4, ?5, ?6)",
@@ -1252,17 +1242,7 @@ async fn dispatch_alert(state: &SystemState, event: &AlertEvent) -> Result<(), S
     let text = render_alert(&cfg, event);
     let results = send_alerts(&urls, &cfg, &text).await;
     let ok = !results.is_empty() && results.iter().all(|item| item["ok"] == true);
-    let channels = results
-        .iter()
-        .filter_map(|item| item["channel"].as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let error = results
-        .iter()
-        .filter(|item| item["ok"] != true)
-        .filter_map(|item| item["error"].as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let (channels, error) = alert_channels_error(&results);
     let conn = state
         .db
         .conn
@@ -1350,17 +1330,7 @@ async fn flush_digest(state: &SystemState) -> Result<(), String> {
     let text = render_digest(&batch);
     let results = send_alerts(&urls, &cfg, &text).await;
     let ok = !results.is_empty() && results.iter().all(|item| item["ok"] == true);
-    let channels = results
-        .iter()
-        .filter_map(|item| item["channel"].as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let error = results
-        .iter()
-        .filter(|item| item["ok"] != true)
-        .filter_map(|item| item["error"].as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let (channels, error) = alert_channels_error(&results);
     let conn = state
         .db
         .conn
@@ -1392,6 +1362,22 @@ fn level_at_least(level: &str, min_level: &str) -> bool {
         }
     }
     rank(level) >= rank(min_level)
+}
+
+/// 告警发送结果里的通道列表与失败原因。
+fn alert_channels_error(results: &[Value]) -> (String, String) {
+    let channels = results
+        .iter()
+        .filter_map(|item| item["channel"].as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let error = results
+        .iter()
+        .filter(|item| item["ok"] != true)
+        .filter_map(|item| item["error"].as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    (channels, error)
 }
 
 /// 告警文案：有模板就用模板，否则用默认格式。
