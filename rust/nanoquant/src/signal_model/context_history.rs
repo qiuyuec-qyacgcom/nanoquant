@@ -510,7 +510,8 @@ impl DbContextLoader {
             .chain(std::iter::once(MARKET_SYMBOL))
             .collect();
         if let Ok(conn) = self.conn.lock() {
-            // 只读保留期内的行：更早的已被 prune 删除，读出来也不会被 TTL 接受。
+            // 取更早的边界：宁可多读也不会漏掉 TTL 窗口内的行。prune 正常运行时
+            // 更早的行已被删除，多读的成本接近零。
             let floor = since_ms.min(crate::now_millis() - RETENTION_MS);
             if let Ok(mut stmt) = conn.prepare_cached(
                 "SELECT kind, symbol, as_of_ms, payload FROM context_history \
@@ -1018,6 +1019,66 @@ mod tests {
         // 记录之前的时间点取不到任何东西。
         let before = loader.extras_at(&symbols, base - MINUTE_MS, 120, 2);
         assert!(before.is_empty());
+    }
+
+    /// 回测预取的内存读取器必须与逐帧查库的结果逐位一致。
+    #[test]
+    fn prefetched_loader_matches_database_loader() {
+        let conn = db();
+        let base = 100 * HOUR_MS;
+        let snapshots = vec![
+            snapshot(KIND_FEAR_GREED, MARKET_SYMBOL, base, json!({"fear_greed": 55.0})),
+            snapshot(KIND_MACRO, MARKET_SYMBOL, base, json!({"vix": 18.0})),
+            // 同一 (kind, symbol) 多条：必须取 as_of 之前最近一条。
+            snapshot(KIND_SYMBOL_CONTEXT, "BTCUSDT", base, json!({"basis_pct": -0.3})),
+            snapshot(
+                KIND_SYMBOL_CONTEXT,
+                "BTCUSDT",
+                base + 3 * MINUTE_MS,
+                json!({"basis_pct": -0.8}),
+            ),
+            snapshot(KIND_FLOW, "BTCUSDT", base, json!({"vpin": 0.4})),
+            snapshot(KIND_FLOW, "ETHUSDT", base, json!({"vpin": 0.6})),
+        ];
+        assert_eq!(record_snapshots(&conn, &snapshots).unwrap(), 6);
+        conn.execute(
+            "INSERT INTO news_messages(id,ts,title,sentiment,importance,symbols,fetched_at) \
+             VALUES(1,?1,'t','up',3,'[\"BTCUSDT\"]',?1)",
+            params![base + MINUTE_MS],
+        )
+        .unwrap();
+
+        let db_loader = loader(conn);
+        let symbols = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
+        let memory = db_loader.prefetch(&symbols, base - HOUR_MS);
+
+        // 覆盖：记录前、心跳窗口内、流类过期后、标的上下文过期后。
+        for offset in [
+            -MINUTE_MS,
+            MINUTE_MS,
+            3 * MINUTE_MS + 1,
+            6 * MINUTE_MS,
+            11 * MINUTE_MS,
+            3 * HOUR_MS,
+        ] {
+            let as_of = base + offset;
+            assert_eq!(
+                memory.extras_at(&symbols, as_of, 120, 2),
+                db_loader.extras_at(&symbols, as_of, 120, 2),
+                "as_of=base{offset:+}ms 处两层结果不一致"
+            );
+        }
+        // 多条同键时取最近一条。
+        let at_later = memory.extras_at(&symbols, base + 4 * MINUTE_MS, 120, 2);
+        assert_eq!(
+            at_later.symbol("BTCUSDT").unwrap().get("basis_pct"),
+            Some(&-0.8)
+        );
+        // 新闻窗口过滤。
+        assert_eq!(memory.news_rows(base, base + 2 * MINUTE_MS).len(), 1);
+        assert!(memory.news_rows(base + 2 * MINUTE_MS, base + 5 * MINUTE_MS).is_empty());
+        // 指纹非空，供回测信号缓存键使用。
+        assert!(memory.fingerprint().starts_with("mem:"));
     }
 
     #[test]
