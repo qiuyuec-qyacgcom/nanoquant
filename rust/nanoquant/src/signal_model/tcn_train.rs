@@ -823,30 +823,11 @@ pub(crate) fn evaluate_ensemble(
         bins[bin].2 += confidence;
     }
     let count = indices.len() as f64;
-    let mut auc_sum = 0.0;
-    let mut auc_count = 0usize;
-    for class_scores in scores.iter().take(NUM_CLASSES) {
-        if let Some(value) = auc_binary(class_scores) {
-            auc_sum += value;
-            auc_count += 1;
-        }
-    }
-    let mut ece = 0.0;
-    for (bin_count, bin_correct, bin_confidence) in bins {
-        if bin_count > 0 {
-            let accuracy = bin_correct as f64 / bin_count as f64;
-            let confidence = bin_confidence / bin_count as f64;
-            ece += (bin_count as f64 / count) * (accuracy - confidence).abs();
-        }
-    }
+    let (auc, ece) = auc_and_ece(&scores, &bins, count);
     Eval {
         loss: loss / count,
         accuracy: correct as f64 / count,
-        auc: if auc_count > 0 {
-            auc_sum / auc_count as f64
-        } else {
-            0.0
-        },
+        auc,
         ece,
     }
 }
@@ -913,6 +894,17 @@ fn evaluate(
         bins[bin].2 += confidence;
     }
     let count = indices.len() as f64;
+    let (auc, ece) = auc_and_ece(&scores, &bins, count);
+    Eval {
+        loss: loss / count,
+        accuracy: correct as f64 / count,
+        auc,
+        ece,
+    }
+}
+
+/// AUC 与校准误差：单模型与集成模型共用同一口径。
+fn auc_and_ece(scores: &[Vec<(f64, bool)>], bins: &[(usize, usize, f64)], count: f64) -> (f64, f64) {
     let mut auc_sum = 0.0;
     let mut auc_count = 0usize;
     for class_scores in scores.iter().take(NUM_CLASSES) {
@@ -923,24 +915,19 @@ fn evaluate(
     }
     let mut ece = 0.0;
     for (bin_count, bin_correct, bin_confidence) in bins {
-        if bin_count > 0 {
-            let accuracy = bin_correct as f64 / bin_count as f64;
-            let confidence = bin_confidence / bin_count as f64;
-            ece += (bin_count as f64 / count) * (accuracy - confidence).abs();
+        if *bin_count > 0 {
+            let accuracy = *bin_correct as f64 / *bin_count as f64;
+            let confidence = *bin_confidence / *bin_count as f64;
+            ece += (*bin_count as f64 / count) * (accuracy - confidence).abs();
         }
     }
-    Eval {
-        loss: loss / count,
-        accuracy: correct as f64 / count,
-        auc: if auc_count > 0 {
-            auc_sum / auc_count as f64
-        } else {
-            0.0
-        },
-        ece,
-    }
+    let auc = if auc_count > 0 {
+        auc_sum / auc_count as f64
+    } else {
+        0.0
+    };
+    (auc, ece)
 }
-
 fn auc_binary(scores: &[(f64, bool)]) -> Option<f64> {
     let positives = scores.iter().filter(|(_, positive)| *positive).count();
     let negatives = scores.len() - positives;

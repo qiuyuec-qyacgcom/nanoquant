@@ -2130,12 +2130,17 @@ fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), (i32, S
     }
 }
 
-fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
-    let db = open_db(&options.db_path)?;
-    let file = options
-        .file
-        .as_deref()
-        .ok_or_else(|| (2, "缺少 --file".to_string()))?;
+/// 解析逗号分隔的标的列表：去空白、丢弃空项、统一大写。
+fn split_symbols(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_uppercase)
+        .collect()
+}
+
+/// 解析 --symbols 里的第一个标的。
+fn first_symbol(options: &Options) -> Result<String, (i32, String)> {
     let symbol = options
         .symbols
         .clone()
@@ -2148,6 +2153,16 @@ fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, Strin
     if symbol.is_empty() {
         return Err((2, "缺少 --symbols".to_string()));
     }
+    Ok(symbol)
+}
+
+fn import_metrics_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let file = options
+        .file
+        .as_deref()
+        .ok_or_else(|| (2, "缺少 --file".to_string()))?;
+    let symbol = first_symbol(options)?;
     let kind = options.kind.as_deref().unwrap_or("").to_ascii_lowercase();
     if kind != "funding" && kind != "oi" {
         return Err((2, "--kind 必须是 funding 或 oi".to_string()));
@@ -2403,12 +2418,7 @@ fn model_health_command(
     let weights = nq_qxqy::weights::Weights::load(std::path::Path::new(&weights_path))
         .map_err(|error| (1, format!("加载权重失败: {error}")))?;
     let symbols: Vec<String> = match options.symbols.clone() {
-        Some(value) => value
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_uppercase)
-            .collect(),
+        Some(value) => split_symbols(&value),
         None => {
             let conn = db
                 .conn
@@ -2534,14 +2544,7 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
     let db = open_db(&options.db_path)?;
     let timeframe = options.interval.clone().unwrap_or_else(|| "4h".to_string());
     let days = options.days.unwrap_or(730);
-    let symbols = options.symbols.clone().map(|value| {
-        value
-            .split(',')
-            .map(str::trim)
-            .filter(|symbol| !symbol.is_empty())
-            .map(str::to_uppercase)
-            .collect::<Vec<_>>()
-    });
+    let symbols = options.symbols.clone().map(|value| split_symbols(&value));
     let out_dir = options.out.clone().map(PathBuf::from).unwrap_or_else(|| {
         config
             .data_dir
@@ -2611,15 +2614,7 @@ fn model_input_command(options: &Options) -> Result<(i32, Value), (i32, String)>
     let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let step = crate::history::interval_ms(&interval)
         .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
-    let symbols: Vec<String> = options
-        .symbols
-        .clone()
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_uppercase)
-        .collect();
+    let symbols: Vec<String> = split_symbols(&options.symbols.clone().unwrap_or_default());
     if symbols.is_empty() {
         return Err((2, "缺少 --symbols".to_string()));
     }
@@ -2717,14 +2712,7 @@ fn model_register_command(
     let symbols = options
         .symbols
         .clone()
-        .map(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|symbol| !symbol.is_empty())
-                .map(str::to_uppercase)
-                .collect::<Vec<_>>()
-        })
+        .map(|value| split_symbols(&value))
         .unwrap_or_default();
     let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
@@ -2758,18 +2746,7 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
         .as_deref()
         .ok_or_else(|| (2, "缺少 --file".to_string()))?;
     let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
-    let symbol = options
-        .symbols
-        .clone()
-        .unwrap_or_default()
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_uppercase();
-    if symbol.is_empty() {
-        return Err((2, "缺少 --symbols".to_string()));
-    }
+    let symbol = first_symbol(options)?;
     let path = std::path::Path::new(file);
     if !path.is_file() {
         return Err((2, format!("文件不存在: {file}")));
@@ -2809,15 +2786,8 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         None => 1,
     };
     let bars = options.bars.unwrap_or(500).clamp(50, 5_000);
-    let symbols: Vec<String> = options
-        .symbols
-        .clone()
-        .unwrap_or_else(|| "BTCUSDT".to_string())
-        .split(',')
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_uppercase)
-        .collect();
+    let symbols: Vec<String> =
+        split_symbols(&options.symbols.clone().unwrap_or_else(|| "BTCUSDT".to_string()));
     if symbols.is_empty() {
         return Err((2, "缺少 --symbols".to_string()));
     }
@@ -2954,15 +2924,7 @@ fn signal_path_command(options: &Options) -> Result<(i32, Value), (i32, String)>
         .ok_or_else(|| (2, format!("不支持的决策周期: {decision_interval}")))?;
     let path_step = crate::history::interval_ms(&path_interval)
         .ok_or_else(|| (2, format!("不支持的路径周期: {path_interval}")))?;
-    let symbols: Vec<String> = options
-        .symbols
-        .clone()
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_uppercase)
-        .collect();
+    let symbols: Vec<String> = split_symbols(&options.symbols.clone().unwrap_or_default());
     if symbols.len() < 2 {
         return Err((2, "缺少 --symbols（至少两个标的）".to_string()));
     }
@@ -3232,15 +3194,7 @@ fn xs_backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)>
     let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
     let step = crate::history::interval_ms(&interval)
         .ok_or_else(|| (2, format!("不支持的周期: {interval}")))?;
-    let symbols: Vec<String> = options
-        .symbols
-        .clone()
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_uppercase)
-        .collect();
+    let symbols: Vec<String> = split_symbols(&options.symbols.clone().unwrap_or_default());
     if symbols.len() < 2 {
         return Err((2, "缺少 --symbols（至少两个标的）".to_string()));
     }
@@ -3735,14 +3689,7 @@ fn model_gate_command(options: &Options) -> Result<(i32, Value), (i32, String)> 
     let symbols: Vec<String> = options
         .symbols
         .as_deref()
-        .map(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(str::to_uppercase)
-                .collect()
-        })
+        .map(|value| split_symbols(&value))
         .unwrap_or_default();
     let mode = options.mode.clone().unwrap_or_else(|| "live".to_string());
     let timeframe = options.interval.clone().unwrap_or_else(|| "1h".to_string());
