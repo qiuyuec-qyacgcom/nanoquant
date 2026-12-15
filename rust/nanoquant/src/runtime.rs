@@ -944,7 +944,7 @@ pub(crate) struct EngineRuntime {
     model_failures: AtomicU32,
     /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
     funding_percentile_cache: std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
-    /// 4h K 线缓存：供多策略共享，避免每轮为每个策略重复拉取。
+    /// 4h K 线缓存：每轮独立刷新并整体覆盖，拉取失败即清空，绝不沿用上一轮旧数据。
     candles_4h_cache:
         std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
 }
@@ -1993,8 +1993,8 @@ fn current_regime(tx: &rusqlite::Transaction<'_>, mode: &str) -> Result<Option<S
     Ok(None)
 }
 
-/// 已退役策略参数的内部默认值：数据新鲜度与缺口闸门仍生效。
-const DATA_STALE_MULT: f64 = 2.0;
+/// 配置缺失时的兜底默认值；真实生效值还要受「最新已收盘 K 线」硬校验约束。
+const DATA_STALE_MULT: f64 = 1.0;
 const MAX_DATA_GAPS: usize = 1;
 
 /// 逐仓/杠杆确认结果缓存时长：交易所侧这些状态很少变化，10 分钟内不重复确认。
