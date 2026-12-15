@@ -2277,7 +2277,13 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
     checks.push(diag_check(
         "写库队列",
         queue_ok,
-        format!("累计 {total} 次, 慢写 {slow} 次, 最大 {max_ms}ms"),
+        // 这三个计数只在旧版异步写队列里落库；Rust 版是同步写库，根本不写这些键。
+        // 缺键时报「未采集」，别用 0 冒充「一切正常」。
+        if total > 0 {
+            format!("累计 {total} 次, 慢写 {slow} 次, 最大 {max_ms}ms")
+        } else {
+            "Rust 同步写库，无队列统计；写失败见「落库补偿」".to_string()
+        },
         started,
     ));
 
@@ -2382,6 +2388,20 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
             format!(
                 "引擎心跳超时：上次扫描 {heartbeat_age} 秒前，超过判活阈值 {liveness_threshold_sec} 秒（扫描周期 {cycle_interval_sec} 秒，后台任务状态 {runtime_task}）"
             )
+        },
+        started,
+    ));
+
+    // 引擎最近一轮的错误：诊断项全绿时，它才是真正的故障信号。
+    let started = std::time::Instant::now();
+    let engine_error = engine_value(&conn, "last_error");
+    checks.push(diag_check(
+        "引擎最近一轮",
+        engine_error.is_empty(),
+        if engine_error.is_empty() {
+            "上一轮引擎无错误".to_string()
+        } else {
+            engine_error
         },
         started,
     ));

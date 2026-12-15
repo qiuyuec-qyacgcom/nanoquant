@@ -1214,3 +1214,42 @@ async fn info_exposes_runtime_facts_for_the_ops_page() {
         "数据目录要可定位，省得运维再去服务器上找"
     );
 }
+#[tokio::test]
+async fn diagnostics_flags_the_last_engine_error() {
+    let path = std::env::temp_dir().join("nq-diagnostics-last-error.db");
+    let db = fixture(&path);
+    db.lock()
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
+             INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+             VALUES('last_error','引擎循环异常: 全部标的行情不可用',0);",
+        )
+        .unwrap();
+    let state = SystemState::new(db, crate::now());
+    let app = Router::new().nest("/api/v1", routes()).with_state(state);
+    let response = app
+        .oneshot(
+            Request::get("/api/v1/system/diagnostics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::test_support::response_json(response).await;
+    let check = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "引擎最近一轮")
+        .expect("缺少「引擎最近一轮」检查项");
+    assert_eq!(
+        check["ok"],
+        false,
+        "引擎上一轮报错时，这项必须判失败，不能仍然显示「全部正常」"
+    );
+    assert!(
+        check["detail"].as_str().unwrap_or_default().contains("行情不可用"),
+        "检查项要带上真实错误原因"
+    );
+}
