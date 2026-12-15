@@ -3777,9 +3777,25 @@ impl EngineRuntime {
                 continue;
             }
             // 交易所侧已无仓位：先匹配成交/条件单，再决定真实退出原因。
-            // 查询失败只影响归因，不能阻塞平仓，按标记价回退 venue_sync。
+            // 成交查询失败只影响归因：已成交的交易所保护单仍能给出真实原因与成交价，
+            // 只有连保护单都拿不到时才按标记价回退（并在证据里标记价格来源）。
             let start_ms = opened_at.saturating_mul(1000).saturating_sub(60_000);
             let mut attributed = None;
+            // 保护单走 Algo 接口，触发后的成交单 orderId 与 algoId 不同，
+            // 必须补查历史 Algo 单才能认出 stop_loss / take_profit。
+            let algo_orders = crate::live::query_all_algo_orders(
+                &mut gate,
+                &gateway,
+                &creds.base,
+                &creds.api_key,
+                &creds.secret,
+                &symbol,
+                start_ms,
+                creds.recv_window_ms,
+            )
+            .await
+            .unwrap_or_default();
+            let local_purposes = self.local_exit_purposes(&symbol);
             match crate::live::query_user_trades(
                 &mut gate,
                 &gateway,
@@ -3805,21 +3821,6 @@ impl EngineRuntime {
                     )
                     .await
                     .unwrap_or_default();
-                    // 保护单走 Algo 接口，触发后的成交单 orderId 与 algoId 不同，
-                    // 必须补查历史 Algo 单才能认出 stop_loss / take_profit。
-                    let algo_orders = crate::live::query_all_algo_orders(
-                        &mut gate,
-                        &gateway,
-                        &creds.base,
-                        &creds.api_key,
-                        &creds.secret,
-                        &symbol,
-                        start_ms,
-                        creds.recv_window_ms,
-                    )
-                    .await
-                    .unwrap_or_default();
-                    let local_purposes = self.local_exit_purposes(&symbol);
                     attributed = crate::exit_attribution::attribute_exit(
                         &side,
                         opened_at,
@@ -3830,12 +3831,28 @@ impl EngineRuntime {
                     );
                 }
                 Err(error) => {
-                    tracing::warn!(%symbol, %error, "交易所成交查询失败，按标记价回退 venue_sync");
+                    tracing::warn!(%symbol, %error, "交易所成交查询失败，改用历史保护单归因");
                 }
+            }
+            // 成交认不出来时，用已成交的历史保护单兜底：止损/止盈触发仍有真实原因与价格。
+            if attributed.is_none() {
+                attributed = crate::exit_attribution::attribute_exit_from_algo_orders(
+                    &side,
+                    opened_at,
+                    &algo_orders,
+                    &local_purposes,
+                );
             }
             let (reason, exit_price, evidence) = match attributed {
                 Some(exit) => (exit.reason, exit.exit_price, Some(exit.evidence)),
-                None => ("venue_sync".to_string(), mark, None),
+                None => (
+                    "venue_sync".to_string(),
+                    mark,
+                    Some(serde_json::json!({
+                        "price_source": "mark_fallback",
+                        "detail": "交易所成交与保护单都拿不到，按标记价补记",
+                    })),
+                ),
             };
             let mut conn = self
                 .db

@@ -100,6 +100,77 @@ pub(crate) fn attribute_exit(
     ))
 }
 
+/// 只用历史 Algo 保护单归因。
+///
+/// 成交查询失败或查不到反向成交时，交易所已成交的保护单仍能给出真实原因与成交价；
+/// 否则只能按标记价记 `venue_sync`，盈亏会被标记价带偏（线上 30 笔 venue_sync 平均亏 31% ROI）。
+pub(crate) fn attribute_exit_from_algo_orders(
+    position_side: &str,
+    opened_at: i64,
+    venue_algo_orders: &[Value],
+    local_purposes: &BTreeMap<String, String>,
+) -> Option<ExitAttribution> {
+    let close_side = match position_side {
+        "long" => "SELL",
+        "short" => "BUY",
+        _ => return None,
+    };
+    let opened_ms = opened_at.max(0).saturating_mul(1_000);
+    let mut candidates: Vec<(&Value, f64, &'static str)> = venue_algo_orders
+        .iter()
+        .filter_map(|order| {
+            let status = order["algoStatus"]
+                .as_str()
+                .or_else(|| order["status"].as_str())
+                .unwrap_or("");
+            if !status.eq_ignore_ascii_case("FILLED") {
+                return None;
+            }
+            let side = order["side"].as_str().unwrap_or("");
+            let close_position = order["closePosition"]
+                .as_bool()
+                .or_else(|| order["closePosition"].as_str().map(|value| value == "true"))
+                .unwrap_or(false);
+            if side != close_side && !close_position {
+                return None;
+            }
+            if algo_time_ms(order) < opened_ms.saturating_sub(60_000) {
+                return None;
+            }
+            // 成交价优先用 avgPrice；交易所不回 avgPrice 时退化成触发价，
+            // 也比按当前标记价补记准得多（标记价可能已经离场很久）。
+            let avg = number(&order["avgPrice"]);
+            if avg > 0.0 {
+                return Some((order, avg, "algo_order"));
+            }
+            let trigger = number(&order["triggerPrice"]);
+            if trigger > 0.0 {
+                return Some((order, trigger, "algo_trigger"));
+            }
+            None
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|(order, _, _)| algo_time_ms(order));
+    let (order, price, price_source) = candidates.last().copied()?;
+    let algo_id = id_text(&order["algoId"]);
+    let reason = local_purposes
+        .get(&algo_id)
+        .cloned()
+        .or_else(|| algo_order_type(order))
+        .unwrap_or_else(|| "venue_sync".to_string());
+    Some(ExitAttribution {
+        reason,
+        exit_price: price,
+        evidence: json!({
+            "algo_order": compact_algo_order(order),
+            "price_source": price_source,
+        }),
+    })
+}
+
 fn attribution(
     trade: &Value,
     reason: &str,
@@ -119,6 +190,7 @@ fn attribution(
             "trade": compact_trade(trade),
             "order": order,
             "algo_order": algo_order,
+            "price_source": "trade",
         }),
     }
 }
@@ -155,9 +227,21 @@ fn compact_algo_order(order: &Value) -> Value {
         "status": order["algoStatus"].as_str().or_else(|| order["status"].as_str()).unwrap_or(""),
         "side": order["side"],
         "triggerPrice": order["triggerPrice"],
+        "avgPrice": order["avgPrice"],
+        "executedQty": order["executedQty"],
         "closePosition": order["closePosition"],
         "createTime": order["createTime"].as_i64().or_else(|| order["time"].as_i64()),
     })
+}
+
+/// Algo 单的时间：优先触发/更新时间，其次创建时间。
+fn algo_time_ms(order: &Value) -> i64 {
+    order["updateTime"]
+        .as_i64()
+        .or_else(|| order["triggerTime"].as_i64())
+        .or_else(|| order["createTime"].as_i64())
+        .or_else(|| order["time"].as_i64())
+        .unwrap_or(0)
 }
 
 /// 触发保护单后成交单的 orderId 会换成 `actualOrderId`，只能靠它找回原 Algo 单。
@@ -374,5 +458,84 @@ mod tests {
         let exit = attribute_exit("long", 1_000, &trades, &[], &algos, &BTreeMap::new()).unwrap();
         assert_eq!(exit.reason, "venue_sync");
         assert_eq!(exit.evidence["algo_order"]["algoId"], "6000");
+    }
+
+    #[test]
+    fn filled_algo_order_recovers_stop_reason_without_trades() {
+        // 成交查询失败时，已成交的保护单仍要给出真实原因与成交价，
+        // 不能一律按标记价记 venue_sync（线上那批平均亏 31% ROI）。
+        let algos = vec![json!({
+            "algoId": 7000,
+            "orderType": "STOP_MARKET",
+            "algoStatus": "FILLED",
+            "side": "SELL",
+            "avgPrice": "95.5",
+            "executedQty": "1",
+            "createTime": 1_500_000,
+            "updateTime": 2_000_000
+        })];
+        let exit =
+            attribute_exit_from_algo_orders("long", 1_000, &algos, &BTreeMap::new()).unwrap();
+        assert_eq!(exit.reason, "stop_loss");
+        assert!((exit.exit_price - 95.5).abs() < 1e-9);
+        assert_eq!(exit.evidence["price_source"], "algo_order");
+    }
+
+    #[test]
+    fn algo_only_attribution_ignores_unfilled_and_wrong_side_orders() {
+        let algos = vec![
+            json!({
+                "algoId": 8000, "orderType": "STOP_MARKET", "algoStatus": "NEW", "side": "SELL",
+                "avgPrice": "95.5", "createTime": 2_000_000
+            }),
+            json!({
+                "algoId": 8001, "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "FILLED", "side": "BUY",
+                "avgPrice": "110", "createTime": 2_000_000
+            }),
+        ];
+        assert!(attribute_exit_from_algo_orders("long", 1_000, &algos, &BTreeMap::new()).is_none());
+        let exit =
+            attribute_exit_from_algo_orders("short", 1_000, &algos, &BTreeMap::new()).unwrap();
+        assert_eq!(exit.reason, "take_profit");
+        assert!((exit.exit_price - 110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn local_purpose_wins_in_algo_only_attribution() {
+        let algos = vec![json!({
+            "algoId": 9000,
+            "orderType": "STOP_MARKET",
+            "algoStatus": "FILLED",
+            "side": "SELL",
+            "avgPrice": "95",
+            "updateTime": 2_000_000
+        })];
+        let exit = attribute_exit_from_algo_orders(
+            "long",
+            1_000,
+            &algos,
+            &purposes(&[("9000", "stop_loss")]),
+        )
+        .unwrap();
+        assert_eq!(exit.reason, "stop_loss");
+    }
+
+    #[test]
+    fn algo_only_attribution_falls_back_to_trigger_price() {
+        // 交易所不回 avgPrice 时用触发价：比按当前标记价补记准得多
+        // （标记价可能已经离场很久，线上那批 venue_sync 平均亏 31% ROI）。
+        let algos = vec![json!({
+            "algoId": 9100,
+            "orderType": "STOP_MARKET",
+            "algoStatus": "FILLED",
+            "side": "SELL",
+            "triggerPrice": "94.5",
+            "updateTime": 2_000_000
+        })];
+        let exit =
+            attribute_exit_from_algo_orders("long", 1_000, &algos, &BTreeMap::new()).unwrap();
+        assert_eq!(exit.reason, "stop_loss");
+        assert!((exit.exit_price - 94.5).abs() < 1e-9);
+        assert_eq!(exit.evidence["price_source"], "algo_trigger");
     }
 }

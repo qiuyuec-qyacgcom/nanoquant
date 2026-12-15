@@ -84,8 +84,37 @@ pub(crate) struct FastRiskInput<'a> {
     global_tp_pct: f64,
 }
 
-/// 快速风控裁决：AI 失效价 → ATR 保护价 → 资金止盈止损 → 单仓止盈价。
+/// 保护价到入场价的距离（价格百分比）。
+///
+/// 止损看亏损侧（多单在下方、空单在上方），止盈看盈利侧。
+/// 价格缺失、落在错误一侧或距离非正时返回 None：视为没有保护价。
+fn protection_distance_pct(
+    entry: f64,
+    price: f64,
+    direction: f64,
+    adverse: bool,
+) -> Option<f64> {
+    if !(entry.is_finite() && entry > 0.0 && price.is_finite() && price > 0.0) {
+        return None;
+    }
+    let distance = match (adverse, direction > 0.0) {
+        (true, true) => entry - price,
+        (true, false) => price - entry,
+        (false, true) => price - entry,
+        (false, false) => entry - price,
+    };
+    if !(distance.is_finite() && distance > 0.0) {
+        return None;
+    }
+    Some(distance / entry * 100.0)
+}
+
+/// 快速风控裁决：AI 失效价 → 保护价（ATR 口径，止损/止盈）→ 资金兜底。
 /// 返回 None 表示继续持仓。
+///
+/// 止损与止盈都先看保护价：保护价是开仓时按 ATR% 写入的真实边界（交易所侧还有同价保护单），
+/// 资金阈值（`global_stop_loss_pct` / `global_take_profit_pct`，保证金 ROI 百分比）
+/// 只在没有保护价时兜底。两者混用会让资金线抢在保护价前面触发，把仓位在噪声里扫掉。
 fn fast_risk_reason(input: &FastRiskInput<'_>) -> Option<ExitReason> {
     // 价格非法时直接放行，避免除零或 NaN 比较导致误平仓。
     if !input.entry.is_finite()
@@ -108,35 +137,51 @@ fn fast_risk_reason(input: &FastRiskInput<'_>) -> Option<ExitReason> {
         }
     }
 
-    // ② ATR 保护价：开仓时按 ATR% 写入，不随杠杆收缩，必须先于 ROI 兜底。
-    if input.sl > 0.0
-        && ((direction > 0.0 && input.mark <= input.sl)
-            || (direction < 0.0 && input.mark >= input.sl))
-    {
-        return Some(ExitReason::StopLoss);
+    // ② 止损边界：优先 ATR 保护价（开仓时按 ATR% 写入，不随杠杆收缩）。
+    //
+    //    资金止损只在没有保护价时兜底，不能抢在保护价前面：
+    //    `global_stop_loss_pct` 是保证金 ROI 百分比，折成价格波动只有 阈值/杠杆 这么远
+    //    （13x 杠杆下 15% ROI 只等于 1.15% 价格波动），比 ATR 止损近得多。
+    //    资金线一旦先触发，仓位会在噪声里被扫掉（线上 46 笔 global_stop_loss 胜率 0%），
+    //    ATR 止损形同虚设。
+    let leverage = input.leverage.max(1.0);
+    let adverse_pct = (input.entry - input.mark) * direction / input.entry * 100.0;
+    let favorable_pct = (input.mark - input.entry) * direction / input.entry * 100.0;
+    match protection_distance_pct(input.entry, input.sl, direction, true) {
+        Some(distance) => {
+            if adverse_pct >= distance {
+                return Some(ExitReason::StopLoss);
+            }
+        }
+        None => {
+            if input.global_stop_pct > 0.0 && adverse_pct * leverage >= input.global_stop_pct {
+                return Some(ExitReason::GlobalStopLoss);
+            }
+        }
     }
 
-    // ③ 仓位资金止盈止损：按保证金收益率检查，0.5 秒任务命中后整仓平仓。
-    let margin_pct =
-        (input.mark - input.entry) * direction / input.entry * 100.0 * input.leverage.max(1.0);
-    if input.global_stop_pct > 0.0 && margin_pct <= -input.global_stop_pct {
-        return Some(ExitReason::GlobalStopLoss);
-    }
-    if input.global_tp_pct > 0.0 && margin_pct >= input.global_tp_pct {
-        return Some(ExitReason::GlobalTakeProfit);
+    // ③ 止盈边界：同样优先保护价。止损放宽后若资金止盈仍按 ROI 提前收手，
+    //    盈亏比会被压垮（止盈近于止损时必亏），所以两侧口径必须一致。
+    match protection_distance_pct(input.entry, input.tp, direction, false) {
+        Some(distance) => {
+            if favorable_pct >= distance {
+                return Some(ExitReason::TakeProfit);
+            }
+        }
+        None => {
+            if input.global_tp_pct > 0.0 && favorable_pct * leverage >= input.global_tp_pct {
+                return Some(ExitReason::GlobalTakeProfit);
+            }
+        }
     }
 
-    // ④ 单仓止盈价：趋势仓开仓时为 0，仅均值回归仓仍有值。
-    if input.tp > 0.0
-        && ((direction > 0.0 && input.mark >= input.tp)
-            || (direction < 0.0 && input.mark <= input.tp))
-    {
-        return Some(ExitReason::TakeProfit);
-    }
     None
 }
 
 /// 趋势/突破族：ATR 止损通常比 15% 资金止损更远，需要用更宽的资金止损倍数。
+///
+/// 只有在仓位没有保护价时这个倍数才起作用（有保护价时边界就是保护价本身，
+/// 见 `fast_risk_reason`），所以它不会放松 ATR 口径的真实止损。
 fn trend_like_strategy(strategy_type: &str) -> bool {
     matches!(
         strategy_type,
@@ -479,6 +524,102 @@ mod tests {
         assert_eq!(
             fast_risk_reason(&risk_input(
                 "long", 100.0, 95.0, 0.0, 0.0, 2.0, None, 10.0, 0.0
+            )),
+            Some(ExitReason::GlobalStopLoss)
+        );
+    }
+
+    #[test]
+    fn roi_stop_never_preempts_atr_protection() {
+        // 线上口径缺陷：15% ROI 在 13x 杠杆下只等于 1.15% 价格波动，
+        // 比 ATR 保护价（98，距入场 2%）近得多。资金线抢在保护价前面触发，
+        // 仓位会在噪声里被扫掉（线上 46 笔 global_stop_loss 胜率 0%）。
+        // 1.5% 的不利波动已经越过 ROI 线，但还没到保护价：必须继续持仓。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 98.5, 98.0, 0.0, 13.0, None, 15.0, 0.0
+            )),
+            None
+        );
+        // 空单同样成立：保护价在 102（上方 2%），涨到 101.5 不得平仓。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "short", 100.0, 101.5, 102.0, 0.0, 13.0, None, 15.0, 0.0
+            )),
+            None
+        );
+        // 到保护价才平仓，且原因记成 stop_loss（交易所侧同价保护单才是真实触发者）。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 98.0, 98.0, 0.0, 13.0, None, 15.0, 0.0
+            )),
+            Some(ExitReason::StopLoss)
+        );
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "short", 100.0, 102.0, 102.0, 0.0, 13.0, None, 15.0, 0.0
+            )),
+            Some(ExitReason::StopLoss)
+        );
+    }
+
+    #[test]
+    fn roi_take_profit_never_preempts_atr_take_profit() {
+        // 止盈必须与止损同口径：30% ROI 在 13x 杠杆下只等于 2.3% 价格波动，
+        // 比 ATR 止盈价（105，距入场 5%）近，提前收手会把盈亏比压垮。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 104.0, 0.0, 105.0, 13.0, None, 0.0, 30.0
+            )),
+            None
+        );
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "short", 100.0, 96.0, 0.0, 95.0, 13.0, None, 0.0, 30.0
+            )),
+            None
+        );
+        // 到保护价才止盈，原因记成 take_profit。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 105.0, 0.0, 105.0, 13.0, None, 0.0, 30.0
+            )),
+            Some(ExitReason::TakeProfit)
+        );
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "short", 100.0, 95.0, 0.0, 95.0, 13.0, None, 0.0, 30.0
+            )),
+            Some(ExitReason::TakeProfit)
+        );
+    }
+
+    #[test]
+    fn protection_price_wins_over_roi_budget_on_both_sides() {
+        // 保护价存在时，资金线完全不参与判定：止损与止盈都只看保护价。
+        let sl = 97.0;
+        let tp = 104.0;
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 96.0, sl, tp, 13.0, None, 15.0, 30.0
+            )),
+            Some(ExitReason::StopLoss)
+        );
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 104.0, sl, tp, 13.0, None, 15.0, 30.0
+            )),
+            Some(ExitReason::TakeProfit)
+        );
+    }
+
+    #[test]
+    fn protection_price_on_wrong_side_is_ignored() {
+        // 保护价落在错误一侧（多单止损价在入场价上方）时按“没有保护价”处理，
+        // 不能把它当成止损边界，也不能让距离变成负数。
+        assert_eq!(
+            fast_risk_reason(&risk_input(
+                "long", 100.0, 95.0, 102.0, 0.0, 2.0, None, 10.0, 0.0
             )),
             Some(ExitReason::GlobalStopLoss)
         );

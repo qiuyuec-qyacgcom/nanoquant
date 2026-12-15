@@ -215,7 +215,10 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
     let loss_signature_rubric = json!({
         "enabled": overrides.enabled,
         "items": loss_items,
-        "rule": "只依据 loss_metrics 与条目阈值判断；指标缺失的条目不得判定命中；命中任一 active 条目才允许 hold/reject，并在 gate_hits 中列出条目 code；未命中必须输出与 proposal.side 同向的 open_long/open_short，不得改变方向。"
+        "rule": "命中任一 active 条目必须否决，并在 gate_hits 里列出该条目的 code；指标缺失的条目不得判定命中。\
+未命中时如果 facts 里有明确的结构风险证据（超买/追高、价格已远离入场价、量价背离、点差或流动性恶化、OI 拥挤、失效条件已被破坏），\
+可以用 hold 否决开仓并在 why 写明依据（gate_hits 留空）；确认没有结构风险时才输出与 proposal.side 同向的 open_long/open_short。\
+方向永远不改变，gate_hits 只能引用库内编号。"
     });
 
     let quant_signal = proposal.quant_side.as_ref().map(|side| {
@@ -295,10 +298,11 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
         },
         "position_context": {
 
-            "review_focus": "这是 NQ-QXQY 量化模型信号：只按败率特征清单复核；命中任一条才允许否决并给出编号。\
-    未命中时必须输出最终方向；普通行情不得修改止损止盈。\
-    只有 regime=range 时，才允许用 sl_atr/tp_atr 给出以 ATR 为单位的止损止盈，并用 ld 下调 1–8 倍杠杆；\
-    止损必须放在区间边界之外，否则会被上下扫打掉；给出的每个价格都必须是可执行的合理价格。",
+            "review_focus": "这是 NQ-QXQY 量化模型信号：优先按败率特征清单复核，命中任一条必须否决并给出编号。\
+未命中时，如果 facts 显示明确的结构风险（超买/追高、价格远离入场、量价背离、点差或流动性恶化、OI 拥挤、失效条件已破），\
+也可以用 hold 否决开仓并在 why 写明依据；确实没有结构风险时才输出最终方向；方向与普通行情的止损止盈不得修改。\
+只有 regime=range 时，才允许用 sl_atr/tp_atr 给出以 ATR 为单位的止损止盈，并用 ld 下调 1–8 倍杠杆；\
+止损必须放在区间边界之外，否则会被上下扫打掉；给出的每个价格都必须是可执行的合理价格。",
         },
     });
     crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news);

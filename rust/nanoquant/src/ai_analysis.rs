@@ -292,8 +292,12 @@ fn decision_system_prompt() -> String {
      from facts with the same key and value; claims lists up to 5 decisive numbers you relied on (k = exact fact key, \
      v = its value). Never invent fact keys, indicator values or thresholds; unknown or missing numbers must be \
      written as 未提供, not estimated. Do not use vague hedging (感觉/可能/似乎/大概) as the sole evidence. \
-     You have exactly one veto power: an active loss-signature item in loss_signature_rubric is hit. \
-     If no item is hit, you MUST output L or S as the final direction; do not abstain. \
+     You have two veto powers. First, hitting an active loss-signature item in loss_signature_rubric always means H \
+     (no entry) and you must list that code in gh. Second, even when no item is hit, you MAY output H (no entry) if the \
+     facts show concrete structural risk — overbought or chasing price, price already far from the entry, volume-price \
+     divergence, widened spread or thin liquidity, crowded open interest, or an invalidation level already violated — \
+     and you explain it in why using fact keys (gh stays empty in that case). Only output L/S matching proposal.side \
+     when there is no such risk. Never change the direction. \
      H or reject always means no entry (fail-closed); only L/S matching proposal.side can open. \
      The library entries, codes and thresholds are defined only by loss_signature_rubric; never invent codes, rules or thresholds. \
      dq: data quality 0..1; rr: expected reward/risk 0..10; both are audit-only and must NOT be veto reasons. \
