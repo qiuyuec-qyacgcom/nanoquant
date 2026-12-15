@@ -208,62 +208,30 @@ pub(crate) struct AiMeta {
     pub model: Option<String>,
 }
 
-impl From<&ReviewedEntry> for AiMeta {
-    fn from(value: &ReviewedEntry) -> Self {
-        Self {
-            invalidation_price: value.invalidation_price,
-            valid_bars: value.valid_bars,
-            data_quality: value.data_quality,
-            rr_target: value.rr_target,
-            entry_price: value.entry_price,
-            invalidation_text: value.invalidation_text.clone(),
-            risk_text: value.risk_text.clone(),
-            scale: value.scale,
-            latency: value.latency,
-            prompt_profile: value.prompt_profile.clone(),
-            provider: value.provider.clone(),
-            model: value.model.clone(),
+macro_rules! ai_meta_from {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl From<&$ty> for AiMeta {
+            fn from(value: &$ty) -> Self {
+                Self {
+                    invalidation_price: value.invalidation_price,
+                    valid_bars: value.valid_bars,
+                    data_quality: value.data_quality,
+                    rr_target: value.rr_target,
+                    entry_price: value.entry_price,
+                    invalidation_text: value.invalidation_text.clone(),
+                    risk_text: value.risk_text.clone(),
+                    scale: value.scale,
+                    latency: value.latency,
+                    prompt_profile: value.prompt_profile.clone(),
+                    provider: value.provider.clone(),
+                    model: value.model.clone(),
+                }
+            }
         }
-    }
+    )+};
 }
 
-impl From<&ReviewDecision> for AiMeta {
-    fn from(value: &ReviewDecision) -> Self {
-        Self {
-            invalidation_price: value.invalidation_price,
-            valid_bars: value.valid_bars,
-            data_quality: value.data_quality,
-            rr_target: value.rr_target,
-            entry_price: value.entry_price,
-            invalidation_text: value.invalidation_text.clone(),
-            risk_text: value.risk_text.clone(),
-            scale: value.scale,
-            latency: value.latency,
-            prompt_profile: value.prompt_profile.clone(),
-            provider: value.provider.clone(),
-            model: value.model.clone(),
-        }
-    }
-}
-
-impl From<&ReviewError> for AiMeta {
-    fn from(value: &ReviewError) -> Self {
-        Self {
-            invalidation_price: value.invalidation_price,
-            valid_bars: value.valid_bars,
-            data_quality: value.data_quality,
-            rr_target: value.rr_target,
-            entry_price: value.entry_price,
-            invalidation_text: value.invalidation_text.clone(),
-            risk_text: value.risk_text.clone(),
-            scale: value.scale,
-            latency: value.latency,
-            prompt_profile: value.prompt_profile.clone(),
-            provider: value.provider.clone(),
-            model: value.model.clone(),
-        }
-    }
-}
+ai_meta_from!(ReviewedEntry, ReviewDecision, ReviewError);
 
 /// AI 复核没给出可执行结论：原因、动作都要留痕，
 /// 信号审计要能回答「为什么这一刀没开」。

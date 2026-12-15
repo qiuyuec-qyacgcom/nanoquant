@@ -299,28 +299,10 @@ fn position_features(tx: &Transaction<'_>, position_id: i64) -> Option<String> {
     .flatten()
 }
 
-fn column_exists(tx: &Transaction<'_>, table: &str, column: &str) -> bool {
-    let sql = format!("PRAGMA table_info({table})");
-    let Ok(mut stmt) = tx.prepare(&sql) else {
-        return false;
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-        return false;
-    };
-    let mut found = false;
-    for name in rows.flatten() {
-        if name == column {
-            found = true;
-            break;
-        }
-    }
-    found
-}
-
 /// 开仓时预扣的手续费。旧库/测试夹具没有该列时按 0 处理；
 /// 读取失败同样按 0，不能因为缺列让整笔平仓失败。
 fn position_entry_fee(tx: &Transaction<'_>, position_id: i64) -> f64 {
-    if !column_exists(tx, "positions", "entry_fee") {
+    if !crate::db::column_exists(tx, "positions", "entry_fee") {
         return 0.0;
     }
     tx.query_row(
@@ -372,7 +354,7 @@ fn position_ai_meta(
     position_side: &str,
     mode: &str,
 ) -> PositionAiMeta {
-    if column_exists(tx, "positions", "ai_action") {
+    if crate::db::column_exists(tx, "positions", "ai_action") {
         let row = tx
             .query_row(
                 "SELECT COALESCE(leverage,1.0), COALESCE(signal_score,0.0), \
@@ -453,7 +435,7 @@ fn position_context(
     position_side: &str,
     mode: &str,
 ) -> PositionContext {
-    if !column_exists(tx, "positions", "strategy_type") {
+    if !crate::db::column_exists(tx, "positions", "strategy_type") {
         return PositionContext::default();
     }
     tx.query_row(
@@ -796,7 +778,7 @@ fn register_symbol_cooldown(
         .unwrap_or(0)
         .clamp(0, 1440);
     // 震荡市止损后更容易被二次扫，使用更长的标的冷却。
-    let regime = if column_exists(tx, "positions", "regime") {
+    let regime = if crate::db::column_exists(tx, "positions", "regime") {
         tx.query_row(
             "SELECT COALESCE(regime,'') FROM positions WHERE id=?1",
             [position_id],
@@ -877,7 +859,7 @@ fn register_strategy_cooldown(
         return Ok(());
     }
     // 旧库可能还没有 strategy_type 列：没有归因维度就跳过策略级奖罚。
-    if !column_exists(tx, "positions", "strategy_type") {
+    if !crate::db::column_exists(tx, "positions", "strategy_type") {
         return Ok(());
     }
     let (strategy_type, mode): (String, String) = tx

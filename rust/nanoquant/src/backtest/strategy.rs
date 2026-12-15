@@ -252,23 +252,18 @@ pub(crate) fn build_frame(
             oi_change_pct: oi
                 .map(|point| point.change_pct)
                 .filter(|value| value.is_finite()),
-            book_imbalance: None,
             taker_buy_sell_delta: flow_delta_at(dataset, symbol, as_of),
-            cvd_usd: None,
             spread_bps: Some(config.costs.spread_bps),
-            depth_usd: None,
             quote_volume_24h: quote_volume_24h(window),
-            listing_age_days: None,
             cross_section_rank: ranks.get(symbol).copied(),
             cross_section_zscore: zscores.get(symbol).copied(),
+            ..Default::default()
         });
     }
     if symbols.is_empty() {
         return Ok(None);
     }
     let mut frame = FeatureFrame {
-        footprints: Default::default(),
-        extras: Default::default(),
         as_of,
         mode: "replay".into(),
         symbols,
@@ -279,6 +274,7 @@ pub(crate) fn build_frame(
             universe_size: symbols_at.len() as i64,
             median_spread_bps: Some(config.costs.spread_bps),
         },
+        ..Default::default()
     };
     // 扩展输入：按 as_of 取上下文历史与新闻；没有读取器时保持为空（与旧行为一致）。
     if let Some(loader) = &dataset.context_loader {

@@ -56,36 +56,19 @@ pub fn sequence_contract_frame(as_of: i64, interval_ms: i64) -> FeatureFrame {
 /// 回放/构建共用的合成契约帧：空 K 线也必须是合法帧。
 pub fn contract_frame(as_of: i64) -> FeatureFrame {
     FeatureFrame {
-        footprints: Default::default(),
-        extras: Default::default(),
         as_of,
         mode: "replay".into(),
         symbols: vec![SymbolFeatures {
             symbol: "BTCUSDT".into(),
-            candles_1h: vec![],
-            candles_4h: vec![],
-            candles_1d: vec![],
-            funding_rate: None,
-            funding_percentile: None,
-            open_interest: None,
-            oi_change_pct: None,
-            book_imbalance: None,
-            taker_buy_sell_delta: None,
-            cvd_usd: None,
-            spread_bps: None,
-            depth_usd: None,
-            quote_volume_24h: None,
-            listing_age_days: None,
-            cross_section_rank: None,
-            cross_section_zscore: None,
+            ..Default::default()
         }],
         market: MarketContext {
             regime: "unknown".into(),
 
-            btc_return_24h: None,
             universe_size: 1,
-            median_spread_bps: None,
+            ..Default::default()
         },
+        ..Default::default()
     }
 }
 

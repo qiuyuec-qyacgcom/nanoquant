@@ -17,8 +17,7 @@ use serde_json::{json, Value};
 
 use crate::db::Db;
 use crate::entry_strategies::{
-    self, EnsembleConfig, FactorSignal, MarketContextInput, MarketRegime, StrategyCfg,
-    StrategyInput, StrategyKind,
+    self, EnsembleConfig, FactorSignal, StrategyCfg, StrategyInput, StrategyKind,
 };
 use crate::providers::{CandleMetrics, CandleSnapshot, TradingSnapshot};
 
@@ -234,33 +233,14 @@ pub fn record_round(
     let lookback = ((24 * 3_600_000) / interval_ms).max(2) as usize;
 
     // 全池截面与相关性上下文，口径与 collect_entries 一致。
-    let returns_24h: BTreeMap<String, f64> = snapshot
-        .markets
-        .iter()
-        .filter_map(|market| {
-            if market.candles.len() <= lookback {
-                return None;
-            }
-            let last = market.candles.last()?.close;
-            let base = market.candles[market.candles.len() - 1 - lookback].close;
-            (base > 0.0).then_some((market.symbol.clone(), (last / base - 1.0) * 100.0))
-        })
-        .collect();
-    let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
-    let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
-    let btc_return_24h = returns_24h.get("BTCUSDT").copied();
-    let breadth_pct = if returns_24h.is_empty() {
-        None
-    } else {
-        let btc = btc_return_24h.unwrap_or(0.0);
-        let winners = returns_24h.values().filter(|value| **value > btc).count();
-        Some(winners as f64 / returns_24h.len() as f64)
-    };
-    let market_regime = match (btc_return_24h, breadth_pct) {
-        (Some(btc), Some(breadth)) if btc > 2.0 && breadth > 0.6 => MarketRegime::RiskOn,
-        (Some(btc), Some(breadth)) if btc < -2.0 && breadth < 0.4 => MarketRegime::RiskOff,
-        _ => MarketRegime::Neutral,
-    };
+    let crate::market_context::CrossSectionContext {
+        returns_24h,
+        cross_ranks,
+        cross_zscores,
+        btc_return_24h,
+        breadth_pct,
+        market_regime,
+    } = crate::market_context::snapshot_cross_section(snapshot, lookback);
     let return_series: HashMap<String, Vec<f64>> = snapshot
         .markets
         .iter()
@@ -275,7 +255,6 @@ pub fn record_round(
     let correlation_series: Vec<Vec<f64>> = return_series.values().cloned().collect();
     let average_correlation =
         crate::market_context::average_pairwise_correlation(&correlation_series);
-    let btc_returns = return_series.get("BTCUSDT");
     let now_ms = crate::now_millis();
     let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
     let liquidation_ready = crate::market_context::liquidation_ready();
@@ -341,57 +320,19 @@ pub fn record_round(
         }
         let price = market.mark_price;
         // 前 24h 区间位置与趋势。
-        let prior = &market.candles[market.candles.len().saturating_sub(lookback)..];
-        let (range_low, range_high, prior_trend_pct) = if prior.is_empty() {
-            (0.0, 0.0, 0.0)
-        } else {
-            let low = prior
-                .iter()
-                .map(|candle| candle.low)
-                .filter(|value| value.is_finite())
-                .fold(f64::MAX, f64::min);
-            let high = prior
-                .iter()
-                .map(|candle| candle.high)
-                .filter(|value| value.is_finite())
-                .fold(f64::MIN, f64::max);
-            let base = prior[0].close;
-            (
-                low,
-                high,
-                if base > 0.0 {
-                    (price / base - 1.0) * 100.0
-                } else {
-                    0.0
-                },
-            )
-        };
-        let range_pos = if range_high > range_low && range_low.is_finite() {
-            ((price - range_low) / (range_high - range_low)).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let flow = entry_strategies::FlowInput {
-            imbalance: crate::book_stream::imbalance(symbol),
-            taker_delta: crate::book_stream::taker_delta(symbol),
-            cvd_usd: crate::book_stream::cvd_usd(symbol),
-            vpin: crate::book_stream::vpin(symbol),
-            footprint: crate::book_stream::footprint(symbol, 5),
-        };
-        let news = crate::news::event_signal(
+        let (_, _, range_pos, prior_trend_pct) =
+            crate::market_context::range_and_trend(&market.candles, lookback, price);
+        let (flow, news, context) = crate::market_context::strategy_market_inputs(
             tx,
             symbol,
-            news_cfg.i64_of("window_min", 120),
-            news_cfg.i64_of("min_importance", 2),
-        )
-        .map(
-            |(side, score, title, importance, count)| entry_strategies::NewsInput {
-                side: if side == "long" { "long" } else { "short" },
-                score,
-                title,
-                importance,
-                count,
-            },
+            now_ms,
+            price,
+            news_cfg,
+            fear_greed,
+            liquidation_ready,
+            &macro_context,
+            average_correlation,
+            &return_series,
         );
         let model_view = model_available
             .then(|| {
@@ -409,58 +350,6 @@ pub fn record_round(
                 },
                 score: signal["score"].as_f64().unwrap_or(0.0),
             });
-        let external = crate::market_context::symbol_snapshot(symbol, now_ms);
-        let liquidation = crate::market_context::liquidation_stats(symbol, now_ms);
-        let (cluster_above, cluster_below) =
-            crate::market_context::liquidation_clusters(symbol, now_ms, price);
-        let btc_correlation = btc_returns.and_then(|benchmark| {
-            return_series
-                .get(symbol)
-                .and_then(|series| crate::market_context::pearson(series, benchmark))
-        });
-        let context = MarketContextInput {
-            fear_greed,
-            global_long_short_ratio: external.global_long_short_ratio,
-            taker_buy_sell_ratio: external.taker_buy_sell_ratio,
-            taker_buy_sell_ratio_fast: external.taker_buy_sell_ratio_fast,
-            basis_pct: external.basis_pct,
-            liquidation_ready,
-            liquidation: (liquidation.count_15m > 0).then_some(
-                entry_strategies::LiquidationInput {
-                    long_usd_5m: liquidation.long_usd_5m,
-                    short_usd_5m: liquidation.short_usd_5m,
-                    long_usd_15m: liquidation.long_usd_15m,
-                    short_usd_15m: liquidation.short_usd_15m,
-                    count_15m: liquidation.count_15m,
-                    last_ts_ms: liquidation.last_ts_ms,
-                },
-            ),
-            liquidation_cluster: entry_strategies::LiquidationClusterInput {
-                above_pct: cluster_above.map(|cluster| cluster.distance_pct),
-                below_pct: cluster_below.map(|cluster| cluster.distance_pct),
-                above_usd: cluster_above.map(|cluster| cluster.usd),
-                below_usd: cluster_below.map(|cluster| cluster.usd),
-            },
-            bid_wall: entry_strategies::WallInput {
-                usd: external.bid_wall_usd,
-                distance_pct: external.bid_wall_distance_pct,
-                ratio: external.bid_wall_ratio,
-            },
-            ask_wall: entry_strategies::WallInput {
-                usd: external.ask_wall_usd,
-                distance_pct: external.ask_wall_distance_pct,
-                ratio: external.ask_wall_ratio,
-            },
-            macro_context: entry_strategies::MacroInput {
-                stablecoin_change_7d_pct: macro_context.stablecoin_change_7d_pct,
-                btc_mvrv: macro_context.btc_mvrv,
-                dxy_change_5d_pct: macro_context.dxy_change_5d_pct,
-                us10y_change_bp: macro_context.us10y_change_bp,
-                vix: macro_context.vix,
-            },
-            average_correlation,
-            btc_correlation,
-        };
         let input = StrategyInput {
             candles: &market.candles,
             candles_4h: candles_4h.get(symbol).map(Vec::as_slice).unwrap_or(&[]),

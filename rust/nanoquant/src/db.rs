@@ -301,6 +301,67 @@ impl Db {
     }
 }
 
+/// 当前交易模式：优先 `engine_state.mode`，回退 `app_settings.engine.mode`，默认 `demo`。
+pub(crate) fn current_mode(db: &Db) -> String {
+    db.conn
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM engine_state WHERE key='mode'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .filter(|mode| !mode.is_empty())
+        .or_else(|| {
+            db.setting("engine")
+                .ok()
+                .flatten()
+                .and_then(|value| {
+                    value
+                        .get("mode")
+                        .and_then(serde_json::Value::as_str)
+                        .map(String::from)
+                })
+        })
+        .unwrap_or_else(|| "demo".to_string())
+}
+
+/// 启用中的交易池标的，按展示顺序返回。
+pub(crate) fn enabled_symbols(db: &Db) -> Vec<String> {
+    let Ok(conn) = db.conn.lock() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT symbol FROM trading_symbols WHERE enabled != 0 ORDER BY sort_order, symbol",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+/// 判断表是否存在指定列（兼容旧库/测试夹具的缺列场景）。
+pub(crate) fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    for name in rows.flatten() {
+        if name == column {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

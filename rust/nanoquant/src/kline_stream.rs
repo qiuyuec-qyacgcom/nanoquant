@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch};
 
+use crate::market_context::{normalize_env, wait_backoff};
 use crate::app_state::AppState;
 
 /// 币安 U 本位永续行情推送（模拟盘=测试网，实盘=主网）。
@@ -48,14 +49,6 @@ const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// 交易环境归一化：只有 live 走主网，其余一律当模拟盘。
-pub fn normalize_env(mode: &str) -> &'static str {
-    if mode == "live" {
-        "live"
-    } else {
-        "demo"
-    }
-}
 
 pub fn stream_url(env: &str) -> &'static str {
     STREAM_HOSTS
@@ -507,12 +500,6 @@ fn dispatch(inner: &HubInner, raw: &str) {
     status.last_message_at = Some(Instant::now());
 }
 
-async fn wait_backoff(stop: &mut watch::Receiver<bool>, backoff: Duration) -> bool {
-    tokio::select! {
-        _ = stop.changed() => true,
-        _ = tokio::time::sleep(backoff) => false,
-    }
-}
 
 fn subscribe_command(streams: &[String]) -> String {
     json!({

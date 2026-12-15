@@ -125,7 +125,7 @@ pub struct FootprintLevel {
 /// 单标的特征。多周期 K 线均只包含已收盘 bar。
 ///
 /// 所有 `Option<f64>` 字段的 `None` 都表示数据缺失，调用方不得填 0 冒充有效值。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SymbolFeatures {
     /// Binance USDT-M 永续合约符号，例如 `BTCUSDT`。
     pub symbol: String,
@@ -295,7 +295,7 @@ fn check_optional_range(
 }
 
 /// 全市场上下文。只放无法由单标的特征直接推导的聚合信息。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MarketContext {
     /// 主导行情状态：`trend_up` / `trend_down` / `range` / `chaos` / `unknown`。
     pub regime: String,
@@ -343,7 +343,7 @@ pub const MAX_FOOTPRINT_LEVELS: usize = 64;
 /// 特征帧：主进程 -> 模型进程。
 ///
 /// `as_of` 是点时数据的唯一基准；任何晚于 `as_of` 的 bar 都属于未来数据。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FeatureFrame {
     /// 帧时间戳，UTC 毫秒。
     pub as_of: i64,
@@ -883,19 +883,11 @@ mod tests {
 
     fn frame(as_of: i64) -> FeatureFrame {
         FeatureFrame {
-            footprints: Default::default(),
-            extras: Default::default(),
             as_of,
             mode: "live".into(),
             symbols: vec![SymbolFeatures {
                 symbol: "BTCUSDT".into(),
                 candles_1h: vec![bar(as_of - 3_600_000, 100.0)],
-                candles_4h: vec![],
-                candles_1d: vec![],
-                funding_rate: None,
-                funding_percentile: None,
-                open_interest: None,
-                oi_change_pct: None,
                 book_imbalance: Some(0.1),
                 taker_buy_sell_delta: Some(0.2),
                 cvd_usd: Some(12_345.0),
@@ -905,6 +897,7 @@ mod tests {
                 listing_age_days: Some(365),
                 cross_section_rank: Some(0.9),
                 cross_section_zscore: Some(1.4),
+                ..Default::default()
             }],
             market: MarketContext {
                 regime: "trend_up".into(),
@@ -913,6 +906,7 @@ mod tests {
                 universe_size: 1,
                 median_spread_bps: Some(2.0),
             },
+            ..Default::default()
         }
     }
 

@@ -277,35 +277,19 @@ impl Default for EvidenceFrameBuilder {
 impl EvidenceFrameBuilder {
     pub fn new() -> Self {
         let frame = FeatureFrame {
-            footprints: Default::default(),
             as_of: 0,
             mode: "replay".into(),
             symbols: vec![SymbolFeatures {
                 symbol: String::new(),
                 candles_1h: Vec::with_capacity(EVIDENCE_WINDOW_BARS),
-                candles_4h: Vec::new(),
-                candles_1d: Vec::new(),
-                funding_rate: None,
-                funding_percentile: None,
-                open_interest: None,
-                oi_change_pct: None,
-                book_imbalance: None,
-                taker_buy_sell_delta: None,
-                cvd_usd: None,
-                spread_bps: None,
-                depth_usd: None,
-                quote_volume_24h: None,
-                listing_age_days: None,
-                cross_section_rank: None,
-                cross_section_zscore: None,
+                ..Default::default()
             }],
             market: MarketContext {
                 regime: "unknown".into(),
-                btc_return_24h: None,
                 universe_size: 1,
-                median_spread_bps: None,
+                ..Default::default()
             },
-            extras: BTreeMap::new(),
+            ..Default::default()
         };
         Self { frame }
     }

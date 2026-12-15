@@ -356,24 +356,6 @@ fn stored_key(features: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> bool {
-    let sql = format!("PRAGMA table_info({table})");
-    let Ok(mut stmt) = tx.prepare(&sql) else {
-        return false;
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-        return false;
-    };
-    let mut found = false;
-    for name in rows.flatten() {
-        if name == column {
-            found = true;
-            break;
-        }
-    }
-    found
-}
-
 /// 数值型 AI 自评字段：合并时新行缺失则沿用旧值，避免数据丢失。
 const AI_NUMERIC_META_KEYS: [&str; 5] = ["ai_dq", "ai_rr", "ai_vb", "ai_ip", "ai_ep"];
 
@@ -468,8 +450,8 @@ pub fn record(
         });
         let regime_metrics =
             serde_json::to_string(&row.regime_metrics).unwrap_or_else(|_| "{}".to_string());
-        let structured = has_column(tx, "signals", "strategy_type");
-        let gate_columns = structured && has_column(tx, "signals", "gate_hits");
+        let structured = crate::db::column_exists(tx, "signals", "strategy_type");
+        let gate_columns = structured && crate::db::column_exists(tx, "signals", "gate_hits");
         if let Some((id, _)) = mergeable {
             if gate_columns {
                 tx.execute(

@@ -22,7 +22,8 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::db::Db;
+use crate::market_context::{normalize_env, wait_backoff};
+use crate::db::{current_mode, enabled_symbols, Db};
 use crate::providers::BinanceProvider;
 
 /// 币安 U 本位永续合并流地址（模拟盘=测试网，实盘=主网）。
@@ -166,14 +167,6 @@ pub fn fresh_quote(
     Some((book.bid, book.ask, spread_bps(book.bid, book.ask)))
 }
 
-/// 交易环境归一化：只有 live 走主网，其余一律当模拟盘。
-pub fn normalize_env(mode: &str) -> &'static str {
-    if mode == "live" {
-        "live"
-    } else {
-        "demo"
-    }
-}
 
 pub fn stream_url(env: &str) -> &'static str {
     STREAM_HOSTS
@@ -724,51 +717,8 @@ fn read_data(db: &Db) -> Value {
     db.setting("data").ok().flatten().unwrap_or(Value::Null)
 }
 
-fn enabled_symbols(db: &Db) -> Vec<String> {
-    let Ok(conn) = db.conn.lock() else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT symbol FROM trading_symbols WHERE enabled != 0 ORDER BY sort_order, symbol",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
-}
 
-fn current_mode(db: &Db) -> String {
-    let stored = db
-        .conn
-        .lock()
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT value FROM engine_state WHERE key='mode'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        })
-        .filter(|mode| !mode.is_empty());
-    if let Some(mode) = stored {
-        return mode;
-    }
-    db.setting("engine")
-        .ok()
-        .flatten()
-        .and_then(|value| value.get("mode").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| "demo".to_string())
-}
 
-async fn wait_backoff(stop: &mut watch::Receiver<bool>, backoff: Duration) -> bool {
-    tokio::select! {
-        _ = stop.changed() => true,
-        _ = tokio::time::sleep(backoff) => false,
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -458,25 +458,15 @@ pub fn frame_from_state(state: &MarketState, btc: Option<&MarketState>) -> Featu
         symbols: vec![SymbolFeatures {
             symbol: state.symbol.clone(),
             candles_1h: state.candles.clone(),
-            candles_4h: Vec::new(),
-            candles_1d: Vec::new(),
             funding_rate: Some(state.funding_rate),
-            funding_percentile: None,
             open_interest: Some(state.open_interest).filter(|value| *value > 0.0),
-            oi_change_pct: None,
             book_imbalance: Some(state.book_imbalance),
-            taker_buy_sell_delta: None,
-            cvd_usd: None,
             spread_bps: Some(state.spread_bps).filter(|value| *value > 0.0),
-            depth_usd: None,
             quote_volume_24h: Some(state.quote_volume_24h).filter(|value| *value > 0.0),
-            listing_age_days: None,
-            cross_section_rank: None,
-            cross_section_zscore: None,
+            ..Default::default()
         }],
         market,
-        extras: Default::default(),
-        footprints: Default::default(),
+        ..Default::default()
     }
 }
 

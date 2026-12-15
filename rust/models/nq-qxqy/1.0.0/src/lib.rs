@@ -410,21 +410,13 @@ mod tests {
         SymbolFeatures {
             symbol: name.to_string(),
             candles_1h: bars,
-            candles_4h: vec![],
-            candles_1d: vec![],
-            funding_rate: None,
-            funding_percentile: None,
-            open_interest: None,
-            oi_change_pct: None,
-            book_imbalance: None,
-            taker_buy_sell_delta: None,
-            cvd_usd: None,
             spread_bps: Some(2.0),
             depth_usd: Some(500_000.0),
             quote_volume_24h: Some(100_000_000.0),
             listing_age_days: Some(365),
             cross_section_rank: Some(0.8),
             cross_section_zscore: Some(0.6),
+            ..Default::default()
         }
     }
 
@@ -438,8 +430,6 @@ mod tests {
             .and_then(|symbol| symbol.candles_1h.last().map(|bar| bar.close_time))
             .unwrap_or(200 * interval_ms);
         FeatureFrame {
-            footprints: Default::default(),
-            extras: Default::default(),
             as_of,
             mode: "replay".into(),
             market: MarketContext {
@@ -449,6 +439,7 @@ mod tests {
                 median_spread_bps: Some(2.0),
             },
             symbols,
+            ..Default::default()
         }
     }
 

@@ -16,7 +16,8 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::db::Db;
+use crate::market_context::{normalize_env, wait_backoff};
+use crate::db::{current_mode, enabled_symbols, Db};
 use crate::providers::{BinanceProvider, CandleSnapshot, ExchangeTicker};
 
 /// 币安 U 本位永续合并流地址（模拟盘=测试网，实盘=主网）。
@@ -80,13 +81,6 @@ fn kline_map() -> &'static RwLock<HashMap<(String, String), KlineSeries>> {
     MAP.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn normalize_env(mode: &str) -> &'static str {
-    if mode == "live" {
-        "live"
-    } else {
-        "demo"
-    }
-}
 
 fn stream_url(env: &str) -> &'static str {
     STREAM_HOSTS
@@ -105,42 +99,7 @@ fn read_data(db: &Db) -> Value {
     db.setting("data").ok().flatten().unwrap_or(Value::Null)
 }
 
-fn current_mode(db: &Db) -> String {
-    db.conn
-        .lock()
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT value FROM engine_state WHERE key='mode'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        })
-        .filter(|mode| !mode.is_empty())
-        .or_else(|| {
-            db.setting("engine")
-                .ok()
-                .flatten()
-                .and_then(|value| value.get("mode").and_then(Value::as_str).map(String::from))
-        })
-        .unwrap_or_else(|| "demo".to_string())
-}
 
-fn enabled_symbols(db: &Db) -> Vec<String> {
-    let Ok(conn) = db.conn.lock() else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT symbol FROM trading_symbols WHERE enabled != 0 ORDER BY sort_order, symbol",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
-}
 
 fn configured_intervals(db: &Db) -> Vec<String> {
     let timeframe = db
@@ -520,12 +479,6 @@ async fn seed_klines(db: &Db, symbols: &[String], intervals: &[String]) {
     }
 }
 
-async fn wait_backoff(stop: &mut watch::Receiver<bool>, backoff: Duration) -> bool {
-    tokio::select! {
-        _ = stop.changed() => true,
-        _ = tokio::time::sleep(backoff) => false,
-    }
-}
 
 /// 启动引擎行情 WS：markPrice + 全市场 ticker + 多周期 K 线。
 pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {

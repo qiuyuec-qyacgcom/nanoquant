@@ -444,11 +444,8 @@ mod tests {
                     volume: 100.0 + index as f64,
                 })
                 .collect(),
-            candles_4h: vec![],
-            candles_1d: vec![],
             funding_rate: Some(0.0001),
             funding_percentile: Some(0.5),
-            open_interest: None,
             oi_change_pct: Some(1.0),
             book_imbalance: Some(0.3),
             taker_buy_sell_delta: Some(0.2),
@@ -459,6 +456,7 @@ mod tests {
             listing_age_days: Some(365),
             cross_section_rank: Some(0.8),
             cross_section_zscore: Some(0.6),
+            ..Default::default()
         }
     }
 
@@ -468,7 +466,6 @@ mod tests {
             .and_then(|symbol| symbol.candles_1h.last().map(|bar| bar.close_time))
             .unwrap_or(0);
         FeatureFrame {
-            footprints: Default::default(),
             as_of,
             mode: "replay".into(),
             symbols,
@@ -478,7 +475,7 @@ mod tests {
                 universe_size: 2,
                 median_spread_bps: Some(2.0),
             },
-            extras: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

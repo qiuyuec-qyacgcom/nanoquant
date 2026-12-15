@@ -41,8 +41,6 @@ fn symbol(index: usize, bars: usize, state: &mut u64) -> SymbolFeatures {
     SymbolFeatures {
         symbol: format!("SYM{index:03}USDT"),
         candles_1h: candles,
-        candles_4h: vec![],
-        candles_1d: vec![],
         funding_rate: Some(0.0001),
         funding_percentile: Some(0.5),
         open_interest: Some(1e6),
@@ -56,6 +54,7 @@ fn symbol(index: usize, bars: usize, state: &mut u64) -> SymbolFeatures {
         listing_age_days: Some(300),
         cross_section_rank: Some(0.5),
         cross_section_zscore: Some(0.1),
+        ..Default::default()
     }
 }
 
@@ -94,8 +93,7 @@ fn main() {
             universe_size: count as i64,
             median_spread_bps: Some(2.0),
         },
-        extras: Default::default(),
-        footprints: Default::default(),
+        ..Default::default()
     };
     let params = MetaParams::default();
     // 预热一轮（权重与插件的首次开销不计入）。

@@ -17,7 +17,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::db::Db;
+use crate::market_context::{normalize_env, wait_backoff};
+use crate::db::{current_mode, Db};
 use crate::providers::{AccountSnapshot, OpenOrderSnapshot, PositionSnapshot};
 
 const KEEPALIVE: Duration = Duration::from_secs(30 * 60);
@@ -66,13 +67,6 @@ fn account_dirty() -> &'static AtomicBool {
     DIRTY.get_or_init(|| AtomicBool::new(true))
 }
 
-fn normalize_env(mode: &str) -> &'static str {
-    if mode == "live" {
-        "live"
-    } else {
-        "demo"
-    }
-}
 
 fn ws_url(env: &str, listen_key: &str) -> String {
     let host = if env == "live" {
@@ -440,34 +434,7 @@ async fn keepalive_listen_key(base: &str, api_key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn current_mode(db: &Db) -> String {
-    db.conn
-        .lock()
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT value FROM engine_state WHERE key='mode'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        })
-        .filter(|mode| !mode.is_empty())
-        .or_else(|| {
-            db.setting("engine")
-                .ok()
-                .flatten()
-                .and_then(|value| value.get("mode").and_then(Value::as_str).map(String::from))
-        })
-        .unwrap_or_else(|| "demo".to_string())
-}
 
-async fn wait_backoff(stop: &mut watch::Receiver<bool>, backoff: Duration) -> bool {
-    tokio::select! {
-        _ = stop.changed() => true,
-        _ = tokio::time::sleep(backoff) => false,
-    }
-}
 
 /// 用户数据流后台任务：创建 listenKey → 连接 → 续期 → 断线重建。
 pub async fn run_task(db: Db, master_key: Vec<u8>, mut stop: watch::Receiver<bool>) {

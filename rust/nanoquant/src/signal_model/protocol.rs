@@ -99,36 +99,19 @@ pub fn timeout_error(message: impl Into<String>) -> ModelError {
 #[cfg(test)]
 pub(crate) fn sample_frame(as_of: i64) -> FeatureFrame {
     FeatureFrame {
-        footprints: Default::default(),
-        extras: Default::default(),
         as_of,
         mode: "live".into(),
         symbols: vec![nanoquant_model_sdk::SymbolFeatures {
             symbol: "BTCUSDT".into(),
-            candles_1h: vec![],
-            candles_4h: vec![],
-            candles_1d: vec![],
-            funding_rate: None,
-            funding_percentile: None,
-            open_interest: None,
-            oi_change_pct: None,
-            book_imbalance: None,
-            taker_buy_sell_delta: None,
-            cvd_usd: None,
-            spread_bps: None,
-            depth_usd: None,
-            quote_volume_24h: None,
-            listing_age_days: None,
-            cross_section_rank: None,
-            cross_section_zscore: None,
+            ..Default::default()
         }],
         market: nanoquant_model_sdk::MarketContext {
             regime: "unknown".into(),
 
-            btc_return_24h: None,
             universe_size: 1,
-            median_spread_bps: None,
+            ..Default::default()
         },
+        ..Default::default()
     }
 }
 

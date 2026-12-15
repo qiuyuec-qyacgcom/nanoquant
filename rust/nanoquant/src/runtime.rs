@@ -833,6 +833,57 @@ pub(crate) struct ProtectionResult {
     pub degraded: bool,
 }
 
+fn credentials_for(
+    db: &Db,
+    master_key: &[u8],
+    mode: &str,
+) -> Result<(String, String), String> {
+    let data = db
+        .setting("data")
+        .map_err(|error| error.to_string())?
+        .unwrap_or(Value::Null);
+    let key = std::str::from_utf8(master_key).map_err(|_| "主密钥格式无效".to_string())?;
+    let decrypt = |name: &str| {
+        let field = format!("{mode}_api_{name}_enc");
+        let legacy = format!("api_{name}_enc");
+        let encrypted = data.get(&field).or_else(|| {
+            if mode == "live" {
+                data.get(&legacy)
+            } else {
+                None
+            }
+        });
+        crate::secret::decrypt_secret(key, encrypted.and_then(Value::as_str).unwrap_or(""))
+    };
+    let credentials =
+        crate::sign::require_credentials(mode, &decrypt("key")?, &decrypt("secret")?)?;
+    Ok((credentials.api_key, credentials.secret))
+}
+
+fn load_ban_gate(db: &Db) -> crate::submit::BanGate {
+    let until = db
+        .conn
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM engine_state WHERE key='execution_ban_until'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(0);
+    crate::submit::BanGate::with_until(until)
+}
+
+fn store_ban_gate(db: &Db, gate: &crate::submit::BanGate) {
+    if let Ok(conn) = db.conn.lock() {
+        let _ = upsert_state(&conn, "execution_ban_until", &gate.until_ms().to_string());
+    }
+}
+
 impl EngineControl {
     pub(crate) fn new(db: Db, master_key: Vec<u8>) -> Self {
         Self::with_cycle(
@@ -1691,53 +1742,15 @@ impl EngineControl {
     }
 
     fn exchange_credentials(&self, mode: &str) -> Result<(String, String), String> {
-        let data = self
-            .db
-            .setting("data")
-            .map_err(|error| error.to_string())?
-            .unwrap_or(Value::Null);
-        let key =
-            std::str::from_utf8(&self.master_key).map_err(|_| "主密钥格式无效".to_string())?;
-        let decrypt = |name: &str| {
-            let field = format!("{mode}_api_{name}_enc");
-            let legacy = format!("api_{name}_enc");
-            let encrypted = data.get(&field).or_else(|| {
-                if mode == "live" {
-                    data.get(&legacy)
-                } else {
-                    None
-                }
-            });
-            crate::secret::decrypt_secret(key, encrypted.and_then(Value::as_str).unwrap_or(""))
-        };
-        let credentials =
-            crate::sign::require_credentials(mode, &decrypt("key")?, &decrypt("secret")?)?;
-        Ok((credentials.api_key, credentials.secret))
+        credentials_for(&self.db, &self.master_key, mode)
     }
 
     fn ban_gate(&self) -> crate::submit::BanGate {
-        let until = self
-            .db
-            .conn
-            .lock()
-            .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT value FROM engine_state WHERE key='execution_ban_until'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-            })
-            .and_then(|raw| raw.parse::<i64>().ok())
-            .unwrap_or(0);
-        crate::submit::BanGate::with_until(until)
+        load_ban_gate(&self.db)
     }
 
     fn save_ban_gate(&self, gate: &crate::submit::BanGate) {
-        if let Ok(conn) = self.db.conn.lock() {
-            let _ = upsert_state(&conn, "execution_ban_until", &gate.until_ms().to_string());
-        }
+        store_ban_gate(&self.db, gate);
     }
 
     pub(crate) async fn protection_request(
@@ -4126,37 +4139,14 @@ impl EngineRuntime {
         // 截面/趋势因子需要的全池上下文：24h 收益、排名、ATR 排名与 BTC 同期收益。
         let context_interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
         let context_lookback = ((24 * 3600 * 1000) / context_interval_ms).max(2) as usize;
-        let returns_24h: std::collections::BTreeMap<String, f64> = snapshot
-            .markets
-            .iter()
-            .filter_map(|market| {
-                if market.candles.len() <= context_lookback {
-                    return None;
-                }
-                let last = market.candles.last()?.close;
-                let base = market.candles[market.candles.len() - 1 - context_lookback].close;
-                (base > 0.0).then_some((market.symbol.clone(), (last / base - 1.0) * 100.0))
-            })
-            .collect();
-        let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
-        let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
-        let btc_return_24h = returns_24h.get("BTCUSDT").copied();
-        let breadth_pct = if returns_24h.is_empty() {
-            None
-        } else {
-            let btc = btc_return_24h.unwrap_or(0.0);
-            let winners = returns_24h.values().filter(|value| **value > btc).count();
-            Some(winners as f64 / returns_24h.len() as f64)
-        };
-        let market_regime = match (btc_return_24h, breadth_pct) {
-            (Some(btc), Some(breadth)) if btc > 2.0 && breadth > 0.6 => {
-                crate::entry_strategies::MarketRegime::RiskOn
-            }
-            (Some(btc), Some(breadth)) if btc < -2.0 && breadth < 0.4 => {
-                crate::entry_strategies::MarketRegime::RiskOff
-            }
-            _ => crate::entry_strategies::MarketRegime::Neutral,
-        };
+        let crate::market_context::CrossSectionContext {
+            returns_24h,
+            cross_ranks,
+            cross_zscores,
+            btc_return_24h,
+            breadth_pct,
+            market_regime,
+        } = crate::market_context::snapshot_cross_section(snapshot, context_lookback);
         // 动态相关性：用池内最近 48 根收益估计平均两两相关与对 BTC 的相关性。
         let return_series: std::collections::HashMap<String, Vec<f64>> = snapshot
             .markets
@@ -4172,7 +4162,6 @@ impl EngineRuntime {
         let correlation_series: Vec<Vec<f64>> = return_series.values().cloned().collect();
         let average_correlation =
             crate::market_context::average_pairwise_correlation(&correlation_series);
-        let btc_returns = return_series.get("BTCUSDT");
         let now_ms = crate::now_millis();
         let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
         let liquidation_ready = crate::market_context::liquidation_ready();
@@ -4240,36 +4229,8 @@ impl EngineRuntime {
             // 入场语境：前 24h 区间位置与趋势，用于高位追多保护和审计追溯。
             let interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
             let lookback = ((24 * 3600 * 1000) / interval_ms).max(2) as usize;
-            let prior = &market.candles[market.candles.len().saturating_sub(lookback)..];
-            let (range_low, range_high, prior_trend_pct) = if prior.is_empty() {
-                (0.0, 0.0, 0.0)
-            } else {
-                let low = prior
-                    .iter()
-                    .map(|candle| candle.low)
-                    .filter(|value| value.is_finite())
-                    .fold(f64::MAX, f64::min);
-                let high = prior
-                    .iter()
-                    .map(|candle| candle.high)
-                    .filter(|value| value.is_finite())
-                    .fold(f64::MIN, f64::max);
-                let base = prior[0].close;
-                (
-                    low,
-                    high,
-                    if base > 0.0 {
-                        (price / base - 1.0) * 100.0
-                    } else {
-                        0.0
-                    },
-                )
-            };
-            let range_pos = if range_high > range_low && range_low.is_finite() {
-                ((price - range_low) / (range_high - range_low)).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
+            let (range_low, range_high, range_pos, prior_trend_pct) =
+                crate::market_context::range_and_trend(&market.candles, lookback, price);
             // 基础行情闸门：新策略也必须在量能/波动/点差达标时才能开仓。
             let preview_side = model_signal.map(|signal| signal.action.as_str());
             let candidate = crate::scan::Candidate {
@@ -4305,86 +4266,24 @@ impl EngineRuntime {
             }
             // 多策略独立评估：每条策略只看自己的规则，任一通过即可进入后续风控。
             let news_cfg = ensemble.cfg(crate::entry_strategies::StrategyKind::NewsEvent);
-            let news = crate::news::event_signal(
+            let (flow, news, context) = crate::market_context::strategy_market_inputs(
                 tx,
                 symbol,
-                news_cfg.i64_of("window_min", 120),
-                news_cfg.i64_of("min_importance", 2),
-            )
-            .map(|(side, score, title, importance, count)| {
-                crate::entry_strategies::NewsInput {
-                    side: if side == "long" { "long" } else { "short" },
-                    score,
-                    title,
-                    importance,
-                    count,
-                }
-            });
-            let flow = crate::entry_strategies::FlowInput {
-                imbalance: crate::book_stream::imbalance(symbol),
-                taker_delta: crate::book_stream::taker_delta(symbol),
-                cvd_usd: crate::book_stream::cvd_usd(symbol),
-                vpin: crate::book_stream::vpin(symbol),
-                footprint: crate::book_stream::footprint(symbol, 5),
-            };
+                now_ms,
+                price,
+                news_cfg,
+                fear_greed,
+                liquidation_ready,
+                &macro_context,
+                average_correlation,
+                &return_series,
+            );
             let model_view = model_signal
                 .filter(|signal| signal.action.is_directional())
                 .map(|signal| crate::entry_strategies::ModelSignalInput {
                     side: signal.action.as_str(),
                     score: signal.score,
                 });
-            let external = crate::market_context::symbol_snapshot(symbol, now_ms);
-            let liquidation = crate::market_context::liquidation_stats(symbol, now_ms);
-            let (cluster_above, cluster_below) =
-                crate::market_context::liquidation_clusters(symbol, now_ms, price);
-            let btc_correlation = btc_returns.and_then(|benchmark| {
-                return_series
-                    .get(symbol)
-                    .and_then(|series| crate::market_context::pearson(series, benchmark))
-            });
-            let context = crate::entry_strategies::MarketContextInput {
-                fear_greed,
-                global_long_short_ratio: external.global_long_short_ratio,
-                taker_buy_sell_ratio: external.taker_buy_sell_ratio,
-                taker_buy_sell_ratio_fast: external.taker_buy_sell_ratio_fast,
-                basis_pct: external.basis_pct,
-                liquidation_ready,
-                liquidation: (liquidation.count_15m > 0).then_some(
-                    crate::entry_strategies::LiquidationInput {
-                        long_usd_5m: liquidation.long_usd_5m,
-                        short_usd_5m: liquidation.short_usd_5m,
-                        long_usd_15m: liquidation.long_usd_15m,
-                        short_usd_15m: liquidation.short_usd_15m,
-                        count_15m: liquidation.count_15m,
-                        last_ts_ms: liquidation.last_ts_ms,
-                    },
-                ),
-                liquidation_cluster: crate::entry_strategies::LiquidationClusterInput {
-                    above_pct: cluster_above.map(|cluster| cluster.distance_pct),
-                    below_pct: cluster_below.map(|cluster| cluster.distance_pct),
-                    above_usd: cluster_above.map(|cluster| cluster.usd),
-                    below_usd: cluster_below.map(|cluster| cluster.usd),
-                },
-                bid_wall: crate::entry_strategies::WallInput {
-                    usd: external.bid_wall_usd,
-                    distance_pct: external.bid_wall_distance_pct,
-                    ratio: external.bid_wall_ratio,
-                },
-                ask_wall: crate::entry_strategies::WallInput {
-                    usd: external.ask_wall_usd,
-                    distance_pct: external.ask_wall_distance_pct,
-                    ratio: external.ask_wall_ratio,
-                },
-                macro_context: crate::entry_strategies::MacroInput {
-                    stablecoin_change_7d_pct: macro_context.stablecoin_change_7d_pct,
-                    btc_mvrv: macro_context.btc_mvrv,
-                    dxy_change_5d_pct: macro_context.dxy_change_5d_pct,
-                    us10y_change_bp: macro_context.us10y_change_bp,
-                    vix: macro_context.vix,
-                },
-                average_correlation,
-                btc_correlation,
-            };
             let strategy_input = crate::entry_strategies::StrategyInput {
                 candles: &market.candles,
                 candles_4h: candles_4h.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
@@ -6607,28 +6506,7 @@ impl EngineRuntime {
     }
 
     pub(crate) fn exchange_credentials(&self, mode: &str) -> Result<(String, String), String> {
-        let data = self
-            .db
-            .setting("data")
-            .map_err(|error| error.to_string())?
-            .unwrap_or(Value::Null);
-        let key =
-            std::str::from_utf8(&self.master_key).map_err(|_| "主密钥格式无效".to_string())?;
-        let decrypt = |name: &str| {
-            let field = format!("{mode}_api_{name}_enc");
-            let legacy = format!("api_{name}_enc");
-            let encrypted = data.get(&field).or_else(|| {
-                if mode == "live" {
-                    data.get(&legacy)
-                } else {
-                    None
-                }
-            });
-            crate::secret::decrypt_secret(key, encrypted.and_then(Value::as_str).unwrap_or(""))
-        };
-        let credentials =
-            crate::sign::require_credentials(mode, &decrypt("key")?, &decrypt("secret")?)?;
-        Ok((credentials.api_key, credentials.secret))
+        credentials_for(&self.db, &self.master_key, mode)
     }
 
     pub(crate) fn live_credentials(&self) -> Result<LiveCreds, String> {
@@ -6650,28 +6528,11 @@ impl EngineRuntime {
     }
 
     pub(crate) fn ban_gate(&self) -> crate::submit::BanGate {
-        let until = self
-            .db
-            .conn
-            .lock()
-            .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT value FROM engine_state WHERE key='execution_ban_until'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-            })
-            .and_then(|raw| raw.parse::<i64>().ok())
-            .unwrap_or(0);
-        crate::submit::BanGate::with_until(until)
+        load_ban_gate(&self.db)
     }
 
     pub(crate) fn save_ban_gate(&self, gate: &crate::submit::BanGate) {
-        if let Ok(conn) = self.db.conn.lock() {
-            let _ = upsert_state(&conn, "execution_ban_until", &gate.until_ms().to_string());
-        }
+        store_ban_gate(&self.db, gate);
     }
 
     pub(crate) async fn build_live(

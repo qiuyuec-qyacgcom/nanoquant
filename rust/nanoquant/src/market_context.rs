@@ -3,7 +3,7 @@
 //! 所有数据都是可选增强：缺失、过期或接口失败时策略自动退回原有规则，
 //! 不影响开仓与风控链路。行情上下文由独立后台任务轮询，清算流由行情 WS 推送。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -12,8 +12,9 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::db::Db;
-use crate::providers::{BinanceProvider, CandleSnapshot};
+use crate::db::{current_mode, enabled_symbols, Db};
+use crate::entry_strategies::MarketRegime;
+use crate::providers::{BinanceProvider, CandleSnapshot, TradingSnapshot};
 
 /// 单个标的的外部上下文；`updated_ms` 为写入时刻，读取时按 TTL 过滤。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -635,42 +636,7 @@ async fn refresh_macro(now_ms: i64) {
     }
 }
 
-fn current_mode(db: &Db) -> String {
-    db.conn
-        .lock()
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT value FROM engine_state WHERE key='mode'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        })
-        .filter(|mode| !mode.is_empty())
-        .or_else(|| {
-            db.setting("engine")
-                .ok()
-                .flatten()
-                .and_then(|value| value.get("mode").and_then(Value::as_str).map(String::from))
-        })
-        .unwrap_or_else(|| "demo".to_string())
-}
 
-fn enabled_symbols(db: &Db) -> Vec<String> {
-    let Ok(conn) = db.conn.lock() else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT symbol FROM trading_symbols WHERE enabled != 0 ORDER BY sort_order, symbol",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
-}
 
 fn base_url(db: &Db) -> String {
     let data = db.setting("data").ok().flatten().unwrap_or(Value::Null);
@@ -806,6 +772,206 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
         }
     }
     tracing::info!("外部行情上下文任务已停止");
+}
+
+/// 全池截面上下文：24h 收益、排名、z-score、BTC 收益、广度与市场 regime。
+pub(crate) struct CrossSectionContext {
+    pub returns_24h: BTreeMap<String, f64>,
+    pub cross_ranks: BTreeMap<String, f64>,
+    pub cross_zscores: BTreeMap<String, f64>,
+    pub btc_return_24h: Option<f64>,
+    pub breadth_pct: Option<f64>,
+    pub market_regime: MarketRegime,
+}
+
+pub(crate) fn snapshot_cross_section(
+    snapshot: &TradingSnapshot,
+    lookback: usize,
+) -> CrossSectionContext {
+    let returns_24h = snapshot
+        .markets
+        .iter()
+        .filter_map(|market| {
+            if market.candles.len() <= lookback {
+                return None;
+            }
+            let last = market.candles.last()?.close;
+            let base = market.candles[market.candles.len() - 1 - lookback].close;
+            (base > 0.0).then_some((market.symbol.clone(), (last / base - 1.0) * 100.0))
+        })
+        .collect();
+    cross_section_from_returns(returns_24h)
+}
+
+pub(crate) fn cross_section_from_returns(
+    returns_24h: BTreeMap<String, f64>,
+) -> CrossSectionContext {
+    let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
+    let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
+    let btc_return_24h = returns_24h.get("BTCUSDT").copied();
+    let breadth_pct = if returns_24h.is_empty() {
+        None
+    } else {
+        let btc = btc_return_24h.unwrap_or(0.0);
+        let winners = returns_24h.values().filter(|value| **value > btc).count();
+        Some(winners as f64 / returns_24h.len() as f64)
+    };
+    let market_regime = match (btc_return_24h, breadth_pct) {
+        (Some(btc), Some(breadth)) if btc > 2.0 && breadth > 0.6 => MarketRegime::RiskOn,
+        (Some(btc), Some(breadth)) if btc < -2.0 && breadth < 0.4 => MarketRegime::RiskOff,
+        _ => MarketRegime::Neutral,
+    };
+    CrossSectionContext {
+        returns_24h,
+        cross_ranks,
+        cross_zscores,
+        btc_return_24h,
+        breadth_pct,
+        market_regime,
+    }
+}
+
+/// 回看窗口内的最低价、最高价、区间位置（0-1）与相对首根收盘的涨跌幅（%）。
+pub(crate) fn range_and_trend(
+    candles: &[CandleSnapshot],
+    lookback: usize,
+    price: f64,
+) -> (f64, f64, f64, f64) {
+    let prior = &candles[candles.len().saturating_sub(lookback)..];
+    if prior.is_empty() {
+        return (0.0, 0.0, 0.5, 0.0);
+    }
+    let low = prior
+        .iter()
+        .map(|candle| candle.low)
+        .filter(|value| value.is_finite())
+        .fold(f64::MAX, f64::min);
+    let high = prior
+        .iter()
+        .map(|candle| candle.high)
+        .filter(|value| value.is_finite())
+        .fold(f64::MIN, f64::max);
+    let base = prior[0].close;
+    let trend = if base > 0.0 {
+        (price / base - 1.0) * 100.0
+    } else {
+        0.0
+    };
+    let range_pos = if high > low && low.is_finite() {
+        ((price - low) / (high - low)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    (low, high, range_pos, trend)
+}
+
+/// 线上策略评估共用的单标的输入：订单流、新闻与市场上下文的当前快照。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn strategy_market_inputs(
+    tx: &rusqlite::Transaction<'_>,
+    symbol: &str,
+    now_ms: i64,
+    price: f64,
+    news_cfg: &crate::entry_strategies::StrategyCfg,
+    fear_greed: Option<f64>,
+    liquidation_ready: bool,
+    macro_context: &MacroContext,
+    average_correlation: Option<f64>,
+    return_series: &HashMap<String, Vec<f64>>,
+) -> (
+    crate::entry_strategies::FlowInput,
+    Option<crate::entry_strategies::NewsInput>,
+    crate::entry_strategies::MarketContextInput,
+) {
+    let flow = crate::entry_strategies::FlowInput {
+        imbalance: crate::book_stream::imbalance(symbol),
+        taker_delta: crate::book_stream::taker_delta(symbol),
+        cvd_usd: crate::book_stream::cvd_usd(symbol),
+        vpin: crate::book_stream::vpin(symbol),
+        footprint: crate::book_stream::footprint(symbol, 5),
+    };
+    let news = crate::news::event_signal(
+        tx,
+        symbol,
+        news_cfg.i64_of("window_min", 120),
+        news_cfg.i64_of("min_importance", 2),
+    )
+    .map(|(side, score, title, importance, count)| crate::entry_strategies::NewsInput {
+        side: if side == "long" { "long" } else { "short" },
+        score,
+        title,
+        importance,
+        count,
+    });
+    let external = symbol_snapshot(symbol, now_ms);
+    let liquidation = liquidation_stats(symbol, now_ms);
+    let (cluster_above, cluster_below) = liquidation_clusters(symbol, now_ms, price);
+    let btc_correlation = return_series.get("BTCUSDT").and_then(|benchmark| {
+        return_series
+            .get(symbol)
+            .and_then(|series| pearson(series, benchmark))
+    });
+    let context = crate::entry_strategies::MarketContextInput {
+        fear_greed,
+        global_long_short_ratio: external.global_long_short_ratio,
+        taker_buy_sell_ratio: external.taker_buy_sell_ratio,
+        taker_buy_sell_ratio_fast: external.taker_buy_sell_ratio_fast,
+        basis_pct: external.basis_pct,
+        liquidation_ready,
+        liquidation: (liquidation.count_15m > 0).then_some(
+            crate::entry_strategies::LiquidationInput {
+                long_usd_5m: liquidation.long_usd_5m,
+                short_usd_5m: liquidation.short_usd_5m,
+                long_usd_15m: liquidation.long_usd_15m,
+                short_usd_15m: liquidation.short_usd_15m,
+                count_15m: liquidation.count_15m,
+                last_ts_ms: liquidation.last_ts_ms,
+            },
+        ),
+        liquidation_cluster: crate::entry_strategies::LiquidationClusterInput {
+            above_pct: cluster_above.map(|cluster| cluster.distance_pct),
+            below_pct: cluster_below.map(|cluster| cluster.distance_pct),
+            above_usd: cluster_above.map(|cluster| cluster.usd),
+            below_usd: cluster_below.map(|cluster| cluster.usd),
+        },
+        bid_wall: crate::entry_strategies::WallInput {
+            usd: external.bid_wall_usd,
+            distance_pct: external.bid_wall_distance_pct,
+            ratio: external.bid_wall_ratio,
+        },
+        ask_wall: crate::entry_strategies::WallInput {
+            usd: external.ask_wall_usd,
+            distance_pct: external.ask_wall_distance_pct,
+            ratio: external.ask_wall_ratio,
+        },
+        macro_context: crate::entry_strategies::MacroInput {
+            stablecoin_change_7d_pct: macro_context.stablecoin_change_7d_pct,
+            btc_mvrv: macro_context.btc_mvrv,
+            dxy_change_5d_pct: macro_context.dxy_change_5d_pct,
+            us10y_change_bp: macro_context.us10y_change_bp,
+            vix: macro_context.vix,
+        },
+        average_correlation,
+        btc_correlation,
+    };
+    (flow, news, context)
+}
+
+/// 交易环境归一化：只有 live 走主网，其余一律当模拟盘。
+pub(crate) fn normalize_env(mode: &str) -> &'static str {
+    if mode == "live" {
+        "live"
+    } else {
+        "demo"
+    }
+}
+
+/// 退避等待；`stop` 收到信号时提前返回 true。
+pub(crate) async fn wait_backoff(stop: &mut watch::Receiver<bool>, backoff: Duration) -> bool {
+    tokio::select! {
+        _ = stop.changed() => true,
+        _ = tokio::time::sleep(backoff) => false,
+    }
 }
 
 #[cfg(test)]

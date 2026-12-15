@@ -160,12 +160,11 @@ pub fn build_frame(
         });
     }
     let frame = FeatureFrame {
-        footprints: Default::default(),
-        extras: Default::default(),
         as_of: as_of_ms,
         mode: mode.to_string(),
         symbols,
         market,
+        ..Default::default()
     };
     frame.validate().map_err(|error| error.to_string())?;
     Ok(FrameBuild {

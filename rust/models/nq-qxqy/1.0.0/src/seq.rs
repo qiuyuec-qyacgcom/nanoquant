@@ -301,21 +301,13 @@ mod tests {
         SymbolFeatures {
             symbol: "BTCUSDT".into(),
             candles_1h: bars,
-            candles_4h: vec![],
-            candles_1d: vec![],
             funding_rate: Some(0.0001),
-            funding_percentile: None,
             open_interest: Some(1_000_000.0),
             oi_change_pct: Some(1.2),
-            book_imbalance: None,
-            taker_buy_sell_delta: None,
-            cvd_usd: None,
             spread_bps: Some(1.5),
-            depth_usd: None,
             quote_volume_24h: Some(100_000_000.0),
-            listing_age_days: None,
             cross_section_rank: Some(0.8),
-            cross_section_zscore: None,
+            ..Default::default()
         }
     }
 

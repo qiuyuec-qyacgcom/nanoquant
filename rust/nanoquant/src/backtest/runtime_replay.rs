@@ -20,7 +20,7 @@ use crate::backtest::data::{Bar, Dataset, FlowPoint};
 use crate::backtest::{EntryMode, RunConfig};
 use crate::entry_strategies::{
     dedup_by_family_owned, evaluate, EnsembleConfig, FactorSignal, FlowInput, MarketContextInput,
-    MarketRegime, ModelSignalInput, StrategyInput, StrategySignal,
+    ModelSignalInput, StrategyInput, StrategySignal,
 };
 use crate::providers::{candle_metrics, CandleSnapshot};
 use crate::score_calibration::{CalibrationCfg, ScoreCalibrator};
@@ -274,32 +274,7 @@ fn return_over(candles: &[CandleSnapshot], lookback: usize) -> Option<f64> {
 
 fn range_and_trend(candles: &[CandleSnapshot], lookback: usize) -> (f64, f64, f64, f64) {
     let price = candles.last().map(|candle| candle.close).unwrap_or(0.0);
-    let prior = &candles[candles.len().saturating_sub(lookback)..];
-    if prior.is_empty() {
-        return (0.0, 0.0, 0.5, 0.0);
-    }
-    let low = prior
-        .iter()
-        .map(|candle| candle.low)
-        .filter(|value| value.is_finite())
-        .fold(f64::MAX, f64::min);
-    let high = prior
-        .iter()
-        .map(|candle| candle.high)
-        .filter(|value| value.is_finite())
-        .fold(f64::MIN, f64::max);
-    let base = prior[0].close;
-    let trend = if base > 0.0 {
-        (price / base - 1.0) * 100.0
-    } else {
-        0.0
-    };
-    let range_pos = if high > low && low.is_finite() {
-        ((price - low) / (high - low)).clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    (low, high, range_pos, trend)
+    crate::market_context::range_and_trend(candles, lookback, price)
 }
 
 fn funding_state(
@@ -620,21 +595,14 @@ fn prepare_round(
             atr_values.insert(symbol.clone(), metric.atr_pct);
         }
     }
-    let cross_ranks = crate::signal_model::features::cross_section_rank(&returns_24h);
-    let cross_zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
-    let btc_return_24h = returns_24h.get("BTCUSDT").copied();
-    let breadth_pct = if returns_24h.is_empty() {
-        None
-    } else {
-        let btc = btc_return_24h.unwrap_or(0.0);
-        let winners = returns_24h.values().filter(|value| **value > btc).count();
-        Some(winners as f64 / returns_24h.len() as f64)
-    };
-    let market_regime = match (btc_return_24h, breadth_pct) {
-        (Some(btc), Some(breadth)) if btc > 2.0 && breadth > 0.6 => MarketRegime::RiskOn,
-        (Some(btc), Some(breadth)) if btc < -2.0 && breadth < 0.4 => MarketRegime::RiskOff,
-        _ => MarketRegime::Neutral,
-    };
+    let crate::market_context::CrossSectionContext {
+        returns_24h,
+        cross_ranks,
+        cross_zscores,
+        btc_return_24h,
+        breadth_pct,
+        market_regime,
+    } = crate::market_context::cross_section_from_returns(returns_24h);
     let mut atr_sorted: Vec<(String, f64)> = atr_values.into_iter().collect();
     atr_sorted.sort_by(|left, right| left.1.total_cmp(&right.1));
     let atr_count = atr_sorted.len();

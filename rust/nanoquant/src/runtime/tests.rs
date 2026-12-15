@@ -4804,9 +4804,8 @@ fn feature_build() -> crate::signal_model::feature_store::FrameBuild {
         nanoquant_model_sdk::MarketContext {
             regime: "unknown".into(),
 
-            btc_return_24h: None,
             universe_size: 1,
-            median_spread_bps: None,
+            ..Default::default()
         },
     )
     .unwrap()
