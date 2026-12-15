@@ -61,23 +61,6 @@
       }
     },
     {
-      "code": "EX-04",
-      "scopes": [
-        "docs/RESEARCH.md"
-      ],
-      "rules": [
-        "text"
-      ],
-      "reason": "仅用于第三方项目名（外部生态命名），非本仓依赖，且须标注外部项目名说明。",
-      "owner": "维护者",
-      "expires_when": "该章节移除时",
-      "verify": {
-        "kind": "contains",
-        "target": "docs/RESEARCH.md",
-        "needle": "外部项目名，非本仓依赖"
-      }
-    },
-    {
       "code": "EX-05",
       "scopes": [
         ".github/ci/python-refs-exceptions.json"
