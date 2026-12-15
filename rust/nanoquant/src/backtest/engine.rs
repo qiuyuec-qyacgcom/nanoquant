@@ -116,6 +116,36 @@ fn cap_notional_by_risk(
 }
 
 /// 执行一次回测。任何契约/数据错误直接失败，不做静默回退。
+/// 结算时刻表：每个标的的资金费结算时刻（ms）。
+///
+/// 资金费历史的时间戳就是结算时刻，结算间隔按标的而异（4h / 8h / 1h，
+/// 触及费率上限还会静默缩到 1h），所以必须逐标的取自己的时刻表，不能按
+/// 固定的 UTC 整点硬编码。
+fn settlement_schedule(dataset: &Dataset) -> BTreeMap<String, Vec<i64>> {
+    dataset
+        .funding
+        .iter()
+        .map(|(symbol, points)| (symbol.clone(), points.iter().map(|point| point.ts).collect()))
+        .collect()
+}
+
+/// 该时刻是否落在某标的的结算窗口内（前后 `window_ms`）。
+fn near_settlement(
+    schedule: &BTreeMap<String, Vec<i64>>,
+    symbol: &str,
+    ts: i64,
+    window_ms: i64,
+) -> bool {
+    if window_ms <= 0 {
+        return false;
+    }
+    let Some(points) = schedule.get(symbol) else {
+        return false;
+    };
+    let index = points.partition_point(|point| *point <= ts + window_ms);
+    index > 0 && points[index - 1] >= ts - window_ms
+}
+
 /// 确定性伪随机（xorshift64*）：随机入场孪生体必须同种子同结果。
 fn next_random(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -437,6 +467,14 @@ fn run_once(
     let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
     // 随机入场孪生体的随机源；None = 正常信号入场。
     let mut random_state: Option<u64> = entry_seed;
+    // 结算时刻表（结算窗口回避与深度收缩滑点都用它）。
+    let settlements = settlement_schedule(dataset);
+    // 回避窗口：只在配置里显式开启时才推迟开仓。
+    let avoid_window_ms = (config.exit.settlement_avoid_minutes.max(0.0) * 60_000.0) as i64;
+    // 滑点窗口独立于回避规则：深度收缩是交易所事实，关闭回避时也要计价，
+    // 否则 A/B 会把"不回避"的代价算成 0。1h 粒度下无法只取 15 分钟，
+    // 这里按整根结算 bar 计价（偏保守）。
+    let slip_window_ms = (config.exit.settlement_avoid_minutes.max(15.0) * 60_000.0) as i64;
     let mut trades: Vec<Trade> = Vec::new();
     let mut equity_curve: Vec<(i64, f64)> =
         vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
@@ -479,12 +517,32 @@ fn run_once(
                     }
                 }
             }
+            // 结算窗口：深度收缩，市价单要吃更宽的价差 → 推迟到下一根开盘再进，
+            // 同时这一根的成交按额外滑点计价。
+            let in_settlement =
+                near_settlement(&settlements, &entry.signal.symbol, ts, slip_window_ms);
+            if avoid_window_ms > 0
+                && near_settlement(&settlements, &entry.signal.symbol, ts, avoid_window_ms)
+            {
+                let mut delayed = entry.clone();
+                delayed.execute_index = index + 1;
+                pending.push(delayed);
+                continue;
+            }
             let Some(bar) = dataset.bar_at(&entry.signal.symbol, ts) else {
                 continue;
             };
+            let bar_costs = if in_settlement && config.exit.settlement_extra_slippage_bps > 0.0 {
+                crate::backtest::costs::Costs {
+                    slippage_bps: config.costs.slippage_bps + config.exit.settlement_extra_slippage_bps,
+                    ..config.costs.clone()
+                }
+            } else {
+                config.costs.clone()
+            };
             let opening_price = match config.execution.mode {
                 ExecutionMode::NextOpen | ExecutionMode::CheatOnOpen => {
-                    costs::fill_price(bar.open, side, true, &config.costs)
+                    costs::fill_price(bar.open, side, true, &bar_costs)
                 }
             };
             if opening_price <= 0.0 {
@@ -1301,6 +1359,19 @@ mod tests {
             costs: Costs::default(),
             ..RunConfig::default()
         }
+    }
+
+    #[test]
+    fn settlement_window_detection_is_per_symbol_and_time_bounded() {
+        // 结算窗口按标的自己的时刻表判定（结算间隔 4h/8h/1h 各不相同）。
+        let mut schedule = BTreeMap::new();
+        schedule.insert("BTCUSDT".to_string(), vec![2 * 3_600_000]);
+        let window = 15 * 60_000;
+        assert!(near_settlement(&schedule, "BTCUSDT", 2 * 3_600_000, window));
+        // 窗口外的时刻不触发；没结算的标的一律不触发；窗口为 0 = 关闭。
+        assert!(!near_settlement(&schedule, "BTCUSDT", 3 * 3_600_000, window));
+        assert!(!near_settlement(&schedule, "ETHUSDT", 2 * 3_600_000, window));
+        assert!(!near_settlement(&schedule, "BTCUSDT", 2 * 3_600_000, 0));
     }
 
     #[test]

@@ -175,6 +175,14 @@ pub struct ExitModel {
     /// 0 = 关闭。对应线上 `exit_threshold`。
     #[serde(default)]
     pub signal_flip_threshold: f64,
+    /// 结算窗口回避（分钟）：结算前后该时长内不新开仓。
+    /// 0 = 关闭。依据：结算前 15 分钟盘口顶部深度收缩，市价单滑点从 1–2bp
+    /// 扩大到 6–8bp，结算后深度迅速回流 → 可交易的是成本，不是方向。
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub settlement_avoid_minutes: f64,
+    /// 结算窗口内的额外滑点（bps）：深度收缩时市价单要吃更宽的价差。
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub settlement_extra_slippage_bps: f64,
 }
 
 /// 回测运行参数。所有金额单位为 USDT，百分比用百分数（例如 20.0 = 20%）。
@@ -308,6 +316,10 @@ fn is_zero_usize(value: &usize) -> bool {
 
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0
+}
+
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
 }
 
 fn default_max_stop_margin_loss() -> f64 {

@@ -2850,6 +2850,11 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         max_hold_hours: strategy_cfg["max_hold_hours"].as_f64().unwrap_or(0.0),
         // 信号翻转平仓阈值与线上 manage 同源（strategy.exit_threshold）。
         signal_flip_threshold: strategy_cfg["exit_threshold"].as_f64().unwrap_or(0.0),
+        // 结算窗口：回避新开仓 + 深度收缩时的额外滑点（risk 组，与费率同处）。
+        settlement_avoid_minutes: risk_cfg["settlement_avoid_minutes"].as_f64().unwrap_or(0.0),
+        settlement_extra_slippage_bps: risk_cfg["settlement_extra_slippage_bps"]
+            .as_f64()
+            .unwrap_or(0.0),
     };
     let weights_meta = match options.weights.as_deref() {
         Some(path) => Some(
