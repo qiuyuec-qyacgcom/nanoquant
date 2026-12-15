@@ -293,13 +293,17 @@ async fn main() {
     let cycle_signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let cycle_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let runtime_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let review_cache: runtime::ReviewCacheMap = std::sync::Arc::new(
+        std::sync::Mutex::new(std::collections::HashMap::new()),
+    );
     let engine_control = runtime::EngineControl::with_cycle(
         db_handle.clone().expect("runtime database is available"),
         master_key.clone(),
         Some(cycle_signal.clone()),
         cycle_busy.clone(),
         runtime_active.clone(),
-    );
+    )
+    .with_review_cache(review_cache.clone());
     let state = AppState {
         started_at: now(),
         auth: auth_state,
@@ -484,6 +488,7 @@ async fn main() {
                         ai,
                         tokio::runtime::Handle::try_current().ok(),
                     )))
+                    .with_review_cache(review_cache.clone())
                     .with_cycle(cycle_signal, cycle_busy, runtime_active);
                 if let Some(client) = core_client.clone() {
                     engine = engine.with_exec_client(client);

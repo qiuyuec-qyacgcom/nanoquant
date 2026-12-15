@@ -2775,19 +2775,156 @@ fn review_cache_expires_after_ttl() {
 #[test]
 fn review_cache_key_includes_mode() {
     assert_eq!(
-        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
-        "demo:BTCUSDT:long:12:100.0000:95.0000:110.0000",
-        "评分按 0.05 粒度分桶并带价格/止损/止盈"
+        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 1_700_000_000_000),
+        "demo:BTCUSDT:long:12:100.0000:95.0000:110.0000:1700000000000",
+        "评分按 0.05 粒度分桶并带价格/止损/止盈/信号 K 线"
     );
     assert_ne!(
-        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
-        review_cache_key("demo", "BTCUSDT", "long", 0.6, 101.0, 95.0, 110.0),
+        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 1),
+        review_cache_key("demo", "BTCUSDT", "long", 0.6, 101.0, 95.0, 110.0, 1),
         "价格变化后不得复用旧复核结论"
     );
     assert_ne!(
-        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
-        review_cache_key("live", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0),
+        review_cache_key("demo", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 1),
+        review_cache_key("live", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 1),
         "demo 与 live 不得共用缓存结论"
+    );
+    assert_ne!(
+        review_cache_key("live", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 1),
+        review_cache_key("live", "BTCUSDT", "long", 0.6, 100.0, 95.0, 110.0, 2),
+        "新 K 线必须重新复核，不能复用上一根 K 线的 AI 结论"
+    );
+}
+
+#[test]
+fn review_cache_symbol_clear_removes_only_that_symbol() {
+    let cache: ReviewCacheMap = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let mut map = cache.lock().unwrap();
+        for key in [
+            "live:PONSUSDT:long:13:0.1461:0.1384:0.1557:1000",
+            "live:BTCUSDT:long:13:100.0000:95.0000:110.0000:1000",
+        ] {
+            map.insert(
+                key.to_string(),
+                ReviewCache {
+                    decision: crate::review::ReviewDecision::default(),
+                    ts: 1,
+                },
+            );
+        }
+    }
+    clear_review_cache_symbol(&cache, "ponsusdt");
+    let map = cache.lock().unwrap();
+    assert_eq!(map.len(), 1);
+    assert!(map.keys().all(|key| key.contains("BTCUSDT")));
+}
+
+#[test]
+fn trend_leverage_cap_covers_regime_switch_in_trend_only() {
+    use crate::entry_strategies::StrategyKind;
+    assert!(trend_leverage_cap_applies(
+        StrategyKind::RegimeSwitch,
+        &serde_json::json!({"regime": "trend"})
+    ));
+    assert!(!trend_leverage_cap_applies(
+        StrategyKind::RegimeSwitch,
+        &serde_json::json!({"regime": "range"})
+    ));
+    assert!(trend_leverage_cap_applies(
+        StrategyKind::Breakout,
+        &serde_json::json!({})
+    ));
+    assert!(!trend_leverage_cap_applies(
+        StrategyKind::MeanReversion,
+        &serde_json::json!({})
+    ));
+}
+
+#[test]
+fn overbought_chase_reason_rejects_extended_long_and_short() {
+    let bands = Some((100.0, 5.0));
+    let long = overbought_chase_reason("long", 108.0, 0.9, 0.75, bands, Some(74.0))
+        .expect("价格越过布林上轨且高位超买应拒绝追多");
+    assert!(long.contains("超买追多"), "{long}");
+    assert_eq!(
+        overbought_chase_reason("long", 108.0, 0.5, 0.75, bands, Some(74.0)),
+        None,
+        "区间位置不高时不算追高"
+    );
+    assert_eq!(
+        overbought_chase_reason("long", 103.0, 0.9, 0.75, bands, Some(74.0)),
+        None,
+        "未越过布林上轨不触发"
+    );
+    let short = overbought_chase_reason("short", 92.0, 0.1, 0.75, bands, Some(25.0))
+        .expect("价格跌破布林下轨且低位超卖应拒绝追空");
+    assert!(short.contains("超卖追空"), "{short}");
+}
+
+#[test]
+fn realtime_price_guard_rejects_large_drift() {
+    assert!(realtime_price_guard_reason("PONSUSDT", 0.1460, 0.1470).is_some());
+    assert!(realtime_price_guard_reason("PONSUSDT", 0.1460, 0.1458).is_none());
+    assert!(realtime_price_guard_reason("PONSUSDT", 0.1460, 0.1460).is_none());
+}
+
+#[test]
+fn manual_exit_block_requires_new_closed_bar() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
+         INSERT INTO engine_state VALUES('manual_exit_ts.live.PONSUSDT','2000000000000',0);",
+    )
+    .unwrap();
+    assert!(manual_exit_block_reason(
+        &conn,
+        "live",
+        "PONSUSDT",
+        1_999_999_000_000,
+        2_000_010_000_000
+    )
+    .unwrap()
+    .unwrap()
+    .contains("新 K 线"));
+    assert!(manual_exit_block_reason(
+        &conn,
+        "live",
+        "PONSUSDT",
+        2_000_000_000_000,
+        2_000_010_000_000
+    )
+    .unwrap()
+    .unwrap()
+    .contains("新 K 线"));
+    assert_eq!(
+        manual_exit_block_reason(
+            &conn,
+            "live",
+            "PONSUSDT",
+            2_000_000_000_001,
+            2_000_100_000_000
+        )
+        .unwrap(),
+        None,
+        "新 K 线收盘且过冷却窗口后放行"
+    );
+}
+
+#[test]
+fn loss_values_include_model_score_from_journal_snapshot() {
+    let mut draft = score_draft(0.6);
+    draft.features_text = serde_json::json!({
+        "atr_pct": 2.6,
+        "journal_snapshot": {"model_score": 0.6637}
+    })
+    .to_string();
+    let values = draft.loss_values();
+    assert_eq!(values.get("atr_pct"), Some(&2.6));
+    assert_eq!(
+        values.get("model_score"),
+        Some(&0.6637),
+        "败率条目的 model_score 必须从 journal_snapshot 展开"
     );
 }
 

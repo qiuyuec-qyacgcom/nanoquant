@@ -731,6 +731,30 @@ fn write_close(
         register_global_loss_halt(tx, now, pnl - fee - entry_fee)?;
         // 策略级奖罚：窗口止损过多或近期平均亏损时只锁该策略，不影响其他策略。
         register_strategy_cooldown(tx, position_id, now)?;
+        // 手动平仓：记录时间戳，下一轮不得复用同一根已收盘 K 线的旧信号重开。
+        if reason == "manual" && crate::db::table_exists(tx, "engine_state") {
+            let meta: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT symbol,mode FROM positions WHERE id=?1",
+                    [position_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((symbol, mode)) = meta {
+                let key = format!("manual_exit_ts.{mode}.{symbol}");
+                let _ = tx.execute(
+                    "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,?3) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    (
+                        &key,
+                        now.saturating_mul(1000).to_string(),
+                        now,
+                    ),
+                );
+            }
+        }
     } else {
         tx.execute(
             "UPDATE positions SET qty=?1,mark_price=?2,partial_taken_at=?3,\

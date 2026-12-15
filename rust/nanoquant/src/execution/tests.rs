@@ -396,6 +396,19 @@ fn manual_close_writes_exit_evidence() {
         "开仓现场快照必须随手动平仓归档: {features}"
     );
     assert_eq!(features["rsi_1h"].as_f64(), Some(55.0));
+    let manual_exit_ts: String = {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT value FROM engine_state WHERE key='manual_exit_ts.demo.BTCUSDT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        manual_exit_ts.parse::<i64>().unwrap_or(0) > 0,
+        "手动平仓必须记录时间戳，供下一轮拒绝同 K 线旧信号"
+    );
 }
 
 #[test]

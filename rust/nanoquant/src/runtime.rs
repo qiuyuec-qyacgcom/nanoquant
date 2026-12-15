@@ -559,16 +559,11 @@ impl EntryDraft {
     }
 
     /// 候选的全部数值特征：库条目按 feature_key 自行取值，代码不预设判据字段。
+    /// 与归因/回测同口径展开 journal_snapshot（模型分等字段在内层）。
     fn loss_values(&self) -> std::collections::BTreeMap<String, f64> {
-        let mut out = std::collections::BTreeMap::new();
-        if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&self.features_text) {
-            for (key, value) in object {
-                if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
-                    out.insert(key, number);
-                }
-            }
-        }
-        out
+        serde_json::from_str::<Value>(&self.features_text)
+            .map(|value| crate::loss_signature::parse_entry_features(&value))
+            .unwrap_or_default()
     }
 
     fn proposal(&self) -> crate::review::EntryProposal {
@@ -774,9 +769,26 @@ fn loss_signature_candle_metrics(
 }
 
 /// 中间区复核结果的跨轮缓存项：结论与写入时刻。
-struct ReviewCache {
+pub(crate) struct ReviewCache {
     decision: crate::review::ReviewDecision,
     ts: i64,
+}
+
+pub(crate) type ReviewCacheMap =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, ReviewCache>>>;
+
+/// 手动平仓后清掉该标的的复核缓存，避免旧结论被下一轮复用。
+fn clear_review_cache_symbol(cache: &ReviewCacheMap, symbol: &str) {
+    if let Ok(mut map) = cache.lock() {
+        let target = symbol.to_ascii_uppercase();
+        map.retain(|key, _| {
+            key.split(':')
+                .nth(1)
+                .map(|value| value.to_ascii_uppercase())
+                .as_deref()
+                != Some(target.as_str())
+        });
+    }
 }
 
 /// 中间区复核的缓存代理：TTL 内复用同一 symbol/方向/评分桶的 AI 结论，
@@ -855,8 +867,8 @@ fn is_exchange_rate_limit(error: &str) -> bool {
         || error.contains("限流冷却中")
 }
 
-/// 缓存键：mode + symbol + 方向 + 0.05 粒度评分桶 + 价格/止损/止盈。
-/// 价格或保护价变化后必须重新复核，避免旧结论套到新提案。
+/// 缓存键：mode + symbol + 方向 + 0.05 粒度评分桶 + 价格/止损/止盈 + 信号 K 线收盘时间。
+/// 价格、保护价或 K 线变化后必须重新复核，避免旧结论套到新提案。
 fn review_cache_key(
     mode: &str,
     symbol: &str,
@@ -865,9 +877,12 @@ fn review_cache_key(
     mark_price: f64,
     stop_price: f64,
     take_profit: f64,
+    close_time: i64,
 ) -> String {
     let bucket = (score * 20.0).round() as i64;
-    format!("{mode}:{symbol}:{side}:{bucket}:{mark_price:.4}:{stop_price:.4}:{take_profit:.4}")
+    format!(
+        "{mode}:{symbol}:{side}:{bucket}:{mark_price:.4}:{stop_price:.4}:{take_profit:.4}:{close_time}"
+    )
 }
 
 #[derive(Clone)]
@@ -942,6 +957,7 @@ pub(crate) struct EngineControl {
     cycle_busy: Arc<AtomicBool>,
     runtime_active: Arc<AtomicBool>,
     gateway: Arc<dyn crate::live::Gateway>,
+    review_cache: Option<ReviewCacheMap>,
 }
 
 #[derive(Debug)]
@@ -1051,6 +1067,19 @@ impl EngineControl {
             cycle_busy,
             runtime_active,
             gateway: Arc::new(crate::live::HttpGateway::new()),
+            review_cache: None,
+        }
+    }
+
+    /// 与运行中的 EngineRuntime 共用同一份 AI 复核缓存，手动平仓后可立即清掉该标的旧结论。
+    pub(crate) fn with_review_cache(mut self, cache: ReviewCacheMap) -> Self {
+        self.review_cache = Some(cache);
+        self
+    }
+
+    fn clear_review_cache_symbol(&self, symbol: &str) {
+        if let Some(cache) = &self.review_cache {
+            clear_review_cache_symbol(cache, symbol);
         }
     }
 
@@ -1361,6 +1390,7 @@ impl EngineControl {
         if mode == "demo" {
             crate::execution::close_position(&self.db, position_id, mark_price, reason, false)
                 .map_err(CloseError::Exchange)?;
+            self.clear_review_cache_symbol(&symbol);
             return Ok(json!({
                 "ok": true,
                 "id": position_id,
@@ -1424,6 +1454,7 @@ impl EngineControl {
             .unwrap_or(mark_price);
         crate::execution::close_position(&self.db, position_id, avg, reason, true)
             .map_err(CloseError::Exchange)?;
+        self.clear_review_cache_symbol(&symbol);
         Ok(json!({
             "ok": true,
             "id": position_id,
@@ -1973,6 +2004,122 @@ const VENUE_SETUP_CACHE_SEC: i64 = 600;
 /// 短退避能把 `wait` 段最坏等待从 3.6 秒压到约 1 秒。
 const RESOLVE_BACKOFF_MS: [u64; 3] = [150, 300, 600];
 
+/// 复核结束到发单前的实时价格最大偏离；超过则放弃本轮开仓。
+const ENTRY_REALTIME_MAX_DRIFT_PCT: f64 = 0.5;
+/// 手动平仓后的最短再入场抑制（秒）；同时要求等待新的主周期 K 线收盘。
+const MANUAL_EXIT_MIN_BLOCK_SEC: i64 = 60;
+
+/// 趋势杠杆上限覆盖范围：趋势/突破/综合族，以及 trend 状态下的 regime_switch。
+/// regime_switch 在 family 里归入均值回归用于同族竞争，但在 trend 状态实际做趋势突破，
+/// 不能绕过 trend_max_leverage。
+fn trend_leverage_cap_applies(
+    strategy: crate::entry_strategies::StrategyKind,
+    features: &Value,
+) -> bool {
+    matches!(
+        strategy.family(),
+        crate::entry_strategies::StrategyFamily::Momentum
+            | crate::entry_strategies::StrategyFamily::Breakout
+            | crate::entry_strategies::StrategyFamily::Combined
+    ) || (strategy == crate::entry_strategies::StrategyKind::RegimeSwitch
+        && features.get("regime").and_then(Value::as_str) == Some("trend"))
+}
+
+/// 超买追多 / 超卖追空：当前价已越过布林带外轨，且处于 24h 区间边缘、RSI 极端。
+fn overbought_chase_reason(
+    side: &str,
+    price: f64,
+    range_pos_24h: f64,
+    chase_range_pos: f64,
+    bands: Option<(f64, f64)>,
+    rsi: Option<f64>,
+) -> Option<String> {
+    let (mean, stddev) = bands?;
+    let rsi = rsi?;
+    if !(price.is_finite()
+        && price > 0.0
+        && range_pos_24h.is_finite()
+        && chase_range_pos.is_finite())
+    {
+        return None;
+    }
+    let upper = mean + stddev;
+    let lower = mean - stddev;
+    if side == "long" && price > upper && range_pos_24h >= chase_range_pos && rsi >= 70.0 {
+        return Some(format!(
+            "超买追多：价格 {:.6} 高于布林上轨 {:.6}，24h 区间位置 {:.2} ≥ {:.2}，RSI {:.1} ≥ 70",
+            price, upper, range_pos_24h, chase_range_pos, rsi
+        ));
+    }
+    if side == "short"
+        && price < lower
+        && range_pos_24h <= 1.0 - chase_range_pos
+        && rsi <= 30.0
+    {
+        return Some(format!(
+            "超卖追空：价格 {:.6} 低于布林下轨 {:.6}，24h 区间位置 {:.2} ≤ {:.2}，RSI {:.1} ≤ 30",
+            price,
+            lower,
+            range_pos_24h,
+            1.0 - chase_range_pos,
+            rsi
+        ));
+    }
+    None
+}
+
+/// 复核后实时价格再校验：偏离信号价超过阈值就放弃，避免用旧快照追单。
+fn realtime_price_guard_reason(
+    symbol: &str,
+    signal_price: f64,
+    fresh_price: f64,
+) -> Option<String> {
+    if !(signal_price.is_finite()
+        && signal_price > 0.0
+        && fresh_price.is_finite()
+        && fresh_price > 0.0)
+    {
+        return None;
+    }
+    let drift_pct = (fresh_price - signal_price).abs() / signal_price * 100.0;
+    if drift_pct > ENTRY_REALTIME_MAX_DRIFT_PCT {
+        return Some(format!(
+            "{symbol} 复核后实时价格偏离 {:.2}% > {:.2}%（信号价 {:.6} → 现价 {:.6}），跳过开仓",
+            drift_pct, ENTRY_REALTIME_MAX_DRIFT_PCT, signal_price, fresh_price
+        ));
+    }
+    None
+}
+
+/// 手动平仓后：同一根已收盘 K 线的旧信号不得重新入场，且至少抑制一个短冷却窗口。
+fn manual_exit_block_reason(
+    conn: &rusqlite::Connection,
+    mode: &str,
+    symbol: &str,
+    close_time_ms: i64,
+    now_ms: i64,
+) -> Result<Option<String>, String> {
+    let key = format!("manual_exit_ts.{mode}.{symbol}");
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let manual_ts = raw.and_then(|text| text.parse::<i64>().ok()).unwrap_or(0);
+    if manual_ts <= 0 {
+        return Ok(None);
+    }
+    let same_bar = close_time_ms > 0 && close_time_ms <= manual_ts;
+    let too_soon = now_ms < manual_ts.saturating_add(MANUAL_EXIT_MIN_BLOCK_SEC * 1000);
+    if same_bar || too_soon {
+        return Ok(Some("手动平仓后等待新 K 线收盘确认".to_string()));
+    }
+    Ok(None)
+}
+
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
 fn synthesize_strategy_entry(
     symbol: &str,
@@ -2117,6 +2264,12 @@ impl EngineRuntime {
 
     pub(crate) fn with_reviewer(mut self, reviewer: Arc<dyn crate::review::AiReviewer>) -> Self {
         self.reviewer = Some(reviewer);
+        self
+    }
+
+    /// 与 HTTP 层 EngineControl 共用同一份 AI 复核缓存，手动平仓时能清掉旧结论。
+    pub(crate) fn with_review_cache(mut self, cache: ReviewCacheMap) -> Self {
+        self.review_cache = cache;
         self
     }
 
@@ -4520,12 +4673,8 @@ impl EngineRuntime {
                 )
             };
             // 趋势/突破族：限制杠杆，让 ATR 止损先于 15% 资金止损生效。
-            if matches!(
-                winner.strategy.family(),
-                crate::entry_strategies::StrategyFamily::Momentum
-                    | crate::entry_strategies::StrategyFamily::Breakout
-                    | crate::entry_strategies::StrategyFamily::Combined
-            ) {
+            // trend 状态下的 regime_switch 实际也是趋势突破，同样受该上限约束。
+            if trend_leverage_cap_applies(winner.strategy, &winner.features) {
                 let cap = cfg["trend_max_leverage"]
                     .as_f64()
                     .unwrap_or(5.0)
@@ -4611,6 +4760,55 @@ impl EngineRuntime {
                     .with_reject_reason(&reason);
                 if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
                     tracing::warn!(%error, "开仓语境门禁审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
+            // 超买/超卖追单硬门禁：价格越过布林带外轨且处于 24h 区间边缘、RSI 极端时拒绝。
+            // 原「高位追多」要求 24h 涨幅同时达标，PONSUSDT 案例中涨幅 4.87% 略低于 5.0% 就漏过了。
+            let overbought_reason = if guard_cfg.chase_guard_enabled
+                && strategy_type == "regime_switch"
+            {
+                let period = strategy
+                    .pointer("/ensemble/regime_switch/bollinger_period")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(20)
+                    .clamp(5, 100) as usize;
+                let closes = crate::entry_strategies::closes(&market.candles);
+                let bands = crate::entry_strategies::bollinger_bands(&closes, period);
+                let rsi_period = strategy["rsi_period"]
+                    .as_i64()
+                    .unwrap_or(14)
+                    .clamp(2, 50) as usize;
+                let rsi = crate::entry_strategies::rsi(&closes, rsi_period);
+                overbought_chase_reason(
+                    &signal.side,
+                    price,
+                    range_pos,
+                    guard_cfg.chase_range_pos,
+                    bands,
+                    rsi,
+                )
+            } else {
+                None
+            };
+            if let Some(reason) = overbought_reason {
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction(&signal.side)
+                    .with_score(signal.preview_score.unwrap_or(0.0))
+                    .with_stage("evaluate")
+                    .with_strategy_type(strategy_type)
+                    .with_features(serde_json::json!({
+                        "mark_price": price,
+                        "atr_pct": metric.atr_pct,
+                        "vol_ratio": metric.vol_ratio,
+                        "range_pos_24h": range_pos,
+                        "prior_24h_trend_pct": prior_trend_pct,
+                        "reason_key": reason,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "超买超卖门禁审计写入失败，不影响本轮周期");
                 }
                 continue;
             }
@@ -5150,6 +5348,7 @@ impl EngineRuntime {
                         draft.mark_price,
                         draft.stop_price,
                         draft.take_profit,
+                        draft.close_time,
                     ),
                     ttl_sec: cache_ttl_sec,
                     now,
@@ -5317,6 +5516,37 @@ impl EngineRuntime {
                     continue;
                 }
             };
+            // 复核期间可能已过去数十秒：发单前再用实时标记价校验一次，价格偏离过大直接放弃。
+            if let Some(fresh) = crate::market_stream::fresh_mark(
+                &draft.symbol,
+                crate::market_stream::MARKET_STALE_MS,
+                crate::now_millis(),
+            )
+            .map(|state| state.mark_price)
+            {
+                if let Some(reason) =
+                    realtime_price_guard_reason(&draft.symbol, draft.mark_price, fresh)
+                {
+                    let row = draft
+                        .audit_row(
+                            "rejected",
+                            draft.signal_side().unwrap_or("flat"),
+                            &reason,
+                            &reviewed.action,
+                            &reviewed.reason,
+                            Some(&crate::review::AiMeta::from(&reviewed)),
+                        )
+                        .with_feature(
+                            "realtime_price",
+                            serde_json::json!({
+                                "signal_price": draft.mark_price,
+                                "fresh_price": fresh,
+                            }),
+                        );
+                    audit.push(row);
+                    continue;
+                }
+            }
             let mut final_side = if reviewed.side.is_empty() {
                 draft.side.clone()
             } else {
@@ -5461,6 +5691,14 @@ impl EngineRuntime {
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
                 Some("可用余额或风险预算不足，下单量为 0".to_string())
+            } else if let Some(reason) = manual_exit_block_reason(
+                tx,
+                mode,
+                &draft.symbol,
+                draft.close_time,
+                crate::now_millis(),
+            )? {
+                Some(reason)
             } else if let Some(reason) =
                 Self::entry_allowed(tx, mode, snapshot, &draft.symbol, &final_side, now)?
             {

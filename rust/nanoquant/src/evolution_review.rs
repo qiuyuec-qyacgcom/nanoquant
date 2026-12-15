@@ -137,9 +137,16 @@ struct TradeReview {
     pnl: f64,
     exit_reason: String,
     reviewed: bool,
-    /// 已实现收益率（%）；按 pnl / 开仓名义本金计算。
+    /// 已实现收益率（%）；优先使用 trades.roi_pct（保证金口径，已乘杠杆）。
     roi_pct: f64,
     hold_seconds: i64,
+    entry_price: f64,
+    exit_price: f64,
+    leverage: f64,
+    qty: f64,
+    fees: f64,
+    signal_score: f64,
+    ai_reason: String,
 }
 
 impl TradeReview {
@@ -172,8 +179,12 @@ fn calm_word_violations(text: &str) -> Vec<&'static str> {
 fn load_trade(conn: &rusqlite::Connection, id: i64) -> Result<Option<TradeReview>, String> {
     conn.query_row(
         "SELECT id,symbol,side,pnl,exit_reason,reviewed, \
-         CASE WHEN qty*entry_price>0 THEN pnl/(qty*entry_price)*100 ELSE 0 END, \
-         CASE WHEN closed_at>opened_at THEN closed_at-opened_at ELSE 0 END \
+         CASE WHEN roi_pct IS NOT NULL AND (roi_pct != 0 OR pnl = 0) THEN roi_pct \
+              WHEN qty*entry_price>0 THEN pnl/(qty*entry_price)*100*MAX(COALESCE(leverage,1),1) \
+              ELSE 0 END, \
+         CASE WHEN closed_at>opened_at THEN closed_at-opened_at ELSE 0 END, \
+         COALESCE(entry_price,0), COALESCE(exit_price,0), COALESCE(leverage,0), \
+         COALESCE(qty,0), COALESCE(fees,0), COALESCE(signal_score,0), COALESCE(ai_reason,'') \
          FROM trades WHERE id=?1",
         [id],
         |row| {
@@ -186,6 +197,13 @@ fn load_trade(conn: &rusqlite::Connection, id: i64) -> Result<Option<TradeReview
                 reviewed: row.get::<_, i64>(5)? != 0,
                 roi_pct: row.get(6)?,
                 hold_seconds: row.get(7)?,
+                entry_price: row.get(8)?,
+                exit_price: row.get(9)?,
+                leverage: row.get(10)?,
+                qty: row.get(11)?,
+                fees: row.get(12)?,
+                signal_score: row.get(13)?,
+                ai_reason: row.get(14)?,
             })
         },
     )
@@ -332,11 +350,18 @@ async fn ai_review_structured(state: &AiState, trade: &TradeReview) -> Option<St
         "side": trade.side,
         "pnl_usdt": trade.pnl,
         "roi_pct": trade.roi_pct,
+        "entry_price": trade.entry_price,
+        "exit_price": trade.exit_price,
+        "leverage": trade.leverage,
+        "qty": trade.qty,
+        "fees": trade.fees,
+        "signal_score": trade.signal_score,
+        "ai_reason": trade.ai_reason,
         "hold_seconds": trade.hold_seconds,
         "exit_reason": trade.exit_reason,
         "grade": trade.grade(),
         "instruction": "只输出一个 JSON 对象 {\"plan_followed\":\"是|部分|否\",\"key_mistake\":\"<=200字\",\"evidence\":\"<=300字\",\"summary\":\"<=200字\"}。\
-    亏损等级由系统按 ROI 计算，不得改写；大亏不得描述为小亏/可控/及时/做得对/有限/不大/符合预期。\
+    亏损等级由系统按保证金 ROI（已乘杠杆）计算，不得改写；大亏不得描述为小亏/可控/及时/做得对/有限/不大/符合预期。\
     只能引用给定字段，不得编造指标、价格或新闻；没有依据就写「未提供」。"
     });
     let messages = vec![
@@ -392,7 +417,38 @@ mod tests {
             reviewed: false,
             roi_pct,
             hold_seconds: 300,
+            entry_price: 100.0,
+            exit_price: 99.0,
+            leverage: 5.0,
+            qty: 1.0,
+            fees: 0.1,
+            signal_score: 0.6,
+            ai_reason: String::new(),
         }
+    }
+
+    #[test]
+    fn load_trade_prefers_stored_leveraged_roi() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, qty REAL, \
+             entry_price REAL, exit_price REAL, leverage REAL, pnl REAL, pnl_pct REAL, roi_pct REAL, \
+             fees REAL, opened_at INTEGER, closed_at INTEGER, exit_reason TEXT, ai_reason TEXT, \
+             signal_score REAL, reviewed INTEGER); \
+             INSERT INTO trades VALUES(1,'PONSUSDT','long',555,0.1441,0.14520951,7,0.53549466, \
+             0.6696,4.687,0.08028339,100,200,'manual','trend review',0.75,1);",
+        )
+        .unwrap();
+        let loaded = load_trade(&conn, 1).unwrap().unwrap();
+        assert!(
+            (loaded.roi_pct - 4.687).abs() < 1e-9,
+            "必须使用 trades.roi_pct（杠杆后），不能重算成 pnl_pct: {}",
+            loaded.roi_pct
+        );
+        assert!((loaded.entry_price - 0.1441).abs() < 1e-9);
+        assert!((loaded.leverage - 7.0).abs() < 1e-9);
+        assert_eq!(loaded.ai_reason, "trend review");
+        assert_eq!(loaded.grade(), "盈利");
     }
 
     #[test]
