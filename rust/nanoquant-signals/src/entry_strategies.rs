@@ -631,99 +631,54 @@ fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Stra
     ))
 }
 
+/// 单个策略的评测入口：统一签名后按固定顺序调度。
+type StrategyFn = for<'a> fn(&StrategyInput<'a>, &StrategyCfg) -> Option<StrategySignal>;
+
+/// 评测顺序必须与历史硬编码顺序一致：输出顺序会传递到下游的同分排序与族内去重。
+const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 16] = [
+    (StrategyKind::NqQxqy, nq_qxqy),
+    (StrategyKind::CompositeFactor, composite_factor),
+    (StrategyKind::TrendPullback, trend_pullback),
+    (StrategyKind::Trend, factor_trend),
+    (StrategyKind::Tsmom, tsmom),
+    (StrategyKind::RegimeSwitch, regime_switch),
+    (StrategyKind::VolatilityBreakout, volatility_breakout),
+    (StrategyKind::CrossSection, factor_cross_section),
+    (StrategyKind::CarryFunding, factor_carry_funding),
+    (StrategyKind::Breakout, breakout),
+    (StrategyKind::MeanReversion, mean_reversion),
+    (StrategyKind::OrderFlow, order_flow),
+    (StrategyKind::FlowAbsorption, flow_absorption),
+    (StrategyKind::QuarterHour, quarter_hour),
+    (StrategyKind::NewsEvent, news_event),
+    (StrategyKind::LiquidationReversal, liquidation_reversal),
+];
+
+/// 模型方向直接作为候选：分数即模型置信度。
+fn nq_qxqy(input: &StrategyInput<'_>, _cfg: &StrategyCfg) -> Option<StrategySignal> {
+    let model = input.model_signal.as_ref()?;
+    let score = model.score.clamp(0.0, 1.0);
+    Some(StrategySignal::new(
+        StrategyKind::NqQxqy,
+        model.side,
+        score,
+        format!("nq-qxqy 模型方向 {}", model.side),
+        json!({"source": "nq_qxqy", "model_score": score}),
+    ))
+}
+
 /// 评估所有启用的策略；返回分数达到各自 `min_score` 的信号。
 pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<StrategySignal> {
     if !cfg.enabled {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if cfg.active(StrategyKind::NqQxqy) {
-        if let Some(model) = &input.model_signal {
-            let score = model.score.clamp(0.0, 1.0);
-            out.push(StrategySignal::new(
-                StrategyKind::NqQxqy,
-                model.side,
-                score,
-                format!("nq-qxqy 模型方向 {}", model.side),
-                json!({"source": "nq_qxqy", "model_score": score}),
-            ));
+    for (kind, run) in EVALUATION_ORDER {
+        if !cfg.active(kind) {
+            continue;
         }
-    }
-    if cfg.active(StrategyKind::CompositeFactor) {
-        if let Some(signal) = composite_factor(input, cfg.cfg(StrategyKind::CompositeFactor)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::TrendPullback) {
-        if let Some(signal) = trend_pullback(input, cfg.cfg(StrategyKind::TrendPullback)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::Trend) {
-        if let Some(signal) = factor_trend(input, cfg.cfg(StrategyKind::Trend)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::Tsmom) {
-        if let Some(signal) = tsmom(input, cfg.cfg(StrategyKind::Tsmom)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::RegimeSwitch) {
-        if let Some(signal) = regime_switch(input, cfg.cfg(StrategyKind::RegimeSwitch)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::VolatilityBreakout) {
-        if let Some(signal) = volatility_breakout(input, cfg.cfg(StrategyKind::VolatilityBreakout))
-        {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::CrossSection) {
-        if let Some(signal) = factor_cross_section(input, cfg.cfg(StrategyKind::CrossSection)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::CarryFunding) {
-        if let Some(signal) = factor_carry_funding(input, cfg.cfg(StrategyKind::CarryFunding)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::Breakout) {
-        if let Some(signal) = breakout(input, cfg.cfg(StrategyKind::Breakout)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::MeanReversion) {
-        if let Some(signal) = mean_reversion(input, cfg.cfg(StrategyKind::MeanReversion)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::OrderFlow) {
-        if let Some(signal) = order_flow(input, cfg.cfg(StrategyKind::OrderFlow)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::FlowAbsorption) {
-        if let Some(signal) = flow_absorption(input, cfg.cfg(StrategyKind::FlowAbsorption)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::QuarterHour) {
-        if let Some(signal) = quarter_hour(input, cfg.cfg(StrategyKind::QuarterHour)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::NewsEvent) {
-        if let Some(signal) = news_event(input, cfg.cfg(StrategyKind::NewsEvent)) {
-            out.push(signal);
-        }
-    }
-    if cfg.active(StrategyKind::LiquidationReversal) {
-        if let Some(signal) =
-            liquidation_reversal(input, cfg.cfg(StrategyKind::LiquidationReversal))
-        {
+        let signal = run(input, cfg.cfg(kind));
+        if let Some(signal) = signal {
             out.push(signal);
         }
     }
@@ -740,16 +695,16 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         } else {
             1.0
         };
+    // 以下乘数只依赖全局配置与 market context，与具体信号无关：
+    // 配置读取提到循环外，循环内只按方向取数。
+    let fear_greed_high = cfg.global_f64("fear_greed_extreme_high", 85.0);
+    let fear_greed_low = cfg.global_f64("fear_greed_extreme_low", 15.0);
+    let fear_greed_mult = cfg.global_f64("fear_greed_mult", 0.90);
     // 情绪极端时做逆向降温：极度贪婪压多单、极度恐惧压空单。
-    let fear_greed_multiplier = |side: &str| -> f64 {
-        let high = cfg.global_f64("fear_greed_extreme_high", 85.0);
-        let low = cfg.global_f64("fear_greed_extreme_low", 15.0);
-        let mult = cfg.global_f64("fear_greed_mult", 0.90);
-        match (input.context.fear_greed, side) {
-            (Some(value), "long") if value >= high => mult,
-            (Some(value), "short") if value <= low => mult,
-            _ => 1.0,
-        }
+    let (fear_greed_long, fear_greed_short) = match input.context.fear_greed {
+        Some(value) if value >= fear_greed_high => (fear_greed_mult, 1.0),
+        Some(value) if value <= fear_greed_low => (1.0, fear_greed_mult),
+        _ => (1.0, 1.0),
     };
     // 散户多空账户比越高，多单越拥挤；只做软修正，不改变方向。
     let crowd_bias = input
@@ -762,13 +717,8 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     let crowd_weight = cfg.global_f64("crowd_bias_weight", 0.08).max(0.0);
     let crowd_min = cfg.global_f64("crowd_mult_min", 0.92);
     let crowd_max = cfg.global_f64("crowd_mult_max", 1.08);
-    let crowd_multiplier = |side: &str| -> f64 {
-        match side {
-            "long" => (1.0 - crowd_weight * crowd_bias).clamp(crowd_min, crowd_max),
-            "short" => (1.0 + crowd_weight * crowd_bias).clamp(crowd_min, crowd_max),
-            _ => 1.0,
-        }
-    };
+    let crowd_long = (1.0 - crowd_weight * crowd_bias).clamp(crowd_min, crowd_max);
+    let crowd_short = (1.0 + crowd_weight * crowd_bias).clamp(crowd_min, crowd_max);
     // 日频宏观只做风险开关：至少两个指标同向才生效，避免单指标噪声。
     let macro_context = input.context.macro_context;
     let stablecoin_drop = cfg.global_f64("macro_stablecoin_drop_pct", 1.0);
@@ -814,29 +764,25 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
     .filter(|hit| *hit)
     .count();
     let macro_vote_threshold = cfg.global_f64("macro_vote_threshold", 2.0).max(1.0) as usize;
-    let macro_multiplier = |side: &str| -> f64 {
-        match side {
-            "long" if risk_off_votes >= macro_vote_threshold => {
-                cfg.global_f64("macro_risk_off_long_mult", 0.90)
-            }
-            "short" if risk_on_votes >= macro_vote_threshold => {
-                cfg.global_f64("macro_risk_on_short_mult", 0.95)
-            }
-            _ => 1.0,
-        }
+    let macro_long = if risk_off_votes >= macro_vote_threshold {
+        cfg.global_f64("macro_risk_off_long_mult", 0.90)
+    } else {
+        1.0
+    };
+    let macro_short = if risk_on_votes >= macro_vote_threshold {
+        cfg.global_f64("macro_risk_on_short_mult", 0.95)
+    } else {
+        1.0
     };
     let mvrv_extreme_high = cfg.global_f64("mvrv_extreme_high", 4.0);
     let mvrv_extreme_low = cfg.global_f64("mvrv_extreme_low", 1.0);
-    let mvrv_multiplier = |side: &str| -> f64 {
-        match (macro_context.btc_mvrv, side) {
-            (Some(value), "long") if value >= mvrv_extreme_high => {
-                cfg.global_f64("mvrv_high_long_mult", 0.85)
-            }
-            (Some(value), "short") if value <= mvrv_extreme_low => {
-                cfg.global_f64("mvrv_low_short_mult", 0.90)
-            }
-            _ => 1.0,
-        }
+    let mvrv_long = match macro_context.btc_mvrv {
+        Some(value) if value >= mvrv_extreme_high => cfg.global_f64("mvrv_high_long_mult", 0.85),
+        _ => 1.0,
+    };
+    let mvrv_short = match macro_context.btc_mvrv {
+        Some(value) if value <= mvrv_extreme_low => cfg.global_f64("mvrv_low_short_mult", 0.90),
+        _ => 1.0,
     };
     for signal in &mut out {
         let family_regime_multiplier =
@@ -844,12 +790,18 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
         let family_condition_multiplier =
             cfg.family_condition_weight(signal.strategy.family(), input);
         let family_multiplier = family_regime_multiplier * family_condition_multiplier;
+        let (fear_greed_multiplier, crowd_multiplier, macro_multiplier, mvrv_multiplier) =
+            match signal.side {
+                "long" => (fear_greed_long, crowd_long, macro_long, mvrv_long),
+                "short" => (fear_greed_short, crowd_short, macro_short, mvrv_short),
+                _ => (1.0, 1.0, 1.0, 1.0),
+            };
         signal.score = (signal.score
             * volatility_multiplier
-            * fear_greed_multiplier(signal.side)
-            * crowd_multiplier(signal.side)
-            * macro_multiplier(signal.side)
-            * mvrv_multiplier(signal.side)
+            * fear_greed_multiplier
+            * crowd_multiplier
+            * macro_multiplier
+            * mvrv_multiplier
             * family_multiplier)
         .clamp(0.0, 1.0);
         if let Some(object) = signal.features.as_object_mut() {
