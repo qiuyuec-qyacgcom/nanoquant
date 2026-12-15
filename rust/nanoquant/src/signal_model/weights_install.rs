@@ -89,6 +89,8 @@ fn apply(
         sha256: next.sha256.clone(),
         format: next.format.clone(),
     });
+    // 旧库中的 manifest 可能记录的是历史 SDK 协议号；权重安装会重写 manifest，同步到当前版本。
+    manifest.sdk_version = nanoquant_model_sdk::SDK_VERSION.to_string();
     manifest
         .validate()
         .map_err(|error| format!("manifest 校验失败: {}", error.message))?;

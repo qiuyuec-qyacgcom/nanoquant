@@ -837,9 +837,9 @@ impl ModelManifest {
         if self.version.trim().is_empty() {
             return Err(ModelError::invalid_output("manifest version 为空"));
         }
-        if !self.sdk_version.starts_with("1.") {
+        if self.sdk_version != SDK_VERSION {
             return Err(ModelError::invalid_output(format!(
-                "manifest sdk_version 不兼容: {}",
+                "manifest sdk_version 不兼容: {}（当前 SDK {SDK_VERSION}）",
                 self.sdk_version
             )));
         }
@@ -1032,6 +1032,38 @@ mod tests {
             manifest.validate().unwrap_err().code,
             ModelErrorCode::InvalidOutput
         );
+    }
+
+    #[test]
+    fn manifest_requires_exact_sdk_version() {
+        let mut manifest = ModelManifest {
+            model_name: "nq-qxqy".into(),
+            role: "signal_generation".into(),
+            version: "1.0.0".into(),
+            sdk_version: SDK_VERSION.into(),
+            description: "test".into(),
+            entrypoint: "nq-signal-model".into(),
+            dependencies: vec!["serde".into()],
+            parameters: BTreeMap::new(),
+            weights: None,
+        };
+        assert!(manifest.validate().is_ok());
+        for incompatible in ["1.1.0", "1.3.0", "2.0.0"] {
+            manifest.sdk_version = incompatible.into();
+            let error = manifest.validate().unwrap_err();
+            assert_eq!(error.code, ModelErrorCode::InvalidOutput);
+            assert!(error.message.contains(incompatible), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn bundled_model_manifest_matches_sdk_version() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../models/nq-qxqy/1.0.0/manifest.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let manifest: ModelManifest = serde_json::from_str(&text).unwrap();
+        assert_eq!(manifest.sdk_version, SDK_VERSION);
+        manifest.validate().unwrap();
     }
 
     #[test]

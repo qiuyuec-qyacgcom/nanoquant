@@ -56,7 +56,26 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         "builtin".to_string()
     };
     let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    if registry::active(&conn, crate::signal_model::MODEL_NAME)?.is_some() {
+    if let Some((active, _)) = registry::active(&conn, crate::signal_model::MODEL_NAME)? {
+        // 旧库内置基底版本的 manifest 可能仍停留在旧 SDK 协议号；部署更新已重建二进制，
+        // 仅同步内置版本的 sdk_version，保留权重演进等其他字段。
+        if active.version == registry::BUILTIN_VERSION {
+            if let Ok(mut active_manifest) =
+                serde_json::from_str::<ModelManifest>(&active.manifest_json)
+            {
+                if active_manifest.sdk_version != manifest.sdk_version {
+                    active_manifest.sdk_version = manifest.sdk_version.clone();
+                    if active_manifest.validate().is_ok() {
+                        if let Ok(synced_text) = serde_json::to_string(&active_manifest) {
+                            let _ = conn.execute(
+                                "UPDATE model_versions SET manifest_json=?1 WHERE id=?2",
+                                params![synced_text, active.id],
+                            );
+                        }
+                    }
+                }
+            }
+        }
         return Ok(());
     }
     let id = registry::register_candidate(
@@ -102,6 +121,60 @@ mod tests {
         ensure_builtin_active(&db, &dir).unwrap();
         let conn = db.conn.lock().unwrap();
         assert!(registry::active(&conn, "nq-qxqy").unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_builtin_manifest_sdk_version_is_migrated() {
+        let source_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../models/nq-qxqy/1.0.0/manifest.json");
+        if !source_manifest.is_file() {
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("nq-builtin-migrate-{}", std::process::id()));
+        let version_dir = root.join("models").join("nq-qxqy").join("1.0.0");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::copy(&source_manifest, version_dir.join("manifest.json")).unwrap();
+        let binary = version_dir.join("nq-signal-model");
+        std::fs::write(&binary, b"").unwrap();
+        let old_manifest = {
+            let text = std::fs::read_to_string(&source_manifest).unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value["sdk_version"] = serde_json::json!("1.1.0");
+            value.to_string()
+        };
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        let id = registry::register_candidate(
+            &conn,
+            "nq-qxqy",
+            "1.0.0",
+            "old-source",
+            version_dir.join("source.tar.gz").to_string_lossy().as_ref(),
+            binary.to_string_lossy().as_ref(),
+            &old_manifest,
+            "builtin",
+        )
+        .unwrap();
+        registry::activate(&conn, "nq-qxqy", id, "builtin").unwrap();
+        let db = Db {
+            path: ":memory:".into(),
+            conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        };
+        ensure_builtin_active(&db, &root).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let (active, _) = registry::active(&conn, "nq-qxqy").unwrap().unwrap();
+            let manifest: ModelManifest =
+                serde_json::from_str(&active.manifest_json).unwrap();
+            assert_eq!(manifest.sdk_version, nanoquant_model_sdk::SDK_VERSION);
+            assert_eq!(
+                manifest.weights.map(|weights| weights.file),
+                Some("weights.json".to_string())
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
