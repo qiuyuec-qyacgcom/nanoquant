@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
+use crate::quant::{round2, round_to};
 
 pub fn routes() -> Router<Db> {
     Router::new()
@@ -88,10 +89,10 @@ async fn trades(State(db): State<Db>, Query(q): Query<TradesQuery>) -> Json<Valu
             "exit_price": r.get::<_, f64>(5)?,
             "leverage": r.get::<_, f64>(6)?,
             "notional": r.get::<_, f64>(7)?,
-            "pnl": round_n(r.get(8)?, 8),
-            "pnl_pct": round_n(r.get(9)?, 4),
-            "roi_pct": round_n(r.get(10)?, 4),
-            "fees": round_n(r.get(11)?, 8),
+            "pnl": round_to(r.get(8)?, 8),
+            "pnl_pct": round_to(r.get(9)?, 4),
+            "roi_pct": round_to(r.get(10)?, 4),
+            "fees": round_to(r.get(11)?, 8),
             "opened_at": r.get::<_, i64>(12)?,
             "closed_at": r.get::<_, i64>(13)?,
             "hold_seconds": r.get::<_, i64>(14)?,
@@ -190,7 +191,7 @@ fn trade_stats(conn: &Connection, mode: &str) -> Value {
         bump(&mut by_symbol, symbol, *pnl);
     }
     let profit_factor = if gross_loss > 0.0 {
-        round_n(gross_win / gross_loss, 3)
+        round_to(gross_win / gross_loss, 3)
     } else if gross_win > 0.0 {
         999.0
     } else {
@@ -200,9 +201,9 @@ fn trade_stats(conn: &Connection, mode: &str) -> Value {
         "trades": total,
         "wins": wins,
         "losses": total - wins,
-        "win_rate": round_n(wins as f64 / total as f64 * 100.0, 2),
-        "pnl": round_n(pnl_sum, 6),
-        "avg_pnl": round_n(pnl_sum / total as f64, 6),
+        "win_rate": round_to(wins as f64 / total as f64 * 100.0, 2),
+        "pnl": round_to(pnl_sum, 6),
+        "avg_pnl": round_to(pnl_sum / total as f64, 6),
         "profit_factor": profit_factor,
         "avg_hold": hold_sum / total as i64,
         "by_reason": by_reason,
@@ -215,14 +216,9 @@ fn bump(map: &mut serde_json::Map<String, Value>, key: &str, pnl: f64) {
         .entry(key.to_string())
         .or_insert_with(|| json!({"n": 0, "pnl": 0.0, "wins": 0}));
     let n = entry["n"].as_i64().unwrap_or(0) + 1;
-    let total = round_n(entry["pnl"].as_f64().unwrap_or(0.0) + pnl, 6);
+    let total = round_to(entry["pnl"].as_f64().unwrap_or(0.0) + pnl, 6);
     let wins = entry["wins"].as_i64().unwrap_or(0) + if pnl > 0.0 { 1 } else { 0 };
     *entry = json!({"n": n, "pnl": total, "wins": wins});
-}
-
-fn round_n(value: f64, digits: u32) -> f64 {
-    let scale = 10_f64.powi(digits as i32);
-    (value * scale).round() / scale
 }
 
 #[derive(Deserialize)]
@@ -474,10 +470,10 @@ async fn equity(State(db): State<Db>, Query(q): Query<EquityQuery>) -> Json<Valu
         .query_map(rusqlite::params![since, mode], |r| {
             Ok(json!({
                 "ts": r.get::<_, i64>(0)?,
-                "wallet": round_n(r.get(1)?, 6),
-                "available": round_n(r.get(2)?, 6),
-                "unrealized": round_n(r.get(3)?, 6),
-                "margin_used": round_n(r.get(4)?, 6),
+                "wallet": round_to(r.get(1)?, 6),
+                "available": round_to(r.get(2)?, 6),
+                "unrealized": round_to(r.get(3)?, 6),
+                "margin_used": round_to(r.get(4)?, 6),
                 "positions": r.get::<_, i64>(5)?,
                 "mode": r.get::<_, String>(6)?,
             }))
@@ -598,7 +594,7 @@ async fn decisions(State(db): State<Db>, Query(q): Query<DecisionsQuery>) -> Jso
             let orders = order["orders"].as_i64().unwrap_or(0) + 1;
             let total_qty = order["qty"].as_f64().unwrap_or(0.0) + qty;
             order["orders"] = json!(orders);
-            order["qty"] = json!(round_n(total_qty, 8));
+            order["qty"] = json!(round_to(total_qty, 8));
             if let Some(statuses) = order["statuses"].as_array_mut() {
                 statuses.push(json!(status));
             }
@@ -612,7 +608,7 @@ async fn decisions(State(db): State<Db>, Query(q): Query<DecisionsQuery>) -> Jso
             "order": {
                 "ts": ts,
                 "price": price,
-                "qty": round_n(qty, 8),
+                "qty": round_to(qty, 8),
                 "orders": 1,
                 "statuses": [status],
                 "client_order_id": client_order_id,
@@ -645,13 +641,13 @@ fn decision_position(conn: &Connection, mode: &str, decision_id: &str) -> Option
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
             "status": r.get::<_, String>(1)?,
-            "qty": round_n(r.get::<_, f64>(2)?, 8),
+            "qty": round_to(r.get::<_, f64>(2)?, 8),
             "entry_price": r.get::<_, f64>(3)?,
             "leverage": r.get::<_, f64>(4)?,
             "opened_at": r.get::<_, i64>(5)?,
             "closed_at": r.get::<_, i64>(6)?,
             "exit_reason": r.get::<_, String>(7)?,
-            "realized_pnl": round_n(r.get::<_, f64>(8)?, 8),
+            "realized_pnl": round_to(r.get::<_, f64>(8)?, 8),
         }))
     })
     .ok()
@@ -670,14 +666,14 @@ fn decision_trade(conn: &Connection, mode: &str, decision_id: &str) -> Option<Va
     stmt.query_row(rusqlite::params![mode, decision_id], |r| {
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
-            "qty": round_n(r.get::<_, f64>(1)?, 8),
+            "qty": round_to(r.get::<_, f64>(1)?, 8),
             "exit_price": r.get::<_, f64>(2)?,
-            "pnl": round_n(r.get::<_, f64>(3)?, 8),
-            "pnl_pct": round_n(r.get::<_, f64>(4)?, 4),
-            "roi_pct": round_n(r.get::<_, f64>(5)?, 4),
+            "pnl": round_to(r.get::<_, f64>(3)?, 8),
+            "pnl_pct": round_to(r.get::<_, f64>(4)?, 4),
+            "roi_pct": round_to(r.get::<_, f64>(5)?, 4),
             "closed_at": r.get::<_, i64>(6)?,
             "exit_reason": r.get::<_, String>(7)?,
-            "fees": round_n(r.get::<_, f64>(8)?, 8),
+            "fees": round_to(r.get::<_, f64>(8)?, 8),
         }))
     })
     .ok()
@@ -989,10 +985,6 @@ fn cached_value(key: String, ttl_sec: i64, compute: impl FnOnce() -> Value) -> V
         );
     }
     value
-}
-
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
 }
 
 /// 开仓下单请求到回报的端到端延迟分布（最近 500 笔开仓订单）。
@@ -2009,7 +2001,7 @@ fn round4(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
     }
-    (value * 10_000.0).round() / 10_000.0
+    crate::quant::round4(value)
 }
 
 /// 当前环境的在仓持仓，字段与 /engine/positions 一致。

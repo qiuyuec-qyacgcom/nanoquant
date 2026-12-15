@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::db::Db;
 use crate::interpreter_refs::{archive, exceptions, report, scanner};
+use crate::quant::{round2, round4};
 
 pub const COMMANDS: &[(&str, &str)] = &[
     ("preflight", "环境只读预检：数据库、配置、凭证、磁盘、时钟"),
@@ -2122,10 +2123,6 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
     ))
 }
 
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
 fn json_to_sql(value: &Value) -> rusqlite::types::Value {
     use rusqlite::types::Value as SqlValue;
     match value {
@@ -3230,10 +3227,6 @@ fn signal_path_command(options: &Options) -> Result<(i32, Value), (i32, String)>
         }
     }
     Ok((0, summary))
-}
-
-fn round4(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
 }
 
 fn format_ts(ts: i64) -> String {

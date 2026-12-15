@@ -176,6 +176,73 @@ struct EntryTerms {
     invalidation_price: Option<f64>,
 }
 
+struct OpenLegRow {
+    id: i64,
+    symbol: String,
+    side: String,
+    qty: f64,
+    entry: f64,
+    sl: f64,
+    tp: f64,
+    leverage: f64,
+    features: String,
+}
+
+fn open_leg_rows(
+    tx: &rusqlite::Transaction<'_>,
+    mode: &str,
+) -> Result<Vec<OpenLegRow>, String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
+             COALESCE(sl_price,0),COALESCE(tp_price,0),COALESCE(leverage,1),\
+             COALESCE(features,'') \
+             FROM positions WHERE mode=?1 AND status='open' AND qty>0 \
+             ORDER BY opened_at,id",
+        )
+        .map_err(|error| error.to_string())?;
+    let mapped = stmt
+        .query_map([mode], |row| {
+            Ok(OpenLegRow {
+                id: row.get(0)?,
+                symbol: row.get(1)?,
+                side: row.get(2)?,
+                qty: row.get(3)?,
+                entry: row.get(4)?,
+                sl: row.get(5)?,
+                tp: row.get(6)?,
+                leverage: row.get(7)?,
+                features: row.get(8)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    mapped
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+fn load_hedge_counts(
+    tx: &rusqlite::Transaction<'_>,
+    mode: &str,
+) -> Result<std::collections::HashMap<i64, usize>, String> {
+    let mut counts = std::collections::HashMap::new();
+    let mut stmt = tx
+        .prepare("SELECT COALESCE(features,'') FROM positions WHERE mode=?1")
+        .map_err(|error| error.to_string())?;
+    let mapped = stmt
+        .query_map([mode], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    for features in mapped {
+        let features = features.map_err(|error| error.to_string())?;
+        if crate::rescue::leg_type(&features) == "hedge" {
+            if let Some(parent) = crate::rescue::parent_id(&features) {
+                *counts.entry(parent).or_default() += 1;
+            }
+        }
+    }
+    Ok(counts)
+}
+
 const MODEL_NAME: &str = "nq-qxqy";
 
 /// 本轮模型输出快照：写入 engine_state 供同一轮同步的 collect_entries 读取。
@@ -2568,47 +2635,7 @@ impl EngineRuntime {
             return Ok(Vec::new());
         }
 
-        struct LiveLegRow {
-            id: i64,
-            symbol: String,
-            side: String,
-            qty: f64,
-            entry: f64,
-            sl: f64,
-            tp: f64,
-            leverage: f64,
-            features: String,
-        }
-
-        let rows: Vec<LiveLegRow> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
-                     COALESCE(sl_price,0),COALESCE(tp_price,0),COALESCE(leverage,1),\
-                     COALESCE(features,'') \
-                     FROM positions WHERE mode='live' AND status='open' AND qty>0 \
-                     ORDER BY opened_at,id",
-                )
-                .map_err(|error| error.to_string())?;
-            let mapped = stmt
-                .query_map([], |row| {
-                    Ok(LiveLegRow {
-                        id: row.get(0)?,
-                        symbol: row.get(1)?,
-                        side: row.get(2)?,
-                        qty: row.get(3)?,
-                        entry: row.get(4)?,
-                        sl: row.get(5)?,
-                        tp: row.get(6)?,
-                        leverage: row.get(7)?,
-                        features: row.get(8)?,
-                    })
-                })
-                .map_err(|error| error.to_string())?;
-            mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?
-        };
+        let rows = open_leg_rows(tx, "live")?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -2636,24 +2663,7 @@ impl EngineRuntime {
             }
         }
         // 已存在的反向对冲腿数量（含已平仓，保证每个主仓只对冲一次）。
-        let mut hedge_count: std::collections::HashMap<i64, usize> =
-            std::collections::HashMap::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT COALESCE(features,'') FROM positions WHERE mode='live'")
-                .map_err(|error| error.to_string())?;
-            let mapped = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| error.to_string())?;
-            for features in mapped {
-                let features = features.map_err(|error| error.to_string())?;
-                if crate::rescue::leg_type(&features) == "hedge" {
-                    if let Some(parent) = crate::rescue::parent_id(&features) {
-                        *hedge_count.entry(parent).or_default() += 1;
-                    }
-                }
-            }
-        }
+        let hedge_count = load_hedge_counts(tx, "live")?;
 
         let mut plans = Vec::new();
         for row in &rows {
@@ -2673,40 +2683,25 @@ impl EngineRuntime {
                 continue;
             }
             let filter = filters.get(&row.symbol).copied().unwrap_or_default();
+            let hedge_count = hedge_count.get(&row.id).copied().unwrap_or(0);
 
-            if cfg.loss_hedge_enabled
-                && row.sl > 0.0
-                && hedge_count.get(&row.id).copied().unwrap_or(0) == 0
-                && !pending.contains(&(row.symbol.clone(), "loss_hedge".to_string()))
-                && crate::rescue::near_stop_loss(
+            if hedge_count == 0 && !pending.contains(&(row.symbol.clone(), "loss_hedge".to_string()))
+            {
+                if let Some(hedge) = crate::rescue::loss_hedge_proposal(
                     &row.side,
+                    row.qty,
                     row.entry,
                     row.sl,
                     mark,
-                    cfg.loss_hedge_trigger_ratio,
-                )
-            {
-                let hedge_side = if row.side == "long" { "short" } else { "long" };
-                let qty = crate::rescue::leg_qty(
-                    row.qty,
-                    cfg.loss_hedge_ratio,
+                    &cfg,
                     filter.qty_step,
                     filter.min_qty,
-                );
-                let parent_risk = (row.entry - row.sl).abs();
-                let (tp, sl) = crate::rescue::loss_hedge_levels(
-                    hedge_side,
-                    mark,
-                    row.sl,
-                    parent_risk,
-                    cfg.loss_hedge_stop_r,
-                );
-                if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
-                    if tp > 0.0 && sl > 0.0 {
+                ) {
+                    if let Ok(qty) = crate::live::admit_qty(hedge.qty, mark, &filter, 1.05) {
                         plans.push(LivePlan {
                             symbol: row.symbol.clone(),
-                            position_side: hedge_side.to_string(),
-                            side: if hedge_side == "long" {
+                            position_side: hedge.side.to_string(),
+                            side: if hedge.side == "long" {
                                 "BUY".to_string()
                             } else {
                                 "SELL".to_string()
@@ -2718,8 +2713,8 @@ impl EngineRuntime {
                             price: None,
                             entry: Some(EntryTerms {
                                 leverage: row.leverage.max(1.0),
-                                stop: sl,
-                                take_profit: tp,
+                                stop: hedge.sl,
+                                take_profit: hedge.tp,
                                 score: 0.0,
                                 invalidation_price: None,
                             }),
@@ -2730,33 +2725,25 @@ impl EngineRuntime {
                 }
             }
 
-            if cfg.profit_hedge_enabled
-                && row.tp > 0.0
-                && hedge_count.get(&row.id).copied().unwrap_or(0) == 0
+            if hedge_count == 0
                 && !pending.contains(&(row.symbol.clone(), "profit_hedge".to_string()))
-                && crate::rescue::near_take_profit(
+            {
+                if let Some(hedge) = crate::rescue::profit_hedge_proposal(
                     &row.side,
+                    row.qty,
                     row.entry,
+                    row.sl,
                     row.tp,
                     mark,
-                    cfg.profit_hedge_trigger_ratio,
-                )
-            {
-                let hedge_side = if row.side == "long" { "short" } else { "long" };
-                let qty = crate::rescue::leg_qty(
-                    row.qty,
-                    cfg.profit_hedge_ratio,
+                    &cfg,
                     filter.qty_step,
                     filter.min_qty,
-                );
-                let (stop_pct, tp_pct) = crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
-                let (tp, sl) = crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
-                if let Ok(qty) = crate::live::admit_qty(qty, mark, &filter, 1.05) {
-                    if sl > 0.0 {
+                ) {
+                    if let Ok(qty) = crate::live::admit_qty(hedge.qty, mark, &filter, 1.05) {
                         plans.push(LivePlan {
                             symbol: row.symbol.clone(),
-                            position_side: hedge_side.to_string(),
-                            side: if hedge_side == "long" {
+                            position_side: hedge.side.to_string(),
+                            side: if hedge.side == "long" {
                                 "BUY".to_string()
                             } else {
                                 "SELL".to_string()
@@ -2768,8 +2755,8 @@ impl EngineRuntime {
                             price: None,
                             entry: Some(EntryTerms {
                                 leverage: row.leverage.max(1.0),
-                                stop: sl,
-                                take_profit: tp,
+                                stop: hedge.sl,
+                                take_profit: hedge.tp,
                                 score: 0.0,
                                 invalidation_price: None,
                             }),
@@ -6107,67 +6094,11 @@ impl EngineRuntime {
             return Ok(Vec::new());
         }
 
-        struct OpenRow {
-            id: i64,
-            symbol: String,
-            side: String,
-            qty: f64,
-            entry: f64,
-            sl: f64,
-            tp: f64,
-            leverage: f64,
-            features: String,
-        }
-
-        let rows: Vec<OpenRow> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
-                     COALESCE(sl_price,0),COALESCE(tp_price,0),\
-                     COALESCE(leverage,1),COALESCE(features,'') \
-                     FROM positions WHERE mode=?1 AND status='open' AND qty>0 ORDER BY opened_at,id",
-                )
-                .map_err(|error| error.to_string())?;
-            let mapped = stmt
-                .query_map([mode], |row| {
-                    Ok(OpenRow {
-                        id: row.get(0)?,
-                        symbol: row.get(1)?,
-                        side: row.get(2)?,
-                        qty: row.get(3)?,
-                        entry: row.get(4)?,
-                        sl: row.get(5)?,
-                        tp: row.get(6)?,
-                        leverage: row.get(7)?,
-                        features: row.get(8)?,
-                    })
-                })
-                .map_err(|error| error.to_string())?;
-            mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?
-        };
+        let rows = open_leg_rows(tx, mode)?;
 
         // 每个父仓累计开过的对冲腿数量（含已平仓）：盈利/亏损对冲共用，
         // 保证一个主仓最多一条反向腿。
-        let mut child_count: std::collections::HashMap<(i64, String), usize> =
-            std::collections::HashMap::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT COALESCE(features,'') FROM positions WHERE mode=?1")
-                .map_err(|error| error.to_string())?;
-            let mapped = stmt
-                .query_map([mode], |row| row.get::<_, String>(0))
-                .map_err(|error| error.to_string())?;
-            for features in mapped {
-                let features = features.map_err(|error| error.to_string())?;
-                if let Some(parent) = crate::rescue::parent_id(&features) {
-                    *child_count
-                        .entry((parent, crate::rescue::leg_type(&features)))
-                        .or_default() += 1;
-                }
-            }
-        }
+        let mut hedge_counts = load_hedge_counts(tx, mode)?;
 
         let mut opened = Vec::new();
         for row in &rows {
@@ -6187,115 +6118,85 @@ impl EngineRuntime {
                 continue;
             }
 
-            let hedge_count = child_count
-                .get(&(row.id, "hedge".to_string()))
-                .copied()
-                .unwrap_or(0);
-            if cfg.loss_hedge_enabled
-                && hedge_count == 0
-                && row.sl > 0.0
-                && crate::rescue::near_stop_loss(
+            let hedge_count = hedge_counts.get(&row.id).copied().unwrap_or(0);
+            if hedge_count == 0 {
+                if let Some(hedge) = crate::rescue::loss_hedge_proposal(
                     &row.side,
+                    row.qty,
                     row.entry,
                     row.sl,
                     mark,
-                    cfg.loss_hedge_trigger_ratio,
-                )
-            {
-                let hedge_side = if row.side == "long" { "short" } else { "long" };
-                let qty = crate::rescue::leg_qty(
-                    row.qty,
-                    cfg.loss_hedge_ratio,
+                    &cfg,
                     cfg.qty_step,
                     cfg.min_qty,
-                );
-                let parent_risk = (row.entry - row.sl).abs();
-                let (tp, sl) = crate::rescue::loss_hedge_levels(
-                    hedge_side,
-                    mark,
-                    row.sl,
-                    parent_risk,
-                    cfg.loss_hedge_stop_r,
-                );
-                if qty > 0.0 && tp > 0.0 && sl > 0.0 {
-                    let id = Self::insert_demo_leg(
-                        tx,
-                        mode,
-                        row.id,
-                        &row.symbol,
-                        hedge_side,
-                        qty,
-                        mark,
-                        sl,
-                        tp,
-                        0.0,
-                        row.leverage,
-                        "hedge",
-                        "loss_hedge",
-                    )?;
-                    *child_count
-                        .entry((row.id, "hedge".to_string()))
-                        .or_default() += 1;
-                    opened.push(json!({
-                        "symbol": &row.symbol,
-                        "side": hedge_side,
-                        "action": "loss_hedge",
-                        "position_id": id,
-                        "qty": qty,
-                        "price": mark,
-                        "parent_id": row.id,
-                    }));
-                    continue;
+                ) {
+                    if hedge.qty > 0.0 {
+                        let id = Self::insert_demo_leg(
+                            tx,
+                            mode,
+                            row.id,
+                            &row.symbol,
+                            hedge.side,
+                            hedge.qty,
+                            mark,
+                            hedge.sl,
+                            hedge.tp,
+                            0.0,
+                            row.leverage,
+                            "hedge",
+                            "loss_hedge",
+                        )?;
+                        *hedge_counts.entry(row.id).or_default() += 1;
+                        opened.push(json!({
+                            "symbol": &row.symbol,
+                            "side": hedge.side,
+                            "action": "loss_hedge",
+                            "position_id": id,
+                            "qty": hedge.qty,
+                            "price": mark,
+                            "parent_id": row.id,
+                        }));
+                        continue;
+                    }
                 }
-            }
-            if cfg.profit_hedge_enabled
-                && hedge_count == 0
-                && row.tp > 0.0
-                && crate::rescue::near_take_profit(
+                if let Some(hedge) = crate::rescue::profit_hedge_proposal(
                     &row.side,
+                    row.qty,
                     row.entry,
+                    row.sl,
                     row.tp,
                     mark,
-                    cfg.profit_hedge_trigger_ratio,
-                )
-            {
-                let hedge_side = if row.side == "long" { "short" } else { "long" };
-                let qty = crate::rescue::leg_qty(
-                    row.qty,
-                    cfg.profit_hedge_ratio,
+                    &cfg,
                     cfg.qty_step,
                     cfg.min_qty,
-                );
-                let (stop_pct, tp_pct) = crate::rescue::risk_percentages(row.entry, row.sl, row.tp);
-                let (tp, sl) = crate::rescue::hedge_levels(hedge_side, mark, stop_pct, tp_pct);
-                if qty > 0.0 && sl > 0.0 {
-                    let id = Self::insert_demo_leg(
-                        tx,
-                        mode,
-                        row.id,
-                        &row.symbol,
-                        hedge_side,
-                        qty,
-                        mark,
-                        sl,
-                        tp,
-                        0.0,
-                        row.leverage,
-                        "hedge",
-                        "profit_hedge",
-                    )?;
-                    *child_count
-                        .entry((row.id, "hedge".to_string()))
-                        .or_default() += 1;
-                    opened.push(json!({
-                        "symbol": &row.symbol,
-                        "side": hedge_side,
-                        "action": "profit_hedge",
-                        "position_id": id,
-                        "qty": qty,
-                        "price": mark,
-                        "parent_id": row.id,
-                    }));
+                ) {
+                    if hedge.qty > 0.0 {
+                        let id = Self::insert_demo_leg(
+                            tx,
+                            mode,
+                            row.id,
+                            &row.symbol,
+                            hedge.side,
+                            hedge.qty,
+                            mark,
+                            hedge.sl,
+                            hedge.tp,
+                            0.0,
+                            row.leverage,
+                            "hedge",
+                            "profit_hedge",
+                        )?;
+                        *hedge_counts.entry(row.id).or_default() += 1;
+                        opened.push(json!({
+                            "symbol": &row.symbol,
+                            "side": hedge.side,
+                            "action": "profit_hedge",
+                            "position_id": id,
+                            "qty": hedge.qty,
+                            "price": mark,
+                            "parent_id": row.id,
+                        }));
+                    }
                 }
             }
         }

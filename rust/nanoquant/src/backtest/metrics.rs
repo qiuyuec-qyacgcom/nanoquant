@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::backtest::{Side, Trade};
+use crate::quant::normal_cdf;
 
 /// 计算完整指标。`equity` 按时间升序；`trials` 用于多重检验折扣。
 pub fn compute(
@@ -316,22 +317,6 @@ pub fn deflated_sharpe(sharpe: f64, samples: usize, skew: f64, kurt: f64, trials
     }
     let z = effective * (n - 1.0).sqrt() / denominator.sqrt();
     normal_cdf(z)
-}
-
-fn normal_cdf(value: f64) -> f64 {
-    0.5 * (1.0 + erf(value / 2.0_f64.sqrt()))
-}
-
-fn erf(value: f64) -> f64 {
-    let sign = if value < 0.0 { -1.0 } else { 1.0 };
-    let x = value.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let y = 1.0
-        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
-            + 0.254_829_592)
-            * t
-            * (-x * x).exp();
-    sign * y
 }
 
 fn trade_strategy(trade: &Trade) -> String {

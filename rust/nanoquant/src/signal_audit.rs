@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
 
+use crate::quant::{percentile, round2};
+
 /// 相同信号的合并窗口（秒）。窗口内同一标的同一结论只留一行。
 pub const MERGE_WINDOW_SEC: i64 = 300;
 
@@ -656,10 +658,6 @@ struct SignalMetricRow {
     reviewed: Option<bool>,
 }
 
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
 /// 最近 `window_sec` 的半 AI 运行指标：信号/决议、scale 分布、fail-open、
 /// 闸门分层、AI 延迟与盘口健康度。只读聚合，不改交易行为。
 ///
@@ -878,15 +876,6 @@ fn latency_summary(sorted: &[f64]) -> Value {
         "p95_ms": percentile(sorted, 0.95),
         "p99_ms": percentile(sorted, 0.99),
     })
-}
-
-/// 已排序样本的分位值；空样本返回 0，避免接口出现 null。
-fn percentile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let index = ((sorted.len() as f64 * q).floor() as usize).min(sorted.len() - 1);
-    round2(sorted[index])
 }
 
 /// scale 分桶：0.5 / 0.75 / 0.9~1.0，其余（含缺失）归 none。

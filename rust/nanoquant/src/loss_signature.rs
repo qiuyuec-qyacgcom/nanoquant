@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain_for_model, AiState};
+use crate::quant::round2;
 
 pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
@@ -1647,10 +1648,6 @@ pub(crate) fn candidate_control_stats(
         "control_loss_rate": control_rate,
         "lift_pp": lift_pp,
     })
-}
-
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
 }
 
 #[cfg(test)]

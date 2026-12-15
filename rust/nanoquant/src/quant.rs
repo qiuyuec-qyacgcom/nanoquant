@@ -277,6 +277,48 @@ pub(crate) fn entry_features(input: EntryFeatureInput<'_>) -> EntryFeatures {
     }
 }
 
+/// 四舍五入到指定小数位；非有限值原样返回，由调用方决定兜底口径。
+pub(crate) fn round_to(value: f64, digits: i32) -> f64 {
+    let scale = 10_f64.powi(digits);
+    (value * scale).round() / scale
+}
+
+/// 保留两位小数。
+pub(crate) fn round2(value: f64) -> f64 {
+    round_to(value, 2)
+}
+
+/// 保留四位小数。
+pub(crate) fn round4(value: f64) -> f64 {
+    round_to(value, 4)
+}
+
+/// 已排序样本的分位值；空样本返回 0，避免接口出现 null。
+pub(crate) fn percentile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let index = ((sorted.len() as f64 * q).floor() as usize).min(sorted.len() - 1);
+    round2(sorted[index])
+}
+
+/// 标准正态分布累积分布（Abramowitz-Stegun 7.1.26 近似，误差 < 1.5e-7）。
+pub(crate) fn normal_cdf(value: f64) -> f64 {
+    0.5 * (1.0 + erf(value / 2.0_f64.sqrt()))
+}
+
+fn erf(value: f64) -> f64 {
+    let sign = if value < 0.0 { -1.0 } else { 1.0 };
+    let x = value.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let y = 1.0
+        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
+            + 0.254_829_592)
+            * t
+            * (-x * x).exp();
+    sign * y
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

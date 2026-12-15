@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain, AiState};
 use crate::providers::{candle_metrics, CandleSnapshot, MarketSnapshot};
+use crate::quant::round4;
 
 /// AI 特征快照使用的 EMA 快慢周期。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,10 +108,6 @@ fn pct_change(closes: &[f64], bars: usize) -> Option<f64> {
         return None;
     }
     Some((last - base) / base * 100.0)
-}
-
-fn round4(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
 }
 
 fn market_of<'a>(

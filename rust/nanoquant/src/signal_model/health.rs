@@ -14,6 +14,7 @@ use nq_qxqy::tcn::{
 use nq_qxqy::weights::Weights;
 use serde::Serialize;
 
+use crate::quant::normal_cdf;
 use crate::signal_model::seq_dataset::{SampleIndex, SeqDataset};
 
 /// 显著漂移阈值：PSI 超过它即产生告警。
@@ -77,22 +78,6 @@ pub struct HealthReport {
     pub drift: Vec<FeatureDrift>,
     pub gate_weights: Vec<(String, f64)>,
     pub alerts: Vec<Alert>,
-}
-
-fn erf(x: f64) -> f64 {
-    // Abramowitz-Stegun 7.1.26，绝对误差 < 1.5e-7。
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let poly = (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t
-        - 0.284_496_736) * t
-        + 0.254_829_592)
-        * t;
-    sign * (1.0 - poly * (-x * x).exp())
-}
-
-fn normal_cdf(z: f64) -> f64 {
-    0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
 }
 
 /// 参考为正态（`mean`/`std`），实际为 `actual` 的样本值。

@@ -4,6 +4,8 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::quant::{percentile, round2};
+
 /// 每个阶段保留最近多少轮样本；256 轮 ≈ 15 秒周期的 64 分钟。
 pub(crate) const SAMPLE_CAP: usize = 256;
 
@@ -52,18 +54,6 @@ pub(crate) fn summary(samples: &[Value]) -> Value {
         );
     }
     Value::Object(out)
-}
-
-fn percentile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let index = ((sorted.len() as f64 * q).floor() as usize).min(sorted.len() - 1);
-    round2(sorted[index])
-}
-
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
 }
 
 #[cfg(test)]

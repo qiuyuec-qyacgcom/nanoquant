@@ -5,6 +5,8 @@
 //! 2. 只有明确拒单（带 code 的 4xx）才算失败，可以继续下一轮；
 //! 3. 保护单结果未知时也绝不回退重发，否则会挂出两套条件单。
 
+use crate::quant::round_to;
+
 #[cfg(test)]
 use crate::submit::ReplyClass;
 use crate::submit::{BanGate, PreparedRequest};
@@ -60,7 +62,7 @@ impl SymbolFilter {
     }
 
     pub(crate) fn effective_min_notional(&self, price: f64) -> f64 {
-        round_n(self.effective_min_qty(price) * price, 8)
+        round_to(self.effective_min_qty(price) * price, 8)
     }
 
     pub(crate) fn validate(&self, qty: f64, price: f64) -> Result<(), String> {
@@ -87,11 +89,6 @@ impl SymbolFilter {
     pub(crate) fn format_price(&self, price: f64) -> String {
         format_number(price, decimals_of(self.price_tick))
     }
-}
-
-fn round_n(value: f64, digits: i32) -> f64 {
-    let factor = 10f64.powi(digits);
-    (value * factor).round() / factor
 }
 
 /// 交易所拒绝的精度问题几乎都来自浮点尾巴：0.1*3 是 0.30000000000000004。

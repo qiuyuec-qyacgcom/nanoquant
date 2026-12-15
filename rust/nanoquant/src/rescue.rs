@@ -199,6 +199,80 @@ pub(crate) fn loss_hedge_levels(
     (tp, sl)
 }
 
+/// 对冲腿方向：与主仓相反。
+fn opposite_side(side: &str) -> &'static str {
+    if side == "long" { "short" } else { "long" }
+}
+
+/// 对冲腿开仓提案：方向、数量与自身 TP/SL。
+pub(crate) struct HedgeProposal {
+    pub(crate) side: &'static str,
+    pub(crate) qty: f64,
+    pub(crate) tp: f64,
+    pub(crate) sl: f64,
+}
+
+/// 亏损对冲提案；未启用、未触发或价位无效返回 None。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn loss_hedge_proposal(
+    parent_side: &str,
+    parent_qty: f64,
+    parent_entry: f64,
+    parent_sl: f64,
+    mark: f64,
+    cfg: &LegConfig,
+    qty_step: f64,
+    min_qty: f64,
+) -> Option<HedgeProposal> {
+    if !cfg.loss_hedge_enabled
+        || !near_stop_loss(
+            parent_side,
+            parent_entry,
+            parent_sl,
+            mark,
+            cfg.loss_hedge_trigger_ratio,
+        )
+    {
+        return None;
+    }
+    let side = opposite_side(parent_side);
+    let qty = leg_qty(parent_qty, cfg.loss_hedge_ratio, qty_step, min_qty);
+    let parent_risk = (parent_entry - parent_sl).abs();
+    let (tp, sl) = loss_hedge_levels(side, mark, parent_sl, parent_risk, cfg.loss_hedge_stop_r);
+    (tp > 0.0 && sl > 0.0).then_some(HedgeProposal { side, qty, tp, sl })
+}
+
+/// 盈利对冲提案；未启用、未触发或价位无效返回 None。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn profit_hedge_proposal(
+    parent_side: &str,
+    parent_qty: f64,
+    parent_entry: f64,
+    parent_sl: f64,
+    parent_tp: f64,
+    mark: f64,
+    cfg: &LegConfig,
+    qty_step: f64,
+    min_qty: f64,
+) -> Option<HedgeProposal> {
+    if !cfg.profit_hedge_enabled
+        || !near_take_profit(
+            parent_side,
+            parent_entry,
+            parent_tp,
+            mark,
+            cfg.profit_hedge_trigger_ratio,
+        )
+    {
+        return None;
+    }
+    let side = opposite_side(parent_side);
+    let qty = leg_qty(parent_qty, cfg.profit_hedge_ratio, qty_step, min_qty);
+    let (stop_pct, tp_pct) = risk_percentages(parent_entry, parent_sl, parent_tp);
+    let (tp, sl) = hedge_levels(side, mark, stop_pct, tp_pct);
+    (sl > 0.0).then_some(HedgeProposal { side, qty, tp, sl })
+}
+
 /// 从仓位 features JSON 读取腿类型；老仓没有该字段时按主仓处理。
 pub(crate) fn leg_type(features: &str) -> String {
     serde_json::from_str::<Value>(features)

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
+use crate::quant::round_to;
 
 pub fn routes() -> Router<Db> {
     Router::new()
@@ -104,7 +105,7 @@ fn trade_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
     let pnl_sum: f64 = rows.iter().map(|(_, pnl, _, _)| pnl).sum();
     let hold_sum: i64 = rows.iter().map(|(_, _, _, hold)| hold).sum();
     let profit_factor = if gross_loss > 0.0 {
-        round_n(gross_win / gross_loss, 3)
+        round_to(gross_win / gross_loss, 3)
     } else if gross_win > 0.0 {
         999.0
     } else {
@@ -112,13 +113,8 @@ fn trade_stats(conn: &rusqlite::Connection, mode: &str) -> Value {
     };
     json!({
         "trades": total, "wins": wins, "losses": total - wins,
-        "win_rate": round_n(wins as f64 / total as f64 * 100.0, 2),
-        "pnl": round_n(pnl_sum, 6), "avg_pnl": round_n(pnl_sum / total as f64, 6),
+        "win_rate": round_to(wins as f64 / total as f64 * 100.0, 2),
+        "pnl": round_to(pnl_sum, 6), "avg_pnl": round_to(pnl_sum / total as f64, 6),
         "profit_factor": profit_factor, "avg_hold": hold_sum / total as i64,
     })
-}
-
-pub(crate) fn round_n(value: f64, digits: u32) -> f64 {
-    let scale = 10_f64.powi(digits as i32);
-    (value * scale).round() / scale
 }

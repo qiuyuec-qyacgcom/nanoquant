@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::backtest::data::{Bar, Dataset};
+use crate::quant::{round2, round4};
 
 /// 打分方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -737,14 +738,6 @@ pub fn run(dataset: &Dataset, config: &XsConfig) -> Result<XsReport, String> {
         ic: ic_points,
         metrics,
     })
-}
-
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
-fn round4(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
 }
 
 #[cfg(test)]
