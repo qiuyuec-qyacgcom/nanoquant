@@ -972,6 +972,68 @@ fn run_once(
                 0.0
             }
         };
+        // 按策略分组的 edge/cost 准入表：毛边际 / 摩擦（执行成本 + 手续费）。
+        // 比值 < 1 的策略连交易摩擦都覆盖不了 → 准入闸门判定不过。
+        let mut groups: std::collections::BTreeMap<String, (f64, f64, f64, f64, usize)> =
+            std::collections::BTreeMap::new();
+        for trade in &trades {
+            let name = trade
+                .factor_scores
+                .first()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_else(|| "hedge".to_string());
+            let entry = groups.entry(name).or_insert((0.0, 0.0, 0.0, 0.0, 0));
+            entry.0 += trade.gross_roi_pct / 100.0 * trade.notional;
+            entry.1 += trade.execution_cost_roi_pct / 100.0 * trade.notional;
+            entry.2 += trade.fees;
+            entry.3 += trade.notional;
+            entry.4 += 1;
+        }
+        let mut table: Vec<serde_json::Value> = groups
+            .into_iter()
+            .map(|(name, (gross, execution, fees, notional, count))| {
+                let to_roi = |value: f64| {
+                    if notional > 0.0 {
+                        value / notional * 100.0
+                    } else {
+                        0.0
+                    }
+                };
+                let friction = execution + fees;
+                let ratio = if friction > 0.0 { gross / friction } else { 0.0 };
+                serde_json::json!({
+                    "strategy": name,
+                    "trades": count,
+                    "gross_edge_roi_pct": to_roi(gross),
+                    "execution_cost_roi_pct": to_roi(execution),
+                    "fees_roi_pct": to_roi(fees),
+                    "friction_roi_pct": to_roi(friction),
+                    "edge_cost_ratio": ratio,
+                    // 样本不足不判定：1~3 笔的比率没有意义（mean_reversion / tsmom / composite_factor）。
+                    "verdict": if count < 20 {
+                        "样本不足"
+                    } else if ratio >= 1.0 {
+                        "pass"
+                    } else {
+                        "fail"
+                    },
+                })
+            })
+            .collect();
+        table.sort_by(|left, right| {
+            right["edge_cost_ratio"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&left["edge_cost_ratio"].as_f64().unwrap_or(0.0))
+        });
+        object.insert(
+            "by_strategy".to_string(),
+            serde_json::json!({
+                "threshold": 1.0,
+                "min_trades": 20,
+                "rows": table,
+            }),
+        );
         object.insert(
             "cost_attribution".to_string(),
             serde_json::json!({
