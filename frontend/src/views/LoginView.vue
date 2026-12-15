@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { publicConfig } from '../api/public'
 import { useAuthStore } from '../stores/auth'
 import { useAppStore } from '../stores/app'
 
@@ -8,12 +9,22 @@ const auth = useAuthStore()
 const app = useAppStore()
 const router = useRouter()
 const route = useRoute()
+const version = ref('')
 
 const username = ref('admin')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
 const showPassword = ref(false)
+
+onMounted(async () => {
+  try {
+    const cfg = await publicConfig()
+    version.value = cfg.version || ''
+  } catch {
+    /* 版本读取失败不阻塞登录 */
+  }
+})
 
 async function submit() {
   if (loading.value) return
@@ -43,7 +54,7 @@ async function submit() {
           </div>
         </div>
         <div class="login-aside-foot">
-          <span class="login-version">v1.1.0</span>
+          <span class="login-version">v{{ version || '—' }}</span>
         </div>
       </aside>
 

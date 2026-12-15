@@ -4,7 +4,7 @@
  * -----------------------------------------------------------------
  * 与「行情 / 观点 / 关于」三个模块做职责切分，不再重复堆数据：
  * - 行情：K 线工作站（标的池驱动）
- * - 观点：资讯流 / 情绪 / 心法
+ * - 观点：资讯流 / 情绪
  * - 关于：开仓链路 / 技术栈 / 风险声明
  * 首页只负责：品牌与定位、实时运行状态、能力概览、脱敏绩效、入口引导。
  *
@@ -22,6 +22,15 @@ const engineOn = computed(() => !!overview.value?.engine?.enabled)
 const envLabel = computed(() => (overview.value?.engine?.mode === 'live' ? '实盘 · 币安主网' : '模拟盘 · 币安测试网'))
 const poolCount = computed(() => overview.value?.symbol_count ?? 0)
 const sentiment = computed(() => overview.value?.news?.sentiment_index ?? 0)
+const sentimentHint = computed(() => {
+  const news = overview.value?.news
+  if (!news) return ''
+  const up = Number(news.sentiment?.up ?? 0)
+  const down = Number(news.sentiment?.down ?? 0)
+  const total = Number(news.total ?? 0)
+  const cutoff = news.window_end ? `，截至 ${timeStr(news.window_end, false)}` : ''
+  return `24h 滚动窗口${cutoff}：利好 ${up} 条、利空 ${down} 条、共 ${total} 条；情绪指数 =（利好 − 利空）/ 总数，范围 -1（全利空）到 +1（全利好）`
+})
 /** 公开接口给出的真实配置：主周期与扫描周期，首页文案不再写死。 */
 const timeframe = computed(() => String(overview.value?.engine?.timeframe || '15m'))
 const cycleSec = computed(() => Number(overview.value?.engine?.cycle_interval_sec || 300))
@@ -66,11 +75,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
             每一笔“为什么没开仓”都能在信号审计里找到原因，而不是黑盒调参。
           </p>
           <div class="row" style="gap: 8px; flex-wrap: wrap">
-            <router-link to="/insights" class="btn btn-primary">观点与心法</router-link>
+            <router-link to="/insights" class="btn btn-primary">观点与资讯</router-link>
             <router-link to="/admin/overview/dashboard" class="btn">进入后台</router-link>
           </div>
           <div class="landing-stats">
-            <div class="landing-stat"><b>5m</b><span>主周期</span></div>
+            <div class="landing-stat"><b>{{ timeframe }}</b><span>主周期</span></div>
             <div class="landing-stat"><b>{{ poolCount }}</b><span>跟踪标的</span></div>
             <div class="landing-stat"><b>{{ overview?.engine?.mode === 'live' ? 'LIVE' : 'DEMO' }}</b><span>交易环境</span></div>
             <div class="landing-stat"><b>{{ perf?.enabled ? perf.trades : '未公开' }}</b><span>闭环交易</span></div>
@@ -88,7 +97,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <div class="status-line"><span>跟踪标的</span><b class="mono">{{ poolCount }} 个</b></div>
           <div class="status-line"><span>标的顺序</span><b class="mono">按添加顺序</b></div>
           <div class="status-line"><span>最近一轮</span><b class="mono">{{ timeStr(overview?.engine?.last_cycle_ts || 0) }}</b></div>
-          <div class="status-line"><span>资讯情绪</span><b class="mono" :class="numClass(sentiment)">{{ sentiment.toFixed(3) }}</b></div>
+          <div class="status-line" :title="sentimentHint"><span>资讯情绪</span><b class="mono" :class="numClass(sentiment)">{{ sentiment.toFixed(3) }}</b></div>
+          <div v-if="sentimentHint" class="muted" style="font-size: 10px; line-height: 1.6">{{ sentimentHint }}</div>
 
           <router-link to="/charts" class="status-cta">
             打开行情终端
@@ -155,11 +165,6 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </router-link>
     </section>
 
-    <!-- 风险提示 -->
-    <section class="note" style="margin: 0">
-      合约杠杆可能造成本金全部损失。本站展示的信号、复盘与绩效均不构成投资建议；
-      模拟盘与实盘都需要自行配置币安 API 凭证，实盘切换需二次确认。
-    </section>
   </div>
 </template>
 

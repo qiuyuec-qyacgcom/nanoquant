@@ -18,6 +18,7 @@ import type { PublicOiSignal } from '../api/public'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import type { Candle, PoolSymbol } from '../types/candle'
 import { fmt, numClass, pct, px, timeStr } from '../utils/format'
+import { countdownRemaining, formatCountdown } from '../utils/kline'
 import KlineChartPanel from './KlineChartPanel.vue'
 
 interface TickerBrief {
@@ -118,10 +119,7 @@ useSilentRefresh(loadOi, 30000)
 
 const countdown = computed(() => {
   if (!nextCloseAt.value) return '--'
-  const value = Math.max(0, remain.value)
-  const m = Math.floor(value / 60)
-  const s = value % 60
-  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`
+  return formatCountdown(remain.value)
 })
 
 const streamLabel = computed(() => {
@@ -168,8 +166,8 @@ async function reloadChart(reset = false) {
     items.value = res.items || []
     mergePendingBar()
     nextCloseAt.value = Number(res.next_close_at || 0)
-    const server = Number(res.server_time || 0)
-    skew.value = server ? server - Date.now() : 0
+    // 收盘时间来自交易所 UTC 整点边界；不能用后端本地时钟（server_time）做偏移，
+    // 否则后端时钟慢几秒就会让倒计时整体指向偏晚的时刻。时钟偏移只认交易所事件时间。
     updatedAt.value = res.updated_at || Math.floor(Date.now() / 1000)
     chartError.value = ''
   } catch (err: any) {
@@ -347,12 +345,7 @@ let poolTimer: number | undefined
 let clockTimer: number | undefined
 
 function tickCountdown() {
-  if (!nextCloseAt.value) {
-    remain.value = 0
-    return
-  }
-  const now = Date.now() + skew.value
-  remain.value = Math.max(0, Math.ceil((nextCloseAt.value - now) / 1000))
+  remain.value = countdownRemaining(nextCloseAt.value, Date.now(), skew.value)
 }
 
 function onVisible() {
@@ -436,7 +429,7 @@ onBeforeUnmount(() => {
             <span class="tag" :class="wsState === 'live' ? 'tag-long' : 'tag-warn'">
               {{ streamLabel }}
             </span>
-            <span class="muted mono" style="font-size: 10.5px">收盘倒计时 {{ countdown }}</span>
+            <span class="muted mono" style="font-size: 10.5px" title="按交易所 K 线收盘时间（UTC 整点边界）倒计时">收盘倒计时 {{ countdown }}</span>
             <span class="muted mono" style="font-size: 10.5px">{{ updatedAt ? timeStr(updatedAt) : '--' }}</span>
             <div class="kb-intervals">
               <button

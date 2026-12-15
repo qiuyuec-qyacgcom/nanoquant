@@ -49,6 +49,7 @@ interface Position {
 }
 
 export interface EngineStatus {
+  version?: string
   enabled: boolean
   /** 开启后新开仓方向与信号相反，止盈止损按反向仓位镜像 */
   reverse_entry?: boolean

@@ -96,7 +96,7 @@ onMounted(async () => {
         <span>© {{ new Date().getFullYear() }} {{ title }}</span>
         <span v-if="cfg">v{{ cfg.version }}</span>
         <span class="spacer" />
-        <span>合约杠杆可能造成本金全部损失 · 本站内容仅供研究，不构成投资建议</span>
+        <span>合约杠杆可能造成本金全部损失 · 本站内容仅供研究，不构成投资建议 · 实盘切换需管理员二次确认</span>
       </div>
     </footer>
   </div>

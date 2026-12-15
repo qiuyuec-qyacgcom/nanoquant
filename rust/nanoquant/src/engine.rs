@@ -1782,6 +1782,7 @@ fn read_status(db: &Db) -> Value {
             "heartbeat_age": -1,
             "cycle_interval_sec": 0,
             "liveness_threshold_sec": 0,
+            "version": env!("CARGO_PKG_VERSION"),
             "last_cycle_ts": 0,
             "last_cycle_ms": 0,
             "last_error": "",
@@ -1828,6 +1829,7 @@ fn read_status(db: &Db) -> Value {
     let running = (0..liveness_threshold_sec).contains(&heartbeat_age);
 
     json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "enabled": get("enabled") == "true",
         "reverse_entry": get("reverse_entry") == "true",
         "mode": mode,
