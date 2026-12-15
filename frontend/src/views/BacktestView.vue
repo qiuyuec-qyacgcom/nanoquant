@@ -217,6 +217,12 @@ onMounted(() => {
           信号只在收盘后生成、下一根开盘成交；模型不可用时回测失败，不回退旧策略。
           缺少 4h/1d/盘口/OI 时按缺失处理，不填 0。
         </div>
+        <div v-if="result?.caliber_notes?.length" class="hint" style="margin-top: 8px; color: var(--warn)">
+          <strong>与实盘的口径差异</strong>（先看这几条再看收益）
+          <ul style="margin: 4px 0 0; padding-left: 18px">
+            <li v-for="(note, index) in result.caliber_notes" :key="index">{{ note }}</li>
+          </ul>
+        </div>
         <div v-if="error" class="hint" style="margin-top: 6px; color: var(--warn)">{{ error }}</div>
       </div>
     </div>
@@ -382,6 +388,7 @@ onMounted(() => {
       <div class="hint">
         数据哈希 {{ result.data_hash?.slice?.(0, 16) }}… · 区间 {{ timeStr(result.start_ts, false) }} → {{ timeStr(result.end_ts, false) }} · 模型 {{ result.model_version }}
         <span v-if="result.warnings?.length"> · 警告 {{ result.warnings.length }} 条</span>
+        <span v-if="result.caliber_notes?.length" style="color: var(--warn)"> · 与实盘口径差异 {{ result.caliber_notes.length }} 条（见页面顶部）</span>
       </div>
     </template>
 

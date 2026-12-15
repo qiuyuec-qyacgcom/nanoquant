@@ -410,6 +410,9 @@ pub struct RunResult {
     pub equity_curve: Vec<(i64, f64)>,
     pub trades: Vec<Trade>,
     pub warnings: Vec<String>,
+    /// 与实盘的口径差异：回测没有建模的部分，看结果前必须先看这几条。
+    #[serde(default)]
+    pub caliber_notes: Vec<String>,
 }
 
 /// 事件驱动引擎入口。

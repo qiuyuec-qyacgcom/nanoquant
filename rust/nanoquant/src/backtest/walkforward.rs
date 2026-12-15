@@ -169,6 +169,7 @@ pub fn run(
             equity_curve: combined_equity,
             trades: all_trades,
             warnings: Vec::new(),
+            caliber_notes: crate::backtest::engine::caliber_notes(base),
         },
     })
 }

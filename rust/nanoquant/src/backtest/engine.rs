@@ -731,7 +731,40 @@ pub fn run_with_cancel(
         equity_curve,
         trades,
         warnings,
+        caliber_notes: caliber_notes(config),
     })
+}
+
+/// 回测与实盘的口径差异：回测没有建模的部分必须显式写进结果。
+///
+/// 否则看结果的人会把「回测比实盘差」当成「策略比实盘差」：
+/// 实盘有两类回测没有的出场——人工手动平仓与信号翻转平仓——都在提前离场，
+/// 缺了它们，回测的亏损单会拖到止损，回测结果天然比实盘悲观。
+pub(crate) fn caliber_notes(config: &RunConfig) -> Vec<String> {
+    let mut notes = Vec::new();
+    notes.push(
+        "未建模：人工手动平仓（实盘 2026-12-15 归因里占已平仓 36%，平均只拿到 +0.17% 价格）与信号翻转平仓（占 12%，平均 -1.9% ROI）。两者都在实盘提前离场，回测没有这条路径，因此亏损单普遍比实盘拖得更久，回测结果比实盘更悲观。".to_string(),
+    );
+    notes.push(
+        "未建模：AI 复核（含败率特征门禁与结构化否决权）。回测的入场只有策略分数与门禁，没有 AI 否决，回测比实盘少一道质量闸门。".to_string(),
+    );
+    if config.exit.trailing_pct <= 0.0
+        && config.exit.partial_tp_at_r <= 0.0
+        && config.exit.stale_exit_hours <= 0.0
+    {
+        notes.push(
+            "本次未启用实盘出场机制：移动止损 / 分批止盈 / 保本上移 / 陈旧退出都不生效，出场只有裸止损与止盈，与实盘口径不一致。".to_string(),
+        );
+    }
+    if config.exit.take_profit_atr_mult <= 0.0
+        && config.take_profit_pct <= 0.0
+        && config.take_profit_rr <= 0.0
+    {
+        notes.push(
+            "本次未启用实盘止盈口径：没有按 take_profit_atr_mult × ATR% 计算止盈；若也没有其它止盈来源，回测会退化成「只有止损、没有止盈」，胜率与实盘完全对不上。".to_string(),
+        );
+    }
+    notes
 }
 
 fn gap_price(open: f64, trigger: f64, side: Side, adverse: bool) -> f64 {
@@ -1427,6 +1460,30 @@ mod tests {
     fn position_entry_fee() -> f64 {
         // sample_position 的 entry_fee
         0.05
+    }
+
+    #[test]
+    fn caliber_notes_state_the_unmodeled_exits() {
+        // 回测没建模的两类出场必须写在结果里，否则看结果的人会把
+        // 「回测比实盘差」当成「策略比实盘差」。
+        let notes = caliber_notes(&RunConfig::default());
+        assert!(notes.len() >= 2);
+        let joined = notes.join(" ");
+        assert!(joined.contains("人工手动平仓"), "{}", joined);
+        assert!(joined.contains("信号翻转平仓"), "{}", joined);
+        assert!(joined.contains("AI 复核"), "{}", joined);
+        // 默认配置没启用出场机制时必须提示。
+        assert!(joined.contains("未启用实盘出场机制"), "{}", joined);
+        assert!(joined.contains("未启用实盘止盈口径"), "{}", joined);
+
+        // 启用了出场机制与止盈口径后，这两条提示应当消失。
+        let mut aligned = RunConfig::default();
+        aligned.exit.trailing_pct = 1.0;
+        aligned.exit.partial_tp_at_r = 1.0;
+        aligned.exit.take_profit_atr_mult = 2.5;
+        let joined = caliber_notes(&aligned).join(" ");
+        assert!(!joined.contains("未启用实盘出场机制"), "{}", joined);
+        assert!(!joined.contains("未启用实盘止盈口径"), "{}", joined);
     }
 
     #[test]
