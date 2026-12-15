@@ -179,7 +179,7 @@ onMounted(load)
           </select>
           <button class="btn btn-sm btn-primary" :disabled="loading" @click="load">应用筛选</button>
           <span class="spacer" />
-          <span class="hint">特征读数与拒绝原因完整保留，用来回答「为什么开 / 为什么没开」</span>
+          <span class="hint">特征读数与拒绝原因完整保留，用来回答「为什么开 / 为什么没开」；读数取自已收盘 K 线，同一根 K 线内分数不会变化</span>
         </div>
         <div class="panel-body flush table-scroll">
           <div v-if="loading" class="empty" style="padding: 40px">加载中…</div>

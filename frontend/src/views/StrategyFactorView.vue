@@ -183,6 +183,24 @@ const latestRound = computed(() => rounds.value[0] || null)
 const modelState = computed(() => runtime.value?.state || null)
 const modelSignals = computed<RuntimeSignal[]>(() => modelState.value?.signals || [])
 const modelAvailable = computed(() => Boolean(modelState.value?.available))
+/** 对比表的模型三列：本轮模型没输出时全为「—」，表头要讲清原因。 */
+const comparisonHint = computed(() =>
+  modelSignals.value.length
+    ? '暴露两套评估的分歧'
+    : '本轮模型无输出：模型方向 / 评分 / 证据三列为 —'
+)
+/** 记分牌里的策略名：unknown 是「没有归因」，不是策略名。 */
+function scoreboardStrategyLabel(name: string) {
+  if (name === 'unknown') return '未归因'
+  return strategyLabels[name] || name
+}
+/** 模型信号行亏损时给出可执行提示，别让数字自己躺在表里。 */
+const modelRowWarning = computed(() => {
+  const row = (scoreboard.value?.items || []).find((item: any) => item.strategy === 'nq_qxqy')
+  if (!row || !row.samples) return ''
+  if (row.total_pnl >= 0) return ''
+  return `模型信号近 ${row.samples} 笔累计亏损 ${row.total_pnl.toFixed(2)} USDT（胜率 ${(row.win_rate * 100).toFixed(0)}%，最大连亏 ${row.max_consecutive_losses}）。继续用它开仓前，先到「信号模型」页确认权重与版本，或把 AI 复核降级为 shadow。`
+})
 
 const evidenceNames = computed(() => new Set(weights.value?.evidence?.names || []))
 const hasEvidenceBranch = computed(() => Boolean(weights.value?.evidence))
@@ -415,7 +433,7 @@ useSilentRefresh(() => load(true), 15_000)
       <div class="panel-body">
         <div class="hint" style="line-height: 1.75">
           主进程每轮把标的池内每个标的送进 <b>15 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
-          「综合因子」独立候选，与策略一起竞争最高分——<b>这一套决定开仓门禁</b>。
+          「综合因子」独立候选（合计 {{ strategyModules.length }} 个候选），与策略一起竞争最高分——<b>这一套决定开仓门禁</b>。
           统一信号模型在模型进程内部把 <b>14 个策略 + 8 个因子</b>再跑一遍作为「证据」，由注意力门控决定权重——
           <b>这一套决定模型方向与交易计划</b>。两侧输入不同（模型帧带订单流/新闻/清算/宏观扩展输入与 footprint），
           数值不会逐位一致，本页把两套口径分开标注。
@@ -505,7 +523,7 @@ useSilentRefresh(() => load(true), 15_000)
     <div class="panel">
       <div class="panel-hd">
         <span class="panel-title">主进程胜出策略 vs 模型证据（最新一轮）</span>
-        <span class="muted" style="font-size: 11px">暴露两套评估的分歧</span>
+        <span class="muted" style="font-size: 11px">{{ comparisonHint }}</span>
       </div>
       <div class="panel-body flush table-scroll">
         <div v-if="!comparisonRows.length" class="empty" style="padding: 24px">暂无评估数据</div>
@@ -603,8 +621,14 @@ useSilentRefresh(() => load(true), 15_000)
           <tbody>
             <tr v-for="item in scoreboard?.items || []" :key="item.strategy">
               <td>
-                {{ strategyLabels[item.strategy] || item.strategy }}
+                {{ scoreboardStrategyLabel(item.strategy) }}
                 <span v-if="item.strategy === 'nq_qxqy'" class="tag tag-dim" style="margin-left: 4px">模型信号</span>
+                <span
+                  v-else-if="item.strategy === 'unknown'"
+                  class="tag tag-warn"
+                  style="margin-left: 4px"
+                  title="这些仓位没有策略归因：多为交易所接管或旧数据补录，不应算到任何策略头上"
+                >未归因</span>
               </td>
               <td class="mono">{{ item.samples }}</td>
               <td class="mono">{{ (item.win_rate * 100).toFixed(0) }}%</td>
@@ -635,6 +659,7 @@ useSilentRefresh(() => load(true), 15_000)
           记分牌按主进程胜出策略名归因（<code>trades.strategy_type</code>）。模型信号胜出的平仓全部记在
           「NQ-QXQY 模型」行，其余策略行的盈亏不代表模型内部证据的表现。
         </div>
+        <div v-if="modelRowWarning" class="note warn" style="margin-top: 8px">{{ modelRowWarning }}</div>
       </div>
     </div>
 
@@ -644,7 +669,7 @@ useSilentRefresh(() => load(true), 15_000)
 
     <template v-if="rounds.length">
       <div class="section-title">
-        主进程策略与综合因子（{{ strategyModules.length }}）
+        主进程策略与综合因子（{{ strategyModules.length }} 个候选）
         <span class="muted" style="font-weight: 400; font-size: 11px">
           最近 {{ rounds.length }} 轮 · 标的 {{ symbols.length }} 个 · 默认收起
         </span>

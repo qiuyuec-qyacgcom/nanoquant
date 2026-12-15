@@ -309,7 +309,7 @@ onMounted(loadPool)
               <tr>
                 <th>合约</th>
                 <th>分层</th>
-                <th>杠杆</th>
+                <th title="交易所对该合约允许的最大杠杆">杠杆上限</th>
                 <th>tick / 步进</th>
                 <th>最小名义额</th>
                 <th></th>
@@ -375,7 +375,7 @@ onMounted(loadPool)
             <tr>
               <th>合约</th>
               <th>分层</th>
-              <th>杠杆</th>
+              <th title="交易所对该合约允许的最大杠杆">杠杆上限</th>
               <th>价格精度</th>
               <th>数量步进</th>
               <th>最小名义额</th>

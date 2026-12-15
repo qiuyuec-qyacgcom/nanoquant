@@ -205,7 +205,7 @@ onMounted(load)
               <tr v-for="s in symbols" :key="s.symbol">
                 <td>
                   <b>{{ s.symbol }}</b>
-                  <div class="muted mono" style="font-size: 10px">{{ px(s.price) }} · {{ s.leverage_used }}x</div>
+                  <div class="muted mono" style="font-size: 10px">{{ px(s.price) }} · {{ s.leverage_used }}x<template v-if="s.max_leverage_used && s.max_leverage_used !== s.leverage_used">（上限 {{ s.max_leverage_used }}x）</template></div>
                 </td>
                 <td class="mono">{{ fmt(s.min_notional, 2) }}</td>
                 <td class="mono">

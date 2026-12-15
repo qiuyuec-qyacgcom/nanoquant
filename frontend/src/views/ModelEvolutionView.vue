@@ -50,6 +50,8 @@ interface EvolutionResponse {
   triggers: string[]
   last_check_at: number
   runs: EvolutionRun[]
+  /** active 版本激活后已平仓笔数：与引擎触发判定同口径。 */
+  closed_trades_now?: number
 }
 
 interface WeightsEntry {
@@ -129,6 +131,23 @@ const state = computed<EvolutionState | null>(() => evolution.value?.state || nu
 const lastRunText = computed(() => {
   const ms = state.value?.last_run_ms || 0
   return ms > 0 ? timeStr(Math.floor(ms / 1000), false) : '从未运行'
+})
+
+/**
+ * 平仓笔数口径：引擎触发判定用的是「active 版本激活后已平仓笔数」，
+ * `closed_trades_since_last` 只在离线重训跑完后才归零，没跑过时恒为 0，不能当进度看。
+ */
+const closedTradesText = computed(() => {
+  const now = evolution.value?.closed_trades_now
+  if (typeof now === 'number') return String(now)
+  return String(state.value?.closed_trades_since_last ?? 0)
+})
+
+/** 漂移状态：没观测过就写「未观测」，不能写成「未告警」。 */
+const driftText = computed(() => {
+  if (state.value?.last_drift_alert) return '告警'
+  const observed = state.value?.last_ece !== null && state.value?.last_ece !== undefined
+  return observed ? '正常' : '未观测'
 })
 
 const ageDays = computed(() => {
@@ -212,9 +231,14 @@ useSilentRefresh(() => load(true), 30_000)
         <div class="kpi-foot">最近检查 {{ lastCheckText }}</div>
       </div>
       <div class="kpi">
+        <div class="kpi-label">进化运行</div>
+        <div class="kpi-value">{{ evolution?.runs?.length ?? 0 }}<span class="muted" style="font-size: 11px"> 次</span></div>
+        <div class="kpi-foot">引擎每小时只判定触发条件；离线重训需执行 ops model-evolve</div>
+      </div>
+      <div class="kpi">
         <div class="kpi-label">平仓笔数</div>
         <div class="kpi-value">
-          {{ state?.closed_trades_since_last ?? 0 }}<span class="muted" style="font-size: 11px"> / {{ config?.trades_threshold ?? '—' }}</span>
+          {{ closedTradesText }}<span class="muted" style="font-size: 11px"> / {{ config?.trades_threshold ?? '—' }}</span>
         </div>
         <div class="kpi-foot">达到阈值即触发</div>
       </div>
@@ -235,7 +259,7 @@ useSilentRefresh(() => load(true), 30_000)
       <div class="kpi">
         <div class="kpi-label">漂移 / ECE</div>
         <div class="kpi-value" :class="state?.last_drift_alert ? 'down' : ''">
-          {{ state?.last_drift_alert ? '告警' : '未告警' }}
+          {{ driftText }}
         </div>
         <div class="kpi-foot">
           ECE {{ state?.last_ece === null || state?.last_ece === undefined ? '未观测' : fmt(state.last_ece, 3) }}

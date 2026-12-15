@@ -636,6 +636,20 @@ async fn evolution_state(State(state): State<SignalModelState>) -> Result<Json<V
         .flatten()
         .unwrap_or(0);
     let runs = evolution_runs(&conn, 20).map_err(internal)?;
+    // 与引擎触发判定同口径：active 版本激活后已平仓笔数。
+    // `closed_trades_since_last` 只在离线重训跑完后才归零，没跑过时恒为 0，不能当进度看。
+    let closed_trades_now: i64 = match registry::active(&conn, DEFAULT_MODEL) {
+        Ok(Some((version, _))) => {
+            let activated_at = version.activated_at.unwrap_or(version.created_at);
+            conn.query_row(
+                "SELECT COUNT(*) FROM positions WHERE status='closed' AND closed_at>=?1",
+                [activated_at],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
+        }
+        _ => 0,
+    };
     Ok(Json(json!({
         "available": true,
         "config": config,
@@ -643,6 +657,7 @@ async fn evolution_state(State(state): State<SignalModelState>) -> Result<Json<V
         "triggers": triggers,
         "last_check_at": last_check_at,
         "runs": runs,
+        "closed_trades_now": closed_trades_now,
     })))
 }
 

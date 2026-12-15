@@ -121,6 +121,23 @@ const selected = ref('')
 const state = computed<RuntimeState | null>(() => payload.value?.state || null)
 const signals = computed<ModelSignal[]>(() => state.value?.signals || [])
 const directional = computed(() => signals.value.filter((signal) => signal.action !== 'flat'))
+/** 累计评估次数：有评估却没输出，说明模型没参与决策，不能说「尚未评估」。 */
+const evaluations = computed(() => Number(payload.value?.metrics?.lifetime_evaluations || 0))
+/** 本轮状态的说明文本。 */
+const stateReasonText = computed(() => {
+  if (state.value?.reason) return state.value.reason
+  if (evaluations.value > 0) {
+    return `引擎已评估 ${evaluations.value} 次，但模型没有回传可展示的推理输出`
+  }
+  return '引擎尚未评估'
+})
+/** 空态说明：要讲清是「没跑」还是「跑了但没输出」。 */
+const emptyReasonText = computed(() => {
+  if (evaluations.value > 0) {
+    return `引擎已评估 ${evaluations.value} 次，但模型没有产出推理轨迹（旧序列路径不会回传证据/注意力/共识）。想看轨迹需要先部署权重并启用统一模型路径。`
+  }
+  return '暂无模型输出。引擎启动并完成一轮扫描后，这里会出现每个标的的推理轨迹。'
+})
 
 const current = computed<ModelSignal | null>(() => {
   const list = signals.value
@@ -285,9 +302,9 @@ useSilentRefresh(() => load(true), 20_000)
       <div class="kpi">
         <div class="kpi-label">本轮状态</div>
         <div class="kpi-value" :class="state?.available ? 'up' : 'down'">
-          {{ state ? (state.available ? '可用' : '不可用') : '—' }}
+          {{ state ? (state.available ? '可用' : '不可用') : evaluations > 0 ? '无输出' : '未评估' }}
         </div>
-        <div class="kpi-foot">{{ state?.reason || '引擎尚未评估' }}</div>
+        <div class="kpi-foot">{{ stateReasonText }}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">输出信号</div>
@@ -373,7 +390,7 @@ useSilentRefresh(() => load(true), 20_000)
       </div>
     </div>
     <div v-else-if="!signals.length" class="empty" style="padding: 32px; line-height: 1.9">
-      暂无模型输出。引擎启动并完成一轮扫描后，这里会出现每个标的的推理轨迹。
+      {{ emptyReasonText }}
     </div>
 
     <template v-else>

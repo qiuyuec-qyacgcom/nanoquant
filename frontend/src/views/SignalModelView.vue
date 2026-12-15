@@ -118,6 +118,31 @@ const activeVersion = computed(
 const uploadLimitMb = computed(() => Math.round((status.value?.upload_limit_bytes || 0) / 1024 / 1024))
 const modelState = computed(() => runtime.value?.state || null)
 const modelAvailable = computed(() => Boolean(modelState.value?.available))
+/**
+ * 模型进程状态分三档：未评估 / 不可用 / 存活但没出信号。
+ * 「进程活着」不等于「模型在参与决策」，第三档必须单独点出来。
+ */
+const modelStatus = computed(() => {
+  if (!modelState.value) return { text: '未评估', cls: 'down' }
+  if (!modelAvailable.value) return { text: '不可用', cls: 'down' }
+  const signals = modelState.value?.signals?.length ?? 0
+  if (signals === 0) return { text: '存活但无信号', cls: 'warn' }
+  return { text: '可用', cls: 'up' }
+})
+/** 进程存活却一轮信号都没有：模型事实上没参与决策，需要显式提示。 */
+const modelSilent = computed(
+  () => modelAvailable.value && (modelState.value?.signals?.length ?? 0) === 0
+)
+/** active 版本的权重状态文案；没有 active 版本时给「未激活」。 */
+const activeWeightsText = computed(() => {
+  const row = activeVersion.value
+  if (!row) return '未激活'
+  const identity = row.identity
+  if (!identity?.weights) return '无权重'
+  if (!identity.weights_present) return '权重缺失'
+  if (identity.weights_verified === false) return '校验失败'
+  return '校验通过'
+})
 const activeIdentity = computed(() => activeVersion.value?.identity || null)
 
 const statByVersion = computed(() => {
@@ -372,10 +397,19 @@ useSilentRefresh(() => load(true), 30_000)
       </div>
       <div class="kpi">
         <div class="kpi-label">模型进程</div>
-        <div class="kpi-value" :class="modelAvailable ? 'up' : 'down'">
-          {{ modelState ? (modelAvailable ? '可用' : '不可用') : '未评估' }}
-        </div>
+        <div class="kpi-value" :class="modelStatus.cls">{{ modelStatus.text }}</div>
         <div class="kpi-foot">PID {{ runtime?.metrics?.model_pid ?? '—' }} · {{ status?.mode === 'live' ? '实盘' : '模拟盘' }}</div>
+      </div>
+    </div>
+
+    <div v-if="modelSilent" class="panel">
+      <div class="panel-body">
+        <div class="note warn">
+          <b>模型进程活着，但没有产出任何信号。</b>
+          累计评估 {{ runtime?.metrics?.lifetime_evaluations ?? 0 }} 次、失败 {{ runtime?.metrics?.lifetime_failures ?? 0 }} 次、
+          本轮信号 {{ modelState?.signals?.length ?? 0 }} 个{{ modelState?.signals?.length ? '' : '，权重状态：' + activeWeightsText }}。
+          这说明当前跑的是旧序列路径，模型没有参与方向决策；先在「模型进化」页确认权重文件与门禁是否就绪，再谈激活新版本。
+        </div>
       </div>
     </div>
 
