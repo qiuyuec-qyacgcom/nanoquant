@@ -13,6 +13,8 @@ pub struct MarketSnapshot {
     pub timestamp: i64,
     pub quote_volume: f64,
     pub funding_rate: f64,
+    /// 下一次资金费结算时刻（ms）；不可得时为 0。
+    pub next_funding_time_ms: i64,
     pub open_interest: f64,
     pub open_interest_change_pct: f64,
     /// 最近 4 小时持仓量变化（%）；数据不可用时为 None。
@@ -264,6 +266,7 @@ impl SnapshotProvider for DemoProvider {
                     timestamp,
                     quote_volume: 5_000_000.0,
                     funding_rate: 0.0,
+                    next_funding_time_ms: 0,
                     open_interest: 1_000_000.0,
                     open_interest_change_pct: 0.0,
                     bid: self.mark_price * 0.9999,
@@ -971,8 +974,13 @@ impl BinanceProvider {
             book_fut
         )?;
 
-        let (mark_price, funding_rate, timestamp) = if let Some(state) = local_mark {
-            (state.mark_price, state.funding_rate, state.ts / 1_000)
+        let (mark_price, funding_rate, next_funding_time_ms, timestamp) = if let Some(state) = local_mark {
+            (
+                state.mark_price,
+                state.funding_rate,
+                state.next_funding_time,
+                state.ts / 1_000,
+            )
         } else {
             let ticker = ticker
                 .as_ref()
@@ -983,7 +991,13 @@ impl BinanceProvider {
                 .filter(|time| *time > 0)
                 .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
                 / 1_000;
-            (mark_price, number(ticker, "lastFundingRate")?, timestamp)
+            // REST 回退拿不到结算时刻（0 = 不触发窗口回避）。
+            (
+                mark_price,
+                number(ticker, "lastFundingRate")?,
+                0,
+                timestamp,
+            )
         };
         if mark_price <= 0.0 || !mark_price.is_finite() {
             return Err(ProviderError::InvalidData(format!(
@@ -1070,6 +1084,7 @@ impl BinanceProvider {
             timestamp,
             quote_volume,
             funding_rate,
+            next_funding_time_ms,
             open_interest,
             open_interest_change_pct,
             open_interest_change_4h_pct,

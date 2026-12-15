@@ -892,6 +892,7 @@ mod tests {
             timestamp: 0,
             quote_volume: 1e8,
             funding_rate: 0.0001,
+            next_funding_time_ms: 0,
             open_interest: 1e6,
             open_interest_change_pct: 1.0,
             open_interest_change_4h_pct: None,

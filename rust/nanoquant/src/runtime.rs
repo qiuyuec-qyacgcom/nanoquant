@@ -4296,6 +4296,29 @@ impl EngineRuntime {
         let tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
         let regime = current_regime(tx, mode)?;
         let filters = crate::live::load_filters(tx, scanned);
+        // 结算窗口回避：结算前后盘口顶部深度收缩，市价单滑点从 1–2bp 扩大到 6–8bp，
+        // 结算后深度才回流 → 窗口内不开新仓，等下一轮再评估。
+        let settlement_avoid_minutes = crate::settings_api::group_value_public(tx, "risk")
+            ["settlement_avoid_minutes"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .max(0.0);
+        let now_ms = crate::now_millis();
+        let settlement_window_ms = (settlement_avoid_minutes * 60_000.0) as i64;
+        let skip_settlement: std::collections::BTreeSet<String> = if settlement_window_ms > 0 {
+            snapshot
+                .markets
+                .iter()
+                .filter(|market| {
+                    market.next_funding_time_ms > 0
+                        && market.next_funding_time_ms > now_ms
+                        && market.next_funding_time_ms - now_ms <= settlement_window_ms
+                })
+                .map(|market| market.symbol.clone())
+                .collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
         // 截面/趋势因子需要的全池上下文：24h 收益、排名、ATR 排名与 BTC 同期收益。
         let context_interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
         let context_lookback = ((24 * 3600 * 1000) / context_interval_ms).max(2) as usize;
@@ -4354,6 +4377,10 @@ impl EngineRuntime {
             .collect();
         let mut drafts = Vec::new();
         for symbol in scanned {
+            // 结算窗口内不开新仓：下一轮扫描会重新评估这个标的。
+            if skip_settlement.contains(symbol) {
+                continue;
+            }
             let Some(filter) = filters.get(symbol) else {
                 continue;
             };
