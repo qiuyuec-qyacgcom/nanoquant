@@ -118,6 +118,37 @@ async fn list(
     Ok(Json(json!({"items": rows})))
 }
 
+/// 解析败率特征的作用域：方向 / 状态 / 标的 / 周期；取值非法直接拒绝。
+fn parse_scope(
+    side: Option<&str>,
+    regime: Option<&str>,
+    symbol: Option<&str>,
+    timeframe: Option<&str>,
+) -> Result<(String, String, String, String), ApiError> {
+    let scope_side = side.unwrap_or("").trim().to_ascii_lowercase();
+    if !scope_side.is_empty() && scope_side != "long" && scope_side != "short" {
+        return Err(bad("scope_side 只能是 long / short / 空"));
+    }
+    let scope_regime = regime.unwrap_or("").trim().to_ascii_lowercase();
+    if !scope_regime.is_empty()
+        && !["trend", "range", "chaos", "unknown"].contains(&scope_regime.as_str())
+    {
+        return Err(bad(
+            "scope_regime 只能是 trend / range / chaos / unknown / 空",
+        ));
+    }
+    let scope_symbol = symbol.unwrap_or("").trim().to_ascii_uppercase();
+    let scope_timeframe = timeframe.unwrap_or("").trim().to_ascii_lowercase();
+    if !scope_timeframe.is_empty()
+        && !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].contains(&scope_timeframe.as_str())
+    {
+        return Err(bad(
+            "scope_timeframe 只能是 1m / 5m / 15m / 30m / 1h / 4h / 1d / 空",
+        ));
+    }
+    Ok((scope_side, scope_regime, scope_symbol, scope_timeframe))
+}
+
 #[derive(Deserialize)]
 struct CreateIn {
     code: String,
@@ -168,47 +199,12 @@ async fn create(State(db): State<Db>, Json(body): Json<CreateIn>) -> Result<Json
     } else {
         body.name.trim().to_string()
     };
-    let scope_side = body
-        .scope_side
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_side.is_empty() && scope_side != "long" && scope_side != "short" {
-        return Err(bad("scope_side 只能是 long / short / 空"));
-    }
-    let scope_regime = body
-        .scope_regime
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_regime.is_empty()
-        && !["trend", "range", "chaos", "unknown"].contains(&scope_regime.as_str())
-    {
-        return Err(bad(
-            "scope_regime 只能是 trend / range / chaos / unknown / 空",
-        ));
-    }
-    let scope_symbol = body
-        .scope_symbol
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    let scope_timeframe = body
-        .scope_timeframe
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_timeframe.is_empty()
-        && !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].contains(&scope_timeframe.as_str())
-    {
-        return Err(bad(
-            "scope_timeframe 只能是 1m / 5m / 15m / 30m / 1h / 4h / 1d / 空",
-        ));
-    }
+    let (scope_side, scope_regime, scope_symbol, scope_timeframe) = parse_scope(
+        body.scope_side.as_deref(),
+        body.scope_regime.as_deref(),
+        body.scope_symbol.as_deref(),
+        body.scope_timeframe.as_deref(),
+    )?;
     let conn = db.lock();
     let exists: bool = conn
         .query_row(
@@ -640,47 +636,12 @@ async fn approve_candidate(
     } else {
         candidate_name.trim()
     };
-    let scope_side = body
-        .scope_side
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_side.is_empty() && scope_side != "long" && scope_side != "short" {
-        return Err(bad("scope_side 只能是 long / short / 空"));
-    }
-    let scope_regime = body
-        .scope_regime
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_regime.is_empty()
-        && !["trend", "range", "chaos", "unknown"].contains(&scope_regime.as_str())
-    {
-        return Err(bad(
-            "scope_regime 只能是 trend / range / chaos / unknown / 空",
-        ));
-    }
-    let scope_symbol = body
-        .scope_symbol
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    let scope_timeframe = body
-        .scope_timeframe
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !scope_timeframe.is_empty()
-        && !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].contains(&scope_timeframe.as_str())
-    {
-        return Err(bad(
-            "scope_timeframe 只能是 1m / 5m / 15m / 30m / 1h / 4h / 1d / 空",
-        ));
-    }
+    let (scope_side, scope_regime, scope_symbol, scope_timeframe) = parse_scope(
+        body.scope_side.as_deref(),
+        body.scope_regime.as_deref(),
+        body.scope_symbol.as_deref(),
+        body.scope_timeframe.as_deref(),
+    )?;
     conn.execute(
         "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
          description,evidence_json,status,enabled,version,source,created_at,updated_at,scope_side,scope_regime,scope_symbol,scope_timeframe) \

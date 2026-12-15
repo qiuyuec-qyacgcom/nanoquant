@@ -6139,31 +6139,15 @@ impl EngineRuntime {
                     cfg.min_qty,
                 ) {
                     if hedge.qty > 0.0 {
-                        let id = Self::insert_demo_leg(
+                        *hedge_counts.entry(row.id).or_default() += 1;
+                        opened.push(Self::open_demo_hedge(
                             tx,
                             mode,
-                            row.id,
-                            &row.symbol,
-                            hedge.side,
-                            hedge.qty,
-                            mark,
-                            hedge.sl,
-                            hedge.tp,
-                            0.0,
-                            row.leverage,
-                            "hedge",
+                            row,
+                            &hedge,
                             "loss_hedge",
-                        )?;
-                        *hedge_counts.entry(row.id).or_default() += 1;
-                        opened.push(json!({
-                            "symbol": &row.symbol,
-                            "side": hedge.side,
-                            "action": "loss_hedge",
-                            "position_id": id,
-                            "qty": hedge.qty,
-                            "price": mark,
-                            "parent_id": row.id,
-                        }));
+                            mark,
+                        )?);
                         continue;
                     }
                 }
@@ -6179,31 +6163,15 @@ impl EngineRuntime {
                     cfg.min_qty,
                 ) {
                     if hedge.qty > 0.0 {
-                        let id = Self::insert_demo_leg(
+                        *hedge_counts.entry(row.id).or_default() += 1;
+                        opened.push(Self::open_demo_hedge(
                             tx,
                             mode,
-                            row.id,
-                            &row.symbol,
-                            hedge.side,
-                            hedge.qty,
-                            mark,
-                            hedge.sl,
-                            hedge.tp,
-                            0.0,
-                            row.leverage,
-                            "hedge",
+                            row,
+                            &hedge,
                             "profit_hedge",
-                        )?;
-                        *hedge_counts.entry(row.id).or_default() += 1;
-                        opened.push(json!({
-                            "symbol": &row.symbol,
-                            "side": hedge.side,
-                            "action": "profit_hedge",
-                            "position_id": id,
-                            "qty": hedge.qty,
-                            "price": mark,
-                            "parent_id": row.id,
-                        }));
+                            mark,
+                        )?);
                     }
                 }
             }
@@ -6293,6 +6261,41 @@ impl EngineRuntime {
             }
         }
         Ok(closed)
+    }
+
+    /// 落一条模拟对冲腿，并返回对应的审计条目。
+    fn open_demo_hedge(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        row: &OpenLegRow,
+        hedge: &crate::rescue::HedgeProposal,
+        purpose: &str,
+        mark: f64,
+    ) -> Result<Value, String> {
+        let id = Self::insert_demo_leg(
+            tx,
+            mode,
+            row.id,
+            &row.symbol,
+            hedge.side,
+            hedge.qty,
+            mark,
+            hedge.sl,
+            hedge.tp,
+            0.0,
+            row.leverage,
+            "hedge",
+            purpose,
+        )?;
+        Ok(json!({
+            "symbol": &row.symbol,
+            "side": hedge.side,
+            "action": purpose,
+            "position_id": id,
+            "qty": hedge.qty,
+            "price": mark,
+            "parent_id": row.id,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
