@@ -512,6 +512,9 @@ pub struct StrategyInput<'a> {
     pub context: MarketContextInput,
     /// 信号模型的 8 个内置因子；只有综合因子候选消费，其他策略不受影响。
     pub factor_signals: &'a [FactorSignal],
+    /// 是否在每个信号的 features 中写入 `market_context` 审计快照。
+    /// 实盘与诊断保持 true；回测只用分数与校准字段，可传 false 省去逐信号构造 JSON。
+    pub emit_market_context: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -804,34 +807,36 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             * mvrv_multiplier
             * family_multiplier)
         .clamp(0.0, 1.0);
-        if let Some(object) = signal.features.as_object_mut() {
-            object.insert(
-                "market_context".into(),
-                json!({
-                    "regime": format!("{:?}", input.market_regime).to_lowercase(),
-                    "family_regime_weight": family_regime_multiplier,
-                    "family_condition_weight": family_condition_multiplier,
-                    "atr_percentile": input.atr_percentile,
-                    "bb_width_percentile": input.bb_width_percentile,
-                    "breadth_pct": input.breadth_pct,
-                    "fear_greed": input.context.fear_greed,
-                    "global_long_short_ratio": input.context.global_long_short_ratio,
-                    "basis_pct": input.context.basis_pct,
-                    "average_correlation": input.context.average_correlation,
-                    "btc_correlation": input.context.btc_correlation,
-                    "liquidation_ready": input.context.liquidation_ready,
-                    "liquidation_cluster": input.context.liquidation_cluster,
-                    "bid_wall": input.context.bid_wall,
-                    "ask_wall": input.context.ask_wall,
-                    "stablecoin_change_7d_pct": macro_context.stablecoin_change_7d_pct,
-                    "btc_mvrv": macro_context.btc_mvrv,
-                    "dxy_change_5d_pct": macro_context.dxy_change_5d_pct,
-                    "us10y_change_bp": macro_context.us10y_change_bp,
-                    "vix": macro_context.vix,
-                    "risk_off_votes": risk_off_votes,
-                    "risk_on_votes": risk_on_votes,
-                }),
-            );
+        if input.emit_market_context {
+            if let Some(object) = signal.features.as_object_mut() {
+                object.insert(
+                    "market_context".into(),
+                    json!({
+                        "regime": format!("{:?}", input.market_regime).to_lowercase(),
+                        "family_regime_weight": family_regime_multiplier,
+                        "family_condition_weight": family_condition_multiplier,
+                        "atr_percentile": input.atr_percentile,
+                        "bb_width_percentile": input.bb_width_percentile,
+                        "breadth_pct": input.breadth_pct,
+                        "fear_greed": input.context.fear_greed,
+                        "global_long_short_ratio": input.context.global_long_short_ratio,
+                        "basis_pct": input.context.basis_pct,
+                        "average_correlation": input.context.average_correlation,
+                        "btc_correlation": input.context.btc_correlation,
+                        "liquidation_ready": input.context.liquidation_ready,
+                        "liquidation_cluster": input.context.liquidation_cluster,
+                        "bid_wall": input.context.bid_wall,
+                        "ask_wall": input.context.ask_wall,
+                        "stablecoin_change_7d_pct": macro_context.stablecoin_change_7d_pct,
+                        "btc_mvrv": macro_context.btc_mvrv,
+                        "dxy_change_5d_pct": macro_context.dxy_change_5d_pct,
+                        "us10y_change_bp": macro_context.us10y_change_bp,
+                        "vix": macro_context.vix,
+                        "risk_off_votes": risk_off_votes,
+                        "risk_on_votes": risk_on_votes,
+                    }),
+                );
+            }
         }
     }
     out.retain(|signal| signal.score >= cfg.cfg(signal.strategy).min_score);

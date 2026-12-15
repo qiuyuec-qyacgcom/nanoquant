@@ -288,6 +288,7 @@ pub fn to_strategy_input<'a>(input: &'a PluginInput<'a>) -> StrategyInput<'a> {
             btc_correlation: extra("btc_correlation"),
         },
         factor_signals: &[],
+        emit_market_context: true,
     }
 }
 

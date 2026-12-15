@@ -492,6 +492,7 @@ pub fn record_round(
             model_signal: model_view,
             context,
             factor_signals: factor_signals.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
+            emit_market_context: true,
         };
         let signals = entry_strategies::evaluate(&input, &diagnostic);
         let by_kind: HashMap<StrategyKind, &entry_strategies::StrategySignal> = signals

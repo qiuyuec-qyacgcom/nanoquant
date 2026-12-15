@@ -747,6 +747,8 @@ fn prepare_round(
             model_signal: model_view,
             context,
             factor_signals: &platform_factors,
+            // 回测不消费 market_context 审计快照，省去逐信号的 22 键 JSON 构造。
+            emit_market_context: false,
         };
         let signals = evaluate(&input, &configs.ensemble);
         let snapshot_row = want_snapshot.then(|| {

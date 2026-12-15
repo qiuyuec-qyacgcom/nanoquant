@@ -96,6 +96,7 @@ fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a
         model_signal: None,
         context: MarketContextInput::default(),
         factor_signals: &[],
+        emit_market_context: true,
     }
 }
 
@@ -837,6 +838,47 @@ fn market_regime_does_not_penalize_direction() {
         .expect("模型信号应保留");
     assert_eq!(model.score, 0.7, "regime 不再对方向评分做顺势加减分");
     assert_eq!(model.features["market_context"]["regime"], "riskoff");
+}
+
+#[test]
+fn market_context_can_be_omitted_without_changing_scores() {
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut with_context = base_input("BTCUSDT", &bars);
+    with_context.model_signal = Some(ModelSignalInput {
+        side: "long",
+        score: 0.7,
+    });
+    let mut without_context = base_input("BTCUSDT", &bars);
+    without_context.model_signal = Some(ModelSignalInput {
+        side: "long",
+        score: 0.7,
+    });
+    without_context.emit_market_context = false;
+    let with_signals = evaluate(&with_context, &cfg());
+    let without_signals = evaluate(&without_context, &cfg());
+    assert!(!with_signals.is_empty());
+    assert_eq!(with_signals.len(), without_signals.len());
+    assert!(
+        with_signals
+            .iter()
+            .all(|signal| signal.features.get("market_context").is_some()),
+        "默认应写入审计用的 market_context"
+    );
+    assert!(
+        without_signals
+            .iter()
+            .all(|signal| signal.features.get("market_context").is_none()),
+        "关闭后不应构造 market_context"
+    );
+    for (left, right) in with_signals.iter().zip(&without_signals) {
+        assert_eq!(left.strategy, right.strategy);
+        assert_eq!(left.side, right.side);
+        assert_eq!(left.score, right.score);
+    }
 }
 
 #[test]
