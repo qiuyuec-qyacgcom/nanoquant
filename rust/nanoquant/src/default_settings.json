@@ -65,7 +65,7 @@
     "atr_period": 14,
 
 
-    "exit_threshold": 0.1,
+    "exit_threshold": 0.45,
     "valid_bars": 6,
 
 

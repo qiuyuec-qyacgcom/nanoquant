@@ -151,6 +151,7 @@ fn decide_exit(
     index: usize,
     ts: i64,
     config: &RunConfig,
+    latest_scores: &BTreeMap<String, f64>,
 ) -> ExitDecision {
     let mut exit: Option<(f64, &'static str)> = None;
     let mut partial_qty = 0.0;
@@ -271,6 +272,22 @@ fn decide_exit(
         }
     }
 
+    // 信号翻转平仓：持仓方向与最新信号方向相反且幅度足够时离场。
+    // 线上用当轮重算的方向分（不是开仓分），这里用上一根决策 bar 算出的分数，
+    // 同样是「已收盘数据」，不存在前视。
+    if exit.is_none() && config.exit.signal_flip_threshold > 0.0 {
+        if let Some(score) = latest_scores.get(&position.symbol) {
+            let flipped = if position.side == Side::Long {
+                *score <= -config.exit.signal_flip_threshold
+            } else {
+                *score >= config.exit.signal_flip_threshold
+            };
+            if flipped {
+                exit = Some((bar.close, "signal_flip"));
+            }
+        }
+    }
+
     ExitDecision {
         exit,
         partial_qty,
@@ -306,6 +323,8 @@ pub fn run_with_cancel(
     // 标的最近一次主仓离场的 bar 下标，用于冷却期内禁止重入。
     let mut last_exit: BTreeMap<String, usize> = BTreeMap::new();
     let mut pending: Vec<PendingEntry> = Vec::new();
+    // 上一根决策 bar 算出的方向分（带符号：多头为正、空头为负），用于信号翻转平仓。
+    let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
     let mut trades: Vec<Trade> = Vec::new();
     let mut equity_curve: Vec<(i64, f64)> =
         vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
@@ -521,7 +540,7 @@ pub fn run_with_cancel(
             let mut trough = position.trough;
             peak = peak.max(bar.high);
             trough = trough.min(bar.low);
-            let decision = decide_exit(position, bar, peak, index, ts, config);
+            let decision = decide_exit(position, bar, peak, index, ts, config, &latest_scores);
             let exit = decision.exit;
             let partial_qty = decision.partial_qty;
             let breakeven = decision.breakeven;
@@ -642,6 +661,16 @@ pub fn run_with_cancel(
                 None => crate::backtest::strategy::signals_at(dataset, config, signal_as_of)
                     .map_err(|error| format!("回测在 {signal_as_of} 生成信号失败: {error}"))?,
             };
+            // 方向分快照：持仓用它判断方向翻转（线上用当轮重算的方向分）。
+            latest_scores.clear();
+            for signal in signals.values() {
+                let signed = match signal.action {
+                    Action::Long => signal.score,
+                    Action::Short => -signal.score,
+                    Action::Flat => 0.0,
+                };
+                latest_scores.insert(signal.symbol.clone(), signed);
+            }
             // 所有标的参与竞争：按模型评分从高到低排队，分数相同按标的名稳定排序。
             let mut ranked: Vec<&Signal> = signals.values().collect();
             ranked.sort_by(|left, right| {
@@ -743,7 +772,7 @@ pub fn run_with_cancel(
 pub(crate) fn caliber_notes(config: &RunConfig) -> Vec<String> {
     let mut notes = Vec::new();
     notes.push(
-        "未建模：人工手动平仓（实盘 2026-12-15 归因里占已平仓 36%，平均只拿到 +0.17% 价格）与信号翻转平仓（占 12%，平均 -1.9% ROI）。两者都在实盘提前离场，回测没有这条路径，因此亏损单普遍比实盘拖得更久，回测结果比实盘更悲观。".to_string(),
+        "未建模：人工手动平仓（实盘 2026-12-15 归因里占已平仓 36%，平均只拿到 +0.17% 价格）。这类离场是人的决策，回测不建模；缺了它，回测里同类仓位会一直拿到移动止损/超时离场，回测结果比实盘悲观。".to_string(),
     );
     notes.push(
         "未建模：AI 复核（含败率特征门禁与结构化否决权）。回测的入场只有策略分数与门禁，没有 AI 否决，回测比实盘少一道质量闸门。".to_string(),
@@ -1341,14 +1370,14 @@ mod tests {
         };
         // 收盘 110 ≤ 112 × 0.99 = 110.88 → 回撤成立。
         let bar = sample_bar(111.0, 112.0, 105.0, 110.0);
-        let decision = decide_exit(&position, &bar, 112.0, 1, 0, &config);
+        let decision = decide_exit(&position, &bar, 112.0, 1, 0, &config, &BTreeMap::new());
         assert_eq!(decision.exit.map(|(_, reason)| reason), Some("trailing_stop_lock_profit"));
         assert_eq!(decision.partial_qty, 0.0);
 
         // 未启动（峰值不足 1R）时同样的回撤不该离场。
         let mut unarmed = exit_position();
         unarmed.peak = 105.0;
-        let decision = decide_exit(&unarmed, &bar, 105.0, 1, 0, &config);
+        let decision = decide_exit(&unarmed, &bar, 105.0, 1, 0, &config, &BTreeMap::new());
         assert_eq!(decision.exit, None);
     }
 
@@ -1367,14 +1396,14 @@ mod tests {
         };
         // 最高价 110 = +1R（入场 100、初始风险 10），止盈价 120 未触及。
         let bar = sample_bar(105.0, 110.0, 104.0, 109.0);
-        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config);
+        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config, &BTreeMap::new());
         assert_eq!(decision.exit, None);
         assert!((decision.partial_qty - 0.5).abs() < 1e-9);
         assert!(decision.breakeven);
 
         // 未到阈值：不分批也不动止损。
         let quiet = sample_bar(102.0, 103.0, 101.0, 102.5);
-        let decision = decide_exit(&position, &quiet, 103.0, 1, 0, &config);
+        let decision = decide_exit(&position, &quiet, 103.0, 1, 0, &config, &BTreeMap::new());
         assert_eq!(decision.partial_qty, 0.0);
         assert!(!decision.breakeven);
     }
@@ -1393,7 +1422,7 @@ mod tests {
             ..RunConfig::default()
         };
         let bar = sample_bar(100.0, 110.0, 89.0, 95.0);
-        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config);
+        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config, &BTreeMap::new());
         assert_eq!(decision.exit.map(|(_, reason)| reason), Some("stop_loss"));
         assert_eq!(decision.partial_qty, 0.0);
         assert!(!decision.breakeven);
@@ -1413,9 +1442,9 @@ mod tests {
         };
         let bar = sample_bar(102.0, 103.0, 101.0, 102.0);
         let eight_hours = 8 * 3_600_000;
-        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours, &config);
+        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours, &config, &BTreeMap::new());
         assert_eq!(decision.exit.map(|(_, reason)| reason), Some("timeout"));
-        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours - 1, &config);
+        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours - 1, &config, &BTreeMap::new());
         assert_eq!(decision.exit, None);
     }
 
@@ -1433,7 +1462,7 @@ mod tests {
             ..RunConfig::default()
         };
         let bar = sample_bar(101.0, 102.0, 100.0, 101.0);
-        let decision = decide_exit(&position, &bar, 102.0, 8, 8 * 3_600_000, &config);
+        let decision = decide_exit(&position, &bar, 102.0, 8, 8 * 3_600_000, &config, &BTreeMap::new());
         assert_eq!(decision.exit, None);
         assert!(decision.breakeven);
     }
@@ -1463,6 +1492,37 @@ mod tests {
     }
 
     #[test]
+    fn signal_flip_closes_when_direction_reverses_past_threshold() {
+        // 线上：持仓方向与当轮方向分相反且幅度超过 exit_threshold 时离场。
+        let position = exit_position();
+        let mut config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                signal_flip_threshold: 0.45,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        let bar = sample_bar(101.0, 102.0, 100.0, 101.0);
+        let mut scores = BTreeMap::new();
+        // 多头持仓遇到足够强的空头分数 → 平仓。
+        scores.insert("BTCUSDT".to_string(), -0.6);
+        let decision = decide_exit(&position, &bar, 102.0, 1, 0, &config, &scores);
+        assert_eq!(decision.exit.map(|(_, reason)| reason), Some("signal_flip"));
+        // 同向分数或幅度不够 → 继续持仓。
+        scores.insert("BTCUSDT".to_string(), -0.2);
+        let decision = decide_exit(&position, &bar, 102.0, 1, 0, &config, &scores);
+        assert_eq!(decision.exit, None);
+        scores.insert("BTCUSDT".to_string(), 0.8);
+        let decision = decide_exit(&position, &bar, 102.0, 1, 0, &config, &scores);
+        assert_eq!(decision.exit, None);
+        // 阈值关闭 → 永不因翻转平仓。
+        config.exit.signal_flip_threshold = 0.0;
+        scores.insert("BTCUSDT".to_string(), -0.9);
+        let decision = decide_exit(&position, &bar, 102.0, 1, 0, &config, &scores);
+        assert_eq!(decision.exit, None);
+    }
+
+    #[test]
     fn caliber_notes_state_the_unmodeled_exits() {
         // 回测没建模的两类出场必须写在结果里，否则看结果的人会把
         // 「回测比实盘差」当成「策略比实盘差」。
@@ -1470,8 +1530,9 @@ mod tests {
         assert!(notes.len() >= 2);
         let joined = notes.join(" ");
         assert!(joined.contains("人工手动平仓"), "{}", joined);
-        assert!(joined.contains("信号翻转平仓"), "{}", joined);
         assert!(joined.contains("AI 复核"), "{}", joined);
+        // 信号翻转平仓已建模，不能再列为口径差异。
+        assert!(!joined.contains("信号翻转平仓"), "{}", joined);
         // 默认配置没启用出场机制时必须提示。
         assert!(joined.contains("未启用实盘出场机制"), "{}", joined);
         assert!(joined.contains("未启用实盘止盈口径"), "{}", joined);

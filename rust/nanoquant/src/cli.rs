@@ -2832,6 +2832,8 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         stale_exit_hours: strategy_cfg["stale_exit_hours"].as_f64().unwrap_or(0.0),
         stale_min_r: strategy_cfg["partial_tp_at_r"].as_f64().unwrap_or(0.0),
         max_hold_hours: strategy_cfg["max_hold_hours"].as_f64().unwrap_or(0.0),
+        // 信号翻转平仓阈值与线上 manage 同源（strategy.exit_threshold）。
+        signal_flip_threshold: strategy_cfg["exit_threshold"].as_f64().unwrap_or(0.0),
     };
     let weights_meta = match options.weights.as_deref() {
         Some(path) => Some(

@@ -171,6 +171,10 @@ pub struct ExitModel {
     /// 硬性最长持仓（小时）；≤0 = 不启用。
     #[serde(default)]
     pub max_hold_hours: f64,
+    /// 信号翻转平仓阈值：持仓方向与最新信号方向相反且幅度 ≥ 该值时离场。
+    /// 0 = 关闭。对应线上 `exit_threshold`。
+    #[serde(default)]
+    pub signal_flip_threshold: f64,
 }
 
 /// 回测运行参数。所有金额单位为 USDT，百分比用百分数（例如 20.0 = 20%）。
