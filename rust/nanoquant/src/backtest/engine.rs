@@ -116,6 +116,44 @@ fn cap_notional_by_risk(
 }
 
 /// 执行一次回测。任何契约/数据错误直接失败，不做静默回退。
+/// 确定性伪随机（xorshift64*）：随机入场孪生体必须同种子同结果。
+fn next_random(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// 随机入场信号：标的与方向都随机；止损区间用线上同一套 ATR 倍数，
+/// 保证孪生体与主策略的出场几何一致（否则比的不是入场信号）。
+fn random_entry_signal(config: &RunConfig, state: &mut u64) -> Option<Signal> {
+    if config.symbols.is_empty() {
+        return None;
+    }
+    let index = (next_random(state) % config.symbols.len() as u64) as usize;
+    let symbol = config.symbols[index].clone();
+    let action = if next_random(state).is_multiple_of(2) {
+        Action::Long
+    } else {
+        Action::Short
+    };
+    Some(Signal {
+        symbol,
+        action,
+        score: 0.5,
+        expected_edge_bps: 0.0,
+        horizon_bars: 4,
+        max_hold_minutes: 240,
+        direction_probs: [0.0; 3],
+        direction_strength: 0,
+        stop_atr_band: [2.0, 2.0],
+        factor_scores: Vec::new(),
+        plan_band: None,
+    })
+}
+
 /// 止盈距离（价格百分比）：线上口径 `max(take_profit_atr_mult × ATR%, 止损距离 × 盈亏比下限)`。
 ///
 /// 缺了这一条，回测会退化成「只有止损、没有止盈」：胜率与实盘完全对不上，
@@ -304,6 +342,78 @@ pub fn run_with_cancel(
     config: &RunConfig,
     cancel: &AtomicBool,
 ) -> Result<RunResult, String> {
+    let mut result = run_once(dataset, config, cancel, None)?;
+    if config.random_entry_runs > 0 {
+        result.random_entry_baseline =
+            Some(random_entry_baseline(dataset, config, cancel, &result)?);
+    }
+    Ok(result)
+}
+
+/// 随机入场孪生体：同窗口、同出场机制、同成本、同仓位规则，只有入场是随机的。
+///
+/// 主策略与孪生体的单笔期望（ROI）可直接横向比：ROI 与交易笔数无关，
+/// 不会用"少做几笔所以看起来更稳"来掩盖单笔质量。
+fn random_entry_baseline(
+    dataset: &Dataset,
+    config: &RunConfig,
+    cancel: &AtomicBool,
+    strategy: &RunResult,
+) -> Result<crate::backtest::RandomEntryBaseline, String> {
+    let mut expectancy = Vec::with_capacity(config.random_entry_runs);
+    let mut equity = Vec::with_capacity(config.random_entry_runs);
+    let mut trades = Vec::with_capacity(config.random_entry_runs);
+    for index in 0..config.random_entry_runs {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("回测已取消".into());
+        }
+        let seed = config
+            .random_entry_seed
+            .wrapping_add(index as u64)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(0x1234_5678_9ABC_DEF1);
+        let twin = run_once(dataset, config, cancel, Some(seed))?;
+        let count = twin.trades.len();
+        let roi_sum: f64 = twin.trades.iter().map(|trade| trade.roi_pct).sum();
+        expectancy.push(if count > 0 { roi_sum / count as f64 } else { 0.0 });
+        equity.push(twin.final_equity);
+        trades.push(count);
+    }
+    let strategy_count = strategy.trades.len();
+    let strategy_roi_sum: f64 = strategy.trades.iter().map(|trade| trade.roi_pct).sum();
+    let strategy_expectancy = if strategy_count > 0 {
+        strategy_roi_sum / strategy_count as f64
+    } else {
+        0.0
+    };
+    let beat = if expectancy.is_empty() {
+        0.0
+    } else {
+        expectancy
+            .iter()
+            .filter(|value| **value < strategy_expectancy)
+            .count() as f64
+            / expectancy.len() as f64
+    };
+    Ok(crate::backtest::RandomEntryBaseline {
+        runs: expectancy.len(),
+        strategy_expectancy_roi: strategy_expectancy,
+        random_expectancy_roi: expectancy,
+        beat_probability: beat,
+        strategy_final_equity: strategy.final_equity,
+        random_final_equity: equity,
+        strategy_trades: strategy_count,
+        random_trades: trades,
+    })
+}
+
+/// 单次运行；`entry_seed` 为 Some 时是随机入场孪生体（入场标的与方向都随机）。
+fn run_once(
+    dataset: &Dataset,
+    config: &RunConfig,
+    cancel: &AtomicBool,
+    entry_seed: Option<u64>,
+) -> Result<RunResult, String> {
     let warnings = dataset
         .validate(config)?
         .into_iter()
@@ -325,6 +435,8 @@ pub fn run_with_cancel(
     let mut pending: Vec<PendingEntry> = Vec::new();
     // 上一根决策 bar 算出的方向分（带符号：多头为正、空头为负），用于信号翻转平仓。
     let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
+    // 随机入场孪生体的随机源；None = 正常信号入场。
+    let mut random_state: Option<u64> = entry_seed;
     let mut trades: Vec<Trade> = Vec::new();
     let mut equity_curve: Vec<(i64, f64)> =
         vec![(config.start_ts.max(timeline[0]), config.initial_equity)];
@@ -679,22 +791,33 @@ pub fn run_with_cancel(
                     .total_cmp(&left.score)
                     .then_with(|| left.symbol.cmp(&right.symbol))
             });
-            for signal in ranked {
-                let has_main = positions.values().any(|position| {
-                    position.parent_key.is_none() && position.symbol == signal.symbol
-                });
-                if has_main
-                    || pending
-                        .iter()
-                        .any(|entry| entry.signal.symbol == signal.symbol)
-                {
-                    continue;
+            if let Some(state) = random_state.as_mut() {
+                // 随机入场孪生体：入场标的与方向都随机，出场机制、仓位规则、成本不变。
+                if let Some(signal) = random_entry_signal(config, state) {
+                    pending.push(PendingEntry {
+                        execute_index: index + 1 + config.execution.latency_bars,
+                        signal_ts: signal_as_of,
+                        signal,
+                    });
                 }
-                pending.push(PendingEntry {
-                    execute_index: index + 1 + config.execution.latency_bars,
-                    signal_ts: signal_as_of,
-                    signal: signal.clone(),
-                });
+            } else {
+                for signal in ranked {
+                    let has_main = positions.values().any(|position| {
+                        position.parent_key.is_none() && position.symbol == signal.symbol
+                    });
+                    if has_main
+                        || pending
+                            .iter()
+                            .any(|entry| entry.signal.symbol == signal.symbol)
+                    {
+                        continue;
+                    }
+                    pending.push(PendingEntry {
+                        execute_index: index + 1 + config.execution.latency_bars,
+                        signal_ts: signal_as_of,
+                        signal: signal.clone(),
+                    });
+                }
             }
         }
 
@@ -761,6 +884,7 @@ pub fn run_with_cancel(
         trades,
         warnings,
         caliber_notes: caliber_notes(config),
+        random_entry_baseline: None,
     })
 }
 
@@ -1177,6 +1301,33 @@ mod tests {
             costs: Costs::default(),
             ..RunConfig::default()
         }
+    }
+
+    #[test]
+    fn random_entry_twins_are_deterministic_and_reported() {
+        // 随机入场孪生体：同种子必须同结果，且不跑时不能污染输出。
+        let data = dataset();
+        let mut cfg = config();
+        cfg.random_entry_runs = 3;
+        cfg.random_entry_seed = 42;
+        let first = run(&data, &cfg).unwrap();
+        let second = run(&data, &cfg).unwrap();
+        let baseline = first.random_entry_baseline.clone().expect("应带随机基准");
+        assert_eq!(baseline.runs, 3);
+        assert_eq!(baseline.random_trades.len(), 3);
+        assert_eq!(baseline.random_final_equity.len(), 3);
+        assert!((0.0..=1.0).contains(&baseline.beat_probability));
+        assert_eq!(
+            baseline.random_final_equity,
+            second
+                .random_entry_baseline
+                .unwrap()
+                .random_final_equity,
+            "同种子的孪生体必须完全可复现"
+        );
+        // 不跑孪生体时结果里不带这个字段（默认输出与历史逐字节一致）。
+        let plain = run(&data, &config()).unwrap();
+        assert!(plain.random_entry_baseline.is_none());
     }
 
     #[test]

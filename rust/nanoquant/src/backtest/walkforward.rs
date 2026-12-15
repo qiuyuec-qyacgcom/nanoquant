@@ -170,6 +170,7 @@ pub fn run(
             trades: all_trades,
             warnings: Vec::new(),
             caliber_notes: crate::backtest::engine::caliber_notes(base),
+            random_entry_baseline: None,
         },
     })
 }

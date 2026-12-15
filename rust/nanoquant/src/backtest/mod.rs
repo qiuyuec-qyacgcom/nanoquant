@@ -290,9 +290,24 @@ pub struct RunConfig {
     /// 出场机制参数；默认全 0 = 只保留裸止损/止盈（历史行为）。
     #[serde(default)]
     pub exit: ExitModel,
+    /// 随机入场孪生体的运行次数；0 = 不跑（默认输出与历史逐字节一致）。
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub random_entry_runs: usize,
+    /// 随机入场孪生体的随机种子（同一种子必须给出同一结果）。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub random_entry_seed: u64,
     /// 策略组设置（ensemble 与出场参数同源）；空 = 使用内置默认值。
     #[serde(default)]
     pub strategy: Value,
+}
+
+/// 配置回显只在非零时输出：新参数默认不改变既有基准文件的字节。
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 fn default_max_stop_margin_loss() -> f64 {
@@ -366,6 +381,8 @@ impl Default for RunConfig {
             loss_hedge_stop_r: default_loss_hedge_stop_r(),
             exit: ExitModel::default(),
             strategy: Value::Null,
+            random_entry_runs: 0,
+            random_entry_seed: 0,
         }
     }
 }
@@ -417,6 +434,33 @@ pub struct RunResult {
     /// 与实盘的口径差异：回测没有建模的部分，看结果前必须先看这几条。
     #[serde(default)]
     pub caliber_notes: Vec<String>,
+    /// 随机入场孪生体对照；未跑时为 None（不写进输出）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_entry_baseline: Option<RandomEntryBaseline>,
+}
+
+/// 随机入场孪生体对照：同窗口、同出场机制、同成本，只有入场是随机的。
+///
+/// 用来回答「这套信号到底比随机入场强多少」：外部评估机构把"要胜过 95% 的
+/// 随机入场孪生体"当作硬门槛，只给一条净值曲线而不给随机基准的策略一律不认。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RandomEntryBaseline {
+    /// 孪生体运行次数。
+    pub runs: usize,
+    /// 主策略单笔期望（ROI 百分比），与交易笔数无关，可直接横向比。
+    pub strategy_expectancy_roi: f64,
+    /// 孪生体单笔期望（ROI 百分比）。
+    pub random_expectancy_roi: Vec<f64>,
+    /// 主策略胜过孪生体单笔期望的概率（0..1）。
+    pub beat_probability: f64,
+    /// 主策略最终权益。
+    pub strategy_final_equity: f64,
+    /// 孪生体最终权益。
+    pub random_final_equity: Vec<f64>,
+    /// 主策略成交笔数（与孪生体对比时看，避免用笔数差异掩盖单笔质量）。
+    pub strategy_trades: usize,
+    /// 孪生体成交笔数。
+    pub random_trades: Vec<usize>,
 }
 
 /// 事件驱动引擎入口。

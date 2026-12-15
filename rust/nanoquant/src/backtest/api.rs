@@ -521,6 +521,8 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         signal_shift_bars: request.signal_shift_bars,
         exit: Default::default(),
         strategy: Default::default(),
+        random_entry_runs: 0,
+        random_entry_seed: 0,
         trials: request.trials.max(1),
         profit_hedge_enabled: request.profit_hedge_enabled,
         profit_hedge_trigger_ratio: request.profit_hedge_trigger_ratio,

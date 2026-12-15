@@ -177,6 +177,10 @@ struct Options {
     leverage: Option<f64>,
     /// 回测吃单费率（bps）；缺省用实盘默认 5。用于测 maker 挂单的费用敏感性。
     taker_bps: Option<f64>,
+    /// 随机入场孪生体运行次数；0 = 不跑。用于判断信号是否真的强过随机入场。
+    random_entry_runs: Option<usize>,
+    /// 随机入场孪生体的随机种子。
+    random_entry_seed: Option<u64>,
     max_positions: Option<usize>,
     max_same_direction: Option<usize>,
     hold_bars: Option<usize>,
@@ -312,6 +316,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut margin_pct = None;
     let mut leverage = None;
     let mut taker_bps: Option<f64> = None;
+    let mut random_entry_runs: Option<usize> = None;
+    let mut random_entry_seed: Option<u64> = None;
     let mut max_positions = None;
     let mut max_same_direction = None;
     let mut hold_bars = None;
@@ -551,6 +557,14 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--taker-bps" => {
                 index += 1;
                 taker_bps = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--random-entry-runs" => {
+                index += 1;
+                random_entry_runs = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--random-entry-seed" => {
+                index += 1;
+                random_entry_seed = argv.get(index).and_then(|value| value.parse().ok());
             }
             "--max-positions" => {
                 index += 1;
@@ -952,6 +966,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
         margin_pct,
         leverage,
         taker_bps,
+        random_entry_runs,
+        random_entry_seed,
         max_positions,
         max_same_direction,
         hold_bars,
@@ -2934,6 +2950,8 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         model_weights_path: options.weights.clone(),
         exit: exit_model,
         strategy: strategy_cfg,
+        random_entry_runs: options.random_entry_runs.unwrap_or(0),
+        random_entry_seed: options.random_entry_seed.unwrap_or(0),
         ..crate::backtest::RunConfig::default()
     };
     let config = crate::backtest::RunConfig {
