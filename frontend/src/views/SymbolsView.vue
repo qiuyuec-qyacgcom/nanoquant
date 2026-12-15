@@ -457,6 +457,16 @@ onMounted(loadPool)
           <span class="tag tag-dim">候选 {{ scanPlan.candidates?.length || 0 }} 个</span>
           <span class="tag tag-warn">将替换 {{ scanPlan.delete?.length || 0 }} 个</span>
           <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
+          <span v-if="scanPlan.tradfi_cap !== undefined" class="tag tag-dim">
+            股票/商品类上限 {{ scanPlan.tradfi_cap }} 个
+          </span>
+          <span
+            v-if="scanPlan.tradfi_cap_skipped?.length"
+            class="tag tag-warn"
+            :title="scanPlan.tradfi_cap_skipped.join(' · ')"
+          >
+            占比上限跳过 {{ scanPlan.tradfi_cap_skipped.length }} 个
+          </span>
           <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
           <span v-if="scanPlan.relaxed" class="tag tag-warn">速度达标不足，已按速度补位</span>
         </div>

@@ -95,7 +95,7 @@ export const BASE_META: Record<string, FieldMeta> = {
 
   tradfi_entry_enabled: {
     label: '允许 TradFi 开仓',
-    hint: '股票/商品类永续开关；关闭时只交易加密标的，换池扫描也会把 TradFi 替换掉',
+    hint: '股票/商品类永续开关；关闭时只交易加密标的，换池扫描也会把 TradFi 替换掉；开启时最多占整池 1/3',
   },
 
   min_leverage: {

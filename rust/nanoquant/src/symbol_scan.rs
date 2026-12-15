@@ -69,6 +69,10 @@ pub struct ScanPlan {
     pub candidate_metrics: Vec<CandidateMetric>,
     /// 本轮是否因为达标候选不足而放宽了速度死线。
     pub relaxed: bool,
+    /// 股票/商品类永续最多可占的池内名额（整池的 1/3，向下取整）。
+    pub tradfi_cap: usize,
+    /// 因 TradFi 占比上限被跳过的候选，供面板解释“为什么没进池”。
+    pub cap_skipped: Vec<String>,
 }
 
 /// 候选的速度明细。
@@ -142,7 +146,12 @@ pub struct PlanInput<'a> {
     pub min_listing_days: i64,
     pub floors: &'a SpeedFloors,
     pub depth_ok: Option<&'a HashSet<String>>,
+    /// 股票/商品类永续集合：整池占比受 1/3 上限约束。
+    pub tradfi: &'a HashSet<String>,
 }
+
+/// 股票/商品类永续最多占整池的比例分母：1/3。
+const TRADFI_POOL_DIVISOR: usize = 3;
 
 /// 把扫描特征转成闸门输入。强度用 `vol_ratio`，方向留空（换池只看能不能做）。
 fn as_candidate(row: &ScannedSymbol) -> Candidate {
@@ -317,21 +326,87 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
         })
         .collect();
 
+    // 股票/商品类永续最多占整池 1/3：先在原池里把超限且可替换的按最慢优先挤出去。
+    let pool_capacity = input.target.max(current_unique.len());
+    let max_tradfi = pool_capacity / TRADFI_POOL_DIVISOR;
+    plan.tradfi_cap = max_tradfi;
+    let is_tradfi = |symbol: &str| input.tradfi.contains(symbol);
+    let total_tradfi = plan.keep.iter().filter(|symbol| is_tradfi(symbol)).count()
+        + to_replace
+            .iter()
+            .filter(|(symbol, _, _)| is_tradfi(symbol))
+            .count();
+    if total_tradfi > max_tradfi {
+        let median_of = |symbol: &str| {
+            by_symbol
+                .get(symbol)
+                .map(|row| median_bars(row))
+                .unwrap_or(f64::INFINITY)
+        };
+        let mut evictable: Vec<&String> = plan
+            .keep
+            .iter()
+            .filter(|symbol| {
+                is_tradfi(symbol)
+                    && !input.held.contains(symbol.as_str())
+                    && !input.suspended.contains(symbol.as_str())
+            })
+            .collect();
+        evictable.sort_by(|left, right| {
+            median_of(right)
+                .total_cmp(&median_of(left))
+                .then_with(|| left.cmp(right))
+        });
+        let need = total_tradfi - max_tradfi;
+        let evicted: HashSet<String> = evictable.into_iter().take(need).cloned().collect();
+        if !evicted.is_empty() {
+            let mut kept = Vec::with_capacity(plan.keep.len());
+            for symbol in std::mem::take(&mut plan.keep) {
+                if evicted.contains(symbol.as_str()) {
+                    let reason = format!(
+                        "股票/商品类永续超出整池 1/3 上限（{total_tradfi}/{max_tradfi}）"
+                    );
+                    plan.blocked.push((symbol.clone(), reason.clone()));
+                    to_replace.push((symbol.clone(), reason, median_of(symbol.as_str())));
+                } else {
+                    kept.push(symbol);
+                }
+            }
+            plan.keep = kept;
+        }
+    }
+
     // 最慢的原池标的优先被替换；候选按速度分从高到低补入。
     to_replace.sort_by(|left, right| right.2.total_cmp(&left.2));
     let mut used: HashSet<&str> = HashSet::new();
     let mut replaced = 0usize;
+    // 最终池内的 TradFi 名额：keep + 仍待替换的原池标的，新增时实时扣减/累加。
+    let mut tradfi_final = plan.keep.iter().filter(|symbol| is_tradfi(symbol)).count()
+        + to_replace
+            .iter()
+            .filter(|(symbol, _, _)| is_tradfi(symbol))
+            .count();
     for row in &ordered {
         if replaced >= to_replace.len() {
             break;
         }
         let incumbent = &to_replace[replaced];
+        let incumbent_tradfi = is_tradfi(&incumbent.0);
+        let candidate_tradfi = is_tradfi(&row.symbol);
+        let after_delete = tradfi_final - usize::from(incumbent_tradfi);
+        if candidate_tradfi && after_delete + 1 > max_tradfi {
+            if !plan.cap_skipped.contains(&row.symbol) {
+                plan.cap_skipped.push(row.symbol.clone());
+            }
+            continue;
+        }
         plan.delete.push(incumbent.0.clone());
         plan.delete_reasons
             .push((incumbent.0.clone(), incumbent.1.clone()));
         plan.add.push(row.symbol.clone());
         used.insert(row.symbol.as_str());
         replaced += 1;
+        tradfi_final = after_delete + usize::from(candidate_tradfi);
         if !strict_set.contains(row.symbol.as_str()) {
             plan.relaxed = true;
         }
@@ -350,9 +425,19 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
         if used.contains(row.symbol.as_str()) {
             continue;
         }
+        let candidate_tradfi = is_tradfi(&row.symbol);
+        if candidate_tradfi && tradfi_final + 1 > max_tradfi {
+            if !plan.cap_skipped.contains(&row.symbol) {
+                plan.cap_skipped.push(row.symbol.clone());
+            }
+            continue;
+        }
         plan.add.push(row.symbol.clone());
         used.insert(row.symbol.as_str());
         filled += 1;
+        if candidate_tradfi {
+            tradfi_final += 1;
+        }
         if !strict_set.contains(row.symbol.as_str()) {
             plan.relaxed = true;
         }
@@ -415,6 +500,7 @@ pub fn plan_with_listing(
         min_listing_days,
         floors: &floors,
         depth_ok: None,
+        tradfi: &HashSet::new(),
     })
 }
 /// 当前可交易（含休市）的 USDT 永续合约。规则与标的池写入共用 `symbols::valid_contract`，
@@ -941,6 +1027,8 @@ fn plan_result(plan: &ScanPlan, scanned: usize, applied: bool) -> Value {
             }))
             .collect::<Vec<_>>(),
         "relaxed": plan.relaxed,
+        "tradfi_cap": plan.tradfi_cap,
+        "tradfi_cap_skipped": plan.cap_skipped.clone(),
         "keep": plan.keep.clone(),
         "held": plan.held.clone(),
         "suspended": plan.suspended.clone(),
@@ -1302,6 +1390,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         min_listing_days: cfg.min_listing_days,
         floors: &cfg.floors,
         depth_ok: depth_ok.as_ref(),
+        tradfi: &tradfi,
     });
 
     if !apply {

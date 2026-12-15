@@ -1138,14 +1138,37 @@ fn plan_custom(
     floors: &SpeedFloors,
     depth_ok: Option<&HashSet<String>>,
 ) -> ScanPlan {
+    let tradfi = HashSet::new();
+    plan_custom_tradfi(
+        current,
+        &HashSet::new(),
+        &HashSet::new(),
+        scanned,
+        target,
+        floors,
+        depth_ok,
+        &tradfi,
+    )
+}
+
+/// 带 TradFi 占比上限的换池计划：用于验证「股票/商品类永续最多占整池 1/3」。
+#[allow(clippy::too_many_arguments)]
+fn plan_custom_tradfi(
+    current: &[String],
+    held: &HashSet<String>,
+    suspended: &HashSet<String>,
+    scanned: &[ScannedSymbol],
+    target: usize,
+    floors: &SpeedFloors,
+    depth_ok: Option<&HashSet<String>>,
+    tradfi: &HashSet<String>,
+) -> ScanPlan {
     let gates = gates();
-    let held = HashSet::new();
-    let suspended = HashSet::new();
     let listing_short = HashSet::new();
     plan_with_speed(&PlanInput {
         current,
-        held: &held,
-        suspended: &suspended,
+        held,
+        suspended,
         scanned,
         gates: &gates,
         target,
@@ -1153,6 +1176,7 @@ fn plan_custom(
         min_listing_days: 0,
         floors,
         depth_ok,
+        tradfi,
     })
 }
 
@@ -1244,4 +1268,134 @@ fn replacement_prefers_slowest_incumbent() {
     assert_eq!(plan.delete, owned(&["AAAUSDT"]), "最慢的原池标的优先被替换");
     assert_eq!(plan.add, owned(&["CCCUSDT"]));
     assert_eq!(plan.keep, owned(&["BBBUSDT"]));
+}
+
+#[test]
+fn tradfi_candidates_are_capped_at_one_third_of_pool() {
+    let tradfi: HashSet<String> = ["NVDAUSDT", "NVDLUSDT", "TSLAUSDT"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let rows = vec![
+        scanned_with_speed("NVDAUSDT", 3.0, 1.0),
+        scanned_with_speed("NVDLUSDT", 2.0, 1.0),
+        scanned_with_speed("TSLAUSDT", 1.0, 1.0),
+        scanned_with_speed("AAAUSDT", 0.9, 1.0),
+        scanned_with_speed("BBBUSDT", 0.8, 1.0),
+        scanned_with_speed("CCCUSDT", 0.7, 1.0),
+        scanned_with_speed("DDDUSDT", 0.6, 1.0),
+    ];
+    let plan = plan_custom_tradfi(
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &rows,
+        6,
+        &SpeedFloors::default(),
+        None,
+        &tradfi,
+    );
+    assert_eq!(plan.tradfi_cap, 2, "6 个位置最多 2 个股票/商品类永续");
+    let added_tradfi = plan.add.iter().filter(|symbol| tradfi.contains(*symbol)).count();
+    assert_eq!(added_tradfi, 2, "新增的股票/商品类永续不能超过上限");
+    assert_eq!(plan.add.len(), 6, "其余位置由加密标的补满");
+    assert!(!plan.add.contains(&"TSLAUSDT".to_string()));
+    assert!(
+        plan.cap_skipped.contains(&"TSLAUSDT".to_string()),
+        "被上限跳过的候选要留下原因供面板解释"
+    );
+}
+
+#[test]
+fn existing_tradfi_over_cap_is_evicted_slowest_first() {
+    let tradfi: HashSet<String> = ["NVDAUSDT", "NVDLUSDT", "TSLAUSDT"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let current = owned(&[
+        "NVDAUSDT", "NVDLUSDT", "TSLAUSDT", "AAAUSDT", "BBBUSDT", "CCCUSDT",
+    ]);
+    let rows = vec![
+        scanned_with_speed("NVDAUSDT", 1.0, 1.0),
+        scanned_with_speed("NVDLUSDT", 1.0, 2.0),
+        scanned_with_speed("TSLAUSDT", 1.0, 3.0),
+        scanned_with_speed("AAAUSDT", 1.0, 1.0),
+        scanned_with_speed("BBBUSDT", 1.0, 1.0),
+        scanned_with_speed("CCCUSDT", 1.0, 1.0),
+        scanned_with_speed("DDDUSDT", 2.0, 1.0),
+    ];
+    let plan = plan_custom_tradfi(
+        &current,
+        &HashSet::new(),
+        &HashSet::new(),
+        &rows,
+        6,
+        &SpeedFloors::default(),
+        None,
+        &tradfi,
+    );
+    assert_eq!(plan.tradfi_cap, 2);
+    assert_eq!(
+        plan.delete,
+        owned(&["TSLAUSDT"]),
+        "超限的股票/商品类永续按最慢优先剔除"
+    );
+    assert_eq!(plan.add, owned(&["DDDUSDT"]));
+    assert_eq!(
+        plan.keep,
+        owned(&["NVDAUSDT", "NVDLUSDT", "AAAUSDT", "BBBUSDT", "CCCUSDT"])
+    );
+    assert!(
+        plan.blocked
+            .iter()
+            .any(|(symbol, reason)| symbol == "TSLAUSDT" && reason.contains("1/3")),
+        "剔除原因要写明占比上限"
+    );
+}
+
+#[test]
+fn held_and_suspended_tradfi_are_never_evicted() {
+    let tradfi: HashSet<String> = ["NVDAUSDT", "NVDLUSDT", "TSLAUSDT", "EEEUSDT"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let current = owned(&[
+        "NVDAUSDT", "NVDLUSDT", "TSLAUSDT", "AAAUSDT", "BBBUSDT", "CCCUSDT",
+    ]);
+    let held: HashSet<String> = ["NVDAUSDT"].into_iter().map(String::from).collect();
+    let suspended: HashSet<String> = ["NVDLUSDT"].into_iter().map(String::from).collect();
+    let rows = vec![
+        scanned_with_speed("NVDAUSDT", 1.0, 1.0),
+        scanned_with_speed("NVDLUSDT", 1.0, 1.0),
+        scanned_with_speed("TSLAUSDT", 1.0, 3.0),
+        scanned_with_speed("AAAUSDT", 1.0, 1.0),
+        scanned_with_speed("BBBUSDT", 1.0, 1.0),
+        scanned_with_speed("CCCUSDT", 1.0, 1.0),
+        scanned_with_speed("DDDUSDT", 2.0, 1.0),
+        scanned_with_speed("EEEUSDT", 1.5, 1.0),
+        scanned_with_speed("FFFUSDT", 1.0, 1.0),
+    ];
+    let plan = plan_custom_tradfi(
+        &current,
+        &held,
+        &suspended,
+        &rows,
+        8,
+        &SpeedFloors::default(),
+        None,
+        &tradfi,
+    );
+    assert_eq!(plan.tradfi_cap, 2, "8 个位置最多 2 个股票/商品类永续");
+    assert_eq!(
+        plan.delete,
+        owned(&["TSLAUSDT"]),
+        "持仓与休市的股票/商品类永续不能被剔除"
+    );
+    assert!(plan.keep.contains(&"NVDAUSDT".to_string()));
+    assert!(plan.keep.contains(&"NVDLUSDT".to_string()));
+    assert_eq!(plan.add, owned(&["DDDUSDT", "FFFUSDT"]));
+    assert!(
+        plan.cap_skipped.contains(&"EEEUSDT".to_string()),
+        "名额已被持仓/休市占满时，新 TradFi 候选必须跳过"
+    );
 }
