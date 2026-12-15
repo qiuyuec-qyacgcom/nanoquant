@@ -716,39 +716,42 @@ async fn positions(State(db): State<Db>, Query(q): Query<PositionsQuery>) -> Jso
     let now = crate::now();
     let mut stmt = conn.prepare(&sql).expect("prepare positions");
     let items: Vec<Value> = stmt
-        .query_map(rusqlite::params![mode, limit], |r| {
-            let side: String = r.get(2)?;
-            let qty: f64 = r.get(3)?;
-            let entry: f64 = r.get(4)?;
-            let mark: f64 = r.get(5)?;
-            let leverage: f64 = r.get(6)?;
-            let margin: f64 = r.get(7)?;
-            let venue_unrealized: f64 = r.get(13)?;
-            let venue_ts: i64 = r.get(14)?;
-            let partial_at: i64 = r.get(15)?;
-            let features: String = r.get(16)?;
-            let (leg_type, parent_id) = leg_meta(&features);
-            position_row(
-                r,
-                &side,
-                qty,
-                entry,
-                mark,
-                leverage,
-                margin,
-                venue_unrealized,
-                venue_ts,
-                partial_at,
-                &leg_type,
-                parent_id,
-                &features,
-                now,
-            )
-        })
+        .query_map(rusqlite::params![mode, limit], |r| position_value(r, now))
         .expect("query positions")
         .collect::<Result<_, _>>()
         .expect("position rows");
     json!({ "items": items }).into()
+}
+
+/// positions 行的统一映射：列表查询与单模式查询共用同一口径。
+fn position_value(r: &rusqlite::Row<'_>, now: i64) -> rusqlite::Result<Value> {
+    let side: String = r.get(2)?;
+    let qty: f64 = r.get(3)?;
+    let entry: f64 = r.get(4)?;
+    let mark: f64 = r.get(5)?;
+    let leverage: f64 = r.get(6)?;
+    let margin: f64 = r.get(7)?;
+    let venue_unrealized: f64 = r.get(13)?;
+    let venue_ts: i64 = r.get(14)?;
+    let partial_at: i64 = r.get(15)?;
+    let features: String = r.get(16)?;
+    let (leg_type, parent_id) = leg_meta(&features);
+    position_row(
+        r,
+        &side,
+        qty,
+        entry,
+        mark,
+        leverage,
+        margin,
+        venue_unrealized,
+        venue_ts,
+        partial_at,
+        &leg_type,
+        parent_id,
+        &features,
+        now,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2014,35 +2017,7 @@ fn open_positions(conn: &rusqlite::Connection, mode: &str) -> Vec<Value> {
     ) else {
         return Vec::new();
     };
-    let rows = stmt.query_map([mode], |r| {
-        let side: String = r.get(2)?;
-        let qty: f64 = r.get(3)?;
-        let entry: f64 = r.get(4)?;
-        let mark: f64 = r.get(5)?;
-        let leverage: f64 = r.get(6)?;
-        let margin: f64 = r.get(7)?;
-        let venue_unrealized: f64 = r.get(13)?;
-        let venue_ts: i64 = r.get(14)?;
-        let partial_at: i64 = r.get(15)?;
-        let features: String = r.get(16)?;
-        let (leg_type, parent_id) = leg_meta(&features);
-        position_row(
-            r,
-            &side,
-            qty,
-            entry,
-            mark,
-            leverage,
-            margin,
-            venue_unrealized,
-            venue_ts,
-            partial_at,
-            &leg_type,
-            parent_id,
-            &features,
-            now,
-        )
-    });
+    let rows = stmt.query_map([mode], |r| position_value(r, now));
     match rows {
         Ok(rows) => rows.flatten().collect(),
         Err(_) => Vec::new(),
