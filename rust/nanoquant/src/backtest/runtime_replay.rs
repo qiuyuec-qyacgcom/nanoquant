@@ -539,8 +539,18 @@ pub(crate) fn signals_batch(
     };
     let configs = round_configs(config);
     let want_snapshot = config.signal_snapshot_path.is_some();
+    // 权重与插件声明只解析一次：逐帧 stat 文件并争抢全局权重缓存锁会串行化整批。
+    let model = crate::backtest::strategy::prepare_model(config)?;
     let rounds = crate::backtest::parallel_map(as_ofs, |&as_of| {
-        prepare_round(dataset, config, &prepared, &configs, as_of, want_snapshot)
+        prepare_round(
+            dataset,
+            config,
+            &prepared,
+            &model,
+            &configs,
+            as_of,
+            want_snapshot,
+        )
     });
     let mut state = state
         .lock()
@@ -577,11 +587,12 @@ fn prepare_round(
     dataset: &Dataset,
     config: &RunConfig,
     prepared: &Prepared,
+    model: &crate::backtest::strategy::PreparedModel,
     configs: &RoundConfigs,
     as_of: i64,
     want_snapshot: bool,
 ) -> Result<RoundWork, String> {
-    let model_signals = crate::backtest::strategy::model_signals_uncached(dataset, config, as_of)?;
+    let model_signals = crate::backtest::strategy::model_signals_with(dataset, config, as_of, model)?;
     if !configs.ensemble.enabled {
         return Ok(RoundWork {
             symbols: Vec::new(),

@@ -332,6 +332,31 @@ pub(crate) fn model_signals_at(
     Ok(signals)
 }
 
+/// 批量生成信号前一次性解析的模型资源。
+///
+/// 逐帧 `load_weights` 每次都要 stat 权重与插件文件、再去争抢全局权重缓存锁；
+/// 并行生成信号时这把锁会把 16 个线程串起来。批量路径只解析一次。
+pub(crate) struct PreparedModel {
+    weights: Option<Arc<Weights>>,
+    plugins: Option<std::path::PathBuf>,
+}
+
+pub(crate) fn prepare_model(config: &RunConfig) -> Result<PreparedModel, String> {
+    match config.model_weights_path.as_deref() {
+        Some(path) => {
+            let (weights, plugins, _fingerprint) = load_weights(path)?;
+            Ok(PreparedModel {
+                weights: Some(weights),
+                plugins,
+            })
+        }
+        None => Ok(PreparedModel {
+            weights: None,
+            plugins: None,
+        }),
+    }
+}
+
 /// 不走进程内缓存的模型信号。
 ///
 /// 回测批量预取时每个 `as_of` 只算一次，缓存不可能命中，反而让多线程争抢同一把锁。
@@ -340,13 +365,16 @@ pub(crate) fn model_signals_uncached(
     config: &RunConfig,
     as_of: i64,
 ) -> Result<BTreeMap<String, Signal>, String> {
-    let (weights, plugins_path) = match config.model_weights_path.as_deref() {
-        Some(path) => {
-            let (weights, plugins, _fingerprint) = load_weights(path)?;
-            (Some(weights), plugins)
-        }
-        None => (None, None),
-    };
+    model_signals_with(dataset, config, as_of, &prepare_model(config)?)
+}
+
+/// 与 `model_signals_uncached` 相同，但复用已解析的模型资源。
+pub(crate) fn model_signals_with(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_of: i64,
+    model: &PreparedModel,
+) -> Result<BTreeMap<String, Signal>, String> {
     let Some(frame) = build_frame(dataset, config, as_of)? else {
         return Ok(BTreeMap::new());
     };
@@ -354,8 +382,8 @@ pub(crate) fn model_signals_uncached(
         &config.model_version,
         &frame,
         &config.model_params,
-        weights.as_deref(),
-        plugins_path.as_deref(),
+        model.weights.as_deref(),
+        model.plugins.as_deref(),
     )
     .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
     batch
@@ -396,12 +424,15 @@ pub(crate) fn signals_batch(
     as_ofs: &[i64],
 ) -> Result<Vec<BTreeMap<String, Signal>>, String> {
     match config.entry_mode {
-        crate::backtest::EntryMode::Model => crate::backtest::parallel_map(as_ofs, |&as_of| {
-            model_signals_uncached(dataset, config, as_of)
-                .map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))
-        })
-        .into_iter()
-        .collect(),
+        crate::backtest::EntryMode::Model => {
+            let model = prepare_model(config)?;
+            crate::backtest::parallel_map(as_ofs, |&as_of| {
+                model_signals_with(dataset, config, as_of, &model)
+                    .map_err(|error| format!("回测在 {as_of} 生成信号失败: {error}"))
+            })
+            .into_iter()
+            .collect()
+        }
         crate::backtest::EntryMode::Ensemble => {
             crate::backtest::runtime_replay::signals_batch(dataset, config, as_ofs)
         }
