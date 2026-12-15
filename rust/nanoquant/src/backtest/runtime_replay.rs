@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::backtest::data::{Bar, Dataset, FlowPoint};
 use crate::backtest::{EntryMode, RunConfig};
 use crate::entry_strategies::{
-    best, dedup_by_family, evaluate, EnsembleConfig, FactorSignal, FlowInput, MarketContextInput,
+    dedup_by_family_owned, evaluate, EnsembleConfig, FactorSignal, FlowInput, MarketContextInput,
     MarketRegime, ModelSignalInput, StrategyInput, StrategySignal,
 };
 use crate::providers::{candle_metrics, CandleSnapshot};
@@ -833,8 +833,11 @@ fn finish_round(
         state
             .calibrator
             .calibrate(&mut signals, &configs.calibration);
-        let candidates = dedup_by_family(&signals);
-        let Some(mut winner) = best(&candidates).cloned() else {
+        let Some(mut winner) = dedup_by_family_owned(signals).into_iter().max_by(|left, right| {
+            left.score
+                .total_cmp(&right.score)
+                .then(left.strategy.priority().cmp(&right.strategy.priority()))
+        }) else {
             continue;
         };
         if let Some(raw) = winner

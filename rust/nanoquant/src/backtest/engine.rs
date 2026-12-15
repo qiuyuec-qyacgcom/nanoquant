@@ -140,7 +140,7 @@ pub fn run_with_cancel(
     let mut previous_ts = timeline[0];
     // 信号生成只依赖数据集与配置，与持仓状态无关：按决策点成批预取（批内并行），
     // 引擎仍按原顺序消费，结果与逐根生成完全一致。
-    const SIGNAL_BATCH: usize = 64;
+    const SIGNAL_BATCH: usize = 256;
     let is_decision = |index: usize| {
         index + 1 + config.execution.latency_bars < timeline.len()
             && (config.decision_interval <= 1

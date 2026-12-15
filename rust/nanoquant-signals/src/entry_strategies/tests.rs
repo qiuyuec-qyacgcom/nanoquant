@@ -820,6 +820,45 @@ fn dedup_by_family_keeps_only_the_best_signal() {
 }
 
 #[test]
+fn dedup_by_family_owned_matches_borrowed_version() {
+    let build = || {
+        vec![
+            StrategySignal::new(
+                StrategyKind::Tsmom,
+                "long",
+                0.82,
+                "strong".into(),
+                json!({"k": 1}),
+            ),
+            StrategySignal::new(StrategyKind::Trend, "short", 0.60, "weak".into(), json!({})),
+            StrategySignal::new(
+                StrategyKind::NewsEvent,
+                "long",
+                0.70,
+                "event".into(),
+                json!({}),
+            ),
+            StrategySignal::new(
+                StrategyKind::TrendPullback,
+                "long",
+                0.82,
+                "tie".into(),
+                json!({}),
+            ),
+        ]
+    };
+    let borrowed = dedup_by_family(&build());
+    let owned = dedup_by_family_owned(build());
+    assert_eq!(borrowed.len(), owned.len());
+    for (left, right) in borrowed.iter().zip(&owned) {
+        assert_eq!(left.strategy, right.strategy);
+        assert_eq!(left.side, right.side);
+        assert_eq!(left.score, right.score);
+        assert_eq!(left.features, right.features);
+    }
+}
+
+#[test]
 fn market_regime_does_not_penalize_direction() {
     let bars = candles(
         &(0..80)

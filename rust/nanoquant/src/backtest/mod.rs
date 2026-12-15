@@ -37,21 +37,45 @@ where
         .map(|count| count.get())
         .unwrap_or(4)
         .min(items.len());
-    let chunk = items.len().div_ceil(workers);
-    let mut out = Vec::with_capacity(items.len());
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
+    // 动态领取下标：单轮耗时不均时避免静态分块造成的尾延迟；
+    // 结果按原下标回填，输出顺序与输入完全一致。
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next_ref = &next;
+    let f_ref = &f;
+    let parts = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let index = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= items.len() {
+                            break;
+                        }
+                        local.push((index, f_ref(&items[index])));
+                    }
+                    local
+                })
+            })
             .collect();
-        for handle in handles {
-            match handle.join() {
-                Ok(part) => out.extend(part),
+        handles
+            .into_iter()
+            .map(|handle| match handle.join() {
+                Ok(part) => part,
                 Err(payload) => std::panic::resume_unwind(payload),
-            }
-        }
+            })
+            .collect::<Vec<Vec<(usize, R)>>>()
     });
-    out
+    let mut slots: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    for part in parts {
+        for (index, value) in part {
+            slots[index] = Some(value);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|value| value.expect("parallel_map 结果缺失"))
+        .collect()
 }
 
 /// 开仓信号来源：内置模型，或线上 runtime 的多策略竞争。

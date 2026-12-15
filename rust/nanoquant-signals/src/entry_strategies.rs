@@ -910,6 +910,30 @@ pub fn dedup_by_family(signals: &[StrategySignal]) -> Vec<StrategySignal> {
     deduped
 }
 
+/// 同族去重（消费所有权版本）：语义与 `dedup_by_family` 一致，
+/// 但在已不再需要原始信号的调用方可省去每个候选的特征 JSON 克隆。
+pub fn dedup_by_family_owned(signals: Vec<StrategySignal>) -> Vec<StrategySignal> {
+    let mut best: std::collections::HashMap<StrategyFamily, StrategySignal> =
+        std::collections::HashMap::new();
+    for signal in signals {
+        let family = signal.strategy.family();
+        match best.get(&family) {
+            Some(current) if current.score >= signal.score => {}
+            _ => {
+                best.insert(family, signal);
+            }
+        }
+    }
+    let mut deduped: Vec<StrategySignal> = best.into_values().collect();
+    deduped.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then(right.strategy.priority().cmp(&left.strategy.priority()))
+    });
+    deduped
+}
+
 /// 同标的竞争：分数高者胜；同分按策略优先级。
 pub fn best(signals: &[StrategySignal]) -> Option<&StrategySignal> {
     signals.iter().max_by(|left, right| {
