@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nanoquant_model_sdk::{Action, Signal};
 
 use crate::backtest::costs;
-use crate::backtest::data::Dataset;
+use crate::backtest::data::{Bar, Dataset};
 use crate::backtest::metrics;
 use crate::backtest::{ExecutionMode, RunConfig, RunResult, Side, Trade};
 
@@ -43,6 +43,16 @@ struct Position {
     factor_scores: Vec<(String, f64)>,
     peak: f64,
     trough: f64,
+    /// 初始风险（1R）：入场价到初始止损价的距离。止损上移后仍按它算 R。
+    initial_risk: f64,
+    /// 分批止盈已平掉的现金（毛利 - 手续费），已落袋，不在最终成交里重复计算。
+    realized_pnl: f64,
+    /// 分批止盈那一腿的手续费。
+    partial_fee: f64,
+    /// 是否已经执行过分批止盈（只做一次）。
+    partial_taken: bool,
+    /// 初始下单数量：分批止盈后仓位会变小，成交记录仍按初始量报。
+    initial_qty: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +116,168 @@ fn cap_notional_by_risk(
 }
 
 /// 执行一次回测。任何契约/数据错误直接失败，不做静默回退。
+/// 止盈距离（价格百分比）：线上口径 `max(take_profit_atr_mult × ATR%, 止损距离 × 盈亏比下限)`。
+///
+/// 缺了这一条，回测会退化成「只有止损、没有止盈」：胜率与实盘完全对不上，
+/// 参数扫描也会得出反向结论。
+fn take_profit_pct_by_model(
+    stop_pct: f64,
+    atr_pct: Option<f64>,
+    exit: &crate::backtest::ExitModel,
+) -> f64 {
+    let by_mult = exit.take_profit_atr_mult * atr_pct.unwrap_or(0.0);
+    let by_ratio = stop_pct * exit.min_reward_risk_ratio.max(0.0);
+    by_mult.max(by_ratio)
+}
+
+/// 某根 bar 的出场决策：整仓离场 / 分批止盈 / 止损上移到成本线。
+///
+/// 顺序与线上 `manage::manage` 一致：强平 → 止损 → 分批止盈 → 止盈 → 超时 →
+/// 移动止损 → 陈旧退出。分批止盈与保本上移共用线上同一个「首个目标 R」。
+#[derive(Debug, Clone, PartialEq)]
+struct ExitDecision {
+    /// 整仓离场：成交价 + 原因。
+    exit: Option<(f64, &'static str)>,
+    /// 本根需要分批平掉的数量。
+    partial_qty: f64,
+    /// 是否把止损上移到成本线。
+    breakeven: bool,
+}
+
+fn decide_exit(
+    position: &Position,
+    bar: &Bar,
+    peak: f64,
+    index: usize,
+    ts: i64,
+    config: &RunConfig,
+) -> ExitDecision {
+    let mut exit: Option<(f64, &'static str)> = None;
+    let mut partial_qty = 0.0;
+    let mut breakeven = false;
+
+    let liquidation = costs::liquidation_price(
+        position.entry,
+        position.side,
+        config.leverage.max(1.0),
+        config.costs.maintenance_margin_rate,
+    );
+    if let Some(liq) = liquidation {
+        let hit = match position.side {
+            Side::Long => bar.low <= liq,
+            Side::Short => bar.high >= liq,
+        };
+        if hit {
+            let price = gap_price(bar.open, liq, position.side, true);
+            exit = Some((price, "liquidation"));
+        }
+    }
+    if exit.is_none() {
+        let hit_stop = match position.side {
+            Side::Long => bar.low <= position.stop_price,
+            Side::Short => bar.high >= position.stop_price,
+        };
+        if hit_stop {
+            let price = gap_price(bar.open, position.stop_price, position.side, true);
+            exit = Some((price, "stop_loss"));
+        }
+    }
+    // 分批止盈与保本：R 按当根最有利价判定（线上是标记价逐秒判定）。
+    let favorable = match position.side {
+        Side::Long => bar.high,
+        Side::Short => bar.low,
+    };
+    let r_favorable =
+        (favorable - position.entry) * position.side.sign() / position.initial_risk.max(1e-9);
+    if exit.is_none()
+        && config.exit.partial_tp_at_r > 0.0
+        && !position.partial_taken
+        && r_favorable >= config.exit.partial_tp_at_r
+    {
+        let ratio = config.exit.partial_tp_ratio.clamp(0.0, 1.0);
+        partial_qty = position.qty * ratio;
+        if partial_qty > 0.0 {
+            breakeven = true;
+        }
+    }
+    if exit.is_none()
+        && config.exit.breakeven_at_r > 0.0
+        && r_favorable >= config.exit.breakeven_at_r
+    {
+        breakeven = true;
+    }
+    if exit.is_none() && position.tp_price > 0.0 {
+        let hit_tp = match position.side {
+            Side::Long => bar.high >= position.tp_price,
+            Side::Short => bar.low <= position.tp_price,
+        };
+        if hit_tp {
+            let price = gap_price(bar.open, position.tp_price, position.side, false);
+            exit = Some((price, "take_profit"));
+        }
+    }
+    if exit.is_none()
+        && config.max_hold_bars > 0
+        && index.saturating_sub(position.entry_index) >= config.max_hold_bars
+    {
+        exit = Some((bar.close, "timeout"));
+    }
+    if exit.is_none() && config.exit.max_hold_hours > 0.0 {
+        // 线上按小时计（max_hold_hours）；回测按 bar 计的 max_hold_bars 只在权重
+        // 带固定持有根数时生效，两者取先到者。
+        let age_hours = (ts - position.entry_ts) as f64 / 3_600_000.0;
+        if age_hours >= config.exit.max_hold_hours {
+            exit = Some((bar.close, "timeout"));
+        }
+    }
+    if exit.is_none()
+        && config.exit.trailing_pct > 0.0
+        && config.exit.trailing_arm_r > 0.0
+        && position.entry > 0.0
+    {
+        // 移动止损：峰值达到启动 R 后，回撤 trailing_pct 即按收盘价离场。
+        let risk = position.initial_risk.max(1e-9);
+        let favor = (peak - position.entry) * position.side.sign();
+        if favor >= risk * config.exit.trailing_arm_r {
+            let pullback = config.exit.trailing_pct / 100.0;
+            let pulled_back = match position.side {
+                Side::Long => bar.close <= peak * (1.0 - pullback),
+                Side::Short => bar.close >= peak * (1.0 + pullback),
+            };
+            if pulled_back {
+                let price = costs::fill_price(bar.close, position.side, false, &config.costs);
+                let reason = if (bar.close - position.entry) * position.side.sign() > 0.0 {
+                    "trailing_stop_lock_profit"
+                } else {
+                    "trailing_stop"
+                };
+                exit = Some((price, reason));
+            }
+        }
+    }
+    if exit.is_none()
+        && partial_qty <= 0.0
+        && config.exit.stale_exit_hours > 0.0
+        && config.exit.stale_min_r > 0.0
+    {
+        // 陈旧退出：持仓够久且还没赚到 stale_min_r，把止损收到成本线。
+        let age_hours = (ts - position.entry_ts) as f64 / 3_600_000.0;
+        if age_hours >= config.exit.stale_exit_hours {
+            let r_now =
+                (bar.close - position.entry) * position.side.sign() / position.initial_risk.max(1e-9);
+            if (0.0..config.exit.stale_min_r).contains(&r_now) {
+                breakeven = true;
+            }
+        }
+    }
+
+    ExitDecision {
+        exit,
+        partial_qty,
+        breakeven,
+    }
+}
+
 pub fn run(dataset: &Dataset, config: &RunConfig) -> Result<RunResult, String> {
     run_with_cancel(dataset, config, &AtomicBool::new(false))
 }
@@ -202,24 +374,31 @@ pub fn run_with_cancel(
             if same_direction >= config.max_same_direction {
                 continue;
             }
+            // 信号时 ATR%（止损与止盈同源，线上 quant::model_entry 同口径）。
+            let atr_pct = dataset
+                .window(&entry.signal.symbol, entry.signal_ts, MODEL_ATR_PERIOD + 1)
+                .and_then(|bars| {
+                    super::signal_path::atr_pct(
+                        bars,
+                        bars.len().saturating_sub(1),
+                        MODEL_ATR_PERIOD,
+                    )
+                });
             let stop_pct = if config.global_stop_pct > 0.0 {
                 config.global_stop_pct
             } else {
+                // 线上口径：止损距离 = stop_distance_atr_mult × ATR%。
                 // 模型只给 ATR 区间的止损距离：取区间中点（等于原单点估计）× 信号时 ATR%，
                 // 折算成价格百分比；ATR 不可得时退回 2%。
                 let band_mid =
                     (entry.signal.stop_atr_band[0] + entry.signal.stop_atr_band[1]) / 2.0;
-                let atr = dataset
-                    .window(&entry.signal.symbol, entry.signal_ts, MODEL_ATR_PERIOD + 1)
-                    .and_then(|bars| {
-                        super::signal_path::atr_pct(
-                            bars,
-                            bars.len().saturating_sub(1),
-                            MODEL_ATR_PERIOD,
-                        )
-                    });
-                match atr {
-                    Some(atr) => (band_mid * atr).clamp(0.5, 8.0),
+                let mult = if config.exit.stop_distance_atr_mult > 0.0 {
+                    config.exit.stop_distance_atr_mult
+                } else {
+                    band_mid
+                };
+                match atr_pct {
+                    Some(atr) => (mult * atr).clamp(0.5, 8.0),
                     None => 2.0,
                 }
             };
@@ -273,6 +452,9 @@ pub fn run_with_cancel(
             if tp_pct <= 0.0 && config.take_profit_rr > 0.0 {
                 tp_pct = stop_pct * config.take_profit_rr;
             }
+            if tp_pct <= 0.0 && config.exit.take_profit_atr_mult > 0.0 {
+                tp_pct = take_profit_pct_by_model(stop_pct, atr_pct, &config.exit);
+            }
             let tp_price = if tp_pct > 0.0 {
                 match side {
                     Side::Long => opening_price * (1.0 + tp_pct / 100.0),
@@ -306,6 +488,11 @@ pub fn run_with_cancel(
                     factor_scores: entry.signal.factor_scores.clone(),
                     peak: opening_price,
                     trough: opening_price,
+                    initial_risk: (opening_price - stop_price).abs().max(1e-9),
+                    realized_pnl: 0.0,
+                    partial_fee: 0.0,
+                    partial_taken: false,
+                    initial_qty: qty,
                 },
             );
         }
@@ -334,49 +521,36 @@ pub fn run_with_cancel(
             let mut trough = position.trough;
             peak = peak.max(bar.high);
             trough = trough.min(bar.low);
-            let mut exit: Option<(f64, &'static str)> = None;
+            let decision = decide_exit(position, bar, peak, index, ts, config);
+            let exit = decision.exit;
+            let partial_qty = decision.partial_qty;
+            let breakeven = decision.breakeven;
 
-            let liquidation = costs::liquidation_price(
-                position.entry,
-                position.side,
-                config.leverage.max(1.0),
-                config.costs.maintenance_margin_rate,
-            );
-            if let Some(liq) = liquidation {
-                let hit = match position.side {
-                    Side::Long => bar.low <= liq,
-                    Side::Short => bar.high >= liq,
-                };
-                if hit {
-                    let price = gap_price(bar.open, liq, position.side, true);
-                    exit = Some((price, "liquidation"));
+            // 落地分批止盈与保本上移：分批腿按当根收盘价成交，现金立即到账；
+            // 成交记录仍按初始数量报，避免分批后把 ROI 的分母缩小。
+            if partial_qty > 0.0 {
+                if let Some(position) = positions.get_mut(&key) {
+                    let price = costs::fill_price(bar.close, position.side, false, &config.costs);
+                    let gross = (price - position.entry) * partial_qty * position.side.sign();
+                    let fee = costs::fee(partial_qty * price, config.costs.taker_bps);
+                    position.realized_pnl += gross - fee;
+                    position.partial_fee += fee;
+                    position.qty = (position.qty - partial_qty).max(0.0);
+                    position.partial_taken = true;
+                    wallet += gross - fee;
                 }
             }
-            if exit.is_none() {
-                let hit_stop = match position.side {
-                    Side::Long => bar.low <= position.stop_price,
-                    Side::Short => bar.high >= position.stop_price,
-                };
-                if hit_stop {
-                    let price = gap_price(bar.open, position.stop_price, position.side, true);
-                    exit = Some((price, "stop_loss"));
+            if breakeven {
+                if let Some(position) = positions.get_mut(&key) {
+                    let new_sl = position.entry * (1.0 + 0.0004 * position.side.sign());
+                    let tighter = match position.side {
+                        Side::Long => new_sl > position.stop_price,
+                        Side::Short => new_sl < position.stop_price,
+                    };
+                    if tighter {
+                        position.stop_price = new_sl;
+                    }
                 }
-            }
-            if exit.is_none() && position.tp_price > 0.0 {
-                let hit_tp = match position.side {
-                    Side::Long => bar.high >= position.tp_price,
-                    Side::Short => bar.low <= position.tp_price,
-                };
-                if hit_tp {
-                    let price = gap_price(bar.open, position.tp_price, position.side, false);
-                    exit = Some((price, "take_profit"));
-                }
-            }
-            if exit.is_none()
-                && config.max_hold_bars > 0
-                && index.saturating_sub(position.entry_index) >= config.max_hold_bars
-            {
-                exit = Some((bar.close, "timeout"));
             }
 
             if let Some((price, reason)) = exit {
@@ -591,7 +765,8 @@ fn settle(
     let exit_price = costs::fill_price(price, position.side, false, &config.costs);
     let exit_fee = costs::fee(position.qty * exit_price, config.costs.taker_bps);
     let gross = (exit_price - position.entry) * position.qty * position.side.sign();
-    let pnl = gross - position.entry_fee - exit_fee - position.funding;
+    // 分批止盈那一腿的现金已经落袋，不能在最终成交里重复算。
+    let pnl = gross - position.entry_fee - exit_fee - position.funding + position.realized_pnl;
     let mfe_pct =
         ((peak - position.entry) / position.entry * position.side.sign() * 100.0).max(0.0);
     let mae_pct =
@@ -604,7 +779,7 @@ fn settle(
         exit_ts: ts,
         entry: position.entry,
         exit: exit_price,
-        qty: position.qty,
+        qty: position.initial_qty,
         notional: position.notional,
         leverage: config.leverage.max(1.0),
         margin: position.margin,
@@ -619,7 +794,7 @@ fn settle(
         } else {
             0.0
         },
-        fees: position.entry_fee + exit_fee,
+        fees: position.entry_fee + exit_fee + position.partial_fee,
         funding: position.funding,
         bars,
         exit_reason: reason.into(),
@@ -632,7 +807,12 @@ fn settle(
         mfe_pct,
         mae_pct,
     };
-    (trade, gross - exit_fee - position.funding)
+    // 分批止盈那一腿的现金已经落袋（平仓当时就进了钱包），结算时只能进交易记录，
+    // 不能再加回钱包，否则同一笔利润会被算两遍、复利会炸。
+    (
+        trade,
+        gross - exit_fee - position.funding,
+    )
 }
 
 /// 盈利接近止盈时开反向对冲腿；返回新仓位（手续费由调用方扣减）。
@@ -733,6 +913,11 @@ fn maybe_open_hedge(
         factor_scores: Vec::new(),
         peak: entry_price,
         trough: entry_price,
+        initial_risk: (entry_price - stop_price).abs().max(1e-9),
+        realized_pnl: 0.0,
+        partial_fee: 0.0,
+        partial_taken: false,
+        initial_qty: qty,
     })
 }
 /// 接近止损时开反向对冲腿；返回新仓位（手续费由调用方扣减）。
@@ -841,6 +1026,11 @@ fn maybe_open_loss_hedge(
         factor_scores: Vec::new(),
         peak: entry_price,
         trough: entry_price,
+        initial_risk: (entry_price - stop_price).abs().max(1e-9),
+        realized_pnl: 0.0,
+        partial_fee: 0.0,
+        partial_taken: false,
+        initial_qty: qty,
     })
 }
 
@@ -1005,6 +1195,11 @@ mod tests {
             factor_scores: Vec::new(),
             peak: 100.0,
             trough: 100.0,
+            initial_risk: 10.0,
+            realized_pnl: 0.0,
+            partial_fee: 0.0,
+            partial_taken: false,
+            initial_qty: 1.0,
         }
     }
 
@@ -1088,5 +1283,169 @@ mod tests {
         let near = sample_bar(116.0, 118.0, 115.0, 117.0);
         config.profit_hedge_enabled = false;
         assert!(maybe_open_hedge(&position, &near, &config, 1_000.0, 0.0, 1).is_none());
+    }
+
+    /// 出场决策用的仓位：多单，入场 100，初始风险 10（止损 90）。
+    fn exit_position() -> Position {
+        let mut position = sample_position();
+        position.stop_price = 90.0;
+        position.initial_risk = 10.0;
+        position
+    }
+
+    #[test]
+    fn trailing_stop_closes_after_pullback_once_armed() {
+        // 线上：峰值达到 arm_r 后，回撤 trailing_pct 即按收盘价离场。
+        let mut position = exit_position();
+        position.peak = 112.0;
+        let config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                trailing_pct: 1.0,
+                trailing_arm_r: 1.0,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        // 收盘 110 ≤ 112 × 0.99 = 110.88 → 回撤成立。
+        let bar = sample_bar(111.0, 112.0, 105.0, 110.0);
+        let decision = decide_exit(&position, &bar, 112.0, 1, 0, &config);
+        assert_eq!(decision.exit.map(|(_, reason)| reason), Some("trailing_stop_lock_profit"));
+        assert_eq!(decision.partial_qty, 0.0);
+
+        // 未启动（峰值不足 1R）时同样的回撤不该离场。
+        let mut unarmed = exit_position();
+        unarmed.peak = 105.0;
+        let decision = decide_exit(&unarmed, &bar, 105.0, 1, 0, &config);
+        assert_eq!(decision.exit, None);
+    }
+
+    #[test]
+    fn partial_take_profit_triggers_at_r_threshold_and_moves_stop_to_breakeven() {
+        // 线上：达到 partial_tp_at_r 时平掉 ratio，并把止损上移到成本线。
+        let position = exit_position();
+        let config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                partial_tp_at_r: 1.0,
+                partial_tp_ratio: 0.5,
+                breakeven_at_r: 1.0,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        // 最高价 110 = +1R（入场 100、初始风险 10），止盈价 120 未触及。
+        let bar = sample_bar(105.0, 110.0, 104.0, 109.0);
+        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config);
+        assert_eq!(decision.exit, None);
+        assert!((decision.partial_qty - 0.5).abs() < 1e-9);
+        assert!(decision.breakeven);
+
+        // 未到阈值：不分批也不动止损。
+        let quiet = sample_bar(102.0, 103.0, 101.0, 102.5);
+        let decision = decide_exit(&position, &quiet, 103.0, 1, 0, &config);
+        assert_eq!(decision.partial_qty, 0.0);
+        assert!(!decision.breakeven);
+    }
+
+    #[test]
+    fn stop_loss_wins_over_partial_take_profit_in_the_same_bar() {
+        // 同一根 bar 既打止损又够到分批阈值：止损优先，且不再分批。
+        let position = exit_position();
+        let config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                partial_tp_at_r: 1.0,
+                partial_tp_ratio: 0.5,
+                breakeven_at_r: 1.0,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        let bar = sample_bar(100.0, 110.0, 89.0, 95.0);
+        let decision = decide_exit(&position, &bar, 110.0, 1, 0, &config);
+        assert_eq!(decision.exit.map(|(_, reason)| reason), Some("stop_loss"));
+        assert_eq!(decision.partial_qty, 0.0);
+        assert!(!decision.breakeven);
+    }
+
+    #[test]
+    fn max_hold_hours_closes_position_by_clock() {
+        // 线上按小时计：持仓超过 max_hold_hours 直接离场。
+        let mut position = exit_position();
+        position.entry_ts = 0;
+        let config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                max_hold_hours: 8.0,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        let bar = sample_bar(102.0, 103.0, 101.0, 102.0);
+        let eight_hours = 8 * 3_600_000;
+        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours, &config);
+        assert_eq!(decision.exit.map(|(_, reason)| reason), Some("timeout"));
+        let decision = decide_exit(&position, &bar, 103.0, 8, eight_hours - 1, &config);
+        assert_eq!(decision.exit, None);
+    }
+
+    #[test]
+    fn stale_exit_moves_stop_to_breakeven_without_closing() {
+        // 线上：陈旧退出只把止损收到成本线，不直接平仓。
+        let mut position = exit_position();
+        position.entry_ts = 0;
+        let config = RunConfig {
+            exit: crate::backtest::ExitModel {
+                stale_exit_hours: 8.0,
+                stale_min_r: 1.0,
+                ..Default::default()
+            },
+            ..RunConfig::default()
+        };
+        let bar = sample_bar(101.0, 102.0, 100.0, 101.0);
+        let decision = decide_exit(&position, &bar, 102.0, 8, 8 * 3_600_000, &config);
+        assert_eq!(decision.exit, None);
+        assert!(decision.breakeven);
+    }
+
+    #[test]
+    fn partial_take_profit_cash_is_counted_once() {
+        // 分批腿的现金在平仓当时进钱包，结算时不能再加一次：
+        // 重复计入会让复利爆炸（早期回测里 90 天把 45 变成 567）。
+        let mut position = exit_position();
+        position.qty = 0.5;
+        position.realized_pnl = 3.0;
+        position.partial_fee = 0.1;
+        let config = RunConfig::default();
+        let (trade, cash) = settle(position, 110.0, 0, 1, "take_profit", 110.0, 100.0, &config);
+        let fill = costs::fill_price(110.0, Side::Long, false, &config.costs);
+        let exit_fee = costs::fee(0.5 * fill, config.costs.taker_bps);
+        let gross = (fill - 100.0) * 0.5;
+        // 现金只含最后这一腿：毛 - 手续费，不含已落袋的 3.0。
+        assert!((cash - (gross - exit_fee)).abs() < 1e-9);
+        // 交易记录里的 pnl 才是完整的一笔（含已落袋部分）。
+        assert!((trade.pnl - (gross - exit_fee - position_entry_fee() + 3.0)).abs() < 1e-9);
+    }
+
+    fn position_entry_fee() -> f64 {
+        // sample_position 的 entry_fee
+        0.05
+    }
+
+    #[test]
+    fn take_profit_distance_follows_exit_model_geometry() {
+        // 线上口径：止盈距离 = max(take_profit_atr_mult × ATR%, 止损距离 × 盈亏比下限)。
+        let exit = crate::backtest::ExitModel {
+            take_profit_atr_mult: 2.5,
+            min_reward_risk_ratio: 1.25,
+            ..Default::default()
+        };
+        // ATR 1%：止盈 2.5%，盈亏比下限要求 2.0×1.25 = 2.5% → 取 2.5%。
+        assert!((take_profit_pct_by_model(2.0, Some(1.0), &exit) - 2.5).abs() < 1e-9);
+        // ATR 0.5%：止盈 1.25%，但盈亏比下限要求 2.5% → 取下限。
+        assert!((take_profit_pct_by_model(2.0, Some(0.5), &exit) - 2.5).abs() < 1e-9);
+        // 没有盈亏比下限时只用 ATR 倍数。
+        let loose = crate::backtest::ExitModel {
+            take_profit_atr_mult: 2.5,
+            ..Default::default()
+        };
+        assert!((take_profit_pct_by_model(2.0, Some(0.5), &loose) - 1.25).abs() < 1e-9);
     }
 }

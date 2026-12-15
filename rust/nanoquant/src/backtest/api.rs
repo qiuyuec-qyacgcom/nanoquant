@@ -519,6 +519,8 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         allow_partial_universe: request.allow_partial_universe,
         decision_interval: request.decision_interval.max(1),
         signal_shift_bars: request.signal_shift_bars,
+        exit: Default::default(),
+        strategy: Default::default(),
         trials: request.trials.max(1),
         profit_hedge_enabled: request.profit_hedge_enabled,
         profit_hedge_trigger_ratio: request.profit_hedge_trigger_ratio,

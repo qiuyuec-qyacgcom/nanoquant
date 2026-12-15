@@ -19,6 +19,7 @@ pub mod xsection;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 按 CPU 核数并行映射；输出顺序与输入完全一致。
 ///
@@ -128,6 +129,48 @@ impl Default for Execution {
             latency_bars: 0,
         }
     }
+}
+
+/// 出场机制参数：与线上 `manage_config` / `quant::model_entry` 同源。
+///
+/// 回测此前只有裸止损/止盈/超时三件事，移动止损、分批止盈、保本上移、陈旧退出
+/// 全部缺失，实盘的实际出场与回测不是同一套东西，参数扫描结论无法外推。
+/// 这里按线上口径逐项建模：1R = 初始止损距离。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExitModel {
+    /// 止损距离 = 该倍数 × ATR%；与线上 `stop_distance_atr_mult` 对齐。
+    #[serde(default)]
+    pub stop_distance_atr_mult: f64,
+    /// 止盈距离 = 该倍数 × ATR%；与线上 `take_profit_atr_mult` 对齐。
+    #[serde(default)]
+    pub take_profit_atr_mult: f64,
+    /// 盈亏比下限：止盈距离不得小于 止损距离 × 该值。
+    #[serde(default)]
+    pub min_reward_risk_ratio: f64,
+    /// 分批止盈触发 R；≤0 = 关闭。
+    #[serde(default)]
+    pub partial_tp_at_r: f64,
+    /// 分批止盈平仓比例（0..1）。
+    #[serde(default)]
+    pub partial_tp_ratio: f64,
+    /// 移动止损启动 R；≤0 = 关闭。
+    #[serde(default)]
+    pub trailing_arm_r: f64,
+    /// 移动止损回撤宽度（价格百分比，与杠杆无关）。
+    #[serde(default)]
+    pub trailing_pct: f64,
+    /// 止损上移到成本线的触发 R；≤0 = 关闭。
+    #[serde(default)]
+    pub breakeven_at_r: f64,
+    /// 陈旧退出：持仓超过该小时数且 R 仍低于 `stale_min_r` 时把止损收到成本线。
+    #[serde(default)]
+    pub stale_exit_hours: f64,
+    /// 陈旧退出的 R 上限。
+    #[serde(default)]
+    pub stale_min_r: f64,
+    /// 硬性最长持仓（小时）；≤0 = 不启用。
+    #[serde(default)]
+    pub max_hold_hours: f64,
 }
 
 /// 回测运行参数。所有金额单位为 USDT，百分比用百分数（例如 20.0 = 20%）。
@@ -240,6 +283,12 @@ pub struct RunConfig {
     /// 对冲腿自身止损距离，单位是主仓 R。
     #[serde(default = "default_loss_hedge_stop_r")]
     pub loss_hedge_stop_r: f64,
+    /// 出场机制参数；默认全 0 = 只保留裸止损/止盈（历史行为）。
+    #[serde(default)]
+    pub exit: ExitModel,
+    /// 策略组设置（ensemble 与出场参数同源）；空 = 使用内置默认值。
+    #[serde(default)]
+    pub strategy: Value,
 }
 
 fn default_max_stop_margin_loss() -> f64 {
@@ -311,6 +360,8 @@ impl Default for RunConfig {
             loss_hedge_trigger_ratio: default_loss_hedge_trigger(),
             loss_hedge_ratio: default_loss_hedge_ratio(),
             loss_hedge_stop_r: default_loss_hedge_stop_r(),
+            exit: ExitModel::default(),
+            strategy: Value::Null,
         }
     }
 }

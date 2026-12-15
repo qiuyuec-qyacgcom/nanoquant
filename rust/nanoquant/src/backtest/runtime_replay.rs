@@ -421,7 +421,13 @@ struct RoundConfigs {
 }
 
 fn round_configs(config: &RunConfig) -> RoundConfigs {
-    let mut strategy_cfg = crate::settings_api::defaults_of("strategy");
+    // 策略设置与实盘同源：调用方传入 DB 里的 strategy 组（已与默认值合并），
+    // 空配置时回退内置默认值。入场（ensemble）与出场（ExitModel）必须用同一份。
+    let mut strategy_cfg = if config.strategy.is_object() {
+        config.strategy.clone()
+    } else {
+        crate::settings_api::defaults_of("strategy")
+    };
     if !config.disabled_families.is_empty() {
         strategy_cfg["ensemble"]["disabled_families"] = serde_json::json!(config.disabled_families);
     }

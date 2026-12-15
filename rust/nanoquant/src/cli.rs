@@ -175,6 +175,8 @@ struct Options {
     equity: Option<f64>,
     margin_pct: Option<f64>,
     leverage: Option<f64>,
+    /// 回测吃单费率（bps）；缺省用实盘默认 5。用于测 maker 挂单的费用敏感性。
+    taker_bps: Option<f64>,
     max_positions: Option<usize>,
     max_same_direction: Option<usize>,
     hold_bars: Option<usize>,
@@ -309,6 +311,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut equity = None;
     let mut margin_pct = None;
     let mut leverage = None;
+    let mut taker_bps: Option<f64> = None;
     let mut max_positions = None;
     let mut max_same_direction = None;
     let mut hold_bars = None;
@@ -544,6 +547,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--leverage" => {
                 index += 1;
                 leverage = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--taker-bps" => {
+                index += 1;
+                taker_bps = argv.get(index).and_then(|value| value.parse().ok());
             }
             "--max-positions" => {
                 index += 1;
@@ -944,6 +951,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         equity,
         margin_pct,
         leverage,
+        taker_bps,
         max_positions,
         max_same_direction,
         hold_bars,
@@ -2802,6 +2810,29 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             .map_err(|error| (1, error))?
     };
     crate::backtest::api::attach_context(&mut dataset, &db);
+    // 出场与入场参数同源：读线上同一份设置（DB 优先、默认值兜底），
+    // 回测的出场机制才能代表实盘，而不是另一套裸止损/止盈。
+    let (strategy_cfg, risk_cfg) = {
+        let conn = db.lock();
+        (
+            crate::settings_api::group_value_public(&conn, "strategy"),
+            crate::settings_api::group_value_public(&conn, "risk"),
+        )
+    };
+    let exit_model = crate::backtest::ExitModel {
+        stop_distance_atr_mult: risk_cfg["stop_distance_atr_mult"].as_f64().unwrap_or(0.0),
+        take_profit_atr_mult: strategy_cfg["take_profit_atr_mult"].as_f64().unwrap_or(0.0),
+        min_reward_risk_ratio: risk_cfg["min_reward_risk_ratio"].as_f64().unwrap_or(0.0),
+        partial_tp_at_r: strategy_cfg["partial_tp_at_r"].as_f64().unwrap_or(0.0),
+        partial_tp_ratio: strategy_cfg["partial_tp_ratio"].as_f64().unwrap_or(0.0),
+        trailing_arm_r: strategy_cfg["trailing_arm_r"].as_f64().unwrap_or(0.0),
+        trailing_pct: strategy_cfg["trailing_pct"].as_f64().unwrap_or(0.0),
+        // 线上 manage_config：保本上移与陈旧退出共用首个目标 R。
+        breakeven_at_r: strategy_cfg["partial_tp_at_r"].as_f64().unwrap_or(0.0),
+        stale_exit_hours: strategy_cfg["stale_exit_hours"].as_f64().unwrap_or(0.0),
+        stale_min_r: strategy_cfg["partial_tp_at_r"].as_f64().unwrap_or(0.0),
+        max_hold_hours: strategy_cfg["max_hold_hours"].as_f64().unwrap_or(0.0),
+    };
     let weights_meta = match options.weights.as_deref() {
         Some(path) => Some(
             nq_qxqy::weights::Weights::load(std::path::Path::new(path))
@@ -2827,9 +2858,9 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 .max(1) as usize
         })
         .unwrap_or(0);
-    let take_profit_rr = options
-        .tp_rr
-        .unwrap_or(if weights_meta.is_some() { 1.0 } else { 0.0 });
+    // 止盈倍数只认显式 `--tp-rr`：权重不再隐式塞 1.0，否则会盖掉线上口径
+    // （take_profit_atr_mult + 盈亏比下限），回测与实盘又变成两套几何。
+    let take_profit_rr = options.tp_rr.unwrap_or(0.0);
     let family_regime_weights = match options.family_regime_weights_file.as_deref() {
         Some(path) => {
             let raw = std::fs::read_to_string(path)
@@ -2899,7 +2930,16 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         loss_hedge_ratio: options.loss_hedge_ratio.unwrap_or(0.5),
         loss_hedge_stop_r: options.loss_hedge_stop_r.unwrap_or(0.5),
         model_weights_path: options.weights.clone(),
+        exit: exit_model,
+        strategy: strategy_cfg,
         ..crate::backtest::RunConfig::default()
+    };
+    let config = crate::backtest::RunConfig {
+        costs: crate::backtest::costs::Costs {
+            taker_bps: options.taker_bps.unwrap_or(config.costs.taker_bps),
+            ..config.costs
+        },
+        ..config
     };
     let result = crate::backtest::run(&dataset, &config).map_err(|error| (1, error))?;
     let mut value = serde_json::to_value(&result).map_err(|error| (1, error.to_string()))?;
