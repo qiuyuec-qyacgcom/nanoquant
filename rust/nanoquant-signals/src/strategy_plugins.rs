@@ -191,7 +191,6 @@ pub fn config_from_params(params: &PluginParams) -> EnsembleConfig {
             strategy_cfg.params = Value::Object(map);
         }
         strategy_cfg.enabled = true;
-        strategy_cfg.min_score = 0.0;
     }
     let mut root = cfg.params.as_object().cloned().unwrap_or_default();
     for (key, value) in params {

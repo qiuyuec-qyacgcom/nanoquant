@@ -100,8 +100,9 @@ fn truncate(text: &str, limit: usize) -> String {
     format!("{clipped}…")
 }
 
-/// 诊断配置：全部策略开启、最低分为 0，拿到每个策略的原始判断；
-/// `passed` 再按真实配置单独计算，保证页面能区分「没触发」和「触发但没达标」。
+/// 诊断配置：全部策略开启，拿到每个策略的原始判断；
+/// `passed` 只反映策略是否启用（分数已不再作为开仓门槛），
+/// 保证页面能区分「没触发」和「触发」。
 fn diagnostic_config(real: &EnsembleConfig) -> EnsembleConfig {
     EnsembleConfig {
         enabled: true,
@@ -119,7 +120,6 @@ fn diagnostic_config(real: &EnsembleConfig) -> EnsembleConfig {
                     *kind,
                     StrategyCfg {
                         enabled: true,
-                        min_score: 0.0,
                         params: cfg.params.clone(),
                     },
                 )
@@ -383,18 +383,16 @@ pub fn record_round(
             .collect();
         let mut symbol_rows = Vec::with_capacity(15);
         for kind in StrategyKind::ALL {
-            let real_cfg = real.cfg(kind);
             let active = real.active(kind);
             let row = match by_kind.get(&kind).copied() {
                 Some(signal) => {
-                    let passed = active && signal.score >= real_cfg.min_score;
+                    // 分数已不再作为开仓门槛：只要策略启用且触发，就是候选。
+                    let passed = active;
                     let reason = if !active {
                         format!(
                             "策略未启用；诊断方向 {} 分数 {:.2}",
                             signal.side, signal.score
                         )
-                    } else if !passed {
-                        format!("低于最低分 {:.2}；{}", real_cfg.min_score, signal.reason)
                     } else {
                         signal.reason.clone()
                     };
@@ -408,7 +406,6 @@ pub fn record_round(
                         winner: false,
                         reason: truncate(&reason, 400),
                         details: json!({
-                            "min_score": real_cfg.min_score,
                             "enabled": active,
                         }),
                     }
@@ -423,7 +420,6 @@ pub fn record_round(
                     winner: false,
                     reason: "未触发".to_string(),
                     details: json!({
-                        "min_score": real_cfg.min_score,
                         "enabled": active,
                     }),
                 },
@@ -720,7 +716,6 @@ mod tests {
         let diagnostic = diagnostic_config(&real);
         for (_, cfg) in &diagnostic.strategies {
             assert!(cfg.enabled);
-            assert_eq!(cfg.min_score, 0.0);
         }
         assert!(diagnostic.active(StrategyKind::Trend));
     }

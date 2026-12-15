@@ -202,11 +202,13 @@ impl StrategyKind {
     }
 }
 
-/// 单个策略的开关、最低分与阈值参数。
+/// 单个策略的开关与阈值参数。
+///
+/// 这里不再有 `min_score`：分数已不再作为开仓拦截条件（见 `evaluate`），
+/// 旧配置里的 `min_score` 字段会被忽略，只保留读取兼容。
 #[derive(Debug, Clone)]
 pub struct StrategyCfg {
     pub enabled: bool,
-    pub min_score: f64,
     pub params: Value,
 }
 
@@ -255,8 +257,8 @@ impl EnsembleConfig {
     pub fn from_strategy(strategy: &Value) -> Self {
         let root = &strategy["ensemble"];
         let enabled = root["enabled"].as_bool().unwrap_or(true);
-        // 各策略 min_score 相同的不再重复配置：缺省继承 ensemble.min_score。
-        let default_min_score = root["min_score"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0);
+        // `ensemble.min_score` 与各策略的 `min_score` 已不再作为开仓门槛，
+        // 旧配置里这两个字段会被忽略（保留读取兼容，避免历史配置写入时报错）。
         let mut strategies = Vec::with_capacity(StrategyKind::ALL.len());
         for kind in StrategyKind::ALL {
             let item = &root[kind.name()];
@@ -264,10 +266,6 @@ impl EnsembleConfig {
                 kind,
                 StrategyCfg {
                     enabled: item["enabled"].as_bool().unwrap_or(true),
-                    min_score: item["min_score"]
-                        .as_f64()
-                        .unwrap_or(default_min_score)
-                        .clamp(0.0, 1.0),
                     params: item.clone(),
                 },
             ));
@@ -714,7 +712,7 @@ fn nq_qxqy(input: &StrategyInput<'_>, _cfg: &StrategyCfg) -> Option<StrategySign
     ))
 }
 
-/// 评估所有启用的策略；返回分数达到各自 `min_score` 的信号。
+/// 评估所有启用的策略；返回全部触发的候选信号（不再按分数过滤）。
 pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<StrategySignal> {
     if !cfg.enabled {
         return Vec::new();
@@ -883,7 +881,13 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
             }
         }
     }
-    out.retain(|signal| signal.score >= cfg.cfg(signal.strategy).min_score);
+    // 分数不再作为开仓门槛。
+    //
+    // 线上 250 笔归因显示分数没有区分度（盈利单 |score| 0.606 / 亏损单 0.614），
+    // 回测加权组同样如此（胜单 0.501 / 败单 0.502）：拿一个没有信息的量去拦截
+    // 开仓，只会在无意义的位置裁掉成交量。
+    //
+    // 分数仍然承担三件事：同轮多策略排序取最高分、杠杆缩放输入、AI 复核事实与审计记录。
     out
 }
 

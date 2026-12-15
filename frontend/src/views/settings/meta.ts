@@ -54,7 +54,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   ensemble: {
     label: '多策略独立评估',
     widget: 'json',
-    hint: '每条策略独立判断每个标的，任一通过即可进入风控与 AI 复核；可分别启停与调阈值',
+    hint: '每条策略独立判断每个标的，触发的都进入风控与 AI 复核；分数只用于同轮排序，不再作为开仓门槛；可分别启停与调阈值',
   },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',

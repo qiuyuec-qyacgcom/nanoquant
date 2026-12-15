@@ -3,7 +3,6 @@ use super::*;
 fn default_cfg() -> StrategyCfg {
     StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({}),
     }
 }
@@ -366,7 +365,6 @@ fn mean_reversion_fires_on_range_extreme() {
     input.range_pos_24h = 0.2;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({
             "adx_max": 100.0,
             "z_entry": 1.5,
@@ -391,7 +389,6 @@ fn breakout_fires_on_new_high_with_volume() {
     input.prior_24h_trend_pct = 2.0;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({
             "period": 20,
             "adx_min": 0.0,
@@ -430,7 +427,6 @@ fn original_trend_factor_fires_on_aligned_uptrend() {
         &input,
         &StrategyCfg {
             enabled: true,
-            min_score: 0.0,
             params: json!({"signal_min_score": 0.0, "adx_min": 0.0}),
         },
     )
@@ -462,10 +458,7 @@ fn composite_factor_is_an_independent_candidate() {
     ];
     let mut input = base_input("BTCUSDT", &bars);
     input.factor_signals = &factors;
-    let mut zero_cfg = cfg();
-    for (_, item) in &mut zero_cfg.strategies {
-        item.min_score = 0.0;
-    }
+    let zero_cfg = cfg();
     let signal = evaluate(&input, &zero_cfg)
         .into_iter()
         .find(|signal| signal.strategy == StrategyKind::CompositeFactor)
@@ -497,10 +490,7 @@ fn factor_signals_do_not_modify_strategy_scores() {
             score: 0.8,
         },
     ];
-    let mut zero_cfg = cfg();
-    for (_, item) in &mut zero_cfg.strategies {
-        item.min_score = 0.0;
-    }
+    let zero_cfg = cfg();
     let mut plain = base_input("BTCUSDT", &bars);
     plain.return_24h_pct = Some(return_24h);
     plain.btc_return_24h = Some(2.0);
@@ -584,7 +574,6 @@ fn regime_switch_fires_on_low_choppiness_breakout() {
         &base_input("BTCUSDT", &bars),
         &StrategyCfg {
             enabled: true,
-            min_score: 0.0,
             params: json!({"trend_volume_ratio": 0.0, "trend_adx_min": 0.0}),
         },
     );
@@ -606,7 +595,6 @@ fn regime_switch_trend_rejects_low_volume() {
         &input,
         &StrategyCfg {
             enabled: true,
-            min_score: 0.0,
             params: json!({"trend_volume_ratio": 1.2, "trend_adx_min": 0.0}),
         },
     );
@@ -624,7 +612,6 @@ fn breakout_rejects_overextended_entry() {
     input.prior_24h_trend_pct = 2.0;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({
             "period": 20,
             "adx_min": 0.0,
@@ -648,7 +635,6 @@ fn volatility_breakout_rejects_overextended_entry() {
     input.vol_ratio = 2.0;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({"max_extension_atr": 0.1, "trend24_max": 100.0}),
     };
     assert!(volatility_breakout(&input, &cfg).is_none());
@@ -663,7 +649,6 @@ fn volatility_breakout_respects_volume_ratio_cfg() {
     input.vol_ratio = 1.5;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({
             "volume_ratio": 2.0,
             "max_extension_atr": 10.0,
@@ -687,7 +672,6 @@ fn volatility_breakout_fires_after_squeeze() {
         &input,
         &StrategyCfg {
             enabled: true,
-            min_score: 0.0,
             params: json!({"max_extension_atr": 10.0, "trend24_max": 100.0}),
         },
     )
@@ -737,6 +721,28 @@ fn nq_qxqy_model_signal_passes_through_as_strategy() {
 }
 
 #[test]
+fn low_score_signal_is_not_filtered_out() {
+    // 分数不再作为开仓门槛：低分信号仍要进入候选池，
+    // 由排序（取最高分）决定谁胜出，而不是被一个没有区分度的阈值裁掉。
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = base_input("BTCUSDT", &bars);
+    input.model_signal = Some(ModelSignalInput {
+        side: "long",
+        score: 0.05,
+    });
+    let signals = evaluate(&input, &cfg());
+    let signal = signals
+        .iter()
+        .find(|signal| signal.strategy == StrategyKind::NqQxqy)
+        .expect("低分信号也必须进入候选池");
+    assert!((signal.score - 0.05).abs() < 1e-9);
+}
+
+#[test]
 fn trend_pullback_fires_on_uptrend_pullback() {
     let mut prices: Vec<f64> = (0..200).map(|index| 100.0 * 1.001f64.powi(index)).collect();
     for _ in 0..5 {
@@ -754,7 +760,6 @@ fn trend_pullback_fires_on_uptrend_pullback() {
     input.range_pos_24h = 0.5;
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({
             "adx_min": 0.0,
             "pullback_atr": 10.0,
@@ -784,7 +789,6 @@ fn flow_absorption_fires_when_aggressive_sells_are_absorbed() {
     };
     let cfg = StrategyCfg {
         enabled: true,
-        min_score: 0.0,
         params: json!({"taker_delta": 20.0, "price_atr": 0.1}),
     };
     let signal = flow_absorption(&input, &cfg).expect("主动卖出被吸收应触发");

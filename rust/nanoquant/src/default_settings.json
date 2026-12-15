@@ -124,7 +124,6 @@
     },
     "ensemble": {
       "enabled": true,
-      "min_score": 0.58,
       "family_regime_weights": {},
       "family_condition_weights": {},
       "calibration_enabled": true,
@@ -163,9 +162,7 @@
       "mvrv_high_long_mult": 0.85,
       "mvrv_extreme_low": 1.0,
       "mvrv_low_short_mult": 0.9,
-      "nq_qxqy": {
-        "min_score": 0.55
-      },
+      "nq_qxqy": {},
       "trend": {
         "signal_min_score": 0.15,
         "adx_min": 18,
@@ -270,7 +267,6 @@
         "score_extension_weight": 0.1
       },
       "quarter_hour": {
-        "min_score": 0.55,
         "imbalance": 0.2,
         "window_min": 2,
         "min_bars": 20,
@@ -367,7 +363,6 @@
         "score_bonus": 0.1
       },
       "news_event": {
-        "min_score": 0.55,
         "min_importance": 2,
         "window_min": 120,
         "min_bars": 20,
@@ -400,7 +395,6 @@
         "score_bonus": 0.1
       },
       "composite_factor": {
-        "min_score": 0.55,
         "direction_min_score": 0.15,
         "min_coverage": 0.4,
         "weight_trend": 0.2,
