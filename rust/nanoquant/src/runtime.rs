@@ -221,6 +221,81 @@ fn open_leg_rows(
         .map_err(|error| error.to_string())
 }
 
+/// 快照里某个 symbol 的标记价；缺失或非法返回 None。
+fn mark_price_of(snapshot: &crate::providers::TradingSnapshot, symbol: &str) -> Option<f64> {
+    let market = snapshot.markets.iter().find(|market| market.symbol == symbol)?;
+    let mark = market.mark_price;
+    (mark.is_finite() && mark > 0.0).then_some(mark)
+}
+
+/// 当前权益与权益峰值；快照缺失时按 0 处理。
+fn equity_and_peak(conn: &rusqlite::Connection, mode: &str) -> (f64, f64) {
+    let equity: f64 = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key=?1",
+            [format!("snapshot.{mode}")],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value["account"]["equity"].as_f64())
+        .unwrap_or(0.0);
+    let peak: f64 = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key='equity_peak'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(0.0);
+    (equity, peak)
+}
+
+/// 主仓是否仍然持有；用于识别需要平掉的孤儿对冲腿。
+fn parent_open(tx: &rusqlite::Transaction<'_>, parent_id: i64) -> Result<bool, String> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND status='open')",
+        [parent_id],
+        |row| row.get(0),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// 对冲腿的实盘下单计划：数量先按交易所规则取整，再带上子腿自身的 TP/SL。
+fn hedge_live_plan(
+    row: &OpenLegRow,
+    hedge: &crate::rescue::HedgeProposal,
+    purpose: &str,
+    mark: f64,
+    filter: &crate::live::SymbolFilter,
+) -> Option<LivePlan> {
+    let qty = crate::live::admit_qty(hedge.qty, mark, filter, 1.05).ok()?;
+    Some(LivePlan {
+        symbol: row.symbol.clone(),
+        position_side: hedge.side.to_string(),
+        side: if hedge.side == "long" {
+            "BUY".to_string()
+        } else {
+            "SELL".to_string()
+        },
+        qty,
+        purpose: purpose.to_string(),
+        mark_price: mark,
+        order_type: LiveOrderType::Market,
+        price: None,
+        entry: Some(EntryTerms {
+            leverage: row.leverage.max(1.0),
+            stop: hedge.sl,
+            take_profit: hedge.tp,
+            score: 0.0,
+            invalidation_price: None,
+        }),
+        features: Some(crate::rescue::leg_features("hedge", row.id)),
+        decision_id: None,
+    })
+}
+
 fn load_hedge_counts(
     tx: &rusqlite::Transaction<'_>,
     mode: &str,
@@ -2671,17 +2746,9 @@ impl EngineRuntime {
             if !kind.is_empty() && kind != "main" {
                 continue;
             }
-            let Some(market) = snapshot
-                .markets
-                .iter()
-                .find(|market| market.symbol == row.symbol)
-            else {
+            let Some(mark) = mark_price_of(snapshot, &row.symbol) else {
                 continue;
             };
-            let mark = market.mark_price;
-            if !mark.is_finite() || mark <= 0.0 {
-                continue;
-            }
             let filter = filters.get(&row.symbol).copied().unwrap_or_default();
             let hedge_count = hedge_count.get(&row.id).copied().unwrap_or(0);
 
@@ -2697,30 +2764,8 @@ impl EngineRuntime {
                     filter.qty_step,
                     filter.min_qty,
                 ) {
-                    if let Ok(qty) = crate::live::admit_qty(hedge.qty, mark, &filter, 1.05) {
-                        plans.push(LivePlan {
-                            symbol: row.symbol.clone(),
-                            position_side: hedge.side.to_string(),
-                            side: if hedge.side == "long" {
-                                "BUY".to_string()
-                            } else {
-                                "SELL".to_string()
-                            },
-                            qty,
-                            purpose: "loss_hedge".to_string(),
-                            mark_price: mark,
-                            order_type: LiveOrderType::Market,
-                            price: None,
-                            entry: Some(EntryTerms {
-                                leverage: row.leverage.max(1.0),
-                                stop: hedge.sl,
-                                take_profit: hedge.tp,
-                                score: 0.0,
-                                invalidation_price: None,
-                            }),
-                            features: Some(crate::rescue::leg_features("hedge", row.id)),
-                            decision_id: None,
-                        });
+                    if let Some(plan) = hedge_live_plan(row, &hedge, "loss_hedge", mark, &filter) {
+                        plans.push(plan);
                     }
                 }
             }
@@ -2739,30 +2784,8 @@ impl EngineRuntime {
                     filter.qty_step,
                     filter.min_qty,
                 ) {
-                    if let Ok(qty) = crate::live::admit_qty(hedge.qty, mark, &filter, 1.05) {
-                        plans.push(LivePlan {
-                            symbol: row.symbol.clone(),
-                            position_side: hedge.side.to_string(),
-                            side: if hedge.side == "long" {
-                                "BUY".to_string()
-                            } else {
-                                "SELL".to_string()
-                            },
-                            qty,
-                            purpose: "profit_hedge".to_string(),
-                            mark_price: mark,
-                            order_type: LiveOrderType::Market,
-                            price: None,
-                            entry: Some(EntryTerms {
-                                leverage: row.leverage.max(1.0),
-                                stop: hedge.sl,
-                                take_profit: hedge.tp,
-                                score: 0.0,
-                                invalidation_price: None,
-                            }),
-                            features: Some(crate::rescue::leg_features("hedge", row.id)),
-                            decision_id: None,
-                        });
+                    if let Some(plan) = hedge_live_plan(row, &hedge, "profit_hedge", mark, &filter) {
+                        plans.push(plan);
                     }
                 }
             }
@@ -2797,14 +2820,7 @@ impl EngineRuntime {
         };
         let mut plans = Vec::new();
         for (symbol, side, qty, parent_id) in rows {
-            let parent_open: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND status='open')",
-                    [parent_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            if parent_open {
+            if parent_open(tx, parent_id)? {
                 continue;
             }
             let pending: bool = tx
@@ -6106,17 +6122,9 @@ impl EngineRuntime {
             if !kind.is_empty() && kind != "main" {
                 continue;
             }
-            let Some(market) = snapshot
-                .markets
-                .iter()
-                .find(|market| market.symbol == row.symbol)
-            else {
+            let Some(mark) = mark_price_of(snapshot, &row.symbol) else {
                 continue;
             };
-            let mark = market.mark_price;
-            if !mark.is_finite() || mark <= 0.0 {
-                continue;
-            }
 
             let hedge_count = hedge_counts.get(&row.id).copied().unwrap_or(0);
             if hedge_count == 0 {
@@ -6245,14 +6253,7 @@ impl EngineRuntime {
         let cycle_id = format!("orphan-{}", crate::now());
         let mut closed = Vec::new();
         for (id, symbol, side, qty, stored_mark, parent_id) in rows {
-            let parent_open: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM positions WHERE id=?1 AND status='open')",
-                    [parent_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            if parent_open {
+            if parent_open(tx, parent_id)? {
                 continue;
             }
             let mark = snapshot
@@ -8419,25 +8420,7 @@ impl EngineRuntime {
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
-            let equity = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key=?1",
-                    [format!("snapshot.{mode}")],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|value| value["account"]["equity"].as_f64())
-                .unwrap_or(0.0);
-            let peak: f64 = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='equity_peak'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|raw| raw.parse().ok())
-                .unwrap_or(0.0);
+            let (equity, peak) = equity_and_peak(&conn, mode);
             let drawdown_pct = if peak > 0.0 && equity > 0.0 {
                 ((peak - equity) / peak * 100.0).max(0.0)
             } else {
@@ -8618,25 +8601,7 @@ impl EngineRuntime {
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
-            let equity = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key=?1",
-                    [format!("snapshot.{mode}")],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|value| value["account"]["equity"].as_f64())
-                .unwrap_or(0.0);
-            let peak: f64 = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='equity_peak'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|raw| raw.parse().ok())
-                .unwrap_or(0.0);
+            let (equity, peak) = equity_and_peak(&conn, mode);
             if peak > 0.0 && equity > 0.0 {
                 state.last_drawdown_pct = ((peak - equity) / peak * 100.0).max(0.0);
             }

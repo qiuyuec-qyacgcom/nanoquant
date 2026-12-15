@@ -1033,22 +1033,11 @@ mod tests {
                 })
                 .collect();
             let snapshot = crate::providers::TradingSnapshot {
-                markets: vec![crate::providers::MarketSnapshot {
-                    symbol: symbol.to_uppercase(),
-                    mark_price: candles.last().unwrap().close,
-                    timestamp: 1_700_000_000,
-                    quote_volume: 5_000_000.0,
-                    funding_rate: 0.0001,
-                    open_interest: 1000.0,
-                    open_interest_change_pct: 1.5,
-                    open_interest_change_4h_pct: None,
-                    top_position_ratio: None,
-                    top_position_ratio_pct: None,
-                    bid: 100.0,
-                    ask: 100.01,
-                    spread_bps: 1.0,
+                markets: vec![crate::test_support::market_snapshot(
+                    &symbol.to_uppercase(),
+                    candles.last().unwrap().close,
                     candles,
-                }],
+                )],
                 account: crate::providers::AccountSnapshot {
                     equity: 1000.0,
                     wallet: 1000.0,

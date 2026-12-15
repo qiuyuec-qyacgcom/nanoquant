@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Default)]
 pub struct MarketSnapshot {
     pub symbol: String,
     pub mark_price: f64,
@@ -266,13 +266,11 @@ impl SnapshotProvider for DemoProvider {
                     funding_rate: 0.0,
                     open_interest: 1_000_000.0,
                     open_interest_change_pct: 0.0,
-                    open_interest_change_4h_pct: None,
-                    top_position_ratio: None,
-                    top_position_ratio_pct: None,
                     bid: self.mark_price * 0.9999,
                     ask: self.mark_price * 1.0001,
                     spread_bps: (0.0002 / self.mark_price * 10000.0).max(2.0),
                     candles,
+                    ..Default::default()
                 }],
                 account: AccountSnapshot {
                     equity: 10_000.0,

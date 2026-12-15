@@ -86,6 +86,28 @@ pub(crate) fn temp_db(path: &Path, sql: &str) -> crate::db::Db {
     crate::db::Db::open(path.to_str().unwrap()).unwrap()
 }
 
+/// 测试用行情快照：固定一组成交量/持仓量字段，只覆盖测试关心的部分。
+pub(crate) fn market_snapshot(
+    symbol: &str,
+    mark_price: f64,
+    candles: Vec<crate::providers::CandleSnapshot>,
+) -> crate::providers::MarketSnapshot {
+    crate::providers::MarketSnapshot {
+        symbol: symbol.to_string(),
+        mark_price,
+        timestamp: 1_700_000_000,
+        quote_volume: 5_000_000.0,
+        funding_rate: 0.0001,
+        open_interest: 1000.0,
+        open_interest_change_pct: 1.5,
+        bid: 100.0,
+        ask: 100.01,
+        spread_bps: 1.0,
+        candles,
+        ..Default::default()
+    }
+}
+
 /// 读取响应 JSON；解析失败直接 panic（接口响应必须是合法 JSON）。
 pub(crate) async fn response_json(response: axum::response::Response) -> Value {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
