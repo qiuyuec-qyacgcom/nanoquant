@@ -95,10 +95,10 @@ fn wait_for_lock<T>(
 }
 
 async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewDecision, String> {
-    let strategy_cfg = match state.db.setting("strategy") {
-        Ok(value) => value.unwrap_or(Value::Null),
-        Err(error) => {
-            tracing::debug!(error = ?error, "读取 strategy 配置失败，复核门槛回退默认值");
+    let strategy_cfg = match state.db.conn.lock() {
+        Ok(conn) => crate::settings_api::group_value_public(&conn, "strategy"),
+        Err(_) => {
+            tracing::debug!("读取 strategy 配置失败，复核门槛回退默认值");
             Value::Null
         }
     };
@@ -120,12 +120,21 @@ async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewD
     if market.candles.len() < 30 {
         return Err("K 线不足，无法复核".to_string());
     }
-    // 行情对齐：复核侧快照不得落后于本轮信号所用的 K 线，否则 AI 看到的是旧行情。
+    // 行情对齐：复核侧快照必须包含当前时间应存在的最新已收盘 K 线，
+    // 且不得落后于本轮信号所用的 K 线；否则 AI 看到的是旧行情。
+    let interval_ms = crate::history::interval_ms(&interval)
+        .ok_or_else(|| format!("策略 K 线周期无效: {interval}"))?;
     let last_close = market.candles.last().map(|candle| candle.close_time).unwrap_or(0);
     if proposal.close_time > 0 && last_close < proposal.close_time {
         return Err(format!(
             "AI 复核行情快照落后于本轮信号 K 线（{last_close} < {}）",
             proposal.close_time
+        ));
+    }
+    if !crate::providers::candles_are_fresh(&market.candles, interval_ms, crate::now_millis()) {
+        return Err(format!(
+            "AI 复核行情 K 线过期：最后一根收盘 {last_close}，期望最新已收盘 {}",
+            crate::providers::latest_closed_close_time(crate::now_millis(), interval_ms)
         ));
     }
     let features = crate::ai_analysis::feature_snapshot(
@@ -1019,12 +1028,16 @@ mod tests {
         fn snapshot<'a>(
             &'a self,
             symbol: &'a str,
-            _interval: &'a str,
+            interval: &'a str,
         ) -> crate::ai_client::BoxFuture<'a, Result<crate::providers::TradingSnapshot, String>>
         {
+            let interval_ms = crate::history::interval_ms(interval).unwrap_or(900_000);
+            let last_close =
+                crate::providers::latest_closed_close_time(crate::now_millis(), interval_ms);
+            let start = last_close.saturating_sub(119 * interval_ms);
             let candles: Vec<crate::providers::CandleSnapshot> = (0..120)
                 .map(|index| crate::providers::CandleSnapshot {
-                    close_time: 1_700_000_000 + index as i64 * 60,
+                    close_time: start + index as i64 * interval_ms,
                     open: 100.0 + index as f64 * 0.1,
                     high: 101.0 + index as f64 * 0.1,
                     low: 99.0 + index as f64 * 0.1,

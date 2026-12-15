@@ -131,7 +131,8 @@ async fn mark_update_tracks_peak_and_trough() {
     let conn = db.lock();
     let tx = conn.unchecked_transaction().unwrap();
     let (_symbols, positions, _ids) =
-        EngineRuntime::managed_positions(&tx, "demo", &snapshot, now_ms, 1.0).unwrap();
+        EngineRuntime::managed_positions(&tx, "demo", &snapshot, now_ms, 4 * 3_600_000, 1.0)
+            .unwrap();
     assert_eq!(positions.len(), 2, "多空两个持仓都应参与标记");
     let mut stmt = tx
         .prepare("SELECT side,peak_price,COALESCE(trough_price,0) FROM positions ORDER BY id")
@@ -739,21 +740,11 @@ async fn snapshot_records_scan_and_honors_halt_and_stale_candles() {
     for candle in &mut snapshot.markets[0].candles {
         candle.close_time -= 48 * 60 * 60 * 1_000;
     }
-    runtime.persist_snapshot("demo", &snapshot).unwrap();
-    assert_eq!(read_scan()["scan_candidates"], serde_json::json!([]));
-    assert!(read_scan()["rejected"]["BTCUSDT"]
-        .as_str()
-        .unwrap()
-        .contains("行情"));
-    let audited: i64 = db
-        .lock()
-        .query_row(
-            "SELECT COUNT(*) FROM signals WHERE mode='demo' AND decision='rejected'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(audited > 0, "行情闸门挡下的标的也要进信号审计");
+    let error = runtime.persist_snapshot("demo", &snapshot).unwrap_err();
+    assert!(
+        error.contains("K 线过期"),
+        "过期 K 线必须整轮 fail-closed，不能继续扫描或写信号审计: {error}"
+    );
 }
 
 #[tokio::test]
@@ -3331,7 +3322,11 @@ async fn demo_cycle_skips_stale_quotes() {
     for candle in &mut snapshot.markets[0].candles {
         candle.close_time -= 48 * 60 * 60 * 1_000;
     }
-    runtime.persist_snapshot("demo", &snapshot).unwrap();
+    let error = runtime.persist_snapshot("demo", &snapshot).unwrap_err();
+    assert!(
+        error.contains("K 线过期"),
+        "过期 K 线必须整轮拒绝，不能拿旧标记价撮合: {error}"
+    );
     let status: String = db
         .lock()
         .query_row("SELECT status FROM positions", [], |row| row.get(0))

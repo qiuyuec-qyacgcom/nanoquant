@@ -185,7 +185,16 @@ async fn malformed_position_rejects_entire_snapshot() {
                 axum::Json(serde_json::json!({"symbol":"BTCUSDT","quoteVolume":"5000000"}))
             }))
             .route("/fapi/v1/klines", axum::routing::get(|| async {
-                axum::Json(serde_json::json!([[1_700_000_000_000_i64,"100","110","95","105","8",1_700_014_399_999_i64]]))
+                let close = latest_closed_close_time(crate::now_millis(), 4 * 3_600_000);
+                axum::Json(serde_json::json!([[
+                    close - 4 * 3_600_000 + 1,
+                    "100",
+                    "110",
+                    "95",
+                    "105",
+                    "8",
+                    close
+                ]]))
             }))
             .route("/fapi/v3/account", axum::routing::get(|| async {
                 axum::Json(serde_json::json!({"totalMarginBalance":"125","availableBalance":"75"}))
@@ -246,7 +255,17 @@ async fn open_interest_failure_degrades_instead_of_failing_snapshot() {
             .route(
                 "/fapi/v1/klines",
                 axum::routing::get(|| async {
-                    axum::Json(serde_json::json!([[1_700_000_000_000_i64,"100","110","95","105","8",1_700_014_399_999_i64]]))
+                    let close =
+                        latest_closed_close_time(crate::now_millis(), 4 * 3_600_000);
+                    axum::Json(serde_json::json!([[
+                        close - 4 * 3_600_000 + 1,
+                        "100",
+                        "110",
+                        "95",
+                        "105",
+                        "8",
+                        close
+                    ]]))
                 }),
             )
             .route(
@@ -313,7 +332,7 @@ async fn reads_multiple_markets_and_authenticates_account_requests() {
                         Some("symbol=ETHUSDT") => ("ETHUSDT", "50"),
                         _ => panic!("unexpected trading symbol"),
                     };
-                    Json(json!({"symbol":symbol,"markPrice":mark,"lastFundingRate":"0.001","time":1_700_001_800_000_i64}))
+                    Json(json!({"symbol":symbol,"markPrice":mark,"lastFundingRate":"0.001","time":crate::now_millis()}))
                 }),
             )
             .route(
@@ -349,14 +368,18 @@ async fn reads_multiple_markets_and_authenticates_account_requests() {
                     ]))
                 }),
             )
-            .route("/fapi/v1/klines", get(|headers: HeaderMap, uri: Uri| async move {
-                assert!(!headers.contains_key("X-MBX-APIKEY"));
-                assert!(matches!(uri.query(), Some("symbol=BTCUSDT&interval=15m&limit=250" | "symbol=ETHUSDT&interval=15m&limit=250")));
-                Json(json!([
-                    [1_700_000_900_000_i64,"100","110","95","105","8",1_700_001_799_999_i64],
-                    [1_700_001_800_000_i64,"105","999","100","990","999",1_700_002_699_999_i64]
-                ]))
-            }))
+            .route(
+                "/fapi/v1/klines",
+                get(|headers: HeaderMap, uri: Uri| async move {
+                    assert!(!headers.contains_key("X-MBX-APIKEY"));
+                    assert!(matches!(uri.query(), Some("symbol=BTCUSDT&interval=15m&limit=250" | "symbol=ETHUSDT&interval=15m&limit=250")));
+                    let close = latest_closed_close_time(crate::now_millis(), 900_000);
+                    Json(json!([
+                        [close - 899_999, "100", "110", "95", "105", "8", close],
+                        [close + 1, "105", "999", "100", "990", "999", close + 900_000]
+                    ]))
+                }),
+            )
             .route("/fapi/v1/ticker/24hr", get(|headers: HeaderMap, uri: Uri| async move {
                 assert!(!headers.contains_key("X-MBX-APIKEY"));
                 let symbol = uri.query().unwrap().strip_prefix("symbol=").unwrap();
@@ -755,5 +778,30 @@ fn http_418_cooldown_respects_retry_after_and_bounds() {
         rate_limit_seconds(Some(86_400)),
         3600,
         "429 最长冷却 1 小时"
+    );
+}
+
+#[test]
+fn candles_are_fresh_requires_the_latest_closed_bar() {
+    let interval = 3_600_000;
+    let now = 1_800_000_000_000_i64;
+    let latest = latest_closed_close_time(now, interval);
+    let candle = |close_time| CandleSnapshot {
+        close_time,
+        open: 100.0,
+        high: 101.0,
+        low: 99.0,
+        close: 100.0,
+        volume: 1.0,
+    };
+    assert!(candles_are_fresh(&[candle(latest)], interval, now));
+    assert!(
+        !candles_are_fresh(&[candle(latest - interval)], interval, now),
+        "缺最新一根已收盘 bar 必须判过期"
+    );
+    assert!(!candles_are_fresh(&[], interval, now));
+    assert!(
+        !candles_are_fresh(&[candle(now + 1)], interval, now),
+        "未收盘/未来 bar 不能当成已收盘数据"
     );
 }

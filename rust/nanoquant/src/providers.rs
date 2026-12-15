@@ -779,8 +779,9 @@ impl BinanceProvider {
                 "K 线条数必须在 1..=1500 之间".into(),
             ));
         }
+        let now_ms = crate::now_millis();
         if let Some(cached) = crate::market_stream::cached_candles(symbol, interval, limit) {
-            return Ok(cached);
+            return require_fresh_candles(symbol, interval, cached, crate::now_millis());
         }
         let value = self
             .get_json(
@@ -793,7 +794,8 @@ impl BinanceProvider {
                 false,
             )
             .await?;
-        parse_closed_candles(&value, crate::now_millis())
+        let candles = parse_closed_candles(&value, now_ms)?;
+        require_fresh_candles(symbol, interval, candles, crate::now_millis())
     }
 
     /// 指定标的的已收盘 K 线，周期沿用 provider 的 timeframe。
@@ -808,8 +810,11 @@ impl BinanceProvider {
                 "K 线条数必须在 1..=1500 之间".into(),
             ));
         }
-        if let Some(cached) = crate::market_stream::cached_candles(symbol, &self.timeframe, limit) {
-            return Ok(cached);
+        let now_ms = crate::now_millis();
+        if let Some(cached) =
+            crate::market_stream::cached_candles(symbol, &self.timeframe, limit)
+        {
+            return require_fresh_candles(symbol, &self.timeframe, cached, crate::now_millis());
         }
         let value = self
             .get_json(
@@ -822,7 +827,8 @@ impl BinanceProvider {
                 false,
             )
             .await?;
-        parse_closed_candles(&value, crate::now_millis())
+        let candles = parse_closed_candles(&value, now_ms)?;
+        require_fresh_candles(symbol, &self.timeframe, candles, crate::now_millis())
     }
 
     /// 快照用原始 K 线：按 bar 收盘时间缓存，盘中重复扫描不再重复拉 250 根。
@@ -868,8 +874,11 @@ impl BinanceProvider {
             crate::market_stream::MARKET_STALE_MS,
             now_ms,
         );
+        let interval_ms = crate::history::interval_ms(&self.timeframe)
+            .ok_or_else(|| ProviderError::InvalidData("策略 K 线周期无效".into()))?;
         let local_candles =
-            crate::market_stream::cached_candles(symbol, &self.timeframe, SNAPSHOT_KLINE_LIMIT);
+            crate::market_stream::cached_candles(symbol, &self.timeframe, SNAPSHOT_KLINE_LIMIT)
+                .filter(|candles| candles_are_fresh(candles, interval_ms, now_ms));
         let symbol_param = vec![("symbol".to_string(), symbol.to_string())];
         let ticker_fut = async {
             if local_mark.is_some() {
@@ -990,6 +999,14 @@ impl BinanceProvider {
                 timestamp * 1_000,
             )?,
         };
+        let check_now_ms = crate::now_millis();
+        if !candles_are_fresh(&candles, interval_ms, check_now_ms) {
+            let last = candles.last().map(|candle| candle.close_time).unwrap_or(0);
+            return Err(ProviderError::InvalidData(format!(
+                "{symbol} K 线过期：最后一根收盘 {last}，期望最新已收盘 {}",
+                latest_closed_close_time(check_now_ms, interval_ms)
+            )));
+        }
         let quote_volume = match local_volume {
             Some(volume) => volume,
             None => {
@@ -1395,6 +1412,52 @@ pub fn candle_metrics(candles: &[CandleSnapshot], atr_period: usize) -> Option<C
         atr_pct: round4(atr_pct),
         vol_ratio: round4(vol_ratio),
     })
+}
+
+/// 最新一根应已收盘 bar 的 close_time（毫秒，Binance close_time 为区间末 - 1ms）。
+pub(crate) fn latest_closed_close_time(now_ms: i64, interval_ms: i64) -> i64 {
+    let interval = interval_ms.max(1);
+    (now_ms / interval) * interval - 1
+}
+
+/// 交易所收盘推送/接口同步的容忍延迟：最多 60 秒，短周期按 1/4 周期收敛。
+pub(crate) fn freshness_slack_ms(interval_ms: i64) -> i64 {
+    60_000.min(interval_ms.max(1) / 4).max(1_000)
+}
+
+/// 收盘 K 线序列是否已包含当前时间应存在的最新已收盘 bar。
+/// 缺最新 bar（哪怕只缺一根）都视为过期，不能继续用于交易决策。
+pub(crate) fn candles_are_fresh(
+    candles: &[CandleSnapshot],
+    interval_ms: i64,
+    now_ms: i64,
+) -> bool {
+    let Some(last) = candles.last() else {
+        return false;
+    };
+    if last.close_time <= 0 || last.close_time >= now_ms {
+        return false;
+    }
+    let expected = latest_closed_close_time(now_ms, interval_ms);
+    last.close_time >= expected.saturating_sub(freshness_slack_ms(interval_ms))
+}
+
+fn require_fresh_candles(
+    symbol: &str,
+    interval: &str,
+    candles: Vec<CandleSnapshot>,
+    now_ms: i64,
+) -> Result<Vec<CandleSnapshot>, ProviderError> {
+    let interval_ms = crate::history::interval_ms(interval)
+        .ok_or_else(|| ProviderError::InvalidData(format!("不支持的 K 线周期: {interval}")))?;
+    if !candles_are_fresh(&candles, interval_ms, now_ms) {
+        let last = candles.last().map(|candle| candle.close_time).unwrap_or(0);
+        return Err(ProviderError::InvalidData(format!(
+            "{symbol} {interval} K 线过期：最后一根收盘 {last}，期望最新已收盘 {}",
+            latest_closed_close_time(now_ms, interval_ms)
+        )));
+    }
+    Ok(candles)
 }
 
 /// 原始 K 线缓存的过期时间：最后一根「已收盘」bar 的下一根收盘时刻。

@@ -241,12 +241,10 @@ pub(crate) fn recent_bars(candles: &[CandleSnapshot], limit: usize) -> Vec<Value
 }
 
 fn strategy_config(state: &AiState) -> Value {
-    state
-        .db
-        .setting("strategy")
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null)
+    match state.db.conn.lock() {
+        Ok(conn) => crate::settings_api::group_value_public(&conn, "strategy"),
+        Err(_) => Value::Null,
+    }
 }
 
 fn analyze_messages(symbol: &str, snapshot: &Value) -> Vec<ChatMessage> {
@@ -352,6 +350,11 @@ async fn analyze(
         .clone();
     if market.candles.len() < 30 {
         return Err(bad_request("K 线数据不足, 无法分析"));
+    }
+    let interval_ms = crate::history::interval_ms(&interval)
+        .ok_or_else(|| bad_request("K 线周期无效"))?;
+    if !crate::providers::candles_are_fresh(&market.candles, interval_ms, crate::now_millis()) {
+        return Err(bad_request("K 线数据过期, 无法分析"));
     }
     let strategy = strategy_config(&state);
     let features = feature_snapshot(
@@ -666,11 +669,15 @@ mod tests {
         fn snapshot<'a>(
             &'a self,
             symbol: &'a str,
-            _interval: &'a str,
+            interval: &'a str,
         ) -> BoxFuture<'a, Result<TradingSnapshot, String>> {
+            let interval_ms = crate::history::interval_ms(interval).unwrap_or(60_000);
+            let last_close =
+                crate::providers::latest_closed_close_time(crate::now_millis(), interval_ms);
+            let start = last_close.saturating_sub((self.candles as i64 - 1) * interval_ms);
             let candles: Vec<CandleSnapshot> = (0..self.candles)
                 .map(|index| CandleSnapshot {
-                    close_time: 1_700_000_000 + index as i64 * 60,
+                    close_time: start + index as i64 * interval_ms,
                     open: 100.0 + index as f64 * 0.1,
                     high: 101.0 + index as f64 * 0.1,
                     low: 99.0 + index as f64 * 0.1,

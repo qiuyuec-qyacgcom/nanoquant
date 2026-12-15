@@ -368,7 +368,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   max_spread_bps: { label: '点差上限', unit: 'bps', hint: '买一卖一价差超过该值拒绝开仓；默认 8bps' },
   funding_veto_bps: { label: '资金费否决', unit: 'bps', hint: '资金费率绝对值超过该值且方向不利时拒绝开仓；0=关闭，默认 5bps' },
   max_data_gaps: { label: '最大数据缺口', unit: '根', hint: 'K 线序列允许的最大缺口数，超过则该标的跳过' },
-  data_stale_mult: { label: '数据过期倍数', unit: '×', hint: '最后一根 K 线超过「周期 × 该倍数」视为数据过期' },
+  data_stale_mult: { label: '数据过期倍数', unit: '×', hint: '最后一根 K 线必须是当前最新已收盘 bar；该倍数只用于进一步收紧，最长不超过「周期 + 收盘同步容忍」' },
   exit_threshold: { label: '反转平仓阈值', hint: '反向信号分超过该值就平掉当前仓位' },
   trailing_pct: { label: '移动止损回撤', unit: '%', hint: '价格从峰值的回撤百分比，与杠杆无关；建议 1.5–2.0，0 表示关闭' },
   trailing_arm_r: { label: '移动止损激活', unit: 'R', hint: '浮盈先走到 N 倍风险才让移动止损接管，否则会在止损前被噪声扫掉（实盘 24 笔全亏的根因）' },

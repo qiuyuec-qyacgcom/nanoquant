@@ -287,12 +287,20 @@ impl MarketCache {
                 .map(|bar| bar.close_time < frame.as_of.saturating_sub(2 * interval))
                 .unwrap_or(true);
             if symbol.candles_1h.len() < SEQ_LEN || stale {
-                let bars: Vec<Bar> = state
+                // 合并而不是整段替换：子进程缓存可能比主进程帧旧，
+                // 不能让旧的尾部覆盖主进程已经校验过的新 K 线。
+                let mut merged = std::collections::BTreeMap::new();
+                for bar in &symbol.candles_1h {
+                    merged.insert(bar.close_time, bar.clone());
+                }
+                for bar in state
                     .candles
                     .iter()
                     .filter(|bar| bar.close_time <= frame.as_of)
-                    .cloned()
-                    .collect();
+                {
+                    merged.entry(bar.close_time).or_insert_with(|| bar.clone());
+                }
+                let bars: Vec<Bar> = merged.into_values().collect();
                 if bars.len() > symbol.candles_1h.len() {
                     symbol.candles_1h = bars;
                     changed = true;

@@ -76,7 +76,7 @@
     "max_spread_bps": 8.0,
     "funding_veto_bps": 5.0,
     "max_data_gaps": 1,
-    "data_stale_mult": 2.0,
+    "data_stale_mult": 1.0,
 
 
     "take_profit_atr_mult": 2.5,

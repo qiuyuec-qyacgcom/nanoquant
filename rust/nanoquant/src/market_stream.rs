@@ -102,10 +102,13 @@ fn read_data(db: &Db) -> Value {
 
 
 fn configured_intervals(db: &Db) -> Vec<String> {
+    // 与引擎/模型同口径读合并后的策略组：旧库里的 1m/3m/5m 会被迁移成 15m，
+    // 订阅周期若读原始值会和实际取数周期错位，导致缓存永远命不中而回退 REST。
     let timeframe = db
-        .setting("strategy")
+        .conn
+        .lock()
         .ok()
-        .flatten()
+        .map(|conn| crate::settings_api::group_value_public(&conn, "strategy"))
         .and_then(|value| {
             value
                 .get("timeframe")
@@ -208,10 +211,10 @@ pub fn all_ticker_rows() -> Vec<Value> {
 /// 会把缺少最新 bar 的旧序列当成可用数据，换池扫描与信号审计因此看到不同的量比。
 fn cache_covers_latest_closed(last_close_time: i64, now_ms: i64, interval_ms: i64) -> bool {
     let interval_ms = interval_ms.max(1);
-    let latest_closed = (now_ms / interval_ms) * interval_ms - 1;
+    let latest_closed = crate::providers::latest_closed_close_time(now_ms, interval_ms);
     // 收盘事件允许 60 秒延迟；短周期按 1/4 周期收敛。
-    let slack_ms = 60_000.min(interval_ms / 4);
-    last_close_time >= latest_closed - slack_ms
+    let slack_ms = crate::providers::freshness_slack_ms(interval_ms);
+    last_close_time >= latest_closed.saturating_sub(slack_ms)
 }
 
 /// 已收盘 K 线缓存；数量不足、过期或缺最新已收盘 bar 时返回 None，让调用方走 REST 补齐。
@@ -275,7 +278,7 @@ fn store_kline(bar: &crate::kline_stream::KlineBar) {
         if series
             .bars
             .last()
-            .is_none_or(|last| last.close_time != candle.close_time)
+            .is_none_or(|last| last.close_time < candle.close_time)
         {
             series.bars.push(candle);
         }
@@ -667,5 +670,29 @@ mod tests {
         assert!(url.contains("btcusdt@markPrice@1s"));
         assert!(url.contains("btcusdt@kline_4h"));
         assert!(url.contains("btcusdt@forceOrder"));
+    }
+
+    #[test]
+    fn store_kline_ignores_out_of_order_old_bars() {
+        let interval_ms = 3_600_000_i64;
+        let latest = crate::providers::latest_closed_close_time(crate::now_millis(), interval_ms);
+        let older = latest - interval_ms;
+        let bar = |close_time: i64| crate::kline_stream::KlineBar {
+            symbol: "ORDERTESTUSDT".into(),
+            interval: "1h".into(),
+            t: close_time - interval_ms + 1,
+            o: 100.0,
+            h: 110.0,
+            l: 90.0,
+            c: 105.0,
+            v: 1.0,
+            closed: true,
+            next_close_at: close_time + 1,
+            event_time: 0,
+        };
+        store_kline(&bar(latest));
+        store_kline(&bar(older));
+        let cached = cached_candles("ORDERTESTUSDT", "1h", 1).unwrap();
+        assert_eq!(cached[0].close_time, latest, "旧 bar 迟到不得覆盖最新序列");
     }
 }

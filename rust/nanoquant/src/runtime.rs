@@ -2359,18 +2359,21 @@ impl EngineRuntime {
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
     ) -> Result<Vec<LivePlan>, String> {
-        Self::validate_snapshot(mode, snapshot)?;
-        let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
-        let strategy_raw = self
-            .db
-            .setting("strategy")
-            .map_err(|error| error.to_string())?
-            .unwrap_or(Value::Null);
+        let strategy_raw = {
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            crate::settings_api::group_value_public(&conn, "strategy")
+        };
         // 行情留存用的周期与策略取数口径一致；缺失时按 15m 兜底。
         let interval = strategy_raw
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("15m");
+        Self::validate_snapshot(mode, snapshot, interval)?;
+        let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
         let atr_period = crate::param_registry::strategy_int(&strategy_raw, "atr_period")
             .unwrap_or(crate::ai_analysis::ATR_PERIOD);
         let metrics: std::collections::BTreeMap<_, _> = snapshot
@@ -3139,6 +3142,7 @@ impl EngineRuntime {
         snapshot: &crate::providers::TradingSnapshot,
 
         now_ms: i64,
+        interval_ms: i64,
         max_age_ms: f64,
     ) -> Result<(Vec<String>, Vec<crate::manage::ManagedPosition>, Vec<i64>), String> {
         let model_state = load_model_signal_state(tx, mode)?;
@@ -3222,6 +3226,9 @@ impl EngineRuntime {
             let Some(last) = market.candles.last() else {
                 continue;
             };
+            if !crate::providers::candles_are_fresh(&market.candles, interval_ms, now_ms) {
+                continue;
+            }
             let age_ms = now_ms.saturating_sub(last.close_time);
             if age_ms < 0 || age_ms as f64 > max_age_ms {
                 continue;
@@ -3998,11 +4005,14 @@ impl EngineRuntime {
         };
         let gates = Self::scan_gates_of(strategy);
         let interval_ms = Self::timeframe_ms(strategy)?;
-        let max_age_ms = interval_ms as f64
+        // data_stale_mult 只能收紧，不能放宽到允许缺最新一根收盘 K 线。
+        let slack_ms = crate::providers::freshness_slack_ms(interval_ms);
+        let max_age_ms = (interval_ms as f64
             * strategy["data_stale_mult"]
                 .as_f64()
                 .unwrap_or(DATA_STALE_MULT)
-                .clamp(1.0, 20.0);
+                .clamp(1.0, 20.0))
+        .min((interval_ms + slack_ms) as f64);
         let max_gaps = strategy["max_data_gaps"]
             .as_u64()
             .unwrap_or(MAX_DATA_GAPS as u64)
@@ -4015,10 +4025,11 @@ impl EngineRuntime {
         let candidates: Vec<_> = Self::map_bounded(&snapshot.markets, concurrency, |market| {
             let metric = &metrics[market.symbol.as_str()];
             let recent = &market.candles[market.candles.len() - 20..];
-            let fresh = recent.last().is_some_and(|candle| {
-                let age = now_ms.saturating_sub(candle.close_time);
-                age > 0 && age as f64 <= max_age_ms
-            });
+            let fresh = crate::providers::candles_are_fresh(&market.candles, interval_ms, now_ms)
+                && recent.last().is_some_and(|candle| {
+                    let age = now_ms.saturating_sub(candle.close_time);
+                    age > 0 && age as f64 <= max_age_ms
+                });
             let gaps = recent
                 .windows(2)
                 .filter(|pair| pair[1].close_time.saturating_sub(pair[0].close_time) != interval_ms)
@@ -4050,7 +4061,7 @@ impl EngineRuntime {
             }
         };
         let (symbols, positions, position_ids) =
-            Self::managed_positions(tx, mode, snapshot, now_ms, max_age_ms)?;
+            Self::managed_positions(tx, mode, snapshot, now_ms, interval_ms, max_age_ms)?;
         let local: Vec<crate::reconcile::LocalPosition> = {
             let mut stmt = tx
                 .prepare("SELECT symbol,mode,side,qty,entry_price FROM positions WHERE mode=?1 AND status='open'")
@@ -8079,6 +8090,19 @@ impl EngineRuntime {
                 }
             })?;
         self.record_phase("snapshot", elapsed_ms(t_snapshot));
+        let strategy_cfg = {
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            crate::settings_api::group_value_public(&conn, "strategy")
+        };
+        let timeframe = strategy_cfg["timeframe"]
+            .as_str()
+            .unwrap_or("15m")
+            .to_string();
+        Self::validate_snapshot(mode, &snapshot, &timeframe)?;
         // 上下文历史：把本轮用到的内存态上下文落库，供回测帧按 as_of 取回。失败只告警。
         if let Ok(conn) = self.db.conn.lock() {
             if let Err(error) = crate::signal_model::context_history::record_live(
@@ -8089,7 +8113,19 @@ impl EngineRuntime {
                 tracing::warn!(%error, "上下文历史写入失败");
             }
         }
-        let model_state = self.model_signals(mode, &snapshot, provider).await;
+        // 4h K 线每轮独立刷新并覆盖缓存：模型不可用/拉取失败时清空，绝不沿用上一轮旧数据。
+        let symbols: Vec<String> = snapshot
+            .markets
+            .iter()
+            .map(|market| market.symbol.clone())
+            .collect();
+        let candles_4h = Self::fetch_candles(provider, &symbols, "4h", 200).await;
+        if let Ok(mut cache) = self.candles_4h_cache.lock() {
+            *cache = candles_4h.clone();
+        }
+        let model_state = self
+            .model_signals(mode, &snapshot, provider, &candles_4h)
+            .await;
         if let Err(error) = self.store_model_signals(mode, &model_state) {
             tracing::warn!(%error, "模型信号状态写入失败，本轮按模型不可用处理");
         }
@@ -8105,6 +8141,7 @@ impl EngineRuntime {
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
         provider: &crate::providers::BinanceProvider,
+        candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
     ) -> ModelSignalState {
         let active = {
             let conn = match self.db.conn.lock() {
@@ -8162,12 +8199,13 @@ impl EngineRuntime {
             .ok()
             .flatten()
             .and_then(|data| crate::signal_model::client::market_endpoints(&data, mode));
-        let strategy = self
-            .db
-            .setting("strategy")
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null);
+        let strategy = {
+            let conn = match self.db.conn.lock() {
+                Ok(conn) => conn,
+                Err(_) => return model_unavailable("数据库锁不可用"),
+            };
+            crate::settings_api::group_value_public(&conn, "strategy")
+        };
         let timeframe = strategy["timeframe"].as_str().unwrap_or("4h").to_string();
         let symbols: Vec<String> = snapshot
             .markets
@@ -8180,11 +8218,6 @@ impl EngineRuntime {
         let candles_primary = Self::fetch_candles(provider, &symbols, &timeframe, 200).await;
         // 与主进程快照对齐：同一轮里模型与多策略评估必须看到同一根收盘 K 线。
         let candles_primary = prefer_freshest_candles(candles_primary, &snapshot.markets);
-        // 4h K 线同时缓存给多策略使用；拉取失败时策略自动退回 1h 代理。
-        let candles_4h = Self::fetch_candles(provider, &symbols, "4h", 200).await;
-        if let Ok(mut cache) = self.candles_4h_cache.lock() {
-            *cache = candles_4h.clone();
-        }
         // 策略周期是唯一主周期；模型只用主周期做指标。
         let candles_1d = std::collections::HashMap::new();
         let extras = self
@@ -8197,7 +8230,7 @@ impl EngineRuntime {
             &snapshot.markets,
             &timeframe,
             &candles_primary,
-            &candles_4h,
+            candles_4h,
             &candles_1d,
             "unknown",
             &extras,
@@ -8938,11 +8971,14 @@ impl EngineRuntime {
             rows.collect::<Result<Vec<String>, _>>()
                 .map_err(|error| error.to_string())?
         };
-        let strategy = self
-            .db
-            .setting("strategy")
-            .map_err(|error| error.to_string())?
-            .unwrap_or(Value::Null);
+        let strategy = {
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            crate::settings_api::group_value_public(&conn, "strategy")
+        };
         let timeframe = strategy["timeframe"].as_str().unwrap_or("4h");
         let data = self
             .db
@@ -8986,8 +9022,26 @@ impl EngineRuntime {
     fn validate_snapshot(
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
+        timeframe: &str,
     ) -> Result<(), String> {
         use std::collections::BTreeSet;
+        let interval_ms = crate::history::interval_ms(timeframe)
+            .ok_or_else(|| format!("策略 K 线周期无效: {timeframe}"))?;
+        let now_ms = crate::now_millis();
+        for market in &snapshot.markets {
+            if !crate::providers::candles_are_fresh(&market.candles, interval_ms, now_ms) {
+                let last = market
+                    .candles
+                    .last()
+                    .map(|candle| candle.close_time)
+                    .unwrap_or(0);
+                return Err(format!(
+                    "{} K 线过期：最后一根收盘 {last}，期望最新已收盘 {}（周期 {timeframe}）",
+                    market.symbol,
+                    crate::providers::latest_closed_close_time(now_ms, interval_ms)
+                ));
+            }
+        }
         let enabled_symbols: BTreeSet<&str> = snapshot
             .markets
             .iter()
