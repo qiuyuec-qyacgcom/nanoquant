@@ -121,25 +121,54 @@ struct ModelRow {
 const MODEL_COLUMNS: &str = "id, provider_id, model, temperature, max_tokens, reasoning_effort, \
      timeout_sec, created_at, updated_at";
 
+/// ai_models 行 -> ModelRow。
+fn model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRow> {
+    Ok(ModelRow {
+        id: row.get(0)?,
+        provider_id: row.get(1)?,
+        model: row.get(2)?,
+        temperature: row.get(3)?,
+        max_tokens: row.get(4)?,
+        reasoning_effort: row.get(5)?,
+        timeout_sec: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+/// ai_providers 行 -> ProviderRow。
+fn provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderRow> {
+    Ok(ProviderRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        protocol: row.get(2)?,
+        base_url: row.get(3)?,
+        api_key_enc: row.get(4)?,
+        model: row.get(5)?,
+        temperature: row.get(6)?,
+        max_tokens: row.get(7)?,
+        reasoning_effort: row.get(8)?,
+        timeout_sec: row.get(9)?,
+        json_mode: row.get::<_, i64>(10)? != 0,
+        enabled: row.get::<_, i64>(11)? != 0,
+        priority: row.get(12)?,
+        role: row.get(13)?,
+        extra: row
+            .get::<_, Option<String>>(14)?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| json!({})),
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
+
 fn load_models(conn: &rusqlite::Connection, provider_id: i64) -> Vec<ModelRow> {
     let Ok(mut stmt) = conn.prepare(&format!(
         "SELECT {MODEL_COLUMNS} FROM ai_models WHERE provider_id=?1 ORDER BY id ASC"
     )) else {
         return Vec::new();
     };
-    let rows = stmt.query_map([provider_id], |row| {
-        Ok(ModelRow {
-            id: row.get(0)?,
-            provider_id: row.get(1)?,
-            model: row.get(2)?,
-            temperature: row.get(3)?,
-            max_tokens: row.get(4)?,
-            reasoning_effort: row.get(5)?,
-            timeout_sec: row.get(6)?,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-        })
-    });
+    let rows = stmt.query_map([provider_id], model_row);
     match rows {
         Ok(rows) => rows.filter_map(Result::ok).collect(),
         Err(_) => Vec::new(),
@@ -150,19 +179,7 @@ fn load_model(conn: &rusqlite::Connection, id: i64) -> Option<ModelRow> {
     conn.query_row(
         &format!("SELECT {MODEL_COLUMNS} FROM ai_models WHERE id=?1"),
         [id],
-        |row| {
-            Ok(ModelRow {
-                id: row.get(0)?,
-                provider_id: row.get(1)?,
-                model: row.get(2)?,
-                temperature: row.get(3)?,
-                max_tokens: row.get(4)?,
-                reasoning_effort: row.get(5)?,
-                timeout_sec: row.get(6)?,
-                created_at: row.get(7)?,
-                updated_at: row.get(8)?,
-            })
-        },
+        model_row,
     )
     .ok()
 }
@@ -221,30 +238,7 @@ fn load_providers(conn: &rusqlite::Connection) -> Vec<ProviderRow> {
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return Vec::new();
     };
-    let rows = stmt.query_map([], |row| {
-        Ok(ProviderRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            protocol: row.get(2)?,
-            base_url: row.get(3)?,
-            api_key_enc: row.get(4)?,
-            model: row.get(5)?,
-            temperature: row.get(6)?,
-            max_tokens: row.get(7)?,
-            reasoning_effort: row.get(8)?,
-            timeout_sec: row.get(9)?,
-            json_mode: row.get::<_, i64>(10)? != 0,
-            enabled: row.get::<_, i64>(11)? != 0,
-            priority: row.get(12)?,
-            role: row.get(13)?,
-            extra: row
-                .get::<_, Option<String>>(14)?
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| json!({})),
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
-        })
-    });
+    let rows = stmt.query_map([], provider_row);
     match rows {
         Ok(rows) => rows.filter_map(Result::ok).collect(),
         Err(_) => Vec::new(),
@@ -253,30 +247,7 @@ fn load_providers(conn: &rusqlite::Connection) -> Vec<ProviderRow> {
 
 fn load_provider(conn: &rusqlite::Connection, id: i64) -> Option<ProviderRow> {
     let sql = format!("SELECT {PROVIDER_COLUMNS} FROM ai_providers WHERE id = ?1");
-    conn.query_row(&sql, [id], |row| {
-        Ok(ProviderRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            protocol: row.get(2)?,
-            base_url: row.get(3)?,
-            api_key_enc: row.get(4)?,
-            model: row.get(5)?,
-            temperature: row.get(6)?,
-            max_tokens: row.get(7)?,
-            reasoning_effort: row.get(8)?,
-            timeout_sec: row.get(9)?,
-            json_mode: row.get::<_, i64>(10)? != 0,
-            enabled: row.get::<_, i64>(11)? != 0,
-            priority: row.get(12)?,
-            role: row.get(13)?,
-            extra: row
-                .get::<_, Option<String>>(14)?
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| json!({})),
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
-        })
-    })
+    conn.query_row(&sql, [id], provider_row)
     .ok()
 }
 
