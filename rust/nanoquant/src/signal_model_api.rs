@@ -70,28 +70,7 @@ pub fn routes(state: SignalModelState) -> Router {
         .with_state(state)
 }
 
-type ApiError = (StatusCode, Json<Value>);
-
-fn bad_request(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"detail": message.into()})),
-    )
-}
-
-fn not_found(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({"detail": message.into()})),
-    )
-}
-
-fn internal(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"detail": message.into()})),
-    )
-}
+use crate::api_error::{bad_request, internal, not_found, ApiError};
 
 #[derive(Deserialize, Default)]
 struct ListQuery {

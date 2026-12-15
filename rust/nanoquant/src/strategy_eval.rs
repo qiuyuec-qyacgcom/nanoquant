@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -39,14 +38,7 @@ pub const FACTOR_NAMES: [&str; 8] = [
 
 const MODEL_NAME: &str = "nq-qxqy";
 
-type ApiError = (StatusCode, Json<Value>);
-
-fn internal(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"detail": message.into()})),
-    )
-}
+use crate::api_error::{internal, ApiError};
 
 fn db_error(error: impl std::fmt::Display) -> ApiError {
     internal(error.to_string())

@@ -51,12 +51,7 @@ fn default_true() -> bool {
     true
 }
 
-fn bad_request(detail: impl Into<String>) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::BAD_REQUEST,
-        json!({ "detail": detail.into() }).into(),
-    )
-}
+use crate::api_error::bad_request;
 
 fn unavailable(detail: impl Into<String>) -> (StatusCode, Json<Value>) {
     (

@@ -504,18 +504,10 @@ fn provider_config(row: &ProviderRow, master_key: &[u8]) -> ProviderConfig {
     }
 }
 
-fn bad_request(detail: impl Into<String>) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::BAD_REQUEST,
-        json!({ "detail": detail.into() }).into(),
-    )
-}
+use crate::api_error::bad_request;
 
 fn not_found() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_FOUND,
-        json!({ "detail": "模型配置不存在" }).into(),
-    )
+    crate::api_error::not_found("模型配置不存在")
 }
 
 async fn list_providers(State(state): State<AiState>) -> Json<Value> {

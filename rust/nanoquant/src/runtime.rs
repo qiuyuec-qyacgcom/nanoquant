@@ -2985,15 +2985,7 @@ impl EngineRuntime {
         now_ms: i64,
         max_age_ms: f64,
     ) -> Result<(Vec<String>, Vec<crate::manage::ManagedPosition>, Vec<i64>), String> {
-        let model_state: Option<ModelSignalState> = tx
-            .query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                rusqlite::params![format!("model_signals.{mode}")],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let model_state = load_model_signal_state(tx, mode)?;
         let rows = {
             let mut stmt = tx
                 .prepare(
@@ -3862,15 +3854,7 @@ impl EngineRuntime {
 
         let concurrency = Self::scan_concurrency_of(&engine);
         // 扫描排序直接使用本轮 NQ-QXQY 模型输出；模型不可用时 strength=0。
-        let model_state: Option<ModelSignalState> = tx
-            .query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                rusqlite::params![format!("model_signals.{mode}")],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let model_state = load_model_signal_state(tx, mode)?;
         let model_signals = model_state.as_ref().filter(|state| state.available);
         let candidates: Vec<_> = Self::map_bounded(&snapshot.markets, concurrency, |market| {
             let metric = &metrics[market.symbol.as_str()];
@@ -4122,15 +4106,7 @@ impl EngineRuntime {
             std::collections::HashMap::new()
         };
         let gates = Self::scan_gates_of(&strategy);
-        let model_state: Option<ModelSignalState> = tx
-            .query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                rusqlite::params![format!("model_signals.{mode}")],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let model_state = load_model_signal_state(tx, mode)?;
         // 开仓语境门禁依赖交易池备注识别 TradFi；备注由换池扫描定期回填。
         // 老库/精简测试库可能没有 trading_symbols，此时按“无 TradFi 标记”放行。
         let tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
@@ -9433,6 +9409,21 @@ fn lock_is_fresh(path: &Path, stale_sec: u64) -> bool {
         .and_then(|meta| meta.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .is_some_and(|age| age.as_secs() < stale_sec)
+}
+
+/// 读取本轮已写入的 NQ-QXQY 模型信号状态（按模式隔离）。
+fn load_model_signal_state(
+    tx: &rusqlite::Transaction<'_>,
+    mode: &str,
+) -> Result<Option<ModelSignalState>, String> {
+    tx.query_row(
+        "SELECT value FROM engine_state WHERE key=?1",
+        rusqlite::params![format!("model_signals.{mode}")],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|error| error.to_string())
+    .map(|raw| raw.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
 fn upsert_state(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {

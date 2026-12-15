@@ -798,6 +798,23 @@ fn decision_to_review(
 
 #[cfg(test)]
 mod tests {
+    macro_rules! not_found_get_json {
+        () => {
+            fn get_json<'a>(
+                &'a self,
+                _url: &'a str,
+                _headers: &'a [(String, String)],
+                _timeout_secs: u64,
+            ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
+                Box::pin(async move {
+                    Ok(crate::ai_client::HttpReply {
+                        status: 404,
+                        body: "not found".to_string(),
+                    })
+                })
+            }
+        };
+    }
     use super::*;
 
     #[test]
@@ -1086,19 +1103,7 @@ mod tests {
             })
         }
 
-        fn get_json<'a>(
-            &'a self,
-            _url: &'a str,
-            _headers: &'a [(String, String)],
-            _timeout_secs: u64,
-        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
-            Box::pin(async move {
-                Ok(crate::ai_client::HttpReply {
-                    status: 404,
-                    body: "not found".to_string(),
-                })
-            })
-        }
+        not_found_get_json!();
     }
 
     struct HoldParamTransport;
@@ -1119,19 +1124,7 @@ mod tests {
             })
         }
 
-        fn get_json<'a>(
-            &'a self,
-            _url: &'a str,
-            _headers: &'a [(String, String)],
-            _timeout_secs: u64,
-        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
-            Box::pin(async move {
-                Ok(crate::ai_client::HttpReply {
-                    status: 404,
-                    body: "not found".to_string(),
-                })
-            })
-        }
+        not_found_get_json!();
     }
 
     /// 慢速模型：让复核链路在超时窗口内收不到回复。
@@ -1156,19 +1149,7 @@ mod tests {
             })
         }
 
-        fn get_json<'a>(
-            &'a self,
-            _url: &'a str,
-            _headers: &'a [(String, String)],
-            _timeout_secs: u64,
-        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
-            Box::pin(async move {
-                Ok(crate::ai_client::HttpReply {
-                    status: 404,
-                    body: "not found".to_string(),
-                })
-            })
-        }
+        not_found_get_json!();
     }
 
     fn stored_strategy(db: &crate::db::Db) -> Value {
@@ -1412,19 +1393,7 @@ mod tests {
             })
         }
 
-        fn get_json<'a>(
-            &'a self,
-            _url: &'a str,
-            _headers: &'a [(String, String)],
-            _timeout_secs: u64,
-        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
-            Box::pin(async move {
-                Ok(crate::ai_client::HttpReply {
-                    status: 404,
-                    body: "not found".to_string(),
-                })
-            })
-        }
+        not_found_get_json!();
     }
 
     async fn review_with_profile(profile: Option<&str>, tag: &str) -> (ReviewDecision, Value) {
@@ -1570,19 +1539,7 @@ mod tests {
             })
         }
 
-        fn get_json<'a>(
-            &'a self,
-            _url: &'a str,
-            _headers: &'a [(String, String)],
-            _timeout_secs: u64,
-        ) -> crate::ai_client::BoxFuture<'a, Result<crate::ai_client::HttpReply, String>> {
-            Box::pin(async move {
-                Ok(crate::ai_client::HttpReply {
-                    status: 404,
-                    body: "not found".to_string(),
-                })
-            })
-        }
+        not_found_get_json!();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

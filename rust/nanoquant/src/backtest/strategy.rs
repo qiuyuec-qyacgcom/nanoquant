@@ -5,28 +5,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nanoquant_model_sdk::{
-    Action, Bar as SdkBar, FeatureFrame, MarketContext, Signal, SymbolFeatures,
+    Action, FeatureFrame, MarketContext, Signal, SymbolFeatures,
 };
 use nq_qxqy::weights::Weights;
 
 use crate::backtest::data::{Bar, Dataset};
 use crate::backtest::RunConfig;
+use crate::signal_model::seq_dataset::sdk_bar;
 
 const MAIN_LOOKBACK: usize = 240;
 const FOUR_HOUR_LOOKBACK: usize = 180;
 const DAY_LOOKBACK: usize = 120;
-
-fn sdk_bar(bar: &Bar) -> SdkBar {
-    SdkBar {
-        open_time: bar.open_time,
-        close_time: bar.close_time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-        volume: bar.volume,
-    }
-}
 
 fn quote_volume_24h(bars: &[Bar]) -> Option<f64> {
     if bars.len() < 24 {
@@ -495,6 +484,7 @@ pub(crate) fn signals_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nanoquant_model_sdk::Bar as SdkBar;
     use crate::backtest::data::Dataset;
 
     fn bars(count: usize, start: f64) -> Vec<Bar> {

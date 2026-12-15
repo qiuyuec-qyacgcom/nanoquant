@@ -1,7 +1,6 @@
 //! 败率特征库 API：库列表、阈值/状态人工修改、候选审核、命中与归因观察。
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusqlite::OptionalExtension;
@@ -14,28 +13,7 @@ use crate::loss_signature::{
     LossSignature, MIN_CANDIDATE_SAMPLES,
 };
 
-type ApiError = (StatusCode, Json<Value>);
-
-fn bad(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"detail": message.into()})),
-    )
-}
-
-fn internal(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"detail": message.into()})),
-    )
-}
-
-fn not_found(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({"detail": message.into()})),
-    )
-}
+use crate::api_error::{bad_request as bad, internal, not_found, ApiError};
 
 pub fn routes() -> Router<Db> {
     Router::new()

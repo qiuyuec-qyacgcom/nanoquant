@@ -29,6 +29,7 @@ mod ai_market;
 mod ai_providers;
 mod ai_review;
 
+mod api_error;
 mod app_state;
 mod archive;
 mod auth;
