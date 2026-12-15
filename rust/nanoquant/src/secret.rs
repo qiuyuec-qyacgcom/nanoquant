@@ -1,6 +1,14 @@
 use base64::Engine;
 
 /// AuthState 里的主密钥可能是 32 字节原文，也可能是 base64 文本。
+/// 随机十六进制串（口令盐等场景）。
+pub(crate) fn random_hex(bytes: usize) -> String {
+    use rand::RngCore;
+    let mut buffer = vec![0u8; bytes];
+    rand::rng().fill_bytes(&mut buffer);
+    hex::encode(buffer)
+}
+
 pub fn key_text_from_master_bytes(master_key: &[u8]) -> Result<String, String> {
     if let Ok(text) = std::str::from_utf8(master_key) {
         let trimmed = text.trim();

@@ -290,10 +290,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert!(
             body["matched"].is_null(),
             "gpt-4o 在排除名单里，不能因含 o 被当成 o 系列"
@@ -319,10 +316,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["matched"]["key"], "grok", "匹配应忽略大小写");
         assert_eq!(body["options"].as_array().unwrap().len(), 8);
         assert_eq!(body["options"][7]["enabled"], true, "grok 支持极值档");

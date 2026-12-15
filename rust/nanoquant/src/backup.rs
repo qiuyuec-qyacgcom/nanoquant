@@ -1136,26 +1136,12 @@ fn restore_table(
     for row in rows {
         let values: Vec<SqlValue> = insert_columns
             .iter()
-            .map(|column| json_to_sql(row.get(*column).unwrap_or(&Value::Null)))
+            .map(|column| crate::db::json_to_sql(row.get(*column).unwrap_or(&Value::Null)))
             .collect();
         stmt.execute(rusqlite::params_from_iter(values))
             .map_err(|error| format!("还原表 {table} 失败: {error}"))?;
     }
     Ok(())
-}
-
-fn json_to_sql(value: &Value) -> SqlValue {
-    match value {
-        Value::Null => SqlValue::Null,
-        Value::Bool(flag) => SqlValue::Integer(i64::from(*flag)),
-        Value::Number(number) => number
-            .as_i64()
-            .map(SqlValue::Integer)
-            .or_else(|| number.as_f64().map(SqlValue::Real))
-            .unwrap_or(SqlValue::Null),
-        Value::String(text) => SqlValue::Text(text.clone()),
-        other => SqlValue::Text(other.to_string()),
-    }
 }
 
 fn fernet_key(state: &AppState) -> Result<String, (StatusCode, Json<Value>)> {

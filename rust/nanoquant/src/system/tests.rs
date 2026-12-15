@@ -56,10 +56,7 @@ async fn diagnostics_flags_undecryptable_credentials() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let check = body["checks"]
         .as_array()
         .unwrap()
@@ -143,10 +140,7 @@ async fn runtime_route_returns_the_legacy_compatible_summary() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     for key in [
         "uptime_sec",
         "samples",
@@ -243,13 +237,7 @@ async fn request_json(app: Router, method: &str, uri: &str) -> (StatusCode, Valu
         .await
         .unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, crate::test_support::response_json(response).await)
 }
 
 #[tokio::test]
@@ -375,13 +363,7 @@ async fn request_json_body(
         .await
         .unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, crate::test_support::response_json(response).await)
 }
 
 async fn request_text(app: Router, uri: &str, token: Option<&str>) -> (StatusCode, String) {
@@ -394,10 +376,7 @@ async fn request_text(app: Router, uri: &str, token: Option<&str>) -> (StatusCod
         .await
         .unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
+    (status, crate::test_support::response_text(response).await)
 }
 
 #[tokio::test]

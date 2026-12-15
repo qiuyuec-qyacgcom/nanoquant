@@ -338,7 +338,7 @@ async fn events(
 ) -> Result<Json<Value>, ApiError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let conn = state.db.lock();
-    if !table_exists(&conn, "engine_events") {
+    if !crate::db::table_exists(&conn, "engine_events") {
         return Ok(Json(json!({"items": Vec::<Value>::new(), "limit": limit})));
     }
     let mut stmt = conn
@@ -476,7 +476,7 @@ pub(crate) fn model_direction_stats(
 async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>, ApiError> {
     let mode = crate::symbols::current_mode(&state.db);
     let conn = state.db.lock();
-    if !table_exists(&conn, "positions") {
+    if !crate::db::table_exists(&conn, "positions") {
         return Ok(Json(json!({
             "mode": mode,
             "samples": 0,
@@ -566,17 +566,6 @@ async fn plan_eval(State(state): State<SignalModelState>) -> Result<Json<Value>,
     })))
 }
 
-/// 表是否存在；只读接口在表尚未建立时返回空结果，而不是 500。
-fn table_exists(conn: &rusqlite::Connection, name: &str) -> bool {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [name],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|value| value != 0)
-    .unwrap_or(false)
-}
-
 /// 本轮模型评估快照：引擎每轮把 `ModelSignalState` 写进 `engine_state`，
 /// 这里原样回放（含每个标的的推理轨迹与交易计划），不做任何计算。
 async fn runtime_state(State(state): State<SignalModelState>) -> Result<Json<Value>, ApiError> {
@@ -614,7 +603,8 @@ async fn runtime_state(State(state): State<SignalModelState>) -> Result<Json<Val
 async fn evolution_state(State(state): State<SignalModelState>) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock();
     let config = evolve::EvolutionConfig::default();
-    if !table_exists(&conn, "model_evolution_state") || !table_exists(&conn, "model_evolution_runs")
+    if !crate::db::table_exists(&conn, "model_evolution_state")
+        || !crate::db::table_exists(&conn, "model_evolution_runs")
     {
         return Ok(Json(json!({
             "available": false,
@@ -1172,10 +1162,10 @@ mod tests {
     #[test]
     fn table_exists_reports_missing_tables_without_error() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        assert!(!table_exists(&conn, "model_evolution_runs"));
+        assert!(!crate::db::table_exists(&conn, "model_evolution_runs"));
         conn.execute_batch("CREATE TABLE model_evolution_runs(id TEXT PRIMARY KEY);")
             .unwrap();
-        assert!(table_exists(&conn, "model_evolution_runs"));
+        assert!(crate::db::table_exists(&conn, "model_evolution_runs"));
     }
 
     #[test]

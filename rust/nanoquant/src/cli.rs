@@ -1547,13 +1547,6 @@ fn set_exchange_credentials(
     ))
 }
 
-fn random_hex(bytes: usize) -> String {
-    use rand::RngCore;
-    let mut buffer = vec![0u8; bytes];
-    rand::rng().fill_bytes(&mut buffer);
-    hex::encode(buffer)
-}
-
 fn reset_password(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let password = match options.password.clone() {
@@ -1574,7 +1567,7 @@ fn reset_password(options: &Options) -> Result<(i32, Value), (i32, String)> {
             out
         }
     };
-    let salt = random_hex(16);
+    let salt = crate::secret::random_hex(16);
     let hash = crate::auth::hash_password(&password, &salt);
     let mut security = db
         .setting("security")
@@ -2121,23 +2114,6 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "live_rows": live.len(),
         }),
     ))
-}
-
-fn json_to_sql(value: &Value) -> rusqlite::types::Value {
-    use rusqlite::types::Value as SqlValue;
-    match value {
-        Value::Null => SqlValue::Null,
-        Value::Bool(flag) => SqlValue::Integer(i64::from(*flag)),
-        Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                SqlValue::Integer(value)
-            } else {
-                SqlValue::Real(number.as_f64().unwrap_or(0.0))
-            }
-        }
-        Value::String(text) => SqlValue::Text(text.clone()),
-        other => SqlValue::Text(serde_json::to_string(other).unwrap_or_default()),
-    }
 }
 
 fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), (i32, String)> {
@@ -3390,7 +3366,7 @@ fn archive_replay(options: &Options) -> Result<(i32, Value), (i32, String)> {
         let sql = format!("INSERT OR REPLACE INTO {table}({names}) VALUES({placeholders})");
         let values: Vec<rusqlite::types::Value> = fields
             .iter()
-            .map(|column| json_to_sql(&object[column.as_str()]))
+            .map(|column| crate::db::json_to_sql(&object[column.as_str()]))
             .collect();
         if conn
             .execute(&sql, rusqlite::params_from_iter(values))

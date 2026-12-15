@@ -398,10 +398,7 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     #[tokio::test]

@@ -742,10 +742,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["error"], "rate_limited");
         assert_eq!(body["limit"], 2);
     }
@@ -835,10 +832,7 @@ mod tests {
         let old_token = issue_token("admin", 8, 7, key, "salt", now).0;
         let response = submit_password_change(state.clone()).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         let reloaded = db.auth_state(key.to_vec(), "salt".into());
         let saved = reloaded.security.lock().unwrap();
         assert_eq!(saved.token_version, 8);

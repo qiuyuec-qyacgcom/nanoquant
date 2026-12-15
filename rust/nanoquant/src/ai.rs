@@ -179,10 +179,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         let items = body["items"].as_array().unwrap();
         assert_eq!(
             items.len(),
@@ -209,10 +206,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["total_30d"]["calls"], 2, "40 天前的调用不进 30 天窗口");
         assert_eq!(body["total_30d"]["calls_24h"], 2);
         assert!(body.get("budget").is_none(), "用量接口不再返回预算字段");

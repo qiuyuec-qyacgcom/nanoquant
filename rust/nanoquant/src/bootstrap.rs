@@ -135,7 +135,7 @@ pub fn initialize(
                 (value, true)
             }
         };
-        let salt = random_hex(16);
+        let salt = crate::secret::random_hex(16);
         let hash = crate::auth::hash_password(&password, &salt);
         security["username"] = json!("admin");
         security["password_hash"] = json!(hash);
@@ -254,12 +254,6 @@ fn random_password() -> String {
     (0..16)
         .map(|_| CHARS[rng.random_range(0..CHARS.len())] as char)
         .collect()
-}
-
-fn random_hex(length: usize) -> String {
-    let mut bytes = vec![0u8; length];
-    rand::rng().fill(&mut bytes[..]);
-    hex::encode(bytes)
 }
 
 #[cfg(test)]

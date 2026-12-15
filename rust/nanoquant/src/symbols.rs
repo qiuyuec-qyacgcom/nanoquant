@@ -1090,10 +1090,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["state"]["status"], "ok");
         assert_eq!(body["state"]["limits"]["maximum"], 20);
         assert_eq!(body["limits"]["maximum"], 20);
@@ -1178,10 +1175,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["scan"]["last_run_ts"], 123);
         assert_eq!(body["scan"]["last_result"]["delete"][0], "AAAUSDT");
         assert_eq!(body["state"]["status"], "ok", "scan 字段不能覆盖既有 state");
@@ -1212,10 +1206,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["scan"]["last_run_ts"], 0, "损坏的时间戳必须回退 0");
         assert!(
             body["scan"]["last_result"].is_null(),
@@ -1303,10 +1294,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["count"], 1);
         assert_eq!(body["items"][0]["symbol"], "BTCUSDT");
         assert_eq!(body["items"][0]["enabled"], true);
@@ -1357,10 +1345,7 @@ mod tests {
             StatusCode::OK,
             "短语忽略大小写，合约名里的分隔符会被去掉"
         );
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["removed"], "BTCUSDT");
         assert_eq!(body["count"], 0);
         let _ = std::fs::remove_file(&path);

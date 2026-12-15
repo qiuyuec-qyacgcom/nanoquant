@@ -255,10 +255,7 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     #[tokio::test]
@@ -385,10 +382,7 @@ mod tests {
             .unwrap();
         let response = routes().with_state(state).oneshot(request).await.unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     #[tokio::test]
@@ -464,10 +458,7 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     fn seed_protect_position(db: &crate::db::Db) {
@@ -596,10 +587,7 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     async fn flatten_request(state: AppState, body: &str) -> (StatusCode, Value) {
@@ -614,10 +602,7 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, crate::test_support::response_json(response).await)
     }
 
     #[tokio::test]

@@ -836,16 +836,6 @@ fn register_symbol_cooldown(
     Ok(())
 }
 
-fn table_exists(tx: &Transaction<'_>, name: &str) -> bool {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [name],
-        |row| row.get::<_, i64>(0),
-    )
-    .unwrap_or(0)
-        != 0
-}
-
 /// 策略级冷却（Freqtrade Protections 风格）：窗口内止损过多或近期平均盈利
 /// 为负时，只锁该策略的新开仓，不影响其他策略与已有仓位。
 ///
@@ -855,7 +845,7 @@ fn register_strategy_cooldown(
     position_id: i64,
     now: i64,
 ) -> Result<(), String> {
-    if !table_exists(tx, "cooldowns") || !table_exists(tx, "trades") {
+    if !crate::db::table_exists(tx, "cooldowns") || !crate::db::table_exists(tx, "trades") {
         return Ok(());
     }
     // 旧库可能还没有 strategy_type 列：没有归因维度就跳过策略级奖罚。
@@ -951,8 +941,8 @@ fn register_strategy_cooldown(
 /// 平仓、手动平仓走 EngineControl，都落在主周期事务之外，回扫永远看不到，
 /// 连亏熔断因此不会触发。
 fn register_global_loss_halt(tx: &Transaction<'_>, now: i64, trade_pnl: f64) -> Result<(), String> {
-    let state_ready = table_exists(tx, "engine_state");
-    let cooldown_ready = table_exists(tx, "cooldowns");
+    let state_ready = crate::db::table_exists(tx, "engine_state");
+    let cooldown_ready = crate::db::table_exists(tx, "cooldowns");
     if !state_ready && !cooldown_ready {
         return Ok(());
     }

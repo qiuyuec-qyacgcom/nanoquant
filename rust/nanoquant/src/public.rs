@@ -790,10 +790,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["site_enabled"], false, "关闭的站点仍应能读到配置");
         assert_eq!(body["site_title"], "维护中");
         assert_eq!(body["mode"], "live");
@@ -836,10 +833,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
                     .await
                     .unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
-                let bytes = axum::body::to_bytes(response.into_body(), 4096)
-                    .await
-                    .unwrap();
-                serde_json::from_slice::<Value>(&bytes).unwrap()
+                crate::test_support::response_json(response).await
             }
         };
         let home = get("/public/overview").await;
@@ -874,10 +868,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         let symbols: Vec<&str> = body["symbols"]
             .as_array()
             .unwrap()
@@ -967,10 +958,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
             .unwrap();
         let response = app.oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(
             body,
             json!({"symbol":"XRPUSDT","interval":"15m","items":[],"empty_pool":true})
@@ -994,10 +982,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(response.into_body(), 4096)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let body = crate::test_support::response_json(response).await;
             assert_eq!(body["symbols"], json!([]));
             assert_eq!(body["tickers"], json!({}));
             if uri.ends_with("batch") {
@@ -1090,10 +1075,7 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["empty"], true, "池为空时不返回任何池外行情");
         assert!(
             body["symbols"].as_array().unwrap().is_empty(),

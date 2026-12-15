@@ -1193,10 +1193,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(
             body["groups"]["strategy"]["meta"]["entry_position_guard_pct"]["visible"],
             json!(true),
@@ -1241,10 +1238,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["items"][0]["group"], "engine", "新的在前");
         assert_eq!(body["items"].as_array().unwrap().len(), 2);
         let _ = std::fs::remove_file(&path);
@@ -1271,10 +1265,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert!(
             body["data"].get("default_leverage").is_none(),
             "已下线的默认杠杆不能被旧客户端写回"
@@ -1310,10 +1301,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["data"]["max_leverage"], 80);
         assert_eq!(body["data"]["min_leverage"], 1, "未改的字段应保留默认值");
         let changed = body["changed"].as_array().unwrap();
@@ -1346,10 +1334,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["data"]["mode"], "demo", "旧库 paper 应迁移为 demo");
         assert_eq!(
             body["data"]["max_symbols_per_cycle"], 12,
@@ -1419,10 +1404,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert!(
             body["detail"].as_str().unwrap().contains("超出取值范围"),
             "{body}"
@@ -1470,10 +1452,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["data"]["max_leverage"], 80, "写入后立即生效");
         let (ts, changes): (i64, String) = db
             .lock()
@@ -1560,10 +1539,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert!(body["data"].get("mode").is_none());
         assert_eq!(body["data"]["timeframe"], "4h");
 
@@ -1595,10 +1571,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["data"]["username"], "root");
         assert_eq!(body["data"]["password_hash"], "hash");
         assert_eq!(body["data"]["token_version"], 7);

@@ -600,10 +600,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["connected"], false, "没有订阅时上游不会连");
         assert_eq!(body["state"], "idle", "空闲不是故障，前端要明确区分");
         assert_eq!(body["clients"], 0);

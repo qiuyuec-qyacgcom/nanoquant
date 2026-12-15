@@ -808,10 +808,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         assert_eq!(body["ok"], true);
         assert_eq!(body["kernel"], "rust");
         assert_eq!(body["name"], "NanoQuant");
@@ -943,10 +940,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let text = std::str::from_utf8(&body).unwrap();
+            let text = crate::test_support::response_text(response).await;
             assert!(text.contains("nanoquant_up 1"));
             assert_eq!(
                 text.contains("nanoquant_account_equity_usdt 42.5"),
@@ -986,10 +980,7 @@ mod tests {
             StatusCode::NOT_IMPLEMENTED,
             "未迁移接口不能退化成 404"
         );
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body = crate::test_support::response_json(response).await;
         let detail = body["detail"].as_str().unwrap_or_default();
         assert!(
             detail.contains("engine/cycle-now"),

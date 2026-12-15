@@ -86,12 +86,20 @@ pub(crate) fn temp_db(path: &Path, sql: &str) -> crate::db::Db {
     crate::db::Db::open(path.to_str().unwrap()).unwrap()
 }
 
-/// 读取响应 JSON；解析失败返回 Null，与现有测试辅助保持一致。
+/// 读取响应 JSON；解析失败直接 panic（接口响应必须是合法 JSON）。
 pub(crate) async fn response_json(response: axum::response::Response) -> Value {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// 读取响应文本；用于非 JSON 响应（指标文本等）。
+pub(crate) async fn response_text(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// 发出一个测试请求并返回状态码与 JSON 响应体。

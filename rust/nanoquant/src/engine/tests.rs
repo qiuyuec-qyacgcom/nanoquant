@@ -225,12 +225,7 @@ async fn execution_without_kernel_returns_nulls_instead_of_zeroes() {
         )
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let body: Value = crate::test_support::response_json(response).await;
     assert_eq!(body["count"], 0);
     assert!(
         body["latency_ms"]["p50"].is_null(),
@@ -343,12 +338,7 @@ async fn engine_stats_cover_only_the_current_mode() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let body: Value = crate::test_support::response_json(response).await;
     assert_eq!(body["trades"], 2);
     assert_eq!(body["wins"], 1);
     assert_eq!(body["losses"], 1);
@@ -403,10 +393,7 @@ async fn stale_venue_snapshot_falls_back_to_estimate_and_skips_closed() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "已平仓位不应出现");
     assert_eq!(
@@ -459,10 +446,7 @@ async fn orders_only_list_entries_scoped_to_current_mode_newest_first() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "实盘订单与保护单不应出现在开仓流水");
     assert_eq!(items[0]["ts"], 300, "应按时间倒序");
@@ -509,10 +493,7 @@ async fn decisions_join_orders_positions_and_trades_by_decision_id() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     assert_eq!(
         body["count"], 1,
         "没有 decision_id 的旧订单不进入读模型: {body}"
@@ -565,10 +546,7 @@ async fn trades_stay_in_current_mode_and_stats_ignore_the_other() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "实盘成交不能混进模拟盘");
     assert_eq!(items[0]["closed_at"], 2100, "应按平仓时间倒序");
@@ -606,10 +584,7 @@ async fn signals_tolerates_null_features_on_legacy_rows() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 3, "旧行 NULL features 不能丢行或 panic");
     let legacy = items.iter().find(|item| item["id"] == 4).unwrap();
@@ -631,10 +606,7 @@ async fn signals_summary_weights_repeats_and_filters_decision() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     assert_eq!(
         body["items"].as_array().unwrap().len(),
         1,
@@ -669,10 +641,7 @@ async fn equity_points_are_oldest_first_and_scoped_to_mode() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::test_support::response_json(response).await;
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "实盘采样点不应出现");
     assert!(
