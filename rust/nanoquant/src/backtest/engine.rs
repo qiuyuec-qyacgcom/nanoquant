@@ -53,6 +53,12 @@ struct Position {
     partial_taken: bool,
     /// 初始下单数量：分批止盈后仓位会变小，成交记录仍按初始量报。
     initial_qty: f64,
+    /// 参考入场价（未含滑点与点差）：用于把执行成本从策略边际里拆出来。
+    entry_ref: f64,
+    /// 分批止盈那一腿的参考价毛利（USDT）：按参考价计算的价格变动。
+    partial_gross_ref: f64,
+    /// 分批止盈那一腿的成交价毛利（USDT）：与参考价口径之差即该腿的执行成本。
+    partial_gross_fill: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -540,6 +546,8 @@ fn run_once(
             } else {
                 config.costs.clone()
             };
+            // 参考价：未含滑点与点差的成交基准价（用于成本三段归因）。
+            let opening_price_ref = bar.open;
             let opening_price = match config.execution.mode {
                 ExecutionMode::NextOpen | ExecutionMode::CheatOnOpen => {
                     costs::fill_price(bar.open, side, true, &bar_costs)
@@ -682,6 +690,9 @@ fn run_once(
                     partial_fee: 0.0,
                     partial_taken: false,
                     initial_qty: qty,
+                    entry_ref: opening_price_ref,
+                    partial_gross_ref: 0.0,
+                    partial_gross_fill: 0.0,
                 },
             );
         }
@@ -724,6 +735,11 @@ fn run_once(
                     let fee = costs::fee(partial_qty * price, config.costs.taker_bps);
                     position.realized_pnl += gross - fee;
                     position.partial_fee += fee;
+                    // 分批腿的参考价毛利（bar.close 即该腿的参考价）。
+                    position.partial_gross_ref +=
+                        (bar.close - position.entry_ref) * partial_qty * position.side.sign();
+                    position.partial_gross_fill +=
+                        (price - position.entry_ref) * partial_qty * position.side.sign();
                     position.qty = (position.qty - partial_qty).max(0.0);
                     position.partial_taken = true;
                     wallet += gross - fee;
@@ -922,7 +938,7 @@ fn run_once(
         }
     }
 
-    let metrics = metrics::compute(
+    let mut metrics = metrics::compute(
         &equity_curve,
         &trades,
         timeline[0],
@@ -930,6 +946,50 @@ fn run_once(
         config.initial_equity,
         config.trials,
     );
+    // 成本三段归因：策略边际 / 执行成本（滑点+点差）/ 手续费 / 资金费。
+    // 恒等式：净 ROI = 策略边际 - 执行成本 - 手续费 - 资金费。
+    if let Some(object) = metrics.as_object_mut() {
+        let notional: f64 = trades.iter().map(|trade| trade.notional).sum();
+        // 统一按 USDT 聚合再折成 ROI%：各段分母一致，恒等式才精确成立。
+        let gross: f64 = trades
+            .iter()
+            .map(|trade| trade.gross_roi_pct / 100.0 * trade.notional)
+            .sum();
+        let execution: f64 = trades
+            .iter()
+            .map(|trade| trade.execution_cost_roi_pct / 100.0 * trade.notional)
+            .sum();
+        let fees_usdt: f64 = trades.iter().map(|trade| trade.fees).sum();
+        let funding_usdt: f64 = trades.iter().map(|trade| trade.funding).sum();
+        let net: f64 = trades
+            .iter()
+            .map(|trade| trade.roi_pct / 100.0 * trade.notional)
+            .sum();
+        let to_roi = |value: f64| {
+            if notional > 0.0 {
+                value / notional * 100.0
+            } else {
+                0.0
+            }
+        };
+        object.insert(
+            "cost_attribution".to_string(),
+            serde_json::json!({
+                "trades": trades.len(),
+                "gross_edge_roi_pct": to_roi(gross),
+                "execution_cost_roi_pct": to_roi(execution),
+                "fees_roi_pct": to_roi(fees_usdt),
+                "funding_roi_pct": to_roi(funding_usdt),
+                "net_roi_pct": to_roi(net),
+                "gross_edge_usdt": gross,
+                "execution_cost_usdt": execution,
+                "fees_usdt": fees_usdt,
+                "funding_usdt": funding_usdt,
+                "net_usdt": net,
+                "notional_usdt": notional,
+            }),
+        );
+    }
     Ok(RunResult {
         data_hash,
         model_version: config.model_version.clone(),
@@ -1009,6 +1069,12 @@ fn settle(
     let exit_price = costs::fill_price(price, position.side, false, &config.costs);
     let exit_fee = costs::fee(position.qty * exit_price, config.costs.taker_bps);
     let gross = (exit_price - position.entry) * position.qty * position.side.sign();
+    // 参考价口径：成交参考价（未含滑点与点差）的价格变动 = 策略边际。
+    let gross_ref = (price - position.entry_ref) * position.qty * position.side.sign()
+        + position.partial_gross_ref;
+    // 成交价口径要含分批腿，否则分批腿的毛利会被算成执行成本。
+    let gross_fill_total = gross + position.partial_gross_fill;
+    let execution_cost = gross_ref - gross_fill_total;
     // 分批止盈那一腿的现金已经落袋，不能在最终成交里重复算。
     let pnl = gross - position.entry_fee - exit_fee - position.funding + position.realized_pnl;
     let mfe_pct =
@@ -1040,6 +1106,16 @@ fn settle(
         },
         fees: position.entry_fee + exit_fee + position.partial_fee,
         funding: position.funding,
+        gross_roi_pct: if position.notional > 0.0 {
+            gross_ref / position.notional * 100.0
+        } else {
+            0.0
+        },
+        execution_cost_roi_pct: if position.notional > 0.0 {
+            execution_cost / position.notional * 100.0
+        } else {
+            0.0
+        },
         bars,
         exit_reason: reason.into(),
         stop_pct: position.stop_pct,
@@ -1162,6 +1238,9 @@ fn maybe_open_hedge(
         partial_fee: 0.0,
         partial_taken: false,
         initial_qty: qty,
+        entry_ref: entry_price,
+        partial_gross_ref: 0.0,
+        partial_gross_fill: 0.0,
     })
 }
 /// 接近止损时开反向对冲腿；返回新仓位（手续费由调用方扣减）。
@@ -1275,6 +1354,9 @@ fn maybe_open_loss_hedge(
         partial_fee: 0.0,
         partial_taken: false,
         initial_qty: qty,
+        entry_ref: entry_price,
+        partial_gross_ref: 0.0,
+        partial_gross_fill: 0.0,
     })
 }
 
@@ -1359,6 +1441,30 @@ mod tests {
             costs: Costs::default(),
             ..RunConfig::default()
         }
+    }
+
+    #[test]
+    fn cost_attribution_identity_holds() {
+        // 恒等式：净 ROI = 策略边际 - 执行成本 - 手续费 - 资金费。
+        let data = dataset();
+        let result = run(&data, &config()).unwrap();
+        let attribution = &result.metrics["cost_attribution"];
+        let gross = attribution["gross_edge_roi_pct"].as_f64().unwrap();
+        let execution = attribution["execution_cost_roi_pct"].as_f64().unwrap();
+        let fees = attribution["fees_roi_pct"].as_f64().unwrap();
+        let funding = attribution["funding_roi_pct"].as_f64().unwrap();
+        let net = attribution["net_roi_pct"].as_f64().unwrap();
+        assert!(
+            (gross - execution - fees - funding - net).abs() < 1e-6,
+            "成本归因不闭合: {} - {} - {} - {} != {}",
+            gross,
+            execution,
+            fees,
+            funding,
+            net
+        );
+        assert!(execution >= 0.0, "执行成本不应为负: {}", execution);
+        assert!(fees >= 0.0, "手续费不应为负: {}", fees);
     }
 
     #[test]
@@ -1484,6 +1590,9 @@ mod tests {
             partial_fee: 0.0,
             partial_taken: false,
             initial_qty: 1.0,
+            entry_ref: 100.0,
+            partial_gross_ref: 0.0,
+            partial_gross_fill: 0.0,
         }
     }
 

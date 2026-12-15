@@ -417,6 +417,13 @@ pub struct Trade {
     pub roi_pct: f64,
     pub fees: f64,
     pub funding: f64,
+    /// 策略边际（ROI 百分数）：按**参考价**（未含滑点与点差）计算的价格变动。
+    /// 与 `roi_pct` 的差额 = 执行成本（滑点 + 点差）+ 手续费 + 资金费。
+    #[serde(default)]
+    pub gross_roi_pct: f64,
+    /// 执行成本（滑点 + 点差，ROI 百分数）：成交价与参考价之间的逆向差。
+    #[serde(default)]
+    pub execution_cost_roi_pct: f64,
     pub bars: usize,
     pub exit_reason: String,
     pub stop_pct: f64,

@@ -390,6 +390,8 @@ mod tests {
             roi_pct: pnl,
             fees: 0.0,
             funding: 0.0,
+            gross_roi_pct: 0.0,
+            execution_cost_roi_pct: 0.0,
             bars: 1,
             exit_reason: "test".into(),
             stop_pct: 1.0,
