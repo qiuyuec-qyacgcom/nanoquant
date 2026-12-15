@@ -13,6 +13,7 @@ export function resultCount(value: unknown): number {
 export interface ScanCounts {
   scanned: number
   candidates: number
+  added: number
   deleted: number
   kept: number
   skipped: number
@@ -32,9 +33,39 @@ export function scanCounts(lastResult: unknown): ScanCounts {
   return {
     scanned: resultCount(result.scanned),
     candidates: resultCount(result.candidates),
+    added: resultCount(result.add),
     deleted: resultCount(result.delete),
     kept: resultCount(result.keep),
     skipped: resultCount(result.delete_skipped) + resultCount(result.add_skipped),
+  }
+}
+
+export interface ScanFreshness {
+  text: string
+  ageText: string
+  overdue: boolean
+}
+
+/** 上次扫描是否超过配置周期；超过后页面不能再把旧结果当现状展示。 */
+export function scanFreshness(
+  lastRunTs: number,
+  intervalHours: number,
+  nowSec: number = Date.now() / 1000,
+): ScanFreshness {
+  if (!lastRunTs || !Number.isFinite(lastRunTs)) {
+    return { text: '尚未扫描', ageText: '', overdue: false }
+  }
+  const diff = Math.max(0, Math.floor(nowSec - lastRunTs))
+  let ageText: string
+  if (diff < 60) ageText = '刚刚'
+  else if (diff < 3600) ageText = `${Math.floor(diff / 60)} 分钟前`
+  else if (diff < 86400) ageText = `${Math.floor(diff / 3600)} 小时前`
+  else ageText = `${Math.floor(diff / 86400)} 天前`
+  const intervalSec = Math.max(1, Number(intervalHours) || 3) * 3600
+  return {
+    text: `上次扫描（${ageText}）`,
+    ageText,
+    overdue: diff > intervalSec,
   }
 }
 

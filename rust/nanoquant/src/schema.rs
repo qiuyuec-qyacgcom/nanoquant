@@ -152,6 +152,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         crate::shadow_backtest::ensure_table(conn)?;
         crate::loss_signature::ensure_tables(conn)?;
         crate::strategy_eval::ensure_tables(conn)?;
+        crate::news::ensure_clean_data(conn)?;
 
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;

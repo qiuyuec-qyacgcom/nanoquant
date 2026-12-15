@@ -712,9 +712,11 @@ fn mode_from_conn(conn: &rusqlite::Connection) -> String {
 }
 
 async fn list_symbols(State(db): State<Db>) -> Json<Value> {
-    let (items, maximum, scan_last, scan_result) = {
+    let (items, maximum, scan_last, scan_result, scan_interval) = {
         let conn = db.lock();
-        pool_snapshot(&conn).expect("symbols snapshot")
+        let (items, maximum, scan_last, scan_result) =
+            pool_snapshot(&conn).expect("symbols snapshot");
+        (items, maximum, scan_last, scan_result, scan_interval_hours(&conn))
     };
     let symbols: Vec<Value> = items.iter().map(|item| item["symbol"].clone()).collect();
     json!({
@@ -730,6 +732,7 @@ async fn list_symbols(State(db): State<Db>) -> Json<Value> {
         "scan": {
             "last_run_ts": scan_last,
             "last_result": scan_result,
+            "interval_hours": scan_interval,
         },
         "limits": {"minimum": 0, "maximum": maximum, "update_interval_hint": "每次保存即时生效"},
     })
@@ -775,6 +778,20 @@ fn read_symbols_from(conn: &Connection) -> Result<Vec<Value>, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("读取标的池失败: {error}"))?;
     Ok(rows)
+}
+
+/// 换池周期（小时），用于前端判断「上次扫描」是否已过期。
+fn scan_interval_hours(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key='symbol_scan'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    .and_then(|value| value["interval_hours"].as_i64())
+    .unwrap_or(3)
+    .clamp(1, 24)
 }
 
 /// 列表页的一次性快照：同一把连接锁内读取标的、池上限与换池状态。

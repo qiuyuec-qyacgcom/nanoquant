@@ -11,7 +11,7 @@ import { http } from '../api/client'
 import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
 import { fmt, timeStr } from '../utils/format'
-import { deleteReason, keepRest, resultCount, scanCounts, skippedText } from '../utils/symbolScan'
+import { deleteReason, keepRest, resultCount, scanCounts, scanFreshness, skippedText } from '../utils/symbolScan'
 
 interface PoolRow {
   symbol: string
@@ -68,6 +68,7 @@ const deleteError = ref('')
 const deleting = ref(false)
 
 const scan = ref<ScanState | null>(null)
+const scanIntervalHours = ref(3)
 const scanning = ref(false)
 const scanPlan = ref<any | null>(null)
 const showScanPlan = ref(false)
@@ -79,6 +80,7 @@ const full = computed(() => count.value >= limits.maximum)
 const lastScan = computed(() => scanCounts(scan.value?.last_result))
 /** 后端首次启用只写时间基线、last_result 为 null，此时尚未真正扫描过。 */
 const hasScanResult = computed(() => scan.value?.last_result != null)
+const scanFresh = computed(() => scanFreshness(scan.value?.last_run_ts || 0, scanIntervalHours.value))
 const planKeepRest = computed(() =>
   keepRest(scanPlan.value?.keep, scanPlan.value?.held, scanPlan.value?.suspended),
 )
@@ -108,6 +110,7 @@ async function loadPool() {
     state.status = res.state?.status || ''
     state.detail = res.state?.detail || ''
     scan.value = res.scan || null
+    scanIntervalHours.value = Number(res.scan?.interval_hours || 3)
     envLabel.value = app.status?.env_label || ''
     scanError.value = ''
   } catch (err: any) {
@@ -357,7 +360,10 @@ onMounted(loadPool)
           <span class="scan-meta">
             <template v-if="hasScanResult">
               上次扫描：{{ scan?.last_run_ts ? timeStr(scan.last_run_ts, false) : '时间未知' }}
-              · 扫描 {{ lastScan.scanned }} 个 · 候选 {{ lastScan.candidates }} 个 · 替换
+              <span v-if="scan?.last_run_ts" :class="scanFresh.overdue ? 'down' : ''">
+                （{{ scanFresh.ageText }}<template v-if="scanFresh.overdue"> · 已超过 {{ scanIntervalHours }} 小时周期</template>）
+              </span>
+              · 扫描 {{ lastScan.scanned }} 个 · 候选 {{ lastScan.candidates }} 个 · 新增 {{ lastScan.added }} 个 · 替换
               {{ lastScan.deleted }} 个 · 跳过 {{ lastScan.skipped }} 个 · 保留 {{ lastScan.kept }} 个（含持仓/休市）
             </template>
             <template v-else>尚未扫描（等待首轮）</template>
@@ -367,6 +373,11 @@ onMounted(loadPool)
           <button class="btn btn-sm" :disabled="scanning" @click="runScan(false)">
             {{ scanning ? '扫描中…' : '立即扫描' }}
           </button>
+        </div>
+      </div>
+      <div v-if="hasScanResult && scanFresh.overdue" class="panel-body" style="padding-bottom: 0">
+        <div class="note warn">
+          上次扫描已超过配置周期（{{ scanIntervalHours }} 小时）：当前展示的是历史扫描结果，不代表最新候选；可等待下一轮自动扫描或点「立即扫描」。
         </div>
       </div>
       <div class="panel-body flush table-scroll" style="max-height: 520px">

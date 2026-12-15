@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod store;
+pub mod text;
 
 use std::time::Duration;
 
@@ -205,7 +206,7 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock();
-    let items = store::query(
+    let items = store::query_grouped(
         &conn,
         &QueryFilter {
             limit: query.limit.unwrap_or(60),
@@ -218,7 +219,11 @@ async fn list(
         },
     )
     .map_err(internal)?;
-    let next_before_id = items.last().and_then(|item| item["id"].as_i64());
+    let next_before_id = items.last().and_then(|item| {
+        item["min_id"]
+            .as_i64()
+            .or_else(|| item["id"].as_i64())
+    });
     Ok(Json(
         json!({"items": items, "next_before_id": next_before_id}),
     ))
@@ -806,6 +811,30 @@ pub(crate) fn digest_rows(db: &Db, symbol: Option<&str>, limit: i64) -> Vec<Valu
     store::digest_rows(&conn, symbol, limit).unwrap_or_default()
 }
 
+/// 启动迁移：清洗历史资讯乱码，并为缺失 symbols 的消息补推断交易对（只执行一次）。
+pub(crate) fn ensure_clean_data(conn: &rusqlite::Connection) -> Result<(), String> {
+    let done = conn
+        .query_row(
+            "SELECT 1 FROM engine_state WHERE key='migration.news_clean_v1'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    store::backfill_clean(conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
+         VALUES('migration.news_clean_v1','done',?1)",
+        [crate::now()],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// 前台首页/公开资讯用：36 小时情绪概览；表缺失时返回零值。
 pub(crate) fn public_overview(db: &Db) -> Value {
     let empty = json!({
@@ -816,6 +845,7 @@ pub(crate) fn public_overview(db: &Db) -> Value {
         "sentiment": {"up": 0, "down": 0, "neutral": 0},
         "sentiment_index": 0.0,
         "top_symbols": [],
+        "window_end": ((crate::now() + 59) / 60) * 60,
     });
     let Ok(conn) = db.read() else {
         return empty;
@@ -828,7 +858,7 @@ pub(crate) fn public_items(db: &Db, limit: i64, source: &str) -> Vec<Value> {
     let Ok(conn) = db.read() else {
         return Vec::new();
     };
-    store::query(
+    store::query_grouped(
         &conn,
         &QueryFilter {
             limit,

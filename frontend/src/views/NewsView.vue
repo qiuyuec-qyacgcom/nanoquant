@@ -4,6 +4,8 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client'
+import { timeStr } from '../utils/format'
+import { sanitizeNewsText, sentimentBreakdown, sentimentClass, sentimentLabel } from '../utils/news'
 import type {
   NewsDigest,
   NewsEvent,
@@ -43,16 +45,8 @@ function goPage(next: number) {
   page.value = Math.min(Math.max(1, next), pageCount.value)
 }
 
-function sentimentLabel(value: string): string {
-  if (value === 'up') return '利好'
-  if (value === 'down') return '利空'
-  return '中性'
-}
-
-function sentimentClass(value: string): string {
-  if (value === 'up') return 'tag tag-long'
-  if (value === 'down') return 'tag tag-short'
-  return 'tag tag-dim'
+function clean(value?: string | null): string {
+  return sanitizeNewsText(value || '')
 }
 
 const newsTimeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -213,7 +207,7 @@ onBeforeUnmount(() => {
       <div class="kpi">
         <div class="kpi-label">利好消息</div>
         <div class="kpi-value up">{{ up }}</div>
-        <div class="kpi-foot">窗口 24h · 按情绪分类</div>
+        <div class="kpi-foot">窗口 24h · 截至 {{ overview?.window_end ? timeStr(overview.window_end, false) : '--' }}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">利空消息</div>
@@ -236,6 +230,7 @@ onBeforeUnmount(() => {
       <div class="panel-hd">
         <span class="panel-title">最新资讯</span>
         <span class="tag tag-dim">REST + SSE</span>
+        <span class="tag tag-dim" title="同一事件的多来源报道合并为一行，情绪按来源多数票聚合">同事件已合并</span>
         <div class="spacer" />
         <span class="muted" style="font-size: 11px">共 {{ items.length }} 条 · 每页 {{ PAGE_SIZE }} 条</span>
       </div>
@@ -255,9 +250,12 @@ onBeforeUnmount(() => {
               <td class="muted mono" style="font-size: 11px">{{ displayTime(item) }}</td>
               <td><span :class="sentimentClass(item.sentiment)">{{ sentimentLabel(item.sentiment) }}</span></td>
               <td>
-                <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer" class="mono">{{ item.title }}</a>
-                <b v-else>{{ item.title }}</b>
-                <div v-if="item.summary" class="muted" style="font-size: 11px; margin-top: 3px">{{ item.summary }}</div>
+                <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer" class="mono">{{ clean(item.title) }}</a>
+                <b v-else>{{ clean(item.title) }}</b>
+                <div v-if="item.summary" class="muted" style="font-size: 11px; margin-top: 3px">{{ clean(item.summary) }}</div>
+                <div v-if="sentimentBreakdown(item.sentiment_counts)" class="muted" style="font-size: 10px; margin-top: 3px">
+                  来源情绪：{{ sentimentBreakdown(item.sentiment_counts) }}
+                </div>
                 <button
                   v-if="item.event"
                   class="btn"
@@ -284,13 +282,13 @@ onBeforeUnmount(() => {
 
     <div v-if="selected" class="panel">
       <div class="panel-hd">
-        <span class="panel-title">事件 #{{ selected.id }} · {{ selected.title }}</span>
+        <span class="panel-title">事件 #{{ selected.id }} · {{ clean(selected.title) }}</span>
         <div class="spacer" />
         <button class="btn" @click="selected = null">关闭</button>
       </div>
       <div class="panel-body">
         <div class="muted" style="font-size: 11px; margin-bottom: 8px">
-          {{ selected.sources }} 个来源 · {{ selected.messages }} 条报道
+          {{ selected.sources }} 个来源 · {{ selected.messages }} 条报道；列表按事件聚合展示，以下保留各来源原始标签
         </div>
         <div v-for="item in selected.items" :key="item.id" class="stack" style="gap: 3px; padding: 6px 0; border-bottom: 1px solid var(--line)">
           <div class="row" style="gap: 6px">
@@ -298,9 +296,9 @@ onBeforeUnmount(() => {
             <span class="muted mono" style="font-size: 11px">{{ item.source?.name || item.source?.id }}</span>
             <span class="muted mono" style="font-size: 11px">{{ displayTime(item) }}</span>
           </div>
-          <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer">{{ item.title }}</a>
-          <b v-else>{{ item.title }}</b>
-          <div class="muted" style="font-size: 11.5px">{{ item.summary }}</div>
+          <a v-if="item.url" :href="item.url" target="_blank" rel="noreferrer">{{ clean(item.title) }}</a>
+          <b v-else>{{ clean(item.title) }}</b>
+          <div class="muted" style="font-size: 11.5px">{{ clean(item.summary) }}</div>
         </div>
       </div>
     </div>

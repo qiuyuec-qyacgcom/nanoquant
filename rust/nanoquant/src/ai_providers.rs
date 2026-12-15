@@ -497,12 +497,41 @@ async fn list_providers(State(state): State<AiState>) -> Json<Value> {
         })
         .collect();
     let cfg = ai_client::read_ai_config_conn(&conn);
+    // 当前生效模型：配置的 provider/model 不可用时，与 provider_chain 一样回落到首个启用供应商/首个模型。
+    let rows = load_providers(&conn);
+    let effective_provider = rows
+        .iter()
+        .find(|row| row.id == cfg.provider_id && row.enabled)
+        .or_else(|| rows.iter().find(|row| row.enabled));
+    let (provider_id, provider_name, model_id, model_name) = match effective_provider {
+        Some(provider) => {
+            let selected = selected_model(&conn, provider.id, cfg.model_id);
+            (
+                provider.id,
+                provider.name.clone(),
+                selected.as_ref().map(|row| row.id).unwrap_or(0),
+                selected
+                    .as_ref()
+                    .map(|row| row.model.clone())
+                    .unwrap_or_else(|| provider.model.clone()),
+            )
+        }
+        None => (
+            cfg.provider_id,
+            String::new(),
+            cfg.model_id,
+            String::new(),
+        ),
+    };
     json!({
         "items": items,
         "active": {
-
-            "provider_id": cfg.provider_id,
-            "model_id": cfg.model_id,
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "provider_name": provider_name,
+            "model": model_name,
+            "configured_provider_id": cfg.provider_id,
+            "configured_model_id": cfg.model_id,
             "fallbacks": cfg.fallback_provider_ids,
             "enabled": cfg.enabled,
         }
@@ -633,6 +662,7 @@ async fn create_provider(
     )
     .map_err(|error| bad_request(format!("写入模型配置失败: {error}")))?;
     let provider_id = conn.last_insert_rowid();
+    let mut model_id = 0_i64;
     if !body.model.trim().is_empty() {
         conn.execute(
             "INSERT OR IGNORE INTO ai_models(provider_id,model,temperature,max_tokens,reasoning_effort,timeout_sec,created_at,updated_at) \
@@ -649,15 +679,25 @@ async fn create_provider(
             ),
         )
         .map_err(|error| bad_request(format!("写入模型失败: {error}")))?;
+        model_id = conn
+            .query_row(
+                "SELECT id FROM ai_models WHERE provider_id=?1 AND model=?2",
+                (provider_id, body.model.trim()),
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
     }
     if body.enabled {
-        // 供应商单活：启用新供应商时关闭其余供应商，并把它设为当前供应商。
+        // 供应商单活：启用新供应商时关闭其余供应商，并把它设为当前供应商与当前模型。
         conn.execute(
             "UPDATE ai_providers SET enabled=0 WHERE id<>?1",
             [provider_id],
         )
         .map_err(|error| bad_request(format!("关闭其他供应商失败: {error}")))?;
-        update_ai_group(&conn, json!({"provider_id": provider_id}));
+        update_ai_group(
+            &conn,
+            json!({"provider_id": provider_id, "model_id": model_id}),
+        );
     }
     tracing::info!(provider_id, %name, "新增 AI 模型配置");
     Ok(json!({ "ok": true, "id": provider_id }).into())
@@ -1120,6 +1160,10 @@ async fn add_provider_model(
     )
     .map_err(|error| bad_request(format!("添加模型失败: {error}")))?;
     let id = conn.last_insert_rowid();
+    let cfg = ai_client::read_ai_config_conn(&conn);
+    if cfg.model_id == 0 && (cfg.provider_id == 0 || cfg.provider_id == provider_id) {
+        update_ai_group(&conn, json!({"model_id": id}));
+    }
     let row = load_model(&conn, id).ok_or_else(not_found)?;
     Ok(json!({"ok": true, "model": serialize_model(&row)}).into())
 }
@@ -1178,14 +1222,21 @@ async fn delete_model(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let conn = state.db.lock();
-    if load_model(&conn, id).is_none() {
+    let Some(row) = load_model(&conn, id) else {
         return Err((StatusCode::NOT_FOUND, Json(json!({"detail": "模型不存在"}))));
-    }
+    };
     conn.execute("DELETE FROM ai_models WHERE id=?1", [id])
         .map_err(|error| bad_request(format!("删除模型失败: {error}")))?;
     let cfg = ai_client::read_ai_config_conn(&conn);
     if cfg.model_id == id {
-        update_ai_group(&conn, json!({"model_id": 0}));
+        let next_model: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM ai_models WHERE provider_id=?1 ORDER BY id ASC LIMIT 1",
+                [row.provider_id],
+                |r| r.get(0),
+            )
+            .ok();
+        update_ai_group(&conn, json!({"model_id": next_model.unwrap_or(0)}));
     }
     Ok(json!({"ok": true}).into())
 }

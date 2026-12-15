@@ -64,6 +64,141 @@ async fn logs(State(db): State<Db>, Query(q): Query<LogsQuery>) -> Json<Value> {
     json!({ "items": items }).into()
 }
 
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn percentile_ms(sorted: &[i64], p: f64) -> Option<i64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len()) - 1;
+    Some(sorted[rank])
+}
+
+fn latency_summary(values: &mut [i64]) -> Value {
+    if values.is_empty() {
+        return json!({"samples": 0, "p50_ms": null, "p95_ms": null, "p99_ms": null, "max_ms": null});
+    }
+    values.sort_unstable();
+    json!({
+        "samples": values.len(),
+        "p50_ms": percentile_ms(values, 0.50),
+        "p95_ms": percentile_ms(values, 0.95),
+        "p99_ms": percentile_ms(values, 0.99),
+        "max_ms": values.last().copied(),
+    })
+}
+
+/// 失败原因归类：只用于聚合展示，保留原始 error 字段在调用日志里。
+fn classify_error(error: &str) -> &'static str {
+    let lower = error.to_lowercase();
+    if lower.contains("timeout") || lower.contains("timed out") || error.contains("超时") {
+        "超时"
+    } else if lower.contains("finish_reason=length")
+        || lower.contains("max_tokens")
+        || error.contains("截断")
+    {
+        "输出截断"
+    } else if lower.contains("429") || lower.contains("rate limit") || error.contains("限流") {
+        "限流"
+    } else if lower.contains("json") || lower.contains("parse") || error.contains("解析") || error.contains("无效") {
+        "响应解析失败"
+    } else if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || error.contains("鉴权")
+        || error.contains("key")
+    {
+        "鉴权失败"
+    } else if lower.contains("network")
+        || lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("error sending request")
+    {
+        "网络错误"
+    } else if error.trim().is_empty() {
+        "未知"
+    } else {
+        "其他"
+    }
+}
+
+#[derive(Default)]
+struct UsageBucket {
+    calls: i64,
+    ok: i64,
+    errors: i64,
+    tokens: i64,
+    latencies: Vec<i64>,
+}
+
+impl UsageBucket {
+    fn record(&mut self, ok: bool, latency_ms: i64, tokens: i64) {
+        self.calls += 1;
+        self.tokens += tokens;
+        if ok {
+            self.ok += 1;
+        } else {
+            self.errors += 1;
+        }
+        if latency_ms > 0 {
+            self.latencies.push(latency_ms);
+        }
+    }
+
+    fn failure_rate_pct(&self) -> f64 {
+        if self.calls > 0 {
+            round2(self.errors as f64 / self.calls as f64 * 100.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut latencies = self.latencies.clone();
+        json!({
+            "calls": self.calls,
+            "ok": self.ok,
+            "errors": self.errors,
+            "failure_rate_pct": self.failure_rate_pct(),
+            "tokens": self.tokens,
+            "latency_ms": latency_summary(&mut latencies),
+        })
+    }
+}
+
+/// 供系统诊断复用的近期调用健康摘要。
+pub(crate) fn health_summary(conn: &rusqlite::Connection, since: i64) -> Value {
+    let Ok(mut stmt) = conn.prepare("SELECT ok, latency_ms FROM ai_call_logs WHERE ts >= ?1")
+    else {
+        return json!({"calls": 0, "failures": 0, "failure_rate_pct": 0.0, "latency_ms": latency_summary(&mut Vec::new())});
+    };
+    let Ok(rows) = stmt.query_map([since], |row| {
+        Ok((row.get::<_, i64>(0)? != 0, row.get::<_, i64>(1)?))
+    }) else {
+        return json!({"calls": 0, "failures": 0, "failure_rate_pct": 0.0, "latency_ms": latency_summary(&mut Vec::new())});
+    };
+    let mut calls = 0_i64;
+    let mut failures = 0_i64;
+    let mut latencies = Vec::new();
+    for (ok, latency_ms) in rows.flatten() {
+        calls += 1;
+        if !ok {
+            failures += 1;
+        }
+        if latency_ms > 0 {
+            latencies.push(latency_ms);
+        }
+    }
+    json!({
+        "calls": calls,
+        "failures": failures,
+        "failure_rate_pct": if calls > 0 { round2(failures as f64 / calls as f64 * 100.0) } else { 0.0 },
+        "latency_ms": latency_summary(&mut latencies),
+    })
+}
+
 async fn usage(State(db): State<Db>) -> Json<Value> {
     let now = crate::now();
     let since_30d = now - 30 * 86400;
@@ -72,17 +207,31 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
         return json!({
             "by_day": [],
             "by_provider": [],
+            "by_purpose": [],
+            "error_breakdown": [],
             "total_30d": {"calls": 0, "calls_24h": 0},
             "error": "数据库不可用",
         })
         .into();
     };
     let mut stmt = conn
-        .prepare("SELECT ts, provider, ok, prompt_tokens, completion_tokens FROM ai_call_logs WHERE ts >= ?1")
+        .prepare(
+            "SELECT ts, provider, purpose, ok, latency_ms, prompt_tokens, completion_tokens, error \
+             FROM ai_call_logs WHERE ts >= ?1",
+        )
         .expect("prepare usage");
-    let rows: Vec<(i64, String, i64, i64, i64)> = stmt
+    let rows: Vec<(i64, String, String, i64, i64, i64, i64, String)> = stmt
         .query_map([since_30d], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
         })
         .expect("query usage")
         .collect::<Result<_, _>>()
@@ -90,24 +239,53 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
 
     let mut by_day: std::collections::BTreeMap<String, (i64, i64, i64)> =
         std::collections::BTreeMap::new();
-    let mut by_provider: std::collections::BTreeMap<String, (i64, i64, i64)> =
+    let mut by_provider: std::collections::BTreeMap<String, UsageBucket> =
         std::collections::BTreeMap::new();
+    let mut by_purpose: std::collections::BTreeMap<String, UsageBucket> =
+        std::collections::BTreeMap::new();
+    let mut errors: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut all_latencies = Vec::new();
     let mut calls_24h = 0_i64;
-    for (ts, provider, ok, prompt, completion) in &rows {
+    let mut failed_24h = 0_i64;
+    let mut failed_30d = 0_i64;
+    for (ts, provider, purpose, ok, latency_ms, prompt, completion, error) in &rows {
+        let ok = *ok != 0;
+        let tokens = prompt + completion;
         let day = local_day(&conn, *ts);
         let d = by_day.entry(day).or_insert((0, 0, 0));
         d.0 += 1;
-        d.1 += i64::from(*ok != 0);
-        d.2 += prompt + completion;
-        let name = if provider.is_empty() {
+        d.1 += i64::from(ok);
+        d.2 += tokens;
+        let provider_name = if provider.is_empty() {
             "unknown"
         } else {
             provider
         };
-        let p = by_provider.entry(name.to_string()).or_insert((0, 0, 0));
-        p.0 += 1;
-        p.1 += i64::from(*ok != 0);
-        p.2 += i64::from(*ok == 0);
+        by_provider
+            .entry(provider_name.to_string())
+            .or_default()
+            .record(ok, *latency_ms, tokens);
+        let purpose_name = if purpose.is_empty() {
+            "unknown"
+        } else {
+            purpose.as_str()
+        };
+        by_purpose
+            .entry(purpose_name.to_string())
+            .or_default()
+            .record(ok, *latency_ms, tokens);
+        if *latency_ms > 0 {
+            all_latencies.push(*latency_ms);
+        }
+        if !ok {
+            failed_30d += 1;
+            *errors
+                .entry(classify_error(error).to_string())
+                .or_insert(0) += 1;
+            if *ts >= since_24h {
+                failed_24h += 1;
+            }
+        }
         if *ts >= since_24h {
             calls_24h += 1;
         }
@@ -116,16 +294,53 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
         .iter()
         .map(|(date, (calls, ok, tokens))| json!({"date": date, "calls": calls, "ok": ok, "tokens": tokens}))
         .collect();
-    let mut providers: Vec<(&String, &(i64, i64, i64))> = by_provider.iter().collect();
-    providers.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
+    let mut providers: Vec<(&String, &UsageBucket)> = by_provider.iter().collect();
+    providers.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then_with(|| a.0.cmp(b.0)));
     let providers: Vec<Value> = providers
         .into_iter()
-        .map(|(name, (calls, ok, errors))| json!({"provider": name, "calls": calls, "ok": ok, "errors": errors}))
+        .map(|(name, bucket)| {
+            let mut value = bucket.to_json();
+            if let Some(object) = value.as_object_mut() {
+                object.insert("provider".into(), json!(name));
+            }
+            value
+        })
         .collect();
+    let mut purposes: Vec<(&String, &UsageBucket)> = by_purpose.iter().collect();
+    purposes.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then_with(|| a.0.cmp(b.0)));
+    let purposes: Vec<Value> = purposes
+        .into_iter()
+        .map(|(name, bucket)| {
+            let mut value = bucket.to_json();
+            if let Some(object) = value.as_object_mut() {
+                object.insert("purpose".into(), json!(name));
+            }
+            value
+        })
+        .collect();
+    let mut error_breakdown: Vec<(&String, &i64)> = errors.iter().collect();
+    error_breakdown.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let error_breakdown: Vec<Value> = error_breakdown
+        .into_iter()
+        .map(|(category, count)| json!({"category": category, "count": count}))
+        .collect();
+    let total_calls = rows.len() as i64;
     json!({
         "by_day": days,
         "by_provider": providers,
-        "total_30d": {"calls": rows.len(), "calls_24h": calls_24h},
+        "by_purpose": purposes,
+        "error_breakdown": error_breakdown,
+        "total_30d": {
+            "calls": total_calls,
+            "ok": total_calls - failed_30d,
+            "failed": failed_30d,
+            "failure_rate_pct": if total_calls > 0 { round2(failed_30d as f64 / total_calls as f64 * 100.0) } else { 0.0 },
+            "calls_24h": calls_24h,
+            "failed_24h": failed_24h,
+            "failure_rate_24h_pct": if calls_24h > 0 { round2(failed_24h as f64 / calls_24h as f64 * 100.0) } else { 0.0 },
+        },
+        "latency_ms": latency_summary(&mut all_latencies),
+        "generated_at": now,
     })
     .into()
 }
@@ -228,5 +443,53 @@ mod tests {
             "按供应商聚合不再返回成本"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn usage_reports_latency_failure_rate_and_error_breakdown() {
+        let path = std::env::temp_dir().join("nq-ai-usage-stats.db");
+        let app = Router::new()
+            .nest("/api/v1", routes())
+            .with_state(seed(&path));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ai/usage")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = crate::test_support::response_json(response).await;
+        assert_eq!(body["total_30d"]["calls"], 2);
+        assert_eq!(body["total_30d"]["failed"], 1);
+        assert_eq!(body["total_30d"]["failure_rate_pct"], 50.0);
+        assert_eq!(body["total_30d"]["failed_24h"], 1);
+        assert_eq!(body["total_30d"]["failure_rate_24h_pct"], 50.0);
+        assert_eq!(body["latency_ms"]["samples"], 2);
+        assert_eq!(body["latency_ms"]["max_ms"], 20);
+        assert_eq!(body["error_breakdown"][0]["category"], "超时");
+        assert_eq!(body["error_breakdown"][0]["count"], 1);
+        let purpose = body["by_purpose"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["purpose"] == "decision:manage")
+            .unwrap();
+        assert_eq!(purpose["errors"], 1);
+        assert_eq!(purpose["latency_ms"]["max_ms"], 20);
+        assert!(body["by_provider"][0]["failure_rate_pct"].is_number());
+        assert!(body["generated_at"].is_number());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn classify_error_maps_common_failures() {
+        assert_eq!(classify_error("AI 复核超时"), "超时");
+        assert_eq!(classify_error("输出被 max_tokens=1200 截断 (finish_reason=length)"), "输出截断");
+        assert_eq!(classify_error("HTTP 429 rate limit"), "限流");
+        assert_eq!(classify_error("JSON 解析失败"), "响应解析失败");
+        assert_eq!(classify_error("error sending request for url"), "网络错误");
+        assert_eq!(classify_error(""), "未知");
     }
 }

@@ -5,6 +5,7 @@ import EChart from '../components/EChart.vue'
 import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
 import type { AiModel, AiProvider } from '../types'
+import { formatLatency, usageWarning } from '../utils/ai'
 import { timeStr } from '../utils/format'
 
 interface AiCallLogLike {
@@ -51,6 +52,10 @@ const availableModels = computed(() =>
     })),
   ),
 )
+const currentModel = computed(
+  () => availableModels.value.find((model) => model.id === aiCfg.model_id) || null,
+)
+const usageWarningInfo = computed(() => usageWarning(usage.value))
 
 const form = reactive<any>({
   name: '',
@@ -153,7 +158,13 @@ async function loadAll() {
   if (usageResponse.status === 'fulfilled') usage.value = usageResponse.value
   if (logResponse.status === 'fulfilled') logs.value = logResponse.value.items
   if (reasoningResponse.status === 'fulfilled') reasoningLib.value = reasoningResponse.value
-  if (!Object.keys(app.settings).length) await app.loadSettings()
+  if (!Object.keys(app.settings).length) {
+    try {
+      await app.loadSettings()
+    } catch {
+      // 配置读取失败不阻塞供应商/用量展示，下面按接口返回的 active 兜底。
+    }
+  }
   const cfg = app.settings.ai
   if (cfg) Object.assign(aiCfg, cfg)
   const available = availableModels.value
@@ -379,7 +390,10 @@ onMounted(loadAll)
                   {{ model.model }} · {{ model.providerName }}{{ model.providerEnabled ? '' : '（供应商未启用）' }}
                 </option>
               </select>
-              <span class="hint">模型从下方模型接入区块添加；选择未启用供应商的模型时，保存会自动启用该供应商。</span>
+              <span class="hint">
+                模型从下方模型接入区块添加；选择未启用供应商的模型时，保存会自动启用该供应商。
+                <template v-if="currentModel">当前生效：{{ currentModel.model }} · {{ currentModel.providerName }}</template>
+              </span>
             </div>
             <div class="field">
               <span class="label">提示词档位</span>
@@ -443,7 +457,12 @@ onMounted(loadAll)
               <td class="muted">{{ provider.protocol }}</td>
               <td class="mono muted ellipsis" style="max-width: 260px" :title="provider.base_url">{{ provider.base_url }}</td>
               <td class="mono muted">{{ provider.has_key ? provider.api_key_masked : '未配置' }}</td>
-              <td><div class="switch" :class="{ on: provider.enabled }" @click="toggleProvider(provider)" /></td>
+              <td>
+                <div class="row" style="gap: 6px">
+                  <div class="switch" :class="{ on: provider.enabled }" @click="toggleProvider(provider)" />
+                  <span class="tag" :class="provider.enabled ? 'tag-long' : 'tag-dim'">{{ provider.enabled ? '已启用' : '已停用' }}</span>
+                </div>
+              </td>
               <td>
                 <div class="row" style="gap: 5px">
                   <button class="btn btn-xs" :disabled="diagnosing" @click="diagnose(provider)">诊断连通</button>
@@ -472,13 +491,14 @@ onMounted(loadAll)
               {{ picking === provider.id ? '读取中…' : '+ 添加模型' }}
             </button>
             <span class="muted" style="font-size: 11px">{{ provider.name }}</span>
-            <span v-if="provider.enabled" class="tag tag-long">当前启用</span>
+            <span v-if="provider.enabled" class="tag tag-long">供应商已启用</span>
           </div>
           <div v-if="!provider.models?.length" class="muted" style="font-size: 12px; margin-top: 6px">尚未添加模型，点击「+ 添加模型」从供应商模型列表添加。</div>
           <div v-for="model in provider.models" :key="model.id" class="model-item">
             <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 0">
               <div style="min-width: 220px">
                 <b>{{ model.model }}</b>
+                <span v-if="model.id === aiCfg.model_id" class="tag tag-long" style="margin-left: 6px">当前模型</span>
                 <div class="muted" style="font-size: 11px">{{ provider.protocol }} · {{ provider.base_url }}</div>
               </div>
               <div class="spacer" />
@@ -506,27 +526,75 @@ onMounted(loadAll)
       <div class="panel">
         <div class="panel-hd">
           <span class="panel-title">调用用量 · 30 天</span>
-          <div class="right"><span class="tag tag-dim">总计 {{ usage?.total_30d?.calls ?? 0 }} 次</span></div>
+          <div class="right">
+            <span class="tag tag-dim">总计 {{ usage?.total_30d?.calls ?? 0 }} 次</span>
+            <span class="tag" :class="(usage?.total_30d?.failed ?? 0) > 0 ? 'tag-warn' : 'tag-dim'">
+              失败 {{ usage?.total_30d?.failed ?? 0 }}（{{ Number(usage?.total_30d?.failure_rate_pct ?? 0).toFixed(1) }}%）
+            </span>
+            <span class="tag tag-dim">P95 {{ formatLatency(usage?.latency_ms?.p95_ms) }}</span>
+          </div>
         </div>
         <div class="panel-body">
+          <div v-if="usageWarningInfo.warn" class="note warn" style="margin-bottom: 10px">
+            {{ usageWarningInfo.text }}
+            <router-link to="/admin/settings/params?group=ai">去参数配置调整 timeout_sec / review_budget_sec / review_concurrency</router-link>
+          </div>
+          <div class="grid g4" style="gap: 10px; margin-bottom: 12px">
+            <div class="metric"><span>30 天调用</span><span class="mono">{{ usage?.total_30d?.calls ?? 0 }}</span></div>
+            <div class="metric"><span>失败 / 失败率</span><span class="mono" :class="{ down: (usage?.total_30d?.failed ?? 0) > 0 }">{{ usage?.total_30d?.failed ?? 0 }} / {{ Number(usage?.total_30d?.failure_rate_pct ?? 0).toFixed(1) }}%</span></div>
+            <div class="metric"><span>延迟 P50 / P95</span><span class="mono">{{ formatLatency(usage?.latency_ms?.p50_ms) }} / {{ formatLatency(usage?.latency_ms?.p95_ms) }}</span></div>
+            <div class="metric"><span>延迟最大</span><span class="mono">{{ formatLatency(usage?.latency_ms?.max_ms) }}</span></div>
+          </div>
           <EChart v-if="usage?.by_day?.length" :option="usageOption" height="200px" />
           <div v-else class="empty">暂无调用记录</div>
         </div>
       </div>
       <div class="panel">
         <div class="panel-hd"><span class="panel-title">按供应商</span></div>
-        <div class="panel-body flush table-scroll" style="max-height: 260px">
+        <div class="panel-body flush table-scroll" style="max-height: 300px">
           <table class="table">
-            <thead><tr><th>供应商</th><th>调用</th><th>失败</th></tr></thead>
+            <thead><tr><th>供应商</th><th>调用</th><th>失败</th><th>失败率</th><th>P95</th></tr></thead>
             <tbody>
               <tr v-for="row in usage?.by_provider || []" :key="row.provider">
                 <td>{{ row.provider }}</td>
                 <td class="mono">{{ row.calls }}</td>
                 <td class="mono" :class="{ down: row.errors }">{{ row.errors }}</td>
+                <td class="mono">{{ Number(row.failure_rate_pct ?? 0).toFixed(1) }}%</td>
+                <td class="mono">{{ formatLatency(row.latency_ms?.p95_ms) }}</td>
               </tr>
-              <tr v-if="!usage?.by_provider?.length"><td colspan="3" class="empty">暂无数据</td></tr>
+              <tr v-if="!usage?.by_provider?.length"><td colspan="5" class="empty">暂无数据</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">按用途与失败原因</span>
+        <div class="right"><span class="tag tag-dim">{{ usage?.by_purpose?.length ?? 0 }} 类用途</span></div>
+      </div>
+      <div class="panel-body flush table-scroll">
+        <table class="table">
+          <thead><tr><th>用途</th><th>调用</th><th>失败</th><th>失败率</th><th>P50</th><th>P95</th><th>最大</th></tr></thead>
+          <tbody>
+            <tr v-for="row in usage?.by_purpose || []" :key="row.purpose">
+              <td><span class="tag tag-dim">{{ row.purpose }}</span></td>
+              <td class="mono">{{ row.calls }}</td>
+              <td class="mono" :class="{ down: row.errors }">{{ row.errors }}</td>
+              <td class="mono" :class="{ down: row.failure_rate_pct >= 1 }">{{ Number(row.failure_rate_pct ?? 0).toFixed(1) }}%</td>
+              <td class="mono">{{ formatLatency(row.latency_ms?.p50_ms) }}</td>
+              <td class="mono">{{ formatLatency(row.latency_ms?.p95_ms) }}</td>
+              <td class="mono">{{ formatLatency(row.latency_ms?.max_ms) }}</td>
+            </tr>
+            <tr v-if="!usage?.by_purpose?.length"><td colspan="7" class="empty">暂无数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="usage?.error_breakdown?.length" class="panel-body" style="padding-top: 10px">
+        <div class="row" style="gap: 6px; flex-wrap: wrap; align-items: center">
+          <span class="muted" style="font-size: 11px">失败原因：</span>
+          <span v-for="item in usage.error_breakdown" :key="item.category" class="tag tag-warn">{{ item.category }} · {{ item.count }}</span>
         </div>
       </div>
     </div>

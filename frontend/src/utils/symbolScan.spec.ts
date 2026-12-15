@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deleteReason, keepRest, resultCount, scanCounts, skippedText } from './symbolScan'
+import { deleteReason, keepRest, resultCount, scanCounts, scanFreshness, skippedText } from './symbolScan'
 
 /**
  * 自动换池结果既要兼容后端数组/数字两种形状，又要在弹窗里区分
@@ -34,6 +34,7 @@ describe('scanCounts', () => {
     expect(scanCounts(result)).toEqual({
       scanned: 120,
       candidates: 2,
+      added: 0,
       deleted: 2,
       kept: 1,
       skipped: 3,
@@ -41,20 +42,21 @@ describe('scanCounts', () => {
   })
 
   it('null 与缺失字段都降级为 0', () => {
-    expect(scanCounts(null)).toEqual({ scanned: 0, candidates: 0, deleted: 0, kept: 0, skipped: 0 })
-    expect(scanCounts({ scanned: 10 })).toEqual({ scanned: 10, candidates: 0, deleted: 0, kept: 0, skipped: 0 })
+    expect(scanCounts(null)).toEqual({ scanned: 0, candidates: 0, added: 0, deleted: 0, kept: 0, skipped: 0 })
+    expect(scanCounts({ scanned: 10 })).toEqual({ scanned: 10, candidates: 0, added: 0, deleted: 0, kept: 0, skipped: 0 })
   })
 
   it('last_result 为 null/undefined（首次启用只写基线）时全部统计为 0', () => {
-    const zero = { scanned: 0, candidates: 0, deleted: 0, kept: 0, skipped: 0 }
+    const zero = { scanned: 0, candidates: 0, added: 0, deleted: 0, kept: 0, skipped: 0 }
     expect(scanCounts(null)).toEqual(zero)
     expect(scanCounts(undefined)).toEqual(zero)
   })
 
   it('数字形状的 scanned/candidates 也能统计', () => {
-    expect(scanCounts({ scanned: 40, candidates: 12, delete: 3, keep: 9 })).toEqual({
+    expect(scanCounts({ scanned: 40, candidates: 12, add: 7, delete: 3, keep: 9 })).toEqual({
       scanned: 40,
       candidates: 12,
+      added: 7,
       deleted: 3,
       kept: 9,
       skipped: 0,
@@ -107,5 +109,25 @@ describe('keepRest', () => {
   it('keep 内部重复项去重，也容忍脏数据', () => {
     expect(keepRest(['A', 'A', 'B'], null, undefined)).toEqual(['A', 'B'])
     expect(keepRest(null, ['A'], ['B'])).toEqual([])
+  })
+})
+
+describe('scanFreshness', () => {
+  it('尚未扫描不报过期', () => {
+    expect(scanFreshness(0, 3, 1000)).toEqual({ text: '尚未扫描', ageText: '', overdue: false })
+  })
+
+  it('超过配置周期标记过期', () => {
+    const now = 1_800_000_000
+    const fresh = scanFreshness(now - 30 * 60, 1, now)
+    expect(fresh.ageText).toBe('30 分钟前')
+    expect(fresh.overdue).toBe(false)
+    const stale = scanFreshness(now - 80 * 60, 1, now)
+    expect(stale.ageText).toBe('1 小时前')
+    expect(stale.overdue).toBe(true)
+  })
+
+  it('按天展示过旧时间', () => {
+    expect(scanFreshness(1_800_000_000 - 2 * 86400, 3, 1_800_000_000).ageText).toBe('2 天前')
   })
 })

@@ -122,6 +122,9 @@ export interface NewsItem {
   ai?: boolean
   original_truncated?: boolean
   event?: { id: number; sources: number; messages: number; title: string } | null
+  sentiment_counts?: { up: number; down: number; neutral: number } | null
+  grouped_reports?: number
+  min_id?: number
 }
 
 export interface NewsOverview {
@@ -132,6 +135,7 @@ export interface NewsOverview {
   sentiment: { up: number; down: number; neutral: number }
   sentiment_index: number
   top_symbols: { symbol: string; count: number }[]
+  window_end?: number
 }
 
 export interface NewsEvent {
