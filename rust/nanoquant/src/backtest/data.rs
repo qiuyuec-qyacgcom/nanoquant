@@ -257,6 +257,17 @@ impl Dataset {
                 );
             }
         }
+        // funding 与持仓量按 ts 二分查找，必须保证升序；乱序数据会让查找结果静默错位。
+        for (symbol, points) in &self.funding {
+            if points.windows(2).any(|pair| pair[1].ts < pair[0].ts) {
+                return Err(format!("{symbol} 的资金费率时间未升序"));
+            }
+        }
+        for (symbol, points) in &self.open_interest {
+            if points.windows(2).any(|pair| pair[1].ts < pair[0].ts) {
+                return Err(format!("{symbol} 的持仓量时间未升序"));
+            }
+        }
         Ok(issues)
     }
 
@@ -296,12 +307,19 @@ impl Dataset {
     }
 
     pub fn funding_rate_at(&self, symbol: &str, as_of: i64) -> Option<f64> {
-        self.funding
-            .get(symbol)?
-            .iter()
-            .rev()
-            .find(|point| point.ts <= as_of)
-            .map(|point| point.rate)
+        let points = self.funding.get(symbol)?;
+        // 按 ts 升序（`validate` 已校验）：二分找最后一个 ts <= as_of。
+        // 原来的 `iter().rev().find()` 每帧每标的从头扫，回测整体是 O(N²)。
+        let index = points.partition_point(|point| point.ts <= as_of);
+        index.checked_sub(1).map(|index| points[index].rate)
+    }
+
+    /// `as_of` 之前最近一条持仓量快照。
+    pub fn open_interest_at(&self, symbol: &str, as_of: i64) -> Option<&OiPoint> {
+        let points = self.open_interest.get(symbol)?;
+        // 同 funding：二分而不是反向线性扫描。
+        let index = points.partition_point(|point| point.ts <= as_of);
+        index.checked_sub(1).map(|index| &points[index])
     }
 
     /// 合并后的时间轴（范围内所有 close_time）。

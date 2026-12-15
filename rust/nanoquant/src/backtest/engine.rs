@@ -861,11 +861,11 @@ fn funding_between(
             .funding
             .get(symbol)
             .map(|points| {
-                points
-                    .iter()
-                    .filter(|point| point.ts > previous_ts && point.ts <= ts)
-                    .map(|point| point.rate)
-                    .sum::<f64>()
+                // 按 ts 升序（`validate` 已校验）：区间用两次二分夹出来，
+                // 不再每根 bar 从头扫整段资金费率历史。
+                let start = points.partition_point(|point| point.ts <= previous_ts);
+                let end = points.partition_point(|point| point.ts <= ts);
+                points[start..end].iter().map(|point| point.rate).sum::<f64>()
             })
             .unwrap_or(0.0);
         let rate = if from_points != 0.0 {

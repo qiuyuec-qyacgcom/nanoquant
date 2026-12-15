@@ -432,6 +432,56 @@ pub trait ContextLoader: Send + Sync {
     fn fingerprint(&self) -> String;
 }
 
+/// 按 `as_of` 收集一轮上下文快照。`lookup(kind, symbol, as_of_ms)` 负责取最新一条。
+///
+/// 数据库版与内存版共用这段逻辑，保证两条路径看到的键与取舍完全一致。
+fn collect_snapshots(
+    symbols: &[String],
+    as_of_ms: i64,
+    mut lookup: impl FnMut(&str, &str, i64) -> Option<Value>,
+) -> FrameExtras {
+    let mut extras = FrameExtras::new();
+    for kind in [KIND_FEAR_GREED, KIND_MACRO, KIND_LIQUIDATION_READY] {
+        if let Some(payload) = lookup(kind, MARKET_SYMBOL, as_of_ms) {
+            add_snapshot(
+                &mut extras,
+                &Snapshot {
+                    kind,
+                    symbol: MARKET_SYMBOL.to_string(),
+                    as_of_ms,
+                    payload,
+                },
+            );
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    for symbol in symbols {
+        if !seen.insert(symbol.as_str()) {
+            continue;
+        }
+        for kind in [
+            KIND_SYMBOL_CONTEXT,
+            KIND_LIQUIDATION,
+            KIND_LIQUIDATION_CLUSTER,
+            KIND_FLOW,
+            KIND_FOOTPRINT,
+        ] {
+            if let Some(payload) = lookup(kind, symbol, as_of_ms) {
+                add_snapshot(
+                    &mut extras,
+                    &Snapshot {
+                        kind,
+                        symbol: symbol.clone(),
+                        as_of_ms,
+                        payload,
+                    },
+                );
+            }
+        }
+    }
+    extras
+}
+
 /// 基于主库 `context_history` 与 `news_messages` 的读取器。
 pub struct DbContextLoader {
     conn: Arc<Mutex<Connection>>,
@@ -441,53 +491,132 @@ impl DbContextLoader {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
         Self { conn }
     }
+
+    /// 一次性把 `symbols` 相关的上下文与新闻读进内存，供回测逐帧无锁读取。
+    ///
+    /// 回测数据集在一次运行内不变，逐帧点查 `context_history` 是每帧
+    /// `3 + 5 × 标的数` 次查询，并行生成信号时还会争抢主连接锁。
+    pub fn prefetch(
+        &self,
+        symbols: &[String],
+        since_ms: i64,
+    ) -> MemoryContextLoader {
+        let mut snapshots: BTreeMap<(String, String), Vec<(i64, Value)>> = BTreeMap::new();
+        let mut news = Vec::new();
+        // 只取回测标的与市场级记录：其余标的的上下文这一轮根本不会被查到。
+        let wanted: HashSet<&str> = symbols
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(MARKET_SYMBOL))
+            .collect();
+        if let Ok(conn) = self.conn.lock() {
+            // 只读保留期内的行：更早的已被 prune 删除，读出来也不会被 TTL 接受。
+            let floor = since_ms.min(crate::now_millis() - RETENTION_MS);
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT kind, symbol, as_of_ms, payload FROM context_history \
+                 WHERE as_of_ms >= ?1 ORDER BY kind, symbol, as_of_ms",
+            ) {
+                let rows = stmt.query_map(params![floor], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                });
+                if let Ok(rows) = rows {
+                    for (kind, symbol, as_of_ms, payload) in rows.flatten() {
+                        if !wanted.contains(symbol.as_str()) {
+                            continue;
+                        }
+                        let Ok(payload) = serde_json::from_str::<Value>(&payload) else {
+                            continue;
+                        };
+                        snapshots
+                            .entry((kind, symbol))
+                            .or_default()
+                            .push((as_of_ms, payload));
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT ts, sentiment, importance, symbols FROM news_messages \
+                 WHERE ts>=?1 AND sentiment IN ('up','down') ORDER BY ts",
+            ) {
+                let rows = stmt.query_map(params![floor], |row| {
+                    Ok(crate::news::NewsRow {
+                        ts: row.get(0)?,
+                        sentiment: row.get(1)?,
+                        importance: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        symbols: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    })
+                });
+                if let Ok(rows) = rows {
+                    news = rows.flatten().collect();
+                }
+            }
+        }
+        let fingerprint = format!("mem:{}|{}", snapshots.values().map(Vec::len).sum::<usize>(), news.len());
+        MemoryContextLoader {
+            snapshots,
+            news,
+            fingerprint,
+        }
+    }
+}
+
+/// 纯内存的上下文读取器：回测装载数据集时一次性预取，逐帧零 SQL、无锁。
+pub struct MemoryContextLoader {
+    snapshots: BTreeMap<(String, String), Vec<(i64, Value)>>,
+    news: Vec<crate::news::NewsRow>,
+    fingerprint: String,
+}
+
+impl MemoryContextLoader {
+    /// 与仓库版 `latest_payload` 同口径：取 `as_of_ms` 之前最近一条，且不早于 `as_of_ms - ttl`。
+    fn latest_payload(&self, kind: &str, symbol: &str, as_of_ms: i64) -> Option<Value> {
+        let ttl = ttl_ms(kind);
+        if ttl <= 0 {
+            return None;
+        }
+        let rows = self
+            .snapshots
+            .get(&(kind.to_string(), symbol.to_string()))?;
+        // 按 as_of_ms 升序写入：二分找最后一个 <= as_of_ms 的位置。
+        let index = rows.partition_point(|(ts, _)| *ts <= as_of_ms);
+        let (ts, payload) = rows[..index].last()?;
+        (*ts >= as_of_ms - ttl).then(|| payload.clone())
+    }
+}
+
+impl ContextLoader for MemoryContextLoader {
+    fn context_at(&self, symbols: &[String], as_of_ms: i64) -> FrameExtras {
+        collect_snapshots(symbols, as_of_ms, |kind, symbol, as_of| {
+            self.latest_payload(kind, symbol, as_of)
+        })
+    }
+
+    fn news_rows(&self, start_ms: i64, end_ms: i64) -> Vec<crate::news::NewsRow> {
+        self.news
+            .iter()
+            .filter(|row| row.ts >= start_ms && row.ts <= end_ms)
+            .cloned()
+            .collect()
+    }
+
+    fn fingerprint(&self) -> String {
+        self.fingerprint.clone()
+    }
 }
 
 impl ContextLoader for DbContextLoader {
     fn context_at(&self, symbols: &[String], as_of_ms: i64) -> FrameExtras {
-        let mut extras = FrameExtras::new();
         let Ok(conn) = self.conn.lock() else {
-            return extras;
+            return FrameExtras::new();
         };
-        for kind in [KIND_FEAR_GREED, KIND_MACRO, KIND_LIQUIDATION_READY] {
-            if let Some(payload) = latest_payload(&conn, kind, MARKET_SYMBOL, as_of_ms) {
-                add_snapshot(
-                    &mut extras,
-                    &Snapshot {
-                        kind,
-                        symbol: MARKET_SYMBOL.to_string(),
-                        as_of_ms,
-                        payload,
-                    },
-                );
-            }
-        }
-        let mut seen: HashSet<&str> = HashSet::new();
-        for symbol in symbols {
-            if !seen.insert(symbol.as_str()) {
-                continue;
-            }
-            for kind in [
-                KIND_SYMBOL_CONTEXT,
-                KIND_LIQUIDATION,
-                KIND_LIQUIDATION_CLUSTER,
-                KIND_FLOW,
-                KIND_FOOTPRINT,
-            ] {
-                if let Some(payload) = latest_payload(&conn, kind, symbol, as_of_ms) {
-                    add_snapshot(
-                        &mut extras,
-                        &Snapshot {
-                            kind,
-                            symbol: symbol.clone(),
-                            as_of_ms,
-                            payload,
-                        },
-                    );
-                }
-            }
-        }
-        extras
+        collect_snapshots(symbols, as_of_ms, |kind, symbol, as_of| {
+            latest_payload(&conn, kind, symbol, as_of)
+        })
     }
 
     fn news_rows(&self, start_ms: i64, end_ms: i64) -> Vec<crate::news::NewsRow> {

@@ -229,10 +229,7 @@ pub(crate) fn build_frame(
         }
         let bars_4h = dataset.window_4h(symbol, as_of, FOUR_HOUR_LOOKBACK);
         let bars_1d = dataset.window_1d(symbol, as_of, DAY_LOOKBACK);
-        let oi = dataset
-            .open_interest
-            .get(symbol)
-            .and_then(|points| points.iter().rev().find(|point| point.ts <= as_of));
+        let oi = dataset.open_interest_at(symbol, as_of);
         symbols.push(SymbolFeatures {
             symbol: symbol.clone(),
             candles_1h: window.iter().map(sdk_bar).collect(),

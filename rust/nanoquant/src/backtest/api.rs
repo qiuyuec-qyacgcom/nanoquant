@@ -839,10 +839,15 @@ async fn datasets(State(db): State<Db>) -> Result<Json<Value>, ApiError> {
 const _: Duration = Duration::from_secs(1);
 
 /// 给数据集挂上上下文历史读取器：回测帧按 `as_of` 取扩展输入（上下文历史 + 新闻）。
+///
+/// 一次性预取进内存：回测数据集在一次运行内不变，逐帧点查是每帧 `3 + 5 × 标的数`
+/// 次 SQL，并行生成信号时还会争抢主连接锁。预取后逐帧零 SQL。
 pub(crate) fn attach_context(dataset: &mut Dataset, db: &crate::db::Db) {
+    let loader = crate::signal_model::context_history::DbContextLoader::new(db.conn.clone());
+    // 只需回测窗口起点之前一个最大 TTL 的数据（macro 48h），再早的行 prune 已删、TTL 也不接受。
+    let symbols: Vec<String> = dataset.bars.keys().cloned().collect();
+    let prefetched = loader.prefetch(&symbols, dataset.meta.start_ts - 48 * 3_600_000);
     dataset.context_loader = Some(crate::backtest::data::ContextLoaderHandle::new(
-        std::sync::Arc::new(crate::signal_model::context_history::DbContextLoader::new(
-            db.conn.clone(),
-        )),
+        std::sync::Arc::new(prefetched),
     ));
 }
