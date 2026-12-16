@@ -564,6 +564,13 @@ fn build_inner(
         let oi_points = dataset.open_interest.get(&work.symbol);
         // v2 上下文：taker 流与资金费分位也按游标推进，避免逐 bar 线性查找。
         let funding_points = dataset.funding.get(&work.symbol);
+        let funding_normalized: Vec<f64> = funding_points
+            .map(|points| {
+                (0..points.len())
+                    .map(|index| crate::funding::rate_8h_at(points, index))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut funding_cursor = 0usize;
         let flow_points = dataset.flow.get(&work.symbol);
         let mut flow_cursor = 0usize;
@@ -590,17 +597,14 @@ fn build_inner(
                     funding_cursor += 1;
                 }
                 if points.get(funding_cursor).is_some_and(|point| point.ts <= ts) {
-                    let start = funding_cursor.saturating_sub(89);
-                    let window = &points[start..=funding_cursor];
-                    let current = window[window.len() - 1].rate;
-                    let percentile = if window.len() >= 10 {
-                        Some(
-                            window.iter().filter(|point| point.rate <= current).count() as f64
-                                / window.len() as f64,
-                        )
-                    } else {
-                        None
-                    };
+                    // 与实盘/回测同一口径：先按各自结算周期折算到 8h，再按固定 30 天时间窗取分位。
+                    let current = funding_normalized[funding_cursor];
+                    let percentile = crate::funding::percentile_30d_precomputed(
+                        points,
+                        &funding_normalized,
+                        ts,
+                        Some(current),
+                    );
                     (Some(current), percentile)
                 } else {
                     (None, None)

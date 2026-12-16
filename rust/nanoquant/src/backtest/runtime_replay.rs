@@ -281,22 +281,8 @@ fn funding_state(
     points: &[crate::backtest::data::FundingPoint],
     as_of: i64,
 ) -> (Option<f64>, Option<f64>) {
-    let end = points.partition_point(|point| point.ts <= as_of);
-    if end == 0 {
-        return (None, None);
-    }
-    // 费率折算到 8h：结算间隔按标的而异（4h/8h/1h），不归一则跨标的不可比。
-    let rate = crate::backtest::data::funding_rate_8h(points, end - 1);
-    // 分位用**固定时间窗**（30 天）而不是固定点数：30 个点对 8h 合约是 10 天、
-    // 对 4h 合约是 5 天、对 1h 合约只有 1.25 天，窗口不同分位就不可比。
-    const WINDOW_MS: i64 = 30 * 24 * 3_600_000;
-    let window_start = points.partition_point(|point| point.ts < as_of - WINDOW_MS);
-    let window = &points[window_start..end];
-    let percentile = (window.len() >= 30).then(|| {
-        let below = window.iter().filter(|point| point.rate <= rate).count();
-        below as f64 / window.len() as f64
-    });
-    (Some(rate), percentile)
+    // 费率折算到 8h 后再算分位；分位用固定 30 天时间窗（与实盘共用 funding 模块）。
+    crate::backtest::data::funding_state_at(points, as_of)
 }
 
 fn oi_state(points: &[crate::backtest::data::OiPoint], as_of: i64) -> (f64, Option<f64>) {
@@ -1078,6 +1064,55 @@ mod tests {
         ];
         assert!(
             (crate::backtest::data::funding_rate_8h(&one_h, 1) - 0.0008).abs() < 1e-12
+        );
+    }
+
+    #[test]
+    fn funding_percentile_normalizes_window_and_uses_fixed_time_window() {
+        let hour = 3_600_000_i64;
+        // 4h 合约：最近 30 期里 29 期 raw 0.00015（8h 0.0003），最新 raw 0.0001（8h 0.0002）。
+        // 先折算再比较应只有最新一期 <= 现价 → 1/30；旧口径 raw 0.00015 <= 归一后的 0.0002 → 1.0。
+        let last_ts = 1_000 * 4 * hour;
+        let mut points: Vec<crate::backtest::data::FundingPoint> = (0..29_i64)
+            .map(|index| crate::backtest::data::FundingPoint {
+                ts: last_ts - (29 - index) * 4 * hour,
+                rate: 0.00015,
+            })
+            .collect();
+        points.push(crate::backtest::data::FundingPoint {
+            ts: last_ts,
+            rate: 0.0001,
+        });
+        let (rate, percentile) = funding_state(&points, last_ts);
+        assert!((rate.unwrap() - 0.0002).abs() < 1e-12);
+        assert!(
+            (percentile.unwrap() - 1.0 / 30.0).abs() < 1e-9,
+            "窗口内每一期都要先折算到 8h 再排名"
+        );
+
+        // 固定 30 天时间窗：180 期 4h 数据（29.8 天）内 150 期低费率 + 29 期高费率 + 最新 0.0002；
+        // 31 天前的一期低费率不得计入窗口（计入会改变分母）。
+        let as_of = 1_000 * hour;
+        let mut wide = vec![crate::backtest::data::FundingPoint {
+            ts: as_of - 31 * 24 * hour,
+            rate: 0.00001,
+        }];
+        for index in 0..180_i64 {
+            wide.push(crate::backtest::data::FundingPoint {
+                ts: as_of - (179 - index) * 4 * hour,
+                rate: if index < 150 {
+                    0.0001
+                } else if index == 179 {
+                    0.0002
+                } else {
+                    0.0005
+                },
+            });
+        }
+        let (_, percentile) = funding_state(&wide, as_of);
+        assert!(
+            (percentile.unwrap() - 151.0 / 180.0).abs() < 1e-9,
+            "必须按 30 天时间窗算分位，不能用固定 30 个点"
         );
     }
 

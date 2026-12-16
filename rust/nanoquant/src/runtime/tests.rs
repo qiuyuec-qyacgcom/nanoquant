@@ -4803,16 +4803,46 @@ async fn demo_profit_hedge_leg_opens_near_take_profit() {
 }
 
 #[test]
-fn funding_percentile_uses_rank_of_current_rate() {
-    let rates: Vec<f64> = (0..100).map(|index| index as f64 * 1e-5).collect();
-    assert_eq!(funding_percentile_of(&rates, 0.0), Some(0.01));
-    assert_eq!(funding_percentile_of(&rates, 0.00099), Some(1.0));
-    assert_eq!(
-        funding_percentile_of(&rates[..29], 0.001),
-        None,
-        "样本不足 30 期不得给分位"
+fn funding_percentile_from_history_uses_normalized_fixed_window() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE funding_history(\
+         symbol TEXT NOT NULL, ts INTEGER NOT NULL, rate REAL NOT NULL, PRIMARY KEY(symbol, ts));",
+    )
+    .unwrap();
+    let hour = 3_600_000_i64;
+    let as_of = 10_000 * hour;
+    {
+        let mut stmt = conn
+            .prepare("INSERT INTO funding_history(symbol,ts,rate) VALUES('BTCUSDT',?1,?2)")
+            .unwrap();
+        // 31 天前的一期不得进入 30 天时间窗（否则会拉低分位）。
+        stmt.execute((as_of - 31 * 24 * hour, 0.00001_f64)).unwrap();
+        // 4h 结算的 31 期，raw 0.0002 → 8h 0.0004。
+        for index in 0..31_i64 {
+            let ts = as_of - (30 - index) * 4 * hour;
+            stmt.execute((ts, 0.0002_f64)).unwrap();
+        }
+    }
+    let percentile = funding_percentile_from_history(&conn, "BTCUSDT", 0.0005, as_of).unwrap();
+    assert!(
+        (percentile - 1.0).abs() < 1e-9,
+        "当前 0.0005 高于全部 8h 归一历史 0.0004"
     );
-    assert_eq!(funding_percentile_of(&rates, f64::NAN), None);
+    assert!(
+        funding_percentile_from_history(&conn, "BTCUSDT", 0.0003, as_of)
+            .unwrap()
+            .abs()
+            < 1e-12,
+        "当前 0.0003 低于全部 8h 归一历史 0.0004"
+    );
+    // 窗口内只留 29 期：更早的不能凑数，返回 None。
+    conn.execute(
+        "DELETE FROM funding_history WHERE symbol='BTCUSDT' AND ts < ?1",
+        [as_of - 28 * 4 * hour],
+    )
+    .unwrap();
+    assert!(funding_percentile_from_history(&conn, "BTCUSDT", 0.0005, as_of).is_none());
 }
 
 fn feature_build() -> crate::signal_model::feature_store::FrameBuild {

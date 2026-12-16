@@ -57,6 +57,7 @@ mod execution;
 mod exit_attribution;
 mod exit_reason;
 mod fast_risk;
+mod funding;
 
 mod history;
 mod indicators;

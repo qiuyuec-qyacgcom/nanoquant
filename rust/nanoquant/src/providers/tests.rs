@@ -118,16 +118,74 @@ fn depth_levels_parser_keeps_price_and_quantity() {
 }
 
 #[test]
-fn funding_percentile_tracks_extremes() {
+fn funding_history_interval_uses_adjacent_settlement_times() {
+    let hour = 3_600_000_i64;
+    let base = 1_700_000_000_000_i64;
     let value = serde_json::json!([
-        {"fundingRate":"0.0001"},
-        {"fundingRate":"0.0002"},
-        {"fundingRate":"0.0001"}
+        {"fundingTime": base + 4 * hour, "fundingRate": "0.0001"},
+        {"fundingTime": base, "fundingRate": "0.0001"}
     ]);
-    let percentile = parse_funding_percentile(&value).unwrap();
-    assert!((percentile - 2.0 / 3.0).abs() < 1e-9);
+    let points = parse_funding_history(&value);
+    assert_eq!(points.len(), 2);
+    assert!(points[0].ts < points[1].ts, "解析后必须按时间升序");
+    assert_eq!(parse_funding_interval_ms(&value), Some(4 * hour));
+    let eight = serde_json::json!([
+        {"fundingTime": base, "fundingRate": "0.0001"},
+        {"fundingTime": base + 8 * hour, "fundingRate": "0.0001"}
+    ]);
+    assert_eq!(parse_funding_interval_ms(&eight), Some(8 * hour));
+    let one = serde_json::json!([
+        {"fundingTime": base, "fundingRate": "0.0001"},
+        {"fundingTime": base + hour, "fundingRate": "0.0001"}
+    ]);
+    assert_eq!(parse_funding_interval_ms(&one), Some(hour));
+    assert_eq!(parse_funding_interval_ms(&serde_json::json!([])), None);
+}
+
+#[test]
+fn funding_percentile_normalizes_each_settlement_period_before_ranking() {
+    let hour = 3_600_000_i64;
+    let now = crate::now_millis();
+    // 30 期 4h 历史（raw 0.0002 → 8h 0.0004），最后一期缩到 1h（raw 0.0001 → 8h 0.0008）。
+    let mut rows = Vec::new();
+    for index in 0..30_i64 {
+        rows.push(serde_json::json!({
+            "fundingTime": now - 2 * hour - (29 - index) * 4 * hour,
+            "fundingRate": "0.0002"
+        }));
+    }
+    rows.push(serde_json::json!({
+        "fundingTime": now - hour,
+        "fundingRate": "0.0001"
+    }));
+    let value = serde_json::Value::Array(rows);
+    let percentile = parse_funding_percentile(&value).expect("31 期应给分位");
+    assert!(
+        (percentile - 1.0).abs() < 1e-9,
+        "现价折算后 0.0008 高于 4h 历史的 0.0004，分位应为 1；旧口径按 raw 比会给 1/31"
+    );
+
+    // 最近 30 天窗口内不足 30 期：更早的一期不能凑数。
+    let mut sparse = Vec::new();
+    for index in 0..29_i64 {
+        sparse.push(serde_json::json!({
+            "fundingTime": now - (29 - index) * 4 * hour,
+            "fundingRate": "0.0002"
+        }));
+    }
+    sparse.push(serde_json::json!({
+        "fundingTime": now - 31 * 24 * hour,
+        "fundingRate": "0.0001"
+    }));
+    assert!(
+        parse_funding_percentile(&serde_json::Value::Array(sparse)).is_none(),
+        "30 天时间窗内不足 30 期不得给分位"
+    );
     assert!(parse_funding_percentile(&serde_json::json!([])).is_none());
-    assert!(parse_funding_percentile(&serde_json::json!([{"fundingRate":"0.0002"}])).is_none());
+    assert!(parse_funding_percentile(&serde_json::json!([
+        {"fundingTime": now - hour, "fundingRate": "0.0001"}
+    ]))
+    .is_none());
 }
 
 #[test]
@@ -386,6 +444,21 @@ async fn reads_multiple_markets_and_authenticates_account_requests() {
                 Json(json!({"symbol":symbol,"quoteVolume":"5000000"}))
             }))
             .route(
+                "/fapi/v1/fundingRate",
+                get(|uri: Uri| async move {
+                    let query = uri.query().unwrap();
+                    assert!(
+                        query.starts_with("symbol=") && query.contains("&limit=2"),
+                        "结算周期推断应只取最近两期历史: {query}"
+                    );
+                    let base = 1_700_000_000_000_i64;
+                    Json(json!([
+                        {"fundingTime": base + 4 * 3_600_000_i64, "fundingRate": "0.0005"},
+                        {"fundingTime": base, "fundingRate": "0.0005"}
+                    ]))
+                }),
+            )
+            .route(
                 "/fapi/v3/account",
                 get(|headers: HeaderMap, uri: Uri| async move {
                     assert_signed(&headers, &uri);
@@ -436,6 +509,13 @@ async fn reads_multiple_markets_and_authenticates_account_requests() {
             .map(|m| (m.symbol.as_str(), m.mark_price))
             .collect::<Vec<_>>(),
         vec![("BTCUSDT", 100.0), ("ETHUSDT", 50.0)]
+    );
+    assert!(
+        snapshot
+            .markets
+            .iter()
+            .all(|market| (market.funding_rate - 0.002).abs() < 1e-12),
+        "4h 结算的 lastFundingRate 0.001 必须折算成 8h 的 0.002"
     );
     assert_eq!(
         snapshot.account,

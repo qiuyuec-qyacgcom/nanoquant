@@ -38,16 +38,8 @@ fn flow_delta_at(dataset: &Dataset, symbol: &str, as_of: i64) -> Option<f64> {
 
 fn funding_percentile_at(dataset: &Dataset, symbol: &str, as_of: i64) -> Option<f64> {
     let points = dataset.funding.get(symbol)?;
-    let end = points.partition_point(|point| point.ts <= as_of);
-    let last = end.checked_sub(1)?;
-    let start = (last + 1).saturating_sub(30);
-    let window = &points[start..=last];
-    if window.len() < 10 {
-        return None;
-    }
-    let rate = points[last].rate;
-    let below = window.iter().filter(|point| point.rate <= rate).count();
-    Some(below as f64 / window.len() as f64)
+    // 与回测主路径、实盘共用同一套 8h 归一 + 固定 30 天时间窗口径。
+    crate::funding::percentile_30d(points, as_of, None)
 }
 
 fn return_since(bars: &[Bar], lookback: usize) -> Option<f64> {

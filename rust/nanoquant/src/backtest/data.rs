@@ -19,33 +19,22 @@ pub struct Bar {
     pub volume: f64,
 }
 
-/// 资金费率结算周期（ms）：由相邻两次结算的时间差推断。
-pub const FUNDING_INTERVALS_MS: [i64; 3] = [3_600_000, 14_400_000, 28_800_000];
-
-/// 第 `index` 条资金费率的结算周期（ms）：取它与上一点的间隔，吸附到
-/// 1h / 4h / 8h 三档；没有上一点时按 8h 兜底。
-pub fn funding_interval_ms(points: &[FundingPoint], index: usize) -> i64 {
-    if index == 0 {
-        return 28_800_000;
-    }
-    let delta = points[index].ts - points[index - 1].ts;
-    FUNDING_INTERVALS_MS
-        .iter()
-        .copied()
-        .min_by_key(|candidate| (candidate - delta).abs())
-        .unwrap_or(28_800_000)
-}
+pub use crate::funding::FundingPoint;
 
 /// 折算到 8h 的资金费率：rate × (8h / 本次结算周期)。
 pub fn funding_rate_8h(points: &[FundingPoint], index: usize) -> f64 {
-    let interval = funding_interval_ms(points, index);
-    points[index].rate * (28_800_000.0 / interval as f64)
+    crate::funding::rate_8h_at(points, index)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FundingPoint {
-    pub ts: i64,
-    pub rate: f64,
+/// 截至 `as_of` 的（8h 归一）当前费率与固定 30 天窗口分位。
+pub fn funding_state_at(points: &[FundingPoint], as_of: i64) -> (Option<f64>, Option<f64>) {
+    let end = points.partition_point(|point| point.ts <= as_of);
+    if end == 0 {
+        return (None, None);
+    }
+    let rate = funding_rate_8h(points, end - 1);
+    let percentile = crate::funding::percentile_30d(points, as_of, Some(rate));
+    (Some(rate), percentile)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,7 +323,9 @@ impl Dataset {
         // 按 ts 升序（`validate` 已校验）：二分找最后一个 ts <= as_of。
         // 原来的 `iter().rev().find()` 每帧每标的从头扫，回测整体是 O(N²)。
         let index = points.partition_point(|point| point.ts <= as_of);
-        index.checked_sub(1).map(|index| points[index].rate)
+        index
+            .checked_sub(1)
+            .map(|index| funding_rate_8h(points, index))
     }
 
     /// `as_of` 之前最近一条持仓量快照。

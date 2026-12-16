@@ -12,6 +12,7 @@ pub struct MarketSnapshot {
     pub mark_price: f64,
     pub timestamp: i64,
     pub quote_volume: f64,
+    /// 资金费率（小数，已按结算周期折算到 8h；4h ×2、1h ×8、8h 不变）。
     pub funding_rate: f64,
     /// 下一次资金费结算时刻（ms）；不可得时为 0。
     pub next_funding_time_ms: i64,
@@ -163,6 +164,33 @@ fn store_klines(key: String, raw: &Value, expires_ms: i64) {
                 expires_ms,
             },
         );
+    }
+}
+
+/// 资金费率结算周期缓存 TTL：间隔按标的固定，但触及费率上限会静默缩到 1h。
+const FUNDING_INTERVAL_TTL_MS: i64 = 10 * 60 * 1_000;
+const FUNDING_INTERVAL_RETRY_MS: i64 = 60 * 1_000;
+
+fn funding_interval_cache() -> &'static Mutex<HashMap<String, (i64, i64)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, i64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_funding_interval(key: &str, now_ms: i64) -> Option<i64> {
+    funding_interval_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(key).copied())
+        .filter(|(expires_ms, _)| *expires_ms > now_ms)
+        .map(|(_, interval_ms)| interval_ms)
+}
+
+fn store_funding_interval(key: String, interval_ms: i64, expires_ms: i64) {
+    if let Ok(mut cache) = funding_interval_cache().lock() {
+        if cache.len() >= 1_024 {
+            cache.clear();
+        }
+        cache.insert(key, (expires_ms, interval_ms));
     }
 }
 
@@ -662,7 +690,42 @@ impl BinanceProvider {
         parse_depth_usd(&value, band_bps)
     }
 
-    /// 最近 `limit` 期资金费率的当前分位（[0,1]），1 表示历史极高水平。
+    /// 结算周期（ms）：按 `/fapi/v1/fundingRate` 历史相邻两期时间差推断，
+    /// 吸附到 1h / 4h / 8h；缓存 10 分钟，失败按 8h 兜底并 60 秒后重试。
+    async fn funding_interval_ms(&self, symbol: &str, now_ms: i64) -> i64 {
+        let key = format!("{}|{}", self.base_url, symbol);
+        if let Some(interval) = cached_funding_interval(&key, now_ms) {
+            return interval;
+        }
+        let value = self
+            .get_json(
+                "/fapi/v1/fundingRate",
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), "2".to_string()),
+                ],
+                false,
+            )
+            .await;
+        let interval = value.ok().and_then(|value| parse_funding_interval_ms(&value));
+        match interval {
+            Some(interval) => {
+                store_funding_interval(key, interval, now_ms + FUNDING_INTERVAL_TTL_MS);
+                interval
+            }
+            None => {
+                store_funding_interval(
+                    key,
+                    crate::funding::EIGHT_HOUR_MS,
+                    now_ms + FUNDING_INTERVAL_RETRY_MS,
+                );
+                crate::funding::EIGHT_HOUR_MS
+            }
+        }
+    }
+
+    /// 最近 30 天资金费率的当前分位（[0,1]，含自身，先按结算周期折算到 8h）。
+    /// `limit` 最大 1000；1h 合约 30 天最多 720 期，调用方应传 1000。
     pub async fn funding_percentile(
         &self,
         symbol: &str,
@@ -679,6 +742,13 @@ impl BinanceProvider {
                 false,
             )
             .await?;
+        if let Some(interval) = parse_funding_interval_ms(&value) {
+            store_funding_interval(
+                format!("{}|{}", self.base_url, symbol),
+                interval,
+                crate::now_millis() + FUNDING_INTERVAL_TTL_MS,
+            );
+        }
         parse_funding_percentile(&value)
             .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
     }
@@ -964,41 +1034,50 @@ impl BinanceProvider {
                     .map(Some),
             }
         };
-        let (ticker, quote, oi, oi4h, top_ratio, klines, book) = tokio::try_join!(
-            ticker_fut,
-            quote_fut,
-            oi_fut,
-            oi4h_fut,
-            top_ratio_fut,
-            klines_fut,
-            book_fut
-        )?;
-
-        let (mark_price, funding_rate, next_funding_time_ms, timestamp) = if let Some(state) = local_mark {
-            (
-                state.mark_price,
-                state.funding_rate,
-                state.next_funding_time,
-                state.ts / 1_000,
-            )
-        } else {
-            let ticker = ticker
-                .as_ref()
-                .ok_or_else(|| ProviderError::InvalidData("标记价格数据缺失".into()))?;
-            let mark_price = number(ticker, "markPrice")?;
-            let timestamp = ticker["time"]
-                .as_i64()
-                .filter(|time| *time > 0)
-                .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
-                / 1_000;
-            // REST 回退拿不到结算时刻（0 = 不触发窗口回避）。
-            (
-                mark_price,
-                number(ticker, "lastFundingRate")?,
-                0,
-                timestamp,
-            )
+        // 结算周期只用于把 lastFundingRate 折算到 8h；失败按 8h 兜底，不拖垮本轮快照。
+        let funding_interval_fut = async {
+            Ok::<_, ProviderError>(self.funding_interval_ms(symbol, now_ms).await)
         };
+        let (ticker, quote, oi, oi4h, top_ratio, klines, book, funding_interval) =
+            tokio::try_join!(
+                ticker_fut,
+                quote_fut,
+                oi_fut,
+                oi4h_fut,
+                top_ratio_fut,
+                klines_fut,
+                book_fut,
+                funding_interval_fut
+            )?;
+
+        let (mark_price, raw_funding_rate, next_funding_time_ms, timestamp) =
+            if let Some(state) = local_mark {
+                (
+                    state.mark_price,
+                    state.funding_rate,
+                    state.next_funding_time,
+                    state.ts / 1_000,
+                )
+            } else {
+                let ticker = ticker
+                    .as_ref()
+                    .ok_or_else(|| ProviderError::InvalidData("标记价格数据缺失".into()))?;
+                let mark_price = number(ticker, "markPrice")?;
+                let timestamp = ticker["time"]
+                    .as_i64()
+                    .filter(|time| *time > 0)
+                    .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
+                    / 1_000;
+                // REST 回退拿不到结算时刻（0 = 不触发窗口回避）。
+                (
+                    mark_price,
+                    number(ticker, "lastFundingRate")?,
+                    0,
+                    timestamp,
+                )
+            };
+        // 跨标的比较统一折算到 8h：4h 合约 ×2、1h 合约 ×8、8h 不变。
+        let funding_rate = crate::funding::rate_8h(raw_funding_rate, funding_interval);
         if mark_price <= 0.0 || !mark_price.is_finite() {
             return Err(ProviderError::InvalidData(format!(
                 "{symbol} 标记价格或交易对无效"
@@ -1582,25 +1661,44 @@ pub fn parse_tickers_24h(value: &Value) -> Result<Vec<ExchangeTicker>, ProviderE
     Ok(tickers)
 }
 
-/// 当前资金费率在最近历史中的分位（含自身）；少于 2 期视为缺失。
-pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
-    let rows = value.as_array()?;
-    let rates: Vec<f64> = rows
+/// 解析 `/fapi/v1/fundingRate` 历史：按 `fundingTime` 升序，过滤非法行。
+pub fn parse_funding_history(value: &Value) -> Vec<crate::funding::FundingPoint> {
+    let Some(rows) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut points: Vec<crate::funding::FundingPoint> = rows
         .iter()
         .filter_map(|row| {
-            row["fundingRate"]
+            let ts = row["fundingTime"]
+                .as_i64()
+                .or_else(|| row["fundingTime"].as_str()?.trim().parse::<i64>().ok())?;
+            let rate = row["fundingRate"]
                 .as_str()
-                .and_then(|text| text.parse::<f64>().ok())
-                .or_else(|| row["fundingRate"].as_f64())
-                .filter(|rate| rate.is_finite())
+                .and_then(|text| text.trim().parse::<f64>().ok())
+                .or_else(|| row["fundingRate"].as_f64())?;
+            (ts > 0 && rate.is_finite()).then_some(crate::funding::FundingPoint { ts, rate })
         })
         .collect();
-    if rates.len() < 2 {
-        return None;
-    }
-    let current = *rates.last()?;
-    let at_or_below = rates.iter().filter(|rate| **rate <= current).count();
-    Some(at_or_below as f64 / rates.len() as f64)
+    points.sort_by_key(|point| point.ts);
+    points
+}
+
+/// 由 `/fapi/v1/fundingRate` 最近两期时间差推断结算周期（ms）。
+pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
+    let points = parse_funding_history(value);
+    let last = points.last()?;
+    let prev = points.len().checked_sub(2).map(|index| points[index].ts)?;
+    Some(crate::funding::interval_ms(Some(prev), last.ts))
+}
+
+/// 当前资金费率的固定 30 天窗口分位（含自身）：窗口内每一期先按各自结算周期
+/// 折算到 8h，窗口内不足 30 期视为缺失。
+pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
+    let points = parse_funding_history(value);
+    let latest = points.last()?.ts;
+    // 交易所时钟可能略快于本机；用两者较大值作截止，避免丢掉最新一期。
+    let as_of = crate::now_millis().max(latest);
+    crate::funding::percentile_30d(&points, as_of, None)
 }
 
 /// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_bps` 范围内的名义深度。

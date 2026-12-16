@@ -8474,6 +8474,7 @@ impl EngineRuntime {
                 }
             }
             let now = crate::now();
+            let now_ms = crate::now_millis();
             let mut cache = self.funding_percentile_cache.lock().ok();
             for market in markets {
                 if let Some(cached) = cache
@@ -8488,9 +8489,12 @@ impl EngineRuntime {
                         continue;
                     }
                 }
-                if let Some(percentile) =
-                    funding_percentile_from_history(&conn, &market.symbol, market.funding_rate)
-                {
+                if let Some(percentile) = funding_percentile_from_history(
+                    &conn,
+                    &market.symbol,
+                    market.funding_rate,
+                    now_ms,
+                ) {
                     extras
                         .funding_percentile
                         .insert(market.symbol.clone(), percentile);
@@ -8502,9 +8506,10 @@ impl EngineRuntime {
                 }
             }
         }
-        // REST 兜底每轮最多补 10 个，失败不阻塞本轮模型评估。
+        // REST 兜底每轮最多补 10 个，失败不阻塞本轮模型评估；1h 合约 30 天最多 720 期，
+        // 必须取满 1000 期才能覆盖固定 30 天时间窗。
         for symbol in pending.into_iter().take(10) {
-            match provider.funding_percentile(&symbol, 100).await {
+            match provider.funding_percentile(&symbol, 1_000).await {
                 Ok(percentile) if percentile.is_finite() => {
                     extras.funding_percentile.insert(symbol.clone(), percentile);
                     if let Ok(mut cache) = self.funding_percentile_cache.lock() {
@@ -9525,46 +9530,47 @@ fn truncate_body(body: &str) -> String {
     }
 }
 
-/// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。
-/// 当前资金费率在最近样本中的分位 `[0,1]`；样本不足 30 期视为无法判定。
-fn funding_percentile_of(rates: &[f64], current: f64) -> Option<f64> {
-    if !current.is_finite() {
-        return None;
-    }
-    let valid: Vec<f64> = rates
-        .iter()
-        .copied()
-        .filter(|rate| rate.is_finite())
-        .collect();
-    if valid.len() < 30 {
-        return None;
-    }
-    let below = valid.iter().filter(|rate| **rate <= current).count();
-    Some(below as f64 / valid.len() as f64)
-}
-
-/// 从本地 `funding_history` 读取最近 100 期并计算当前费率分位；表缺失或不足时返回 None。
+/// 从本地 `funding_history` 取最近 30 天（外加 8h 边际用于推断窗口首期结算周期），
+/// 统一折算到 8h 后计算当前费率在固定时间窗内的分位；表缺失或不足 30 期返回 None。
+/// `current` 由调用方传入；`MarketSnapshot.funding_rate` 已折算到 8h。
 fn funding_percentile_from_history(
     conn: &rusqlite::Connection,
     symbol: &str,
     current: f64,
+    as_of_ms: i64,
 ) -> Option<f64> {
+    let start_ms = as_of_ms
+        .saturating_sub(crate::funding::FUNDING_WINDOW_MS)
+        .saturating_sub(crate::funding::EIGHT_HOUR_MS);
     let mut stmt = conn
-        .prepare("SELECT rate FROM funding_history WHERE symbol=?1 ORDER BY ts DESC LIMIT 100")
+        .prepare(
+            "SELECT ts, rate FROM funding_history \
+             WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts ASC",
+        )
         .ok()?;
-    let rates: Vec<f64> = stmt
-        .query_map([symbol], |row| row.get::<_, f64>(0))
+    let points: Vec<crate::funding::FundingPoint> = stmt
+        .query_map((symbol, start_ms, as_of_ms), |row| {
+            Ok(crate::funding::FundingPoint {
+                ts: row.get(0)?,
+                rate: row.get(1)?,
+            })
+        })
         .ok()?
         .filter_map(Result::ok)
+        .filter(|point| point.rate.is_finite())
         .collect();
+    if points.is_empty() {
+        return None;
+    }
     let current = if current.is_finite() {
         current
     } else {
-        *rates.first()?
+        crate::funding::rate_8h_at(&points, points.len() - 1)
     };
-    funding_percentile_of(&rates, current)
+    crate::funding::percentile_30d(&points, as_of_ms, Some(current))
 }
 
+/// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。
 fn record_regimes(
     conn: &rusqlite::Connection,
     mode: &str,
