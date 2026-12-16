@@ -522,6 +522,10 @@ pub struct StrategyInput<'a> {
     pub btc_return_24h: Option<f64>,
     pub cross_section_rank: Option<f64>,
     pub cross_section_zscore: Option<f64>,
+    /// 短回看横截面反转的标准化分数（全池短周期收益 zscore；越低越倾向做多反转）。
+    pub reversal_zscore: Option<f64>,
+    /// 慢速横截面动量的标准化分数（全池 4h 长窗口收益 zscore；越高越倾向做多动量）。
+    pub slow_momentum_zscore: Option<f64>,
     pub universe_size: usize,
     pub vol_rank: Option<f64>,
     pub funding_rate: Option<f64>,
@@ -1586,50 +1590,70 @@ fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strategy
     ))
 }
 
+/// 短回看横截面反转的原始收益（%）：最近 `bars` 根主周期 K 线的收盘价变化。
+/// 默认 k=3 根（参考区间 2–4 根）；调用方对全池原始值做 zscore 后传入。
+pub fn short_reversal_return_pct(closing: &[f64], bars: usize) -> Option<f64> {
+    let bars = bars.max(1);
+    if closing.len() <= bars {
+        return None;
+    }
+    let current = *closing.last()?;
+    let base = *closing.get(closing.len() - 1 - bars)?;
+    if !current.is_finite() || !base.is_finite() || base <= 0.0 || current <= 0.0 {
+        return None;
+    }
+    let value = (current / base - 1.0) * 100.0;
+    value.is_finite().then_some(value)
+}
+
+/// 慢速横截面动量的原始收益（%）：使用 4h K 线的 `momentum_hours` 窗口。
+/// 参考窗口 k≈336–500 小时（84–125 根 4h）；默认 336 小时（14 天）。
+pub fn slow_momentum_return_pct(candles_4h: &[CandleSnapshot], momentum_hours: f64) -> Option<f64> {
+    if !momentum_hours.is_finite() || momentum_hours <= 0.0 {
+        return None;
+    }
+    let bars = ((momentum_hours / 4.0).round() as usize).max(1);
+    if candles_4h.len() <= bars {
+        return None;
+    }
+    let current = candles_4h.last()?.close;
+    let base = candles_4h.get(candles_4h.len() - 1 - bars)?.close;
+    if !current.is_finite() || !base.is_finite() || base <= 0.0 || current <= 0.0 {
+        return None;
+    }
+    let value = (current / base - 1.0) * 100.0;
+    value.is_finite().then_some(value)
+}
+
+/// `CrossSection` 新实现：短回看横截面反转 + 慢速动量等波动 50/50 混合。
+///
+/// 两手信号都已由调用方按全池截面做了 zscore（等波动尺度），此处按 `weight_reversal`
+/// / `weight_momentum`（默认各 0.5）加权；`reversal_band`（默认 2.5σ）为两端饱和带。
+/// 反转方向与近期收益相反：近期跌得越多（z 越低）多头分越高；慢速动量同向。
 fn factor_cross_section(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     if input.universe_size < cfg.i64_of("min_universe", 10).clamp(1, 1000) as usize
         || input.quote_volume < cfg.f64_of("min_quote_volume", 10_000_000.0).max(0.0)
     {
         return None;
     }
-    let rank = input.cross_section_rank?;
-    let result_24h = input.return_24h_pct?;
-    let atr = input
-        .atr_pct_24h
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(input.atr_pct * cfg.f64_of("atr_fallback_hours", 24.0).max(0.0))
-        .max(cfg.f64_of("atr_floor_pct", 0.5).max(0.0));
-    let rank_score = (rank - 0.5) * 2.0;
-    let low_vol = 0.5 - input.vol_rank.unwrap_or(0.5);
-    let residual_score = match input.btc_return_24h {
-        Some(btc) if btc.is_finite() => {
-            ((result_24h - btc) / atr * cfg.f64_of("residual_scale", 0.4)).clamp(-1.0, 1.0)
-        }
-        _ => 0.0,
-    };
-    let score = match input.cross_section_zscore.filter(|value| value.is_finite()) {
-        Some(zscore) => {
-            cfg.f64_of("weight_rank", 0.35) * rank_score
-                + cfg.f64_of("weight_zscore", 0.15)
-                    * (zscore / cfg.f64_of("zscore_scale", 2.0).max(0.1)).clamp(-1.0, 1.0)
-                + cfg.f64_of("weight_low_vol", 0.20) * low_vol
-                + cfg.f64_of("weight_residual", 0.30) * residual_score
-        }
-        None => {
-            cfg.f64_of("no_z_weight_rank", 0.50) * rank_score
-                + cfg.f64_of("no_z_weight_low_vol", 0.20) * low_vol
-                + cfg.f64_of("no_z_weight_residual", 0.30) * residual_score
-        }
-    };
-    // 全池高相关=系统性行情，截面选股边际下降；低相关时给小幅加成。
-    let corr_high = cfg.f64_of("corr_high", 0.75);
-    let corr_low = cfg.f64_of("corr_low", 0.30);
-    let correlation_multiplier = match input.context.average_correlation {
-        Some(value) if value >= corr_high => cfg.f64_of("corr_high_mult", 0.85),
-        Some(value) if value <= corr_low => cfg.f64_of("corr_low_mult", 1.05),
-        _ => 1.0,
-    };
-    let score = score * correlation_multiplier;
+    let reversal_z = input
+        .reversal_zscore
+        .filter(|value| value.is_finite())?;
+    let momentum_z = input
+        .slow_momentum_zscore
+        .filter(|value| value.is_finite())?;
+    let band = cfg.f64_of("reversal_band", 2.5).max(0.1);
+    let weight_reversal = cfg.f64_of("weight_reversal", 0.5).max(0.0);
+    let weight_momentum = cfg.f64_of("weight_momentum", 0.5).max(0.0);
+    let total_weight = weight_reversal + weight_momentum;
+    if total_weight <= 0.0 {
+        return None;
+    }
+    // 反转腿取负号：短期跌得多（z 为负）→ 反转做多；涨得多 → 反转做空。
+    let reversal_leg = (-reversal_z / band).clamp(-1.0, 1.0);
+    let momentum_leg = (momentum_z / band).clamp(-1.0, 1.0);
+    let score =
+        (weight_reversal * reversal_leg + weight_momentum * momentum_leg) / total_weight;
     if score.abs() < cfg.f64_of("signal_min_score", 0.08) {
         return None;
     }
@@ -1639,18 +1663,18 @@ fn factor_cross_section(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
         side,
         score.abs(),
         format!(
-            "原模型 cross_section 因子：排名 {rank:.2}，残差 {residual_score:+.2}，平均相关 {}",
-            input
-                .context
-                .average_correlation
-                .map(|value| format!("{value:.2}"))
-                .unwrap_or_else(|| "-".into())
+            "横截面反转 {reversal_z:+.2}σ + 慢速动量 {momentum_z:+.2}σ（带 {band:.1}σ，反转/动量 {:.0}/{:.0}）",
+            weight_reversal / total_weight * 100.0,
+            weight_momentum / total_weight * 100.0
         ),
         json!({
-            "rank": rank,
-            "zscore": input.cross_section_zscore,
-            "low_vol": low_vol,
-            "residual_score": residual_score,
+            "reversal_zscore": reversal_z,
+            "slow_momentum_zscore": momentum_z,
+            "reversal_leg": reversal_leg,
+            "momentum_leg": momentum_leg,
+            "reversal_band": band,
+            "weight_reversal": weight_reversal / total_weight,
+            "weight_momentum": weight_momentum / total_weight,
             "universe_size": input.universe_size,
             "average_correlation": input.context.average_correlation,
         }),

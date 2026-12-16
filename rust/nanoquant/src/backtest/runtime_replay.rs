@@ -576,10 +576,13 @@ fn prepare_round(
     let atr_24h_scale = 24.0 * 3_600_000.0 / interval_ms.max(1.0);
     let interval_hours = interval_ms / 3_600_000.0;
 
+    // 点时标的池：存在历史 universe 时只评估 as_of 当时可交易的标的，
+    // 不能把今天仍在交易的幸存者回填到历史每一根 bar。
+    let active_symbols = dataset.symbols_at(as_of, config);
     // 截面上下文：24h 收益、排名、广度与 ATR 排名。
     let mut returns_24h: BTreeMap<String, f64> = BTreeMap::new();
     let mut atr_values: BTreeMap<String, f64> = BTreeMap::new();
-    for symbol in &config.symbols {
+    for symbol in &active_symbols {
         let Some(candles) = prepared.candles.get(symbol) else {
             continue;
         };
@@ -629,9 +632,42 @@ fn prepare_round(
         })
     });
 
-    let universe_size = returns_24h.len();
-    let mut symbols = Vec::with_capacity(config.symbols.len());
-    for symbol in &config.symbols {
+    // CrossSection 新实现：短回看反转 + 慢速动量，按 as_of 当时的点时标的池做截面 zscore。
+    let cs_cfg = configs
+        .ensemble
+        .cfg(crate::entry_strategies::StrategyKind::CrossSection);
+    let reversal_bars = cs_cfg.i64_of("reversal_bars", 3).clamp(1, 12) as usize;
+    let momentum_hours = cs_cfg.f64_of("momentum_hours", 336.0).clamp(24.0, 1000.0);
+    let mut reversal_raw: BTreeMap<String, f64> = BTreeMap::new();
+    let mut momentum_raw: BTreeMap<String, f64> = BTreeMap::new();
+    for symbol in &active_symbols {
+        let Some(candles) = prepared.candles.get(symbol) else {
+            continue;
+        };
+        let slice = slice_until(candles, as_of);
+        if slice.len() < 60 {
+            continue;
+        }
+        let closes = crate::entry_strategies::closes(slice);
+        if let Some(value) =
+            crate::entry_strategies::short_reversal_return_pct(&closes, reversal_bars)
+        {
+            reversal_raw.insert(symbol.clone(), value);
+        }
+        if let Some(candles_4h) = prepared.candles_4h.get(symbol) {
+            let slice_4h = slice_until(candles_4h, as_of);
+            if let Some(value) =
+                crate::entry_strategies::slow_momentum_return_pct(slice_4h, momentum_hours)
+            {
+                momentum_raw.insert(symbol.clone(), value);
+            }
+        }
+    }
+    let reversal_zscores = crate::signal_model::features::cross_section_zscore(&reversal_raw);
+    let momentum_zscores = crate::signal_model::features::cross_section_zscore(&momentum_raw);
+    let universe_size = active_symbols.len();
+    let mut symbols = Vec::with_capacity(active_symbols.len());
+    for symbol in &active_symbols {
         let Some(candles) = prepared.candles.get(symbol) else {
             continue;
         };
@@ -698,6 +734,8 @@ fn prepare_round(
             btc_return_24h,
             cross_section_rank: cross_ranks.get(symbol).copied(),
             cross_section_zscore: cross_zscores.get(symbol).copied(),
+            reversal_zscore: reversal_zscores.get(symbol).copied(),
+            slow_momentum_zscore: momentum_zscores.get(symbol).copied(),
             universe_size,
             vol_rank: atr_ranks.get(symbol).copied(),
             funding_rate,

@@ -26,7 +26,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("archive-replay", "回放归档 JSONL 到临时库"),
     (
         "backtest",
-        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--max-daily-entries/--model-flat-veto/--signal-snapshot）",
+        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--max-daily-entries/--only-strategy/--universe-file/--model-flat-veto/--signal-snapshot）",
     ),
     (
         "xs-backtest",
@@ -167,6 +167,8 @@ struct Options {
     family_regime_weights_file: Option<String>,
     family_condition_weights_file: Option<String>,
     signal_snapshot: Option<String>,
+    only_strategy: Option<String>,
+    universe_file: Option<String>,
 
     interval: Option<String>,
     entry_mode: Option<String>,
@@ -419,6 +421,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut family_regime_weights_file = None;
     let mut family_condition_weights_file = None;
     let mut signal_snapshot = None;
+    let mut only_strategy = None;
+    let mut universe_file = None;
     let mut register = false;
     let mut audit = false;
 
@@ -880,6 +884,14 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 signal_snapshot = argv.get(index).cloned();
             }
+            "--only-strategy" => {
+                index += 1;
+                only_strategy = argv.get(index).cloned();
+            }
+            "--universe-file" => {
+                index += 1;
+                universe_file = argv.get(index).cloned();
+            }
             "--families" => {
                 index += 1;
                 families = argv.get(index).cloned();
@@ -1085,6 +1097,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
         family_regime_weights_file,
         family_condition_weights_file,
         signal_snapshot,
+        only_strategy,
+        universe_file,
     }
 }
 
@@ -2833,15 +2847,52 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             .map_err(|error| (1, error))?
     };
     crate::backtest::api::attach_context(&mut dataset, &db);
+    if let Some(path) = options.universe_file.as_deref() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|error| (2, format!("读取点时标的池文件失败: {error}")))?;
+        let universe: std::collections::BTreeMap<i64, Vec<String>> =
+            serde_json::from_str(&raw)
+                .map_err(|error| (2, format!("点时标的池文件非法: {error}")))?;
+        dataset = dataset.with_universe(universe);
+    }
     // 出场与入场参数同源：读线上同一份设置（DB 优先、默认值兜底），
     // 回测的出场机制才能代表实盘，而不是另一套裸止损/止盈。
-    let (strategy_cfg, risk_cfg) = {
+    let (mut strategy_cfg, risk_cfg) = {
         let conn = db.lock();
         (
             crate::settings_api::group_value_public(&conn, "strategy"),
             crate::settings_api::group_value_public(&conn, "risk"),
         )
     };
+    if let Some(only) = options.only_strategy.as_deref() {
+        if !crate::entry_strategies::StrategyKind::ALL
+            .iter()
+            .any(|kind| kind.name() == only)
+        {
+            return Err((2, format!("不支持的策略: {only}")));
+        }
+        if !strategy_cfg.get("ensemble").is_some_and(Value::is_object) {
+            strategy_cfg["ensemble"] = serde_json::json!({});
+        }
+        let root = strategy_cfg["ensemble"]
+            .as_object_mut()
+            .ok_or((2, "strategy.ensemble 不是对象".to_string()))?;
+        root.insert("enabled".to_string(), serde_json::json!(true));
+        for kind in crate::entry_strategies::StrategyKind::ALL {
+            let name = kind.name();
+            let item = root
+                .entry(name.to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(map) = item.as_object_mut() {
+                map.insert(
+                    "enabled".to_string(),
+                    serde_json::json!(name == only),
+                );
+            } else {
+                *item = serde_json::json!({"enabled": name == only});
+            }
+        }
+    }
     let exit_model = crate::backtest::ExitModel {
         stop_distance_atr_mult: risk_cfg["stop_distance_atr_mult"].as_f64().unwrap_or(0.0),
         take_profit_atr_mult: strategy_cfg["take_profit_atr_mult"].as_f64().unwrap_or(0.0),

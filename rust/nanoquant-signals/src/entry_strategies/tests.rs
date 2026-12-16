@@ -80,6 +80,8 @@ fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a
         btc_return_24h: Some(0.5),
         cross_section_rank: None,
         cross_section_zscore: None,
+        reversal_zscore: None,
+        slow_momentum_zscore: None,
         universe_size: 12,
         vol_rank: None,
         funding_rate: Some(0.0001),
@@ -514,22 +516,55 @@ fn factor_signals_do_not_modify_strategy_scores() {
 }
 
 #[test]
-fn original_cross_section_factor_fires_on_top_rank() {
+fn reversal_and_slow_momentum_returns_use_configured_windows() {
+    let closes = [100.0, 110.0, 99.0];
+    let short = short_reversal_return_pct(&closes, 1).expect("短回看应可计算");
+    assert!((short - (-10.0)).abs() < 1e-9);
+    assert!(short_reversal_return_pct(&closes, 3).is_none());
+    let four_h = candles(&[100.0, 110.0, 121.0]);
+    let slow = slow_momentum_return_pct(&four_h, 8.0).expect("慢速动量应可计算");
+    assert!((slow - 21.0).abs() < 1e-9);
+    assert!(slow_momentum_return_pct(&four_h, 12.0).is_none());
+    assert!(slow_momentum_return_pct(&four_h, 0.0).is_none());
+}
+
+#[test]
+fn cross_section_factor_blends_reversal_and_slow_momentum() {
     let bars = candles(
         &(0..80)
             .map(|index| 100.0 + index as f64 * 0.1)
             .collect::<Vec<_>>(),
     );
     let mut input = base_input("SOLUSDT", &bars);
-    input.cross_section_rank = Some(0.95);
-    input.cross_section_zscore = Some(1.5);
-    input.vol_rank = Some(0.2);
-    input.return_24h_pct = Some(6.0);
-    input.btc_return_24h = Some(1.0);
-    input.atr_pct_24h = Some(12.0);
-    let signal =
-        factor_cross_section(&input, &default_cfg()).expect("原模型 cross_section 因子应触发");
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(2.5);
+    let signal = factor_cross_section(&input, &default_cfg())
+        .expect("反转做多 + 慢速动量做多应触发");
     assert_eq!(signal.side, "long");
+    assert!((signal.score - 1.0).abs() < 1e-9);
+    assert_eq!(signal.features["reversal_leg"], 1.0);
+    assert_eq!(signal.features["momentum_leg"], 1.0);
+    assert_eq!(signal.features["reversal_band"], 2.5);
+
+    // 两腿等波动 50/50：方向相反且等强时抵消，不产生信号。
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(-2.5);
+    assert!(factor_cross_section(&input, &default_cfg()).is_none());
+
+    // 短期涨多（反转做空）+ 慢速跌多（动量做空）→ 同向做空。
+    input.reversal_zscore = Some(2.5);
+    input.slow_momentum_zscore = Some(-2.5);
+    let signal = factor_cross_section(&input, &default_cfg()).expect("两腿同向做空应触发");
+    assert_eq!(signal.side, "short");
+    assert!((signal.score - 1.0).abs() < 1e-9);
+
+    // 超过 band 后饱和在 ±1；一半 band 的 z 值只给一半分。
+    input.reversal_zscore = Some(-10.0);
+    input.slow_momentum_zscore = Some(1.25);
+    let signal = factor_cross_section(&input, &default_cfg()).expect("应触发");
+    assert_eq!(signal.features["reversal_leg"], 1.0);
+    assert_eq!(signal.features["momentum_leg"], 0.5);
+    assert!((signal.score - 0.75).abs() < 1e-9);
 }
 
 #[test]
@@ -994,15 +1029,15 @@ fn family_regime_weight_scales_cross_section_signal() {
             .collect::<Vec<_>>(),
     );
     let mut input = base_input("SOLUSDT", &bars);
-    input.cross_section_rank = Some(0.95);
-    input.cross_section_zscore = Some(1.5);
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(2.5);
     input.vol_rank = Some(0.2);
     input.return_24h_pct = Some(6.0);
     input.btc_return_24h = Some(1.0);
     input.atr_pct_24h = Some(12.0);
     input.market_regime = MarketRegime::RiskOff;
     let raw = factor_cross_section(&input, &default_cfg())
-        .expect("原模型 cross_section 因子应触发")
+        .expect("横截面反转+慢速动量因子应触发")
         .score;
     let config = EnsembleConfig::from_strategy(&json!({
         "ensemble": {
@@ -1085,15 +1120,15 @@ fn family_condition_weight_scales_cross_section_signal() {
             .collect::<Vec<_>>(),
     );
     let mut input = base_input("SOLUSDT", &bars);
-    input.cross_section_rank = Some(0.95);
-    input.cross_section_zscore = Some(1.5);
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(2.5);
     input.vol_rank = Some(0.2);
     input.return_24h_pct = Some(6.0);
     input.btc_return_24h = Some(-4.0);
     input.breadth_pct = Some(0.2);
     input.atr_pct_24h = Some(12.0);
     let raw = factor_cross_section(&input, &default_cfg())
-        .expect("原模型 cross_section 因子应触发")
+        .expect("横截面反转+慢速动量因子应触发")
         .score;
     let config = EnsembleConfig::from_strategy(&json!({
         "ensemble": {

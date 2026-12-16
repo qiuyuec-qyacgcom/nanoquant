@@ -269,6 +269,8 @@ pub fn to_strategy_input<'a>(input: &'a PluginInput<'a>) -> StrategyInput<'a> {
         btc_return_24h: input.btc_return_24h,
         cross_section_rank: input.cross_section_rank,
         cross_section_zscore: input.cross_section_zscore,
+        reversal_zscore: extra("cross_section_reversal_zscore"),
+        slow_momentum_zscore: extra("cross_section_momentum_zscore"),
         universe_size: input.universe_size,
         vol_rank: input.vol_rank,
         funding_rate: input.funding_rate,

@@ -4542,6 +4542,33 @@ impl EngineRuntime {
             breadth_pct,
             market_regime,
         } = crate::market_context::snapshot_cross_section(snapshot, context_lookback);
+        // CrossSection 新实现：短回看反转 + 慢速动量，两手都在全池截面上做 zscore（等波动尺度）。
+        let cs_cfg = ensemble.cfg(crate::entry_strategies::StrategyKind::CrossSection);
+        let reversal_bars = cs_cfg.i64_of("reversal_bars", 3).clamp(1, 12) as usize;
+        let momentum_hours = cs_cfg.f64_of("momentum_hours", 336.0).clamp(24.0, 1000.0);
+        let mut reversal_raw = std::collections::BTreeMap::new();
+        let mut momentum_raw = std::collections::BTreeMap::new();
+        for market in &snapshot.markets {
+            let closes = crate::entry_strategies::closes(&market.candles);
+            if let Some(value) =
+                crate::entry_strategies::short_reversal_return_pct(&closes, reversal_bars)
+            {
+                reversal_raw.insert(market.symbol.clone(), value);
+            }
+            let bars_4h = candles_4h
+                .get(&market.symbol)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Some(value) =
+                crate::entry_strategies::slow_momentum_return_pct(bars_4h, momentum_hours)
+            {
+                momentum_raw.insert(market.symbol.clone(), value);
+            }
+        }
+        let reversal_zscores =
+            crate::signal_model::features::cross_section_zscore(&reversal_raw);
+        let momentum_zscores =
+            crate::signal_model::features::cross_section_zscore(&momentum_raw);
         // 动态相关性：用池内最近 48 根收益估计平均两两相关与对 BTC 的相关性。
         let return_series: std::collections::HashMap<String, Vec<f64>> = snapshot
             .markets
@@ -4699,6 +4726,8 @@ impl EngineRuntime {
                 btc_return_24h,
                 cross_section_rank: cross_ranks.get(symbol).copied(),
                 cross_section_zscore: cross_zscores.get(symbol).copied(),
+                reversal_zscore: reversal_zscores.get(symbol).copied(),
+                slow_momentum_zscore: momentum_zscores.get(symbol).copied(),
                 universe_size: snapshot.markets.len(),
                 vol_rank: atr_ranks.get(symbol.as_str()).copied(),
                 funding_rate: Some(market.funding_rate),

@@ -439,6 +439,31 @@ mod tests {
     }
 
     #[test]
+    fn symbols_at_uses_point_in_time_universe_without_future_leak() {
+        let mut data = dataset();
+        data = data.with_universe(BTreeMap::from([
+            (1_000, vec!["BTCUSDT".to_string()]),
+            (5_000, vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()]),
+        ]));
+        let config = RunConfig {
+            symbols: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+            ..RunConfig::default()
+        };
+        assert_eq!(data.symbols_at(1_000, &config), vec!["BTCUSDT"]);
+        assert_eq!(data.symbols_at(4_999, &config), vec!["BTCUSDT"]);
+        assert_eq!(
+            data.symbols_at(5_000, &config),
+            vec!["BTCUSDT", "ETHUSDT"]
+        );
+        // 首个快照之前不允许把未来才纳入的 ETHUSDT 回填进来。
+        assert_eq!(
+            data.symbols_at(999, &config),
+            vec!["BTCUSDT", "ETHUSDT"],
+            "缺少覆盖 as_of 的快照时才退化为配置标的"
+        );
+    }
+
+    #[test]
     fn validation_rejects_unsorted_bars() {
         let mut bars = BTreeMap::new();
         bars.insert(

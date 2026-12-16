@@ -168,12 +168,12 @@ fn next_random(state: &mut u64) -> u64 {
 
 /// 随机入场信号：标的与方向都随机；止损区间用线上同一套 ATR 倍数，
 /// 保证孪生体与主策略的出场几何一致（否则比的不是入场信号）。
-fn random_entry_signal(config: &RunConfig, state: &mut u64) -> Option<Signal> {
-    if config.symbols.is_empty() {
+fn random_entry_signal(symbols: &[String], state: &mut u64) -> Option<Signal> {
+    if symbols.is_empty() {
         return None;
     }
-    let index = (next_random(state) % config.symbols.len() as u64) as usize;
-    let symbol = config.symbols[index].clone();
+    let index = (next_random(state) % symbols.len() as u64) as usize;
+    let symbol = symbols[index].clone();
     let action = if next_random(state).is_multiple_of(2) {
         Action::Long
     } else {
@@ -1058,7 +1058,9 @@ fn run_once(
             });
             if let Some(state) = random_state.as_mut() {
                 // 随机入场孪生体：入场标的与方向都随机，出场机制、仓位规则、成本不变。
-                if let Some(signal) = random_entry_signal(config, state) {
+                // 标的池同样取 as_of 当时的点时 universe，不能偷看未来的幸存者。
+                let pool = dataset.symbols_at(signal_as_of, config);
+                if let Some(signal) = random_entry_signal(&pool, state) {
                     pending.push(PendingEntry {
                         execute_index: index + 1 + config.execution.latency_bars,
                         signal_ts: signal_as_of,
