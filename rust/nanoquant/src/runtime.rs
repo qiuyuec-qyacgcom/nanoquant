@@ -528,9 +528,6 @@ struct EntryDraft {
     score: f64,
     mark_price: f64,
     filter: crate::live::SymbolFilter,
-    /// AI 缩放只作用于下单数量，不再参与保证金计算。
-    #[allow(dead_code)]
-    scale: f64,
     features_text: String,
 
     client_id: String,
@@ -5458,7 +5455,6 @@ impl EngineRuntime {
                 score: signal.score,
                 mark_price: price,
                 filter: *filter,
-                scale: signal.scale,
                 features_text,
 
                 client_id: entry.client_id,
@@ -8739,7 +8735,7 @@ impl EngineRuntime {
         if !binary.is_file() {
             return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
         }
-        // 声明式插件：版本目录内的 plugins.json；没有则只有内置的 8 因子与 14 策略。
+        // 声明式插件：版本目录内的 plugins.json；没有则只有内置的 8 因子与 10 策略。
         let plugins_path = crate::signal_model::client::plugins_beside(&binary);
         if let Some(path) = &plugins_path {
             tracing::info!(plugins = %path.display(), "模型声明式插件已启用");

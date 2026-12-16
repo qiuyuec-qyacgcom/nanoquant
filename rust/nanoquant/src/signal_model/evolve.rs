@@ -49,12 +49,12 @@
 //! [`record_run`] 把任务与判定写进 `model_evolution_runs`，并在同一事务里把
 //! `closed_trades_since_last` 清零、更新 `last_run_ms`；状态存 `model_evolution_state`（单行）。
 
-// 已接入 CLI（`ops model-evolve`）；门禁结论映射等 API 由后续重训/注册流程使用。
-#![allow(dead_code)]
+// 已接入 CLI（`ops model-evolve`）与 `signal_model_api`；门禁结论映射等 API 由后续重训/注册流程使用。
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use super::gate::{self, GateMetrics};
 
 /// 毫秒 / 小时。
@@ -239,10 +239,13 @@ impl Decision {
 
 /// 门禁结论：`gate::gate(baseline, candidate)` 的直接返回值。
 /// `None` 表示候选已生成、门禁尚未运行。
+/// 门禁映射目前由回归测试覆盖，待重训/注册流程接入后提升为生产 API。
+#[cfg(test)]
 pub type GateVerdict = Option<Result<(), String>>;
 
 /// 用既有门禁比较基线与候选，返回可直接交给 [`decide`] 的结论。
 /// 阈值全部在 `gate::gate` 内，本模块不复制。
+#[cfg(test)]
 pub fn gate_verdict(baseline: &GateMetrics, candidate: &GateMetrics) -> GateVerdict {
     Some(gate::gate(baseline, candidate))
 }
@@ -311,6 +314,7 @@ pub fn plan_job(
 
 /// 把门禁结论映射成判定，并给出可落库的说明文本。
 /// 门禁拒绝与跳过时保留 `gate::gate` 的原始错误信息。
+#[cfg(test)]
 pub fn decide_with_detail(job: &EvolutionJob, gate_verdict: GateVerdict) -> (Decision, String) {
     if job.reasons.is_empty() {
         return (Decision::NoTrigger, "无触发原因，不生成候选".to_string());
@@ -342,6 +346,7 @@ pub fn decide_with_detail(job: &EvolutionJob, gate_verdict: GateVerdict) -> (Dec
 }
 
 /// 把门禁结论映射成判定；说明文本见 [`decide_with_detail`]。
+#[cfg(test)]
 pub fn decide(job: &EvolutionJob, gate_verdict: GateVerdict) -> Decision {
     decide_with_detail(job, gate_verdict).0
 }
@@ -349,6 +354,7 @@ pub fn decide(job: &EvolutionJob, gate_verdict: GateVerdict) -> Decision {
 /// `gate::gate` 只在基线交易数不足时返回跳过语义，错误文本含「跳过」。
 /// 门禁没有类型化的跳过分支，只能按文本识别；文案变化时
 /// `skipped_verdict_follows_gate_skip_semantics` 会先失败。
+#[cfg(test)]
 fn is_skip_reason(error: &str) -> bool {
     error.contains("跳过")
 }

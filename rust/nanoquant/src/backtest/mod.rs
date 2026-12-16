@@ -85,7 +85,7 @@ where
 pub enum EntryMode {
     /// 只用 nq-qxqy 单模型方向（历史口径，需显式指定）。
     Model,
-    /// 16 策略竞争 + 分数校准 + regime/入场闸门；与线上 runtime 一致，作为默认。
+    /// 12 策略 + 综合因子竞争、分数校准、regime/入场闸门；与线上 runtime 一致，作为默认。
     #[default]
     Ensemble,
 }

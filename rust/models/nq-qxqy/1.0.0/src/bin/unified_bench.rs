@@ -2,7 +2,7 @@
 //!
 //! 用法：`unified-bench <weights.json> [plugins.json] [标的数=100] [每标的 1h K 线根数=600] [轮数=10]`
 //!
-//! 合成帧：确定性随机游走 K 线，字段与实盘帧同形；计时包含证据层（14 策略 + 8 因子）与思考层前向。
+//! 合成帧：确定性随机游走 K 线，字段与实盘帧同形；计时包含证据层（10 策略 + 8 因子）与思考层前向。
 
 use std::path::Path;
 use std::time::Instant;
@@ -98,7 +98,7 @@ fn main() {
     let params = MetaParams::default();
     // 预热一轮（权重与插件的首次开销不计入）。
     let warm = evaluate_frame_with_plugins(&frame, &params, Some(&weights), &engine).unwrap();
-    // 证据层单独计时（14 策略 + 8 因子），用于定位耗时。
+    // 证据层单独计时（10 策略 + 8 因子），用于定位耗时。
     let evidence_started = Instant::now();
     for _ in 0..rounds {
         let _ = engine.evaluate_frame(&frame);

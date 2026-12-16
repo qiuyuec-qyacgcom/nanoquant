@@ -1,6 +1,6 @@
 //! 线上 runtime 开仓链路的离线回放。
 //!
-//! 复用 `entry_strategies::evaluate` 的 16 策略竞争、策略族去重、跨策略分数校准，
+//! 复用 `entry_strategies::evaluate` 的 12 策略 + 综合因子竞争、策略族去重、跨策略分数校准，
 //! 以及 directions/scan 门禁，尽量贴近 runtime 的入场判断。
 //!
 //! 本地历史数据缺失的环节按“通过”处理，并在回测结果中明确标注：

@@ -20,8 +20,6 @@ pub struct TrainRequest {
     pub days: i64,
     pub stage: u32,
     pub audit_only: bool,
-    #[allow(dead_code)]
-    pub dry_run: bool,
     pub out_dir: PathBuf,
     pub symbols: Option<Vec<String>>,
     pub threshold: f32,
@@ -930,7 +928,6 @@ mod tests {
             days: 180,
             stage: 1,
             audit_only: true,
-            dry_run: true,
             out_dir: std::env::temp_dir().join("nq-seq-train-out"),
             symbols: Some(vec!["BTCUSDT".into(), "ETHUSDT".into()]),
             threshold: 0.55,
@@ -950,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_writes_valid_weights_and_report() {
+    fn train_writes_valid_weights_and_report() {
         let path =
             std::env::temp_dir().join(format!("nq-seq-train-write-{}.db", std::process::id()));
         let sql = format!(
@@ -970,7 +967,6 @@ mod tests {
             days: 180,
             stage: 1,
             audit_only: false,
-            dry_run: true,
             out_dir: out_dir.clone(),
             symbols: Some(vec!["BTCUSDT".into(), "ETHUSDT".into()]),
             threshold: 0.55,

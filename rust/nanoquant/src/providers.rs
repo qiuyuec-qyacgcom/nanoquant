@@ -759,22 +759,6 @@ impl BinanceProvider {
         }
     }
 
-    /// 最近 30 天资金费率的当前分位（[0,1]，含自身，先按结算周期折算到 8h）。
-    /// `limit` 最大 1000；1h 合约 30 天最多 720 期，调用方应传 1000。
-    /// 说明：runtime 直接使用 [`Self::funding_samples`] 同时算分位与时段槽画像。
-    #[allow(dead_code)]
-    pub async fn funding_percentile(
-        &self,
-        symbol: &str,
-        limit: usize,
-    ) -> Result<f64, ProviderError> {
-        let points = self.funding_samples(symbol, limit).await?;
-        let latest = points.last().map(|point| point.ts).unwrap_or(0);
-        let as_of = crate::now_millis().max(latest);
-        crate::funding::percentile_30d(&points, as_of, None)
-            .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
-    }
-
     /// 全局（散户）多空账户比最新值，多空账户数之比。
     pub async fn global_long_short_ratio(&self, symbol: &str) -> Result<f64, ProviderError> {
         let value = self
@@ -1716,7 +1700,8 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
 
 /// 当前资金费率的固定 30 天窗口分位（含自身）：窗口内每一期先按各自结算周期
 /// 折算到 8h，窗口内不足 30 期视为缺失。
-#[allow(dead_code)]
+/// runtime 使用 `funding_samples` 直接计算；此函数仅用于历史回归测试。
+#[cfg(test)]
 pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
     let points = parse_funding_history(value);
     let latest = points.last()?.ts;

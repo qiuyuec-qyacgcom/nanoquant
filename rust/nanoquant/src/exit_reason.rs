@@ -16,6 +16,7 @@ pub enum ExitReason {
     TrailingStopLockProfit,
     SignalFlip,
     Invalidation,
+    #[allow(dead_code)]
     Liquidation,
     Timeout,
     RiskHalt,
@@ -25,7 +26,8 @@ pub enum ExitReason {
     AdlReduce,
     /// 清算级联主动降仓（部分减仓）。
     LiquidationReduce,
-    /// 盈利侧反向对冲腿（单向模式退化为减仓锁盈）。
+    /// 盈利侧反向对冲腿（单向模式退化为减仓锁盈）；保留历史取值供解析。
+    #[allow(dead_code)]
     ProfitHedge,
     /// 主仓已离场，反向对冲腿随之平掉。
     HedgeParentClosed,
@@ -58,8 +60,8 @@ impl ExitReason {
         }
     }
 
-    /// 解析历史退出原因；未知值返回 None。
-    #[allow(dead_code)] // 供审计侧解析历史数据与漂移测试使用
+    /// 解析历史退出原因；未知值返回 None。仅测试使用。
+    #[cfg(test)]
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Option<Self> {
         Some(match value {
@@ -85,8 +87,8 @@ impl ExitReason {
         })
     }
 
-    /// 全部取值：漂移守卫测试据此检查字符串集合。
-    #[allow(dead_code)] // 目前仅漂移测试使用
+    /// 全部取值：漂移守卫测试据此检查字符串集合。仅测试使用。
+    #[cfg(test)]
     pub fn all() -> &'static [ExitReason] {
         &[
             ExitReason::StopLoss,

@@ -2461,7 +2461,6 @@ fn score_draft(score: f64) -> EntryDraft {
         score,
         mark_price: 100.0,
         filter: crate::live::SymbolFilter::default(),
-        scale: 1.0,
         features_text: "{}".to_string(),
 
         client_id: "test-entry".to_string(),

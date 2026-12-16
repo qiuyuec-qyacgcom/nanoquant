@@ -2618,7 +2618,6 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
         days,
         stage: options.stage.unwrap_or(1),
         audit_only: options.audit,
-        dry_run: options.dry_run || !options.register,
         out_dir,
         symbols,
         threshold: 0.55,
@@ -2631,7 +2630,7 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
         families_dir: options.families.as_ref().map(std::path::PathBuf::from),
     };
     let outcome = crate::signal_model::seq_train::run(&db, &request).map_err(|error| (1, error))?;
-    let registration = if options.register {
+    let registration = if options.register && !options.dry_run {
         let weights = outcome
             .weights_path
             .clone()

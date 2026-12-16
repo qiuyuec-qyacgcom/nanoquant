@@ -55,7 +55,7 @@ fn market_config(args: &[String]) -> Option<MarketConfig> {
 }
 
 fn load_engine(params: &MetaParams, raw_params: BTreeMap<String, f64>) -> EvidenceEngine {
-    // 声明式插件文件；缺失时只有内置的 8 因子与 14 策略。
+    // 声明式插件文件；缺失时只有内置的 8 因子与 10 策略。
     let mut engine = match std::env::var("NQ_MODEL_PLUGINS") {
         Ok(path) if !path.trim().is_empty() => {
             let text = match std::fs::read_to_string(&path) {
