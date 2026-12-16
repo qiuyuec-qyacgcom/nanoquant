@@ -19,6 +19,29 @@ pub struct Bar {
     pub volume: f64,
 }
 
+/// 资金费率结算周期（ms）：由相邻两次结算的时间差推断。
+pub const FUNDING_INTERVALS_MS: [i64; 3] = [3_600_000, 14_400_000, 28_800_000];
+
+/// 第 `index` 条资金费率的结算周期（ms）：取它与上一点的间隔，吸附到
+/// 1h / 4h / 8h 三档；没有上一点时按 8h 兜底。
+pub fn funding_interval_ms(points: &[FundingPoint], index: usize) -> i64 {
+    if index == 0 {
+        return 28_800_000;
+    }
+    let delta = points[index].ts - points[index - 1].ts;
+    FUNDING_INTERVALS_MS
+        .iter()
+        .copied()
+        .min_by_key(|candidate| (candidate - delta).abs())
+        .unwrap_or(28_800_000)
+}
+
+/// 折算到 8h 的资金费率：rate × (8h / 本次结算周期)。
+pub fn funding_rate_8h(points: &[FundingPoint], index: usize) -> f64 {
+    let interval = funding_interval_ms(points, index);
+    points[index].rate * (28_800_000.0 / interval as f64)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FundingPoint {
     pub ts: i64,

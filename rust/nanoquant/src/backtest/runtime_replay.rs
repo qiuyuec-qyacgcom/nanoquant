@@ -285,9 +285,13 @@ fn funding_state(
     if end == 0 {
         return (None, None);
     }
-    let rate = points[end - 1].rate;
-    let start = end.saturating_sub(30);
-    let window = &points[start..end];
+    // 费率折算到 8h：结算间隔按标的而异（4h/8h/1h），不归一则跨标的不可比。
+    let rate = crate::backtest::data::funding_rate_8h(points, end - 1);
+    // 分位用**固定时间窗**（30 天）而不是固定点数：30 个点对 8h 合约是 10 天、
+    // 对 4h 合约是 5 天、对 1h 合约只有 1.25 天，窗口不同分位就不可比。
+    const WINDOW_MS: i64 = 30 * 24 * 3_600_000;
+    let window_start = points.partition_point(|point| point.ts < as_of - WINDOW_MS);
+    let window = &points[window_start..end];
     let percentile = (window.len() >= 30).then(|| {
         let below = window.iter().filter(|point| point.rate <= rate).count();
         below as f64 / window.len() as f64
@@ -1029,6 +1033,52 @@ mod tests {
         assert!(vetoed_by_flat(Some(&model_with_flat(Some(0.90))), 0.5));
         // 0 = 关闭。
         assert!(!vetoed_by_flat(Some(&model_with_flat(Some(0.99))), 0.0));
+    }
+
+    #[test]
+    fn funding_rate_is_normalized_to_eight_hours() {
+        // 4h 结算的合约：同样的费率折算到 8h 要乘 2；8h 的不动。
+        let four_h = vec![
+            crate::backtest::data::FundingPoint {
+                ts: 0,
+                rate: 0.0001,
+            },
+            crate::backtest::data::FundingPoint {
+                ts: 4 * 3_600_000,
+                rate: 0.0001,
+            },
+        ];
+        let eight_h = vec![
+            crate::backtest::data::FundingPoint {
+                ts: 0,
+                rate: 0.0001,
+            },
+            crate::backtest::data::FundingPoint {
+                ts: 8 * 3_600_000,
+                rate: 0.0001,
+            },
+        ];
+        assert!(
+            (crate::backtest::data::funding_rate_8h(&four_h, 1) - 0.0002).abs() < 1e-12,
+            "4h 费率必须折算到 8h"
+        );
+        assert!(
+            (crate::backtest::data::funding_rate_8h(&eight_h, 1) - 0.0001).abs() < 1e-12
+        );
+        // 1h 结算（触及费率上限会静默缩到 1h）：折算到 8h 要乘 8。
+        let one_h = vec![
+            crate::backtest::data::FundingPoint {
+                ts: 0,
+                rate: 0.0001,
+            },
+            crate::backtest::data::FundingPoint {
+                ts: 3_600_000,
+                rate: 0.0001,
+            },
+        ];
+        assert!(
+            (crate::backtest::data::funding_rate_8h(&one_h, 1) - 0.0008).abs() < 1e-12
+        );
     }
 
     #[test]
