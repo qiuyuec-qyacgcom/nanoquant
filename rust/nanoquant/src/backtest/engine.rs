@@ -380,10 +380,125 @@ pub fn run_with_cancel(
 ) -> Result<RunResult, String> {
     let mut result = run_once(dataset, config, cancel, None)?;
     if config.random_entry_runs > 0 {
-        result.random_entry_baseline =
-            Some(random_entry_baseline(dataset, config, cancel, &result)?);
+        let baseline = random_entry_baseline(dataset, config, cancel, &result)?;
+        result.signal_baselines.random_entry = random_entry_summary(&baseline);
+        result.random_entry_baseline = Some(baseline);
     }
     Ok(result)
+}
+
+/// 构造固定三列对照（策略 / 随机入场 / 买入持有）。任何回测 JSON 都必须带这个对象。
+pub(crate) fn build_signal_baselines(
+    dataset: &Dataset,
+    config: &RunConfig,
+    trades: &[Trade],
+    final_equity: f64,
+    start_ts: i64,
+    end_ts: i64,
+) -> crate::backtest::SignalBaselines {
+    let count = trades.len();
+    let expectancy_roi_pct = if count > 0 {
+        trades.iter().map(|trade| trade.roi_pct).sum::<f64>() / count as f64
+    } else {
+        0.0
+    };
+    let total_return_pct = if config.initial_equity > 0.0 {
+        (final_equity / config.initial_equity - 1.0) * 100.0
+    } else {
+        0.0
+    };
+    crate::backtest::SignalBaselines {
+        strategy: crate::backtest::StrategyBaseline {
+            trades: count,
+            expectancy_roi_pct,
+            final_equity,
+            total_return_pct,
+        },
+        random_entry: crate::backtest::RandomEntryBaselineSummary {
+            runs: 0,
+            median_expectancy_roi_pct: None,
+            best_expectancy_roi_pct: None,
+            worst_expectancy_roi_pct: None,
+            median_final_equity: None,
+            beat_probability: None,
+        },
+        buy_and_hold: buy_and_hold_baseline(dataset, config, start_ts, end_ts),
+    }
+}
+
+fn buy_and_hold_baseline(
+    dataset: &Dataset,
+    config: &RunConfig,
+    start_ts: i64,
+    end_ts: i64,
+) -> crate::backtest::BuyAndHoldBaseline {
+    let symbol_return = |symbol: &str| -> Option<f64> {
+        let bars = dataset.bars.get(symbol)?;
+        let start = bars.partition_point(|bar| bar.close_time < start_ts);
+        let end = bars.partition_point(|bar| bar.close_time <= end_ts);
+        if end <= start {
+            return None;
+        }
+        let first = bars[start].close;
+        let last = bars[end - 1].close;
+        (first.is_finite() && first > 0.0 && last.is_finite())
+            .then_some((last / first - 1.0) * 100.0)
+    };
+    let returns: Vec<f64> = config
+        .symbols
+        .iter()
+        .filter_map(|symbol| symbol_return(symbol))
+        .collect();
+    let (symbols, return_pct) = if returns.is_empty() {
+        (0, 0.0)
+    } else {
+        (
+            returns.len(),
+            returns.iter().sum::<f64>() / returns.len() as f64,
+        )
+    };
+    crate::backtest::BuyAndHoldBaseline {
+        symbols,
+        return_pct,
+        final_equity: config.initial_equity * (1.0 + return_pct / 100.0),
+        btc_return_pct: symbol_return("BTCUSDT"),
+    }
+}
+
+fn random_entry_summary(
+    baseline: &crate::backtest::RandomEntryBaseline,
+) -> crate::backtest::RandomEntryBaselineSummary {
+    fn median(values: &[f64]) -> Option<f64> {
+        let mut finite: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .collect();
+        if finite.is_empty() {
+            return None;
+        }
+        finite.sort_by(f64::total_cmp);
+        let middle = finite.len() / 2;
+        Some(if finite.len().is_multiple_of(2) {
+            (finite[middle - 1] + finite[middle]) / 2.0
+        } else {
+            finite[middle]
+        })
+    }
+    let valid: Vec<f64> = baseline
+        .random_expectancy_roi
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    crate::backtest::RandomEntryBaselineSummary {
+        runs: baseline.runs,
+        median_expectancy_roi_pct: median(&baseline.random_expectancy_roi),
+        best_expectancy_roi_pct: valid.iter().copied().reduce(f64::max),
+        worst_expectancy_roi_pct: valid.iter().copied().reduce(f64::min),
+        median_final_equity: median(&baseline.random_final_equity),
+        beat_probability: Some(baseline.beat_probability),
+    }
 }
 
 /// 随机入场孪生体：同窗口、同出场机制、同成本、同仓位规则，只有入场是随机的。
@@ -1052,6 +1167,14 @@ fn run_once(
             }),
         );
     }
+    let signal_baselines = build_signal_baselines(
+        dataset,
+        config,
+        &trades,
+        wallet,
+        timeline[0],
+        *timeline.last().unwrap(),
+    );
     Ok(RunResult {
         data_hash,
         model_version: config.model_version.clone(),
@@ -1065,6 +1188,7 @@ fn run_once(
         warnings,
         caliber_notes: caliber_notes(config),
         random_entry_baseline: None,
+        signal_baselines,
     })
 }
 
@@ -1543,6 +1667,89 @@ mod tests {
     }
 
     #[test]
+    fn signal_baselines_always_report_three_columns_with_buy_and_hold() {
+        let data = dataset();
+        let result = run(&data, &config()).unwrap();
+        let baselines = &result.signal_baselines;
+        assert_eq!(baselines.strategy.trades, result.trades.len());
+        let expected_expectancy = if result.trades.is_empty() {
+            0.0
+        } else {
+            result.trades.iter().map(|trade| trade.roi_pct).sum::<f64>()
+                / result.trades.len() as f64
+        };
+        assert!(
+            (baselines.strategy.expectancy_roi_pct - expected_expectancy).abs() < 1e-9,
+            "策略列单笔期望必须与随机孪生体同口径（trade.roi_pct 均值）"
+        );
+        assert_eq!(baselines.random_entry.runs, 0);
+        assert!(baselines.random_entry.median_expectancy_roi_pct.is_none());
+        assert!(baselines.random_entry.beat_probability.is_none());
+
+        // 同一个窗口、同一个标的池等权买入持有：bars(160) 收盘 1.003^i，
+        // 区间 [30h, 160h] 对应 i=29..=159，收益 = 1.003^130 - 1。
+        let expected_return = (1.003_f64.powi(130) - 1.0) * 100.0;
+        assert_eq!(baselines.buy_and_hold.symbols, 1);
+        assert!(
+            (baselines.buy_and_hold.return_pct - expected_return).abs() < 1e-6,
+            "买持收益 {} != {}",
+            baselines.buy_and_hold.return_pct,
+            expected_return
+        );
+        assert!(
+            (baselines.buy_and_hold.final_equity
+                - result.initial_equity * (1.0 + expected_return / 100.0))
+                .abs()
+                < 1e-6
+        );
+
+        let json = serde_json::to_value(&result).unwrap();
+        for key in ["strategy", "random_entry", "buy_and_hold"] {
+            assert!(
+                json["signal_baselines"].get(key).is_some(),
+                "固定三列必须始终输出 {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn buy_and_hold_is_equal_weight_across_configured_symbols() {
+        let mk_bar = |close_time: i64, close: f64| Bar {
+            open_time: close_time - 1,
+            close_time,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        };
+        let mut map = BTreeMap::new();
+        // A: 100 → 120（+20%）；B: 200 → 260（+30%）；等权 = +25%。
+        map.insert(
+            "AAAUSDT".to_string(),
+            vec![mk_bar(100, 100.0), mk_bar(200, 110.0), mk_bar(300, 120.0)],
+        );
+        map.insert(
+            "BBBUSDT".to_string(),
+            vec![mk_bar(100, 200.0), mk_bar(300, 260.0)],
+        );
+        let data = Dataset::new(
+            Dataset::build_meta("binance", "1h", 0, 400, "test"),
+            map,
+        );
+        let cfg = RunConfig {
+            symbols: vec!["AAAUSDT".into(), "BBBUSDT".into()],
+            initial_equity: 45.0,
+            ..RunConfig::default()
+        };
+        let baseline = buy_and_hold_baseline(&data, &cfg, 100, 300);
+        assert_eq!(baseline.symbols, 2);
+        assert!((baseline.return_pct - 25.0).abs() < 1e-9);
+        assert!((baseline.final_equity - 56.25).abs() < 1e-9);
+        assert!(baseline.btc_return_pct.is_none());
+    }
+
+    #[test]
     fn random_entry_twins_are_deterministic_and_reported() {
         // 随机入场孪生体：同种子必须同结果，且不跑时不能污染输出。
         let data = dataset();
@@ -1564,9 +1771,15 @@ mod tests {
                 .random_final_equity,
             "同种子的孪生体必须完全可复现"
         );
+        let column = &first.signal_baselines.random_entry;
+        assert_eq!(column.runs, 3);
+        assert_eq!(column.beat_probability, Some(baseline.beat_probability));
+        assert!(column.best_expectancy_roi_pct.unwrap() >= column.worst_expectancy_roi_pct.unwrap());
         // 不跑孪生体时结果里不带这个字段（默认输出与历史逐字节一致）。
         let plain = run(&data, &config()).unwrap();
         assert!(plain.random_entry_baseline.is_none());
+        assert_eq!(plain.signal_baselines.random_entry.runs, 0);
+        assert!(plain.signal_baselines.random_entry.median_expectancy_roi_pct.is_none());
     }
 
     #[test]

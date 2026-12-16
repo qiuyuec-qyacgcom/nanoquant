@@ -456,6 +456,48 @@ pub struct RunResult {
     /// 随机入场孪生体对照；未跑时为 None（不写进输出）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub random_entry_baseline: Option<RandomEntryBaseline>,
+    /// 信号层固定三列对照：策略 / 随机入场 / 等权买入持有（始终输出）。
+    pub signal_baselines: SignalBaselines,
+}
+
+/// 信号层固定三列对照。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalBaselines {
+    pub strategy: StrategyBaseline,
+    pub random_entry: RandomEntryBaselineSummary,
+    pub buy_and_hold: BuyAndHoldBaseline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrategyBaseline {
+    pub trades: usize,
+    /// 单笔 ROI 均值（%），与随机孪生体的单笔期望同口径。
+    pub expectancy_roi_pct: f64,
+    pub final_equity: f64,
+    pub total_return_pct: f64,
+}
+
+/// 随机入场列摘要；未跑孪生体时 `runs=0`，数值字段为 null，但固定列始终存在。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RandomEntryBaselineSummary {
+    pub runs: usize,
+    pub median_expectancy_roi_pct: Option<f64>,
+    pub best_expectancy_roi_pct: Option<f64>,
+    pub worst_expectancy_roi_pct: Option<f64>,
+    pub median_final_equity: Option<f64>,
+    pub beat_probability: Option<f64>,
+}
+
+/// 等权买入持有列：同一窗口、同一标的池，首根收盘买入、末根收盘卖出，不含交易成本。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuyAndHoldBaseline {
+    pub symbols: usize,
+    /// 池内标的等权收益（%）。
+    pub return_pct: f64,
+    pub final_equity: f64,
+    /// BTCUSDT 单标的同期收益（%），池内无数据时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btc_return_pct: Option<f64>,
 }
 
 /// 随机入场孪生体对照：同窗口、同出场机制、同成本，只有入场是随机的。

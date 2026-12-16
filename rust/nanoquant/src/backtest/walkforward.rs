@@ -155,6 +155,14 @@ pub fn run(
         base.initial_equity,
         trials_total.max(base.trials.max(1)),
     );
+    let signal_baselines = crate::backtest::engine::build_signal_baselines(
+        dataset,
+        base,
+        &all_trades,
+        running_equity,
+        start_ts,
+        end_ts,
+    );
     Ok(WalkForwardResult {
         config: wf.clone(),
         folds,
@@ -171,6 +179,7 @@ pub fn run(
             warnings: Vec::new(),
             caliber_notes: crate::backtest::engine::caliber_notes(base),
             random_entry_baseline: None,
+            signal_baselines,
         },
     })
 }
