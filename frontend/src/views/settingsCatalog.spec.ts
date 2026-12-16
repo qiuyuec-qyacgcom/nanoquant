@@ -158,6 +158,13 @@ describe('参数配置目录', () => {
     expect(risk.has('max_leverage')).toBe(true)
   })
 
+  it('风控暴露仓位规模与频率约束（单笔/组合风险预算 + 每日开仓上限）', () => {
+    const risk = explicitKeys('risk')
+    expect(risk.has('max_trade_risk_pct')).toBe(true)
+    expect(risk.has('max_portfolio_risk_pct')).toBe(true)
+    expect(risk.has('max_daily_entries')).toBe(true)
+  })
+
   it('风控暴露本地杠杆规则参数', () => {
     const risk = explicitKeys('risk')
     expect(risk.has('local_leverage_base')).toBe(true)

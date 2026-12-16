@@ -216,6 +216,9 @@ pub struct RunConfig {
     /// 组合权益风险上限（百分比，按全部持仓止损距离计）；0 = 不限制。
     #[serde(default)]
     pub max_portfolio_risk_pct: f64,
+    /// 每个 UTC 日最大新开仓笔数；0 = 不限制。与单笔风险上限共同约束仓位规模与交易频率。
+    #[serde(default)]
+    pub max_daily_entries: usize,
     /// 同一标的离场后至少等待的 bar 数，0 = 允许下一根立即重入。
     #[serde(default)]
     pub symbol_cooldown_bars: usize,
@@ -361,6 +364,7 @@ impl Default for RunConfig {
             max_stop_margin_loss_pct: default_max_stop_margin_loss(),
             max_trade_risk_pct: 0.0,
             max_portfolio_risk_pct: 0.0,
+            max_daily_entries: 0,
             symbol_cooldown_bars: 0,
             min_signal_margin: 0.0,
             btc_trend_filter: false,

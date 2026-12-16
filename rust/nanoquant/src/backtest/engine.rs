@@ -637,6 +637,8 @@ fn run_once(
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     // 标的最近一次主仓离场的 bar 下标，用于冷却期内禁止重入。
     let mut last_exit: BTreeMap<String, usize> = BTreeMap::new();
+    // 每个 UTC 日（按执行 bar 时间戳）已开主仓笔数，用于显式每日开仓上限。
+    let mut daily_entries: BTreeMap<i64, usize> = BTreeMap::new();
     let mut pending: Vec<PendingEntry> = Vec::new();
     // 上一根决策 bar 算出的方向分（带符号：多头为正、空头为负），用于信号翻转平仓。
     let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
@@ -680,6 +682,13 @@ fn run_once(
             let Some(side) = side_of(entry.signal.action) else {
                 continue;
             };
+            // 每日开仓上限按 UTC 日显式计数，不依赖 max_positions 的持仓槽位。
+            let entry_day = ts.div_euclid(86_400_000);
+            if config.max_daily_entries > 0
+                && daily_entries.get(&entry_day).copied().unwrap_or(0) >= config.max_daily_entries
+            {
+                continue;
+            }
             if positions.values().any(|position| {
                 position.symbol == entry.signal.symbol && position.parent_key.is_none()
             }) {
@@ -876,6 +885,7 @@ fn run_once(
                     partial_gross_fill: 0.0,
                 },
             );
+            *daily_entries.entry(entry_day).or_default() += 1;
         }
 
         // 2. 资金费（跨结算点）与持仓管理。先结算资金费，再判断退出。
@@ -2026,6 +2036,32 @@ mod tests {
         assert!(
             (cap_notional_by_risk(100.0, 1_000.0, 2.0, 0.0, 0.0, 0.0) - 1_000.0).abs() < 1e-9
         );
+    }
+
+    #[test]
+    fn daily_entry_limit_caps_entries_per_utc_day() {
+        let data = dataset();
+        let mut base = config();
+        base.max_hold_bars = 2;
+        let uncapped = run_once(&data, &base, &AtomicBool::new(false), Some(7)).unwrap();
+        let mut capped = base;
+        capped.max_daily_entries = 1;
+        let limited = run_once(&data, &capped, &AtomicBool::new(false), Some(7)).unwrap();
+        assert!(!limited.trades.is_empty(), "每日上限 1 仍应允许每日首笔");
+        assert!(
+            limited.trades.len() < uncapped.trades.len(),
+            "每日上限必须减少开仓次数: capped={} uncapped={}",
+            limited.trades.len(),
+            uncapped.trades.len()
+        );
+        let mut per_day: BTreeMap<i64, usize> = BTreeMap::new();
+        for trade in &limited.trades {
+            *per_day
+                .entry(trade.entry_ts.div_euclid(86_400_000))
+                .or_default() += 1;
+        }
+        assert!(per_day.values().all(|count| *count <= 1), "{per_day:?}");
+        assert!(per_day.len() >= 2, "上限应按 UTC 日重置: {per_day:?}");
     }
 
     #[test]

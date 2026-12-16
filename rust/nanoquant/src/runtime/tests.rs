@@ -4445,6 +4445,64 @@ fn entry_allowed_reads_max_positions_from_engine_settings() {
 }
 
 #[test]
+fn local_day_bounds_follow_engine_timezone() {
+    let now = 1_800_000_000_i64;
+    let (start, end) = local_day_bounds(now, 8);
+    assert_eq!(end - start, 86_400);
+    assert!(start <= now && now < end);
+    assert_eq!((start + 8 * 3_600).rem_euclid(86_400), 0);
+    let (start_utc, _) = local_day_bounds(now, 0);
+    assert_eq!(start_utc, now.div_euclid(86_400) * 86_400);
+    assert!((end - now) <= 86_400);
+}
+
+#[test]
+fn entry_allowed_enforces_daily_entry_limit_by_local_day() {
+    let db = combo_db(&[]);
+    db.lock()
+        .execute(
+            "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
+             VALUES('risk','{\"max_daily_entries\":2}',0)",
+            [],
+        )
+        .unwrap();
+    let now = 1_800_000_000_i64;
+    let (local_day_start, _) = local_day_bounds(now, 8);
+    {
+        let conn = db.lock();
+        let insert = |ts: i64, status: &str, purpose: &str, mode: &str| {
+            conn.execute(
+                "INSERT INTO orders(ts,symbol,side,order_type,qty,price,status,purpose,\
+                 client_order_id,exchange_order_id,reduce_only,mode,latency_ms) \
+                 VALUES(?1,'BTCUSDT','BUY','MARKET',1,100,?2,?3,?4,'',0,?5,0)",
+                (ts, status, purpose, format!("c-{ts}-{status}"), mode),
+            )
+            .unwrap();
+        };
+        // 仅统计同一 mode 下、当天、entry 目的且未失败/撤销的订单。
+        insert(now - 30, "FILLED", "entry", "demo");
+        insert(now - 20, "FILLED", "entry", "demo");
+        insert(now - 10, "REJECTED", "entry", "demo");
+        insert(now - 40, "CANCELED", "entry", "demo");
+        insert(local_day_start - 60, "FILLED", "entry", "demo");
+        insert(now - 5, "FILLED", "entry", "live");
+        insert(now - 5, "FILLED", "close", "demo");
+    }
+    let mut conn = db.lock();
+    let tx = conn.transaction().unwrap();
+    let reason =
+        EngineRuntime::entry_allowed(&tx, "demo", &combo_snapshot(), "SOLUSDT", "short", now)
+            .unwrap();
+    assert!(
+        reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("今日开仓 2 笔已达每日上限 2"),
+        "达到当日上限必须拒绝开仓: {reason:?}"
+    );
+}
+
+#[test]
 fn max_positions_limit_rejects_when_full() {
     let db = combo_db(&[
         ("ETHUSDT", "long", 1.0, 1_000.0),

@@ -169,6 +169,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       ],
     },
     {
+      title: '仓位与频率约束',
+      hint: '单笔/组合风险按止损距离压缩名义额；每日开仓上限按自然日限制新开仓笔数，三项 0 均为关闭',
+      fields: ['max_trade_risk_pct', 'max_portfolio_risk_pct', 'max_daily_entries'],
+    },
+    {
       title: '止损与盈亏比',
       hint: '开仓止损价差 = stop_distance_atr_mult × ATR%，与杠杆无关；止盈不得比止损更近',
       fields: ['stop_distance_atr_mult', 'min_reward_risk_ratio'],

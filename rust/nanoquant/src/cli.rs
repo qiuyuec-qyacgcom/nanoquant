@@ -26,7 +26,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("archive-replay", "回放归档 JSONL 到临时库"),
     (
         "backtest",
-        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--model-flat-veto/--signal-snapshot）",
+        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--max-daily-entries/--model-flat-veto/--signal-snapshot）",
     ),
     (
         "xs-backtest",
@@ -190,6 +190,7 @@ struct Options {
     max_stop_margin_loss_pct: Option<f64>,
     max_trade_risk_pct: Option<f64>,
     max_portfolio_risk_pct: Option<f64>,
+    max_daily_entries: Option<usize>,
     symbol_cooldown_bars: Option<usize>,
     min_signal_margin: Option<f64>,
     btc_trend_filter: bool,
@@ -327,6 +328,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut max_stop_margin_loss_pct = None;
     let mut max_trade_risk_pct = None;
     let mut max_portfolio_risk_pct = None;
+    let mut max_daily_entries = None;
     let mut symbol_cooldown_bars = None;
     let mut min_signal_margin = None;
     let mut btc_trend_filter = false;
@@ -601,6 +603,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--max-portfolio-risk-pct" => {
                 index += 1;
                 max_portfolio_risk_pct = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--max-daily-entries" => {
+                index += 1;
+                max_daily_entries = argv.get(index).and_then(|value| value.parse().ok());
             }
             "--symbol-cooldown-bars" => {
                 index += 1;
@@ -977,6 +983,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         max_stop_margin_loss_pct,
         max_trade_risk_pct,
         max_portfolio_risk_pct,
+        max_daily_entries,
         symbol_cooldown_bars,
         min_signal_margin,
         btc_trend_filter,
@@ -2932,6 +2939,7 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         max_stop_margin_loss_pct: options.max_stop_margin_loss_pct.unwrap_or(100.0),
         max_trade_risk_pct: options.max_trade_risk_pct.unwrap_or(0.0),
         max_portfolio_risk_pct: options.max_portfolio_risk_pct.unwrap_or(0.0),
+        max_daily_entries: options.max_daily_entries.unwrap_or(0),
         symbol_cooldown_bars: options.symbol_cooldown_bars.unwrap_or(0),
         min_signal_margin: options.min_signal_margin.unwrap_or(0.0),
         btc_trend_filter: options.btc_trend_filter,

@@ -123,6 +123,13 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 100,
     hint: '在途仓位合计风险上限 = 权益 × 该比例，超出部分不再开新仓；0 = 关闭',
   },
+  max_daily_entries: {
+    label: '每日开仓上限',
+    unit: '笔',
+    min: 0,
+    max: 200,
+    hint: '每个自然日（按引擎时区）最多新开的仓位数，独立于 max_positions 的持仓槽位；失败/撤单不计，0 = 关闭',
+  },
   trend_max_leverage: {
     label: '趋势/突破杠杆上限',
     unit: 'x',

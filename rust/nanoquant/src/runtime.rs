@@ -2306,6 +2306,15 @@ fn enforce_adl_guard(
     Ok(())
 }
 
+/// 实盘开仓频率按引擎时区（`engine.timezone_offset`）的自然日聚合。
+/// 返回该自然日对应的 UTC 秒区间 `[start, end)`，与日内亏损锚点同一把日切尺。
+fn local_day_bounds(now: i64, timezone_offset: i64) -> (i64, i64) {
+    let offset = timezone_offset.clamp(-12, 14);
+    let shifted = now.saturating_add(offset * 3_600);
+    let start = shifted.div_euclid(86_400) * 86_400 - offset * 3_600;
+    (start, start + 86_400)
+}
+
 impl EngineRuntime {
     pub(crate) fn manage_config(strategy: &Value, risk: &Value) -> crate::manage::ManageConfig {
         // 部分止盈、保本、时间止损共用同一个“首个目标 R”，避免三个阈值互相抢触发。
@@ -6400,7 +6409,7 @@ impl EngineRuntime {
             return Ok(Some("账户权益为 0，无法开仓".to_string()));
         }
         // 最大持仓数来自 engine.max_positions；1 = 单仓模式。
-        let max_positions: i64 = tx
+        let engine_settings: Value = tx
             .query_row(
                 "SELECT value FROM app_settings WHERE key='engine'",
                 [],
@@ -6409,7 +6418,9 @@ impl EngineRuntime {
             .optional()
             .map_err(|error| error.to_string())?
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|value| value.get("max_positions").and_then(Value::as_i64))
+            .unwrap_or(Value::Null);
+        let max_positions = engine_settings["max_positions"]
+            .as_i64()
             .unwrap_or(2)
             .clamp(1, 10);
         let open_symbols: Vec<String> = {
@@ -6433,6 +6444,28 @@ impl EngineRuntime {
         let count = open_symbols.len() as i64;
         if count >= max_positions {
             return Ok(Some(format!("持仓数 {count} 已达上限 {max_positions}")));
+        }
+        // 显式每日开仓上限：独立于 max_positions 的持仓槽位，按自然日统计已接受的开仓单。
+        // 失败/撤销的订单不占额度；上一日订单不跨日累计。
+        let risk = Self::risk_settings(tx)?;
+        let max_daily_entries = risk["max_daily_entries"].as_i64().unwrap_or(0).max(0);
+        if max_daily_entries > 0 {
+            let timezone_offset = engine_settings["timezone_offset"].as_i64().unwrap_or(8);
+            let (day_start, day_end) = local_day_bounds(now, timezone_offset);
+            let entries_today: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM orders WHERE mode=?1 AND purpose='entry' \
+                     AND reduce_only=0 AND ts>=?2 AND ts<?3 \
+                     AND status NOT IN ('REJECTED','CANCELED','EXPIRED')",
+                    (mode, day_start, day_end),
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if entries_today >= max_daily_entries {
+                return Ok(Some(format!(
+                    "今日开仓 {entries_today} 笔已达每日上限 {max_daily_entries}"
+                )));
+            }
         }
         Ok(None)
     }

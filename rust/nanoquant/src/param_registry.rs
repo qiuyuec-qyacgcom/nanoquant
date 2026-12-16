@@ -114,6 +114,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // 实盘开仓风险预算：按本次止损距离把名义额压到权益风险上限内；0 = 关闭。
     ("risk", "max_trade_risk_pct", 0.0, 20.0, 0.5),
     ("risk", "max_portfolio_risk_pct", 0.0, 40.0, 0.5),
+    ("risk", "max_daily_entries", 0.0, 200.0, 1.0),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
     // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。

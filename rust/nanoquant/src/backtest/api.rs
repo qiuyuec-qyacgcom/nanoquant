@@ -87,6 +87,8 @@ struct RunRequest {
     #[serde(default)]
     max_portfolio_risk_pct: f64,
     #[serde(default)]
+    max_daily_entries: usize,
+    #[serde(default)]
     symbol_cooldown_bars: usize,
     #[serde(default)]
     min_signal_margin: f64,
@@ -497,6 +499,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         max_stop_margin_loss_pct: request.max_stop_margin_loss_pct,
         max_trade_risk_pct: request.max_trade_risk_pct,
         max_portfolio_risk_pct: request.max_portfolio_risk_pct,
+        max_daily_entries: request.max_daily_entries,
         symbol_cooldown_bars: request.symbol_cooldown_bars,
         min_signal_margin: request.min_signal_margin,
         btc_trend_filter: request.btc_trend_filter,
