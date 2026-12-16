@@ -2222,8 +2222,92 @@ fn synthesize_strategy_entry(
     crate::quant::evaluate_model_entry(&input)
 }
 
+/// X4 ADL 防护：`manage` 已判定需要减仓的动作，这里负责每仓位冷却与风险告警。
+/// 冷却期内将 AdlReduce 压回 Hold，避免浮盈分持续高位时每轮重复减仓。
+#[allow(clippy::too_many_arguments)]
+fn enforce_adl_guard(
+    tx: &rusqlite::Transaction<'_>,
+    mode: &str,
+    symbols: &[String],
+    positions: &[crate::manage::ManagedPosition],
+    position_ids: &[i64],
+    actions: &mut [crate::manage::ManageAction],
+    cooldown_minutes: f64,
+    threshold_pct: f64,
+    ratio: f64,
+    now: i64,
+) -> Result<(), String> {
+    let cooldown_sec = if cooldown_minutes.is_finite() {
+        (cooldown_minutes.max(0.0) * 60.0) as i64
+    } else {
+        3_600
+    };
+    for (index, action) in actions.iter_mut().enumerate() {
+        let crate::manage::ManageAction::AdlReduce { qty } = *action else {
+            continue;
+        };
+        let (Some(position), Some(symbol), Some(position_id)) = (
+            positions.get(index),
+            symbols.get(index),
+            position_ids.get(index),
+        ) else {
+            continue;
+        };
+        let key = format!("adl_reduce_at.{mode}.{position_id}");
+        let last_reduce: i64 = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                [&key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        if cooldown_sec > 0 && last_reduce > 0 && now.saturating_sub(last_reduce) < cooldown_sec {
+            *action = crate::manage::ManageAction::Hold;
+            continue;
+        }
+        if cooldown_sec > 0 {
+            upsert_state(tx, &key, &now.to_string())?;
+        }
+        let score = crate::manage::adl_priority_score_pct(position);
+        let message = format!(
+            "{} ADL 风险减仓 {:.4}：浮盈比例×杠杆 {:.1}% ≥ {:.1}%，减仓比例 {:.0}%",
+            symbol,
+            qty,
+            score,
+            threshold_pct,
+            ratio * 100.0
+        );
+        let payload = serde_json::json!({
+            "mode": mode,
+            "symbol": symbol,
+            "side": position.side,
+            "position_id": position_id,
+            "adl_score_pct": score,
+            "threshold_pct": threshold_pct,
+            "reduce_qty": qty,
+            "reduce_ratio": ratio,
+            "qty": position.qty,
+            "mark_price": position.mark_price,
+            "entry_price": position.entry_price,
+            "leverage": position.leverage,
+        })
+        .to_string();
+        if let Err(error) = tx.execute(
+            "INSERT INTO engine_events(ts,level,category,message,payload) \
+             VALUES(?1,'warn','risk',?2,?3)",
+            (now, message, payload),
+        ) {
+            tracing::warn!(%error, "ADL 告警写入失败，不影响本轮减仓");
+        }
+    }
+    Ok(())
+}
+
 impl EngineRuntime {
-    pub(crate) fn manage_config(strategy: &Value, _risk: &Value) -> crate::manage::ManageConfig {
+    pub(crate) fn manage_config(strategy: &Value, risk: &Value) -> crate::manage::ManageConfig {
         // 部分止盈、保本、时间止损共用同一个“首个目标 R”，避免三个阈值互相抢触发。
         // 策略组已合并默认值；缺失键按“关闭/永不触发”处理，不在代码里写死业务默认。
         let first_target_r = strategy["partial_tp_at_r"].as_f64().unwrap_or(0.0);
@@ -2239,6 +2323,14 @@ impl EngineRuntime {
             max_hold_hours: strategy["max_hold_hours"].as_f64().unwrap_or(0.0),
             roi_min_r: strategy["roi_min_r"].as_f64().unwrap_or(0.0),
             roi_table: roi_table(&strategy["roi_table"]),
+            adl_reduce_score_pct: risk["adl_reduce_score_pct"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .max(0.0),
+            adl_reduce_ratio: risk["adl_reduce_ratio"]
+                .as_f64()
+                .unwrap_or(0.25)
+                .clamp(0.0, 1.0),
             qty_step: strategy["qty_step"].as_f64().unwrap_or(0.001),
             min_qty: strategy["min_qty"].as_f64().unwrap_or(0.001),
         }
@@ -3118,6 +3210,10 @@ impl EngineRuntime {
                         crate::exit_reason::ExitReason::PartialTakeProfit
                             .as_str()
                             .to_string(),
+                    ),
+                    crate::manage::ManageAction::AdlReduce { qty } => (
+                        *qty,
+                        crate::exit_reason::ExitReason::AdlReduce.as_str().to_string(),
                     ),
                     crate::manage::ManageAction::Hold
                     | crate::manage::ManageAction::MoveToBreakeven { .. } => return None,
@@ -4233,6 +4329,32 @@ impl EngineRuntime {
             scan_gates: &gates,
             budget: engine["max_symbols_per_cycle"].as_u64().unwrap_or(12) as usize,
         });
+        // X4：ADL 防护的每仓位冷却与实盘告警；命中后仍保留减仓动作。
+        let adl_threshold = risk_cfg["adl_reduce_score_pct"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .max(0.0);
+        if adl_threshold > 0.0 {
+            let cooldown_minutes = risk_cfg["adl_reduce_cooldown_minutes"]
+                .as_f64()
+                .unwrap_or(60.0);
+            let reduce_ratio = risk_cfg["adl_reduce_ratio"]
+                .as_f64()
+                .unwrap_or(0.25)
+                .clamp(0.0, 1.0);
+            enforce_adl_guard(
+                tx,
+                mode,
+                &symbols,
+                &positions,
+                &position_ids,
+                &mut report.manage,
+                cooldown_minutes,
+                adl_threshold,
+                reduce_ratio,
+                now,
+            )?;
+        }
         // 对账报告事件化：只记数量对不上或有裸仓的，避免每轮刷屏。
         for status in crate::reconcile::position_status_reports(&venue, &local) {
             if status.reconciled && !status.naked {

@@ -161,6 +161,31 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: '%',
     hint: '按保证金收益率止盈：该仓位盈利达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
   },
+  settlement_avoid_minutes: {
+    label: '结算窗口回避',
+    unit: '分钟',
+    hint: '资金费结算前后该窗口内不开新仓，等下一轮扫描重新评估；0=关闭',
+  },
+  settlement_extra_slippage_bps: {
+    label: '结算窗口额外滑点',
+    unit: 'bps',
+    hint: '结算窗口内市价单深度收缩多付的滑点，回测与成本预估使用；0=不计',
+  },
+  adl_reduce_score_pct: {
+    label: 'ADL 减仓阈值',
+    unit: '%',
+    hint: 'ADL 优先级 = 浮盈价格比例 × 有效杠杆；达到该阈值时主动减仓，0=关闭',
+  },
+  adl_reduce_ratio: {
+    label: 'ADL 减仓比例',
+    unit: '%',
+    hint: '触发 ADL 防护时按该比例减仓；例如 0.25 表示减掉 25% 仓位',
+  },
+  adl_reduce_cooldown_minutes: {
+    label: 'ADL 减仓冷却',
+    unit: '分钟',
+    hint: '同一仓位触发 ADL 减仓后的冷却时间，冷却期内不重复减仓；0=不限制',
+  },
   local_leverage_base: {
     label: '本地杠杆基准',
     unit: 'x',

@@ -15,6 +15,10 @@ pub enum ManageAction {
     PartialTakeProfit {
         qty: f64,
     },
+    /// ADL 风险主动减仓：浮盈比例 × 有效杠杆达到阈值时按比例减仓。
+    AdlReduce {
+        qty: f64,
+    },
     /// 全部平仓，附带原因。
     Close {
         reason: String,
@@ -76,6 +80,10 @@ pub struct ManageConfig {
     pub roi_min_r: f64,
     /// 时间阶梯止盈 [[分钟, 保证金收益率%]]；随持仓时间递减止盈目标。
     pub roi_table: Vec<(f64, f64)>,
+    /// ADL 风险减仓阈值（%）：浮盈价格比例 × 有效杠杆达到该值即主动减仓；0 = 关闭。
+    pub adl_reduce_score_pct: f64,
+    /// 触发 ADL 防护时的减仓比例（0..1）。
+    pub adl_reduce_ratio: f64,
     pub qty_step: f64,
     pub min_qty: f64,
 }
@@ -109,6 +117,17 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
         return ManageAction::Close {
             reason: ExitReason::TakeProfit.as_str().to_string(),
         };
+    }
+
+    // ADL 防护：浮盈比例 × 有效杠杆越高，越先被自动减仓；达到阈值先主动减一部分。
+    if cfg.adl_reduce_score_pct > 0.0 && pos.qty > 0.0 {
+        let adl_score = adl_priority_score_pct(pos);
+        if adl_score >= cfg.adl_reduce_score_pct {
+            let qty = partial_close_qty(pos.qty, cfg.adl_reduce_ratio, cfg.qty_step, cfg.min_qty);
+            if qty > 0.0 {
+                return ManageAction::AdlReduce { qty };
+            }
+        }
     }
 
     // 硬性最长持仓：超过上限仍未止盈/止损时直接离场。实测 12h 以上水下仓位
@@ -219,6 +238,33 @@ pub fn manage(pos: &ManagedPosition, cfg: &ManageConfig) -> ManageAction {
     ManageAction::Hold
 }
 
+/// ADL 优先级分数（%）：浮盈价格比例 × 有效杠杆；浮亏按 0 计（ADL 只优先减盈利仓）。
+pub fn adl_priority_score_pct(pos: &ManagedPosition) -> f64 {
+    let direction = match pos.side.as_str() {
+        "long" => 1.0,
+        "short" => -1.0,
+        _ => return 0.0,
+    };
+    if !pos.entry_price.is_finite()
+        || pos.entry_price <= 0.0
+        || !pos.mark_price.is_finite()
+        || !pos.qty.is_finite()
+        || pos.qty <= 0.0
+    {
+        return 0.0;
+    }
+    let profit_pct = (pos.mark_price - pos.entry_price) * direction / pos.entry_price * 100.0;
+    if !profit_pct.is_finite() || profit_pct <= 0.0 {
+        return 0.0;
+    }
+    let leverage = if pos.leverage.is_finite() && pos.leverage > 1.0 {
+        pos.leverage
+    } else {
+        1.0
+    };
+    profit_pct * leverage
+}
+
 /// 时间阶梯累计止盈目标：取所有 `分钟 <= 当前持仓` 档位里最大的时间档。
 pub(crate) fn roi_target(table: &[(f64, f64)], minutes: f64) -> Option<f64> {
     table
@@ -305,6 +351,8 @@ mod tests {
             max_hold_hours: 0.0,
             roi_min_r: 0.0,
             roi_table: Vec::new(),
+            adl_reduce_score_pct: 0.0,
+            adl_reduce_ratio: 0.25,
             qty_step: 0.001,
             min_qty: 0.001,
         }
@@ -616,6 +664,45 @@ mod tests {
             },
             "r >= roi_min_r 后按 roi_table 执行"
         );
+    }
+
+    #[test]
+    fn adl_priority_uses_positive_profit_times_leverage() {
+        let mut pos = long_pos();
+        pos.mark_price = 105.0;
+        pos.leverage = 10.0;
+        assert!((adl_priority_score_pct(&pos) - 50.0).abs() < 1e-9);
+        pos.mark_price = 95.0;
+        assert_eq!(adl_priority_score_pct(&pos), 0.0);
+        let mut short = long_pos();
+        short.side = "short".into();
+        short.mark_price = 95.0;
+        short.leverage = 8.0;
+        assert!((adl_priority_score_pct(&short) - 40.0).abs() < 1e-9);
+        short.mark_price = 105.0;
+        assert_eq!(adl_priority_score_pct(&short), 0.0);
+    }
+
+    #[test]
+    fn adl_reduce_triggers_above_threshold_and_respects_ratio() {
+        let mut config = cfg();
+        config.partial_tp_at_r = 0.0;
+        config.breakeven_at_r = 0.0;
+        config.trailing_pct = 0.0;
+        config.adl_reduce_score_pct = 50.0;
+        config.adl_reduce_ratio = 0.25;
+        let mut pos = long_pos();
+        pos.mark_price = 105.0; // 5% × 10x = 50%
+        pos.tp_price = 0.0;
+        match manage(&pos, &config) {
+            ManageAction::AdlReduce { qty } => assert!((qty - 0.25).abs() < 1e-9),
+            other => panic!("应触发 ADL 减仓，实际 {other:?}"),
+        }
+        pos.mark_price = 104.9;
+        assert_eq!(manage(&pos, &config), ManageAction::Hold);
+        config.adl_reduce_score_pct = 0.0;
+        pos.mark_price = 110.0;
+        assert_eq!(manage(&pos, &config), ManageAction::Hold);
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub enum ExitReason {
     RiskHalt,
     /// 部分止盈不是整仓退出，但审计需要同一套取值。
     PartialTakeProfit,
+    /// ADL 风险主动减仓（部分或整仓）。
+    AdlReduce,
     /// 盈利侧反向对冲腿（单向模式退化为减仓锁盈）。
     ProfitHedge,
     /// 主仓已离场，反向对冲腿随之平掉。
@@ -46,6 +48,7 @@ impl ExitReason {
             ExitReason::Timeout => "timeout",
             ExitReason::RiskHalt => "halt_flatten",
             ExitReason::PartialTakeProfit => "partial_take_profit",
+            ExitReason::AdlReduce => "adl_reduce",
             ExitReason::ProfitHedge => "profit_hedge",
             ExitReason::HedgeParentClosed => "hedge_parent_closed",
             ExitReason::Manual => "manual",
@@ -70,6 +73,7 @@ impl ExitReason {
             "timeout" => ExitReason::Timeout,
             "halt_flatten" => ExitReason::RiskHalt,
             "partial_take_profit" => ExitReason::PartialTakeProfit,
+            "adl_reduce" => ExitReason::AdlReduce,
             "profit_hedge" => ExitReason::ProfitHedge,
             "hedge_parent_closed" => ExitReason::HedgeParentClosed,
             "manual" => ExitReason::Manual,
@@ -94,6 +98,7 @@ impl ExitReason {
             ExitReason::Timeout,
             ExitReason::RiskHalt,
             ExitReason::PartialTakeProfit,
+            ExitReason::AdlReduce,
             ExitReason::ProfitHedge,
             ExitReason::HedgeParentClosed,
             ExitReason::Manual,
@@ -120,6 +125,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "adl_reduce",
                 "global_stop_loss",
                 "global_take_profit",
                 "halt_flatten",

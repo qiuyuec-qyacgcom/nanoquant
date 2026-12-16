@@ -4918,6 +4918,104 @@ fn funding_roi_estimate_adds_cross_slot_cost_to_journal_snapshot() {
     );
 }
 
+#[test]
+fn adl_guard_reduces_once_per_cooldown_and_records_alert() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);\
+         CREATE TABLE engine_events(id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, category TEXT, message TEXT, payload TEXT);",
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let symbols = vec!["BTCUSDT".to_string()];
+    let positions = vec![crate::manage::ManagedPosition {
+        side: "long".into(),
+        entry_price: 100.0,
+        mark_price: 108.0,
+        peak_price: 108.0,
+        sl_price: 90.0,
+        initial_sl: 90.0,
+        tp_price: 120.0,
+        qty: 1.0,
+        partial_taken: false,
+        score: 0.0,
+        age_sec: 0,
+        leverage: 10.0,
+        held_minutes: 0.0,
+    }];
+    let ids = vec![7_i64];
+    let mut actions = vec![crate::manage::ManageAction::AdlReduce { qty: 0.25 }];
+    enforce_adl_guard(
+        &tx,
+        "live",
+        &symbols,
+        &positions,
+        &ids,
+        &mut actions,
+        60.0,
+        80.0,
+        0.25,
+        1_000,
+    )
+    .unwrap();
+    assert_eq!(actions, vec![crate::manage::ManageAction::AdlReduce { qty: 0.25 }]);
+    let (level, category, message, payload): (String, String, String, String) = tx
+        .query_row(
+            "SELECT level,category,message,payload FROM engine_events",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(level, "warn");
+    assert_eq!(category, "risk");
+    assert!(message.contains("ADL"));
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["position_id"], 7);
+    assert!((payload["adl_score_pct"].as_f64().unwrap() - 80.0).abs() < 1e-9);
+
+    // 冷却期内不重复减仓、不重复告警。
+    actions[0] = crate::manage::ManageAction::AdlReduce { qty: 0.25 };
+    enforce_adl_guard(
+        &tx,
+        "live",
+        &symbols,
+        &positions,
+        &ids,
+        &mut actions,
+        60.0,
+        80.0,
+        0.25,
+        1_010,
+    )
+    .unwrap();
+    assert_eq!(actions, vec![crate::manage::ManageAction::Hold]);
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM engine_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // 冷却结束后允许再次减仓并补新告警。
+    actions[0] = crate::manage::ManageAction::AdlReduce { qty: 0.25 };
+    enforce_adl_guard(
+        &tx,
+        "live",
+        &symbols,
+        &positions,
+        &ids,
+        &mut actions,
+        60.0,
+        80.0,
+        0.25,
+        1_000 + 3_601,
+    )
+    .unwrap();
+    assert_eq!(actions, vec![crate::manage::ManageAction::AdlReduce { qty: 0.25 }]);
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM engine_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
 fn feature_build() -> crate::signal_model::feature_store::FrameBuild {
     use crate::signal_model::feature_store::SymbolInput;
     let mut input = SymbolInput::new("BTCUSDT");

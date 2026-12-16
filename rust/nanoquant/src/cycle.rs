@@ -148,6 +148,8 @@ mod tests {
             max_hold_hours: 0.0,
             roi_min_r: 0.0,
             roi_table: Vec::new(),
+            adl_reduce_score_pct: 0.0,
+            adl_reduce_ratio: 0.25,
             qty_step: 0.001,
             min_qty: 0.001,
         }

@@ -56,6 +56,9 @@
     "global_stop_loss_pct": 15.0,
     "global_take_profit_pct": 30.0,
 
+    "adl_reduce_score_pct": 80.0,
+    "adl_reduce_ratio": 0.25,
+    "adl_reduce_cooldown_minutes": 60.0,
     "auto_protect_external": false
   },
   "strategy": {

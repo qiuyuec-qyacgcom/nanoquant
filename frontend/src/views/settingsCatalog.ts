@@ -179,6 +179,16 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['global_stop_loss_pct', 'global_take_profit_pct'],
     },
     {
+      title: 'ADL 防护',
+      hint: '浮盈价格比例 × 有效杠杆达到阈值时主动减仓，避免高杠杆浮盈仓被自动减仓；冷却期内不重复触发',
+      fields: ['adl_reduce_score_pct', 'adl_reduce_ratio', 'adl_reduce_cooldown_minutes'],
+    },
+    {
+      title: '结算窗口',
+      hint: '资金费结算前后盘口深度收缩时回避开仓，并把额外滑点计入成本',
+      fields: ['settlement_avoid_minutes', 'settlement_extra_slippage_bps'],
+    },
+    {
 
       title: '熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',
