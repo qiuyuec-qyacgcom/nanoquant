@@ -164,7 +164,9 @@
       "mvrv_high_long_mult": 0.85,
       "mvrv_extreme_low": 1.0,
       "mvrv_low_short_mult": 0.9,
-      "nq_qxqy": {},
+      "nq_qxqy": {
+        "enabled": false
+      },
       "trend": {
         "signal_min_score": 0.15,
         "adx_min": 18,
