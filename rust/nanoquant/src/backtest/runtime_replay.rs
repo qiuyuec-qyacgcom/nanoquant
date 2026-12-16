@@ -665,6 +665,17 @@ fn prepare_round(
     }
     let reversal_zscores = crate::signal_model::features::cross_section_zscore(&reversal_raw);
     let momentum_zscores = crate::signal_model::features::cross_section_zscore(&momentum_raw);
+    let mut funding_rates_raw: BTreeMap<String, f64> = BTreeMap::new();
+    for symbol in &active_symbols {
+        if let Some(points) = dataset.funding.get(symbol) {
+            let (rate, _) = funding_state(points, as_of);
+            if let Some(rate) = rate.filter(|value| value.is_finite()) {
+                funding_rates_raw.insert(symbol.clone(), rate);
+            }
+        }
+    }
+    let funding_cross_ranks =
+        crate::signal_model::features::cross_section_rank(&funding_rates_raw);
     let universe_size = active_symbols.len();
     let mut symbols = Vec::with_capacity(active_symbols.len());
     for symbol in &active_symbols {
@@ -740,6 +751,7 @@ fn prepare_round(
             vol_rank: atr_ranks.get(symbol).copied(),
             funding_rate,
             funding_percentile,
+            funding_cross_rank: funding_cross_ranks.get(symbol).copied(),
             interval_hours,
             now_sec: as_of / 1000,
             atr_percentile: crate::entry_strategies::atr_percentile(slice, 14, 100),

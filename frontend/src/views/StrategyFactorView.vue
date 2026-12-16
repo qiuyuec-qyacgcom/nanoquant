@@ -112,6 +112,7 @@ const strategyLabels: Record<string, string> = {
   cross_section: '截面轮动',
   carry_funding: '资金费套利',
   news_event: '新闻事件',
+  daily_long: '日线只做多',
   composite_factor: '综合因子',
 }
 
@@ -424,7 +425,7 @@ useSilentRefresh(() => load(true), 15_000)
       </div>
       <div class="panel-body">
         <div class="hint" style="line-height: 1.75">
-          主进程每轮把标的池内每个标的送进 <b>11 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
+          主进程每轮把标的池内每个标的送进 <b>12 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
           「综合因子」独立候选（合计 {{ strategyModules.length }} 个候选），与策略一起竞争最高分——<b>这一套决定开仓门禁</b>。
           统一信号模型在模型进程内部把 <b>10 个策略 + 8 个因子</b>再跑一遍作为「证据」，由注意力门控决定权重——
           <b>这一套决定模型方向与交易计划</b>。两侧输入不同（模型帧带订单流/新闻/清算/宏观扩展输入与 footprint），

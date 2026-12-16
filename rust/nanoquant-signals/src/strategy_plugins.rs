@@ -274,6 +274,7 @@ pub fn to_strategy_input<'a>(input: &'a PluginInput<'a>) -> StrategyInput<'a> {
         vol_rank: input.vol_rank,
         funding_rate: input.funding_rate,
         funding_percentile: input.funding_percentile,
+        funding_cross_rank: extra("funding_cross_rank"),
         interval_hours: input.interval_hours,
         now_sec: input.now_sec,
         atr_percentile: input.atr_percentile,

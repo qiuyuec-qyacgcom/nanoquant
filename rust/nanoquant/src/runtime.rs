@@ -4714,6 +4714,15 @@ impl EngineRuntime {
             crate::signal_model::features::cross_section_zscore(&reversal_raw);
         let momentum_zscores =
             crate::signal_model::features::cross_section_zscore(&momentum_raw);
+        // S3：全池 8h 归一资金费率截面排名（低费率做多 / 高费率做空）。
+        let mut funding_rate_raw = std::collections::BTreeMap::new();
+        for market in &snapshot.markets {
+            if market.funding_rate.is_finite() {
+                funding_rate_raw.insert(market.symbol.clone(), market.funding_rate);
+            }
+        }
+        let funding_cross_ranks =
+            crate::signal_model::features::cross_section_rank(&funding_rate_raw);
         // 动态相关性：用池内最近 48 根收益估计平均两两相关与对 BTC 的相关性。
         let return_series: std::collections::HashMap<String, Vec<f64>> = snapshot
             .markets
@@ -4732,6 +4741,37 @@ impl EngineRuntime {
         let now_ms = crate::now_millis();
         let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
         let liquidation_ready = crate::market_context::liquidation_ready();
+        // N4：四源拥挤度合成所需的横截面分位（OI、散户多空比、清算量；资金费用已有分位）。
+        let mut crowding_oi_raw = std::collections::BTreeMap::new();
+        let mut crowding_long_short_raw = std::collections::BTreeMap::new();
+        let mut crowding_liquidation_raw = std::collections::BTreeMap::new();
+        for market in &snapshot.markets {
+            let oi = market
+                .open_interest_change_4h_pct
+                .unwrap_or(market.open_interest_change_pct);
+            if oi.is_finite() {
+                crowding_oi_raw.insert(market.symbol.clone(), oi);
+            }
+            if let Some(ratio) = crate::market_context::symbol_snapshot(&market.symbol, now_ms)
+                .global_long_short_ratio
+                .filter(|value| value.is_finite())
+            {
+                crowding_long_short_raw.insert(market.symbol.clone(), ratio);
+            }
+            if liquidation_ready {
+                let stats = crate::market_context::liquidation_stats(&market.symbol, now_ms);
+                let total = stats.long_usd_5m + stats.short_usd_5m;
+                if total > 0.0 {
+                    crowding_liquidation_raw.insert(market.symbol.clone(), total);
+                }
+            }
+        }
+        let crowding_oi_ranks =
+            crate::signal_model::features::cross_section_rank(&crowding_oi_raw);
+        let crowding_long_short_ranks =
+            crate::signal_model::features::cross_section_rank(&crowding_long_short_raw);
+        let crowding_liquidation_ranks =
+            crate::signal_model::features::cross_section_rank(&crowding_liquidation_raw);
         let macro_context = crate::market_context::macro_snapshot(now_ms).unwrap_or_default();
         let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
         let mut atr_sorted: Vec<(&str, f64)> = metrics
@@ -4877,6 +4917,7 @@ impl EngineRuntime {
                 vol_rank: atr_ranks.get(symbol.as_str()).copied(),
                 funding_rate: Some(market.funding_rate),
                 funding_percentile: funding_percentiles.get(symbol).copied(),
+                funding_cross_rank: funding_cross_ranks.get(symbol).copied(),
                 interval_hours: context_interval_ms as f64 / 3_600_000.0,
                 now_sec: crate::now(),
                 atr_percentile: crate::entry_strategies::atr_percentile(&market.candles, 14, 100),
@@ -5120,6 +5161,21 @@ impl EngineRuntime {
                 .copied()
                 .unwrap_or_default();
             apply_funding_roi_estimate(&mut signal, market, &profile, interval_ms, now_ms);
+            // N4：四源拥挤度分位合成仪表（只写审计快照，不参与开仓信号/排序）。
+            if let Some(crowding) = crate::crowding::composite_crowding_percentile([
+                funding_percentiles.get(symbol).copied(),
+                crowding_oi_ranks.get(symbol).copied(),
+                crowding_long_short_ranks.get(symbol).copied(),
+                crowding_liquidation_ranks.get(symbol).copied(),
+            ]) {
+                if let Some(object) = signal.journal_snapshot.as_object_mut() {
+                    object.insert("crowding_percentile".into(), json!(crowding));
+                    object.insert(
+                        "crowding_level".into(),
+                        json!(crate::crowding::crowding_level(crowding)),
+                    );
+                }
+            }
             // 趋势/突破族：限制杠杆，让 ATR 止损先于 15% 资金止损生效。
             // trend 状态下的 regime_switch 实际也是趋势突破，同样受该上限约束。
             if trend_leverage_cap_applies(winner.strategy, &winner.features) {

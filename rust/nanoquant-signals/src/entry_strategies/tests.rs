@@ -84,6 +84,7 @@ fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a
         vol_rank: None,
         funding_rate: Some(0.0001),
         funding_percentile: None,
+        funding_cross_rank: None,
         interval_hours: 1.0,
         now_sec: 1_699_999_200,
         atr_percentile: None,
@@ -254,6 +255,106 @@ fn news_event_requires_price_confirmation() {
     assert!(!signals
         .iter()
         .any(|signal| signal.strategy == StrategyKind::NewsEvent));
+}
+
+#[test]
+fn carry_funding_cross_section_rank_is_symmetric_dollar_neutral_sleeve() {
+    let bars = candles(&vec![100.0; 80]);
+    let mut input = base_input("BTCUSDT", &bars);
+    input.funding_cross_rank = Some(0.05);
+    input.funding_rate = Some(-0.0005);
+    let long = factor_carry_funding(&input, &default_cfg()).expect("低费率端应做多");
+    assert_eq!(long.side, "long");
+    assert_eq!(long.features["mode"], "cross_section");
+    input.funding_cross_rank = Some(0.95);
+    input.funding_rate = Some(0.0008);
+    let short = factor_carry_funding(&input, &default_cfg()).expect("高费率端应做空");
+    assert_eq!(short.side, "short");
+    input.funding_cross_rank = Some(0.5);
+    assert!(
+        factor_carry_funding(&input, &default_cfg()).is_none(),
+        "中间费率排名不产生美元中性两腿信号"
+    );
+    assert!((long.score - short.score).abs() < 1e-9, "两端对称");
+}
+
+#[test]
+fn sleeve_blend_scales_configured_family_by_weight_and_inverse_vol() {
+    let bars = candles(
+        &(0..80)
+            .map(|index| 100.0 + index as f64 * 0.1)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = base_input("SOLUSDT", &bars);
+    input.reversal_zscore = Some(-1.25);
+    input.slow_momentum_zscore = Some(1.25);
+    input.atr_pct = 2.0;
+    let raw = evaluate(&input, &cfg())
+        .into_iter()
+        .find(|signal| signal.strategy == StrategyKind::CrossSection)
+        .expect("横截面应触发")
+        .score;
+    let blended = evaluate(
+        &input,
+        &EnsembleConfig::from_strategy(&json!({
+            "ensemble": {
+                "sleeve_weights": {"relative_value": 0.5},
+                "sleeve_vol_scaling": false
+            }
+        })),
+    )
+    .into_iter()
+    .find(|signal| signal.strategy == StrategyKind::CrossSection)
+    .expect("加权后仍应触发");
+    assert!((blended.score - raw * 0.5).abs() < 1e-9);
+    let scaled = evaluate(
+        &input,
+        &EnsembleConfig::from_strategy(&json!({
+            "ensemble": {
+                "sleeve_weights": {"relative_value": 1.0},
+                "sleeve_vol_scaling": true,
+                "sleeve_vol_target_pct": 4.0
+            }
+        })),
+    )
+    .into_iter()
+    .find(|signal| signal.strategy == StrategyKind::CrossSection)
+    .expect("等波动加权后仍应触发");
+    assert!(scaled.score > raw, "低波动目标 4/2=2 倍缩放应提高分数");
+    assert_eq!(scaled.features["sleeve_blend"]["inv_vol"], 2.0);
+}
+
+#[test]
+fn extreme_negative_funding_blocks_short_candidates() {
+    let bars = candles(&vec![100.0; 80]);
+    let mut input = base_input("BTCUSDT", &bars);
+    input.reversal_zscore = Some(2.5);
+    input.slow_momentum_zscore = Some(-2.5);
+    input.funding_percentile = Some(0.02);
+    let signals = evaluate(&input, &cfg());
+    assert!(
+        !signals.iter().any(|signal| signal.side == "short"),
+        "极端负费率尾部不允许做空候选：{signals:?}"
+    );
+}
+
+#[test]
+fn oi_deleveraging_filter_blocks_short_when_price_stabilizes() {
+    let bars = candles(&vec![100.0; 80]);
+    let mut input = base_input("BTCUSDT", &bars);
+    input.reversal_zscore = Some(2.5);
+    input.slow_momentum_zscore = Some(-2.5);
+    input.funding_percentile = None;
+    input.return_24h_pct = Some(1.0);
+    input.oi_change_4h_pct = Some(-3.0);
+    let filtered = evaluate(&input, &cfg());
+    assert!(
+        !filtered.iter().any(|signal| signal.side == "short"),
+        "OI 去杠杆 + 收涨确认应否决空头：{filtered:?}"
+    );
+    input.oi_change_4h_pct = Some(0.0);
+    let allowed = evaluate(&input, &cfg());
+    assert!(allowed.iter().any(|signal| signal.side == "short"));
 }
 
 #[test]

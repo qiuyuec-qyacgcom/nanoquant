@@ -43,6 +43,7 @@ mod config;
 mod cycle;
 mod cycle_timing;
 mod db;
+mod crowding;
 mod engine;
 mod engine_actions;
 pub use nanoquant_signals::entry_strategies;

@@ -23,6 +23,7 @@ pub enum StrategyKind {
     CrossSection,
     CarryFunding,
     NewsEvent,
+    DailyLong,
     /// 8 个内置因子加权合成的独立候选，不修改其他策略的分数。
     CompositeFactor,
 }
@@ -97,7 +98,7 @@ impl MarketRegime {
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 12] = [
+    pub const ALL: [StrategyKind; 13] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
         StrategyKind::Tsmom,
@@ -109,6 +110,7 @@ impl StrategyKind {
         StrategyKind::CrossSection,
         StrategyKind::CarryFunding,
         StrategyKind::NewsEvent,
+        StrategyKind::DailyLong,
         StrategyKind::CompositeFactor,
     ];
 
@@ -126,7 +128,8 @@ impl StrategyKind {
             Self::CrossSection => 8,
             Self::CarryFunding => 9,
             Self::NewsEvent => 10,
-            Self::CompositeFactor => 11,
+            Self::DailyLong => 11,
+            Self::CompositeFactor => 12,
         }
     }
 
@@ -143,6 +146,7 @@ impl StrategyKind {
             Self::CrossSection => "cross_section",
             Self::CarryFunding => "carry_funding",
             Self::NewsEvent => "news_event",
+            Self::DailyLong => "daily_long",
             Self::CompositeFactor => "composite_factor",
         }
     }
@@ -150,7 +154,9 @@ impl StrategyKind {
     pub fn family(self) -> StrategyFamily {
         match self {
             Self::NqQxqy => StrategyFamily::Combined,
-            Self::Trend | Self::Tsmom | Self::TrendPullback => StrategyFamily::Momentum,
+            Self::Trend | Self::Tsmom | Self::TrendPullback | Self::DailyLong => {
+                StrategyFamily::Momentum
+            }
             Self::Breakout | Self::VolatilityBreakout => StrategyFamily::Breakout,
             Self::MeanReversion | Self::RegimeSwitch => StrategyFamily::MeanReversion,
             Self::CrossSection => StrategyFamily::RelativeValue,
@@ -171,6 +177,7 @@ impl StrategyKind {
             Self::TrendPullback => 50,
             Self::RegimeSwitch => 48,
             Self::CrossSection => 45,
+            Self::DailyLong => 44,
             Self::CarryFunding => 42,
             Self::MeanReversion => 40,
             Self::NqQxqy => 30,
@@ -637,6 +644,8 @@ pub struct StrategyInput<'a> {
     pub vol_rank: Option<f64>,
     pub funding_rate: Option<f64>,
     pub funding_percentile: Option<f64>,
+    /// 全池资金费率（8h 归一）截面排名 0..1：低费率做多、高费率做空（S3 美元中性两腿）。
+    pub funding_cross_rank: Option<f64>,
     pub interval_hours: f64,
     pub now_sec: i64,
     pub atr_percentile: Option<f64>,
@@ -791,12 +800,13 @@ fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Stra
 type StrategyFn = for<'a> fn(&StrategyInput<'a>, &StrategyCfg) -> Option<StrategySignal>;
 
 /// 评测顺序必须与历史硬编码顺序一致：输出顺序会传递到下游的同分排序与族内去重。
-const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 12] = [
+const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 13] = [
     (StrategyKind::NqQxqy, nq_qxqy),
     (StrategyKind::CompositeFactor, composite_factor),
     (StrategyKind::TrendPullback, trend_pullback),
     (StrategyKind::Trend, factor_trend),
     (StrategyKind::Tsmom, tsmom),
+    (StrategyKind::DailyLong, daily_long),
     (StrategyKind::RegimeSwitch, regime_switch),
     (StrategyKind::VolatilityBreakout, volatility_breakout),
     (StrategyKind::CrossSection, factor_cross_section),
@@ -985,6 +995,76 @@ pub fn evaluate(input: &StrategyInput<'_>, cfg: &EnsembleConfig) -> Vec<Strategy
                         "risk_on_votes": risk_on_votes,
                     }),
                 );
+            }
+        }
+    }
+    // N2：极端负费率尾部过滤器——180 日/30 日窗口极端负费率后 24h 偏多（不对称）；
+    // 这里只否决逆向空头候选，不改多头分数、不生成新开仓信号。
+    let funding_tail_enabled = cfg
+        .params
+        .get("funding_tail_filter_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let funding_tail_pct = cfg
+        .global_f64("funding_tail_percentile", 0.05)
+        .clamp(0.0, 1.0);
+    if funding_tail_enabled
+        && input
+            .funding_percentile
+            .is_some_and(|percentile| percentile.is_finite() && percentile <= funding_tail_pct)
+    {
+        out.retain(|signal| signal.side != "short");
+    }
+    // N3：OI 去杠杆 + 价格止跌确认过滤器（探索级）——OI 4h 明显下降且 24h 收涨时否决空头。
+    let oi_filter_enabled = cfg
+        .params
+        .get("oi_deleverage_filter_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let oi_drop_pct = cfg.global_f64("oi_deleverage_drop_pct", 2.0).max(0.0);
+    let oi_change = input
+        .oi_change_4h_pct
+        .filter(|value| value.is_finite())
+        .unwrap_or(input.oi_change_pct);
+    if oi_filter_enabled
+        && oi_change <= -oi_drop_pct
+        && input.return_24h_pct.is_some_and(|value| value.is_finite() && value > 0.0)
+    {
+        out.retain(|signal| signal.side != "short");
+    }
+    // N1：等波动混合组合层——按 sleeve 族权重 × 波动率倒数缩放候选分，
+    // 未配置 sleeve_weights 时保持「单腿最优」原行为。
+    if let Some(weights) = cfg.params.get("sleeve_weights").and_then(Value::as_object) {
+        if !weights.is_empty() {
+            let vol_scaling = cfg
+                .params
+                .get("sleeve_vol_scaling")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let target_vol = cfg.global_f64("sleeve_vol_target_pct", 2.0).max(0.05);
+            let inv_vol = if vol_scaling {
+                (target_vol / input.atr_pct.max(0.05)).clamp(0.25, 4.0)
+            } else {
+                1.0
+            };
+            for signal in &mut out {
+                if let Some(weight) = weights
+                    .get(signal.strategy.family().name())
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                {
+                    signal.score = (signal.score * weight * inv_vol).clamp(0.0, 1.0);
+                    if let Some(object) = signal.features.as_object_mut() {
+                        object.insert(
+                            "sleeve_blend".into(),
+                            json!({
+                                "family": signal.strategy.family().name(),
+                                "weight": weight,
+                                "inv_vol": inv_vol,
+                            }),
+                        );
+                    }
+                }
             }
         }
     }
@@ -1685,6 +1765,85 @@ pub fn slow_momentum_return_pct(candles_4h: &[CandleSnapshot], momentum_hours: f
 /// 两手信号都已由调用方按全池截面做了 zscore（等波动尺度），此处按 `weight_reversal`
 /// / `weight_momentum`（默认各 0.5）加权；`reversal_band`（默认 2.5σ）为两端饱和带。
 /// 反转方向与近期收益相反：近期跌得越多（z 越低）多头分越高；慢速动量同向。
+/// 低频单边对照策略：日线级只做多（SmaRsi 形态），波动率倒数加权 + 市场趋势过滤。
+fn daily_long(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
+    let min_days = cfg.i64_of("min_days", 25).clamp(15, 60) as usize;
+    let sma_days = cfg.i64_of("sma_days", 21).clamp(5, 60) as usize;
+    let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 50) as usize;
+    // 4h K 线按 UTC 日聚合出日收盘价；没有 4h 数据时不产生信号。
+    let mut daily: Vec<(i64, f64)> = Vec::new();
+    for candle in input.candles_4h {
+        if !candle.close.is_finite() || candle.close <= 0.0 {
+            continue;
+        }
+        let day = candle.close_time.div_euclid(86_400_000);
+        if let Some((last_day, close)) = daily.last_mut() {
+            if *last_day == day {
+                *close = candle.close;
+                continue;
+            }
+        }
+        daily.push((day, candle.close));
+    }
+    if daily.len() < min_days.max(sma_days + 1) {
+        return None;
+    }
+    let closes: Vec<f64> = daily.iter().map(|(_, close)| *close).collect();
+    let last = *closes.last()?;
+    // 今日收盘上穿 SMA（昨日收盘不高于昨日 SMA），只做多。
+    let sma_now = closes[closes.len() - sma_days..].iter().sum::<f64>() / sma_days as f64;
+    let sma_prev = closes[closes.len() - 1 - sma_days..closes.len() - 1]
+        .iter()
+        .sum::<f64>()
+        / sma_days as f64;
+    let prev = closes[closes.len() - 2];
+    if !(last > sma_now && prev <= sma_prev) {
+        return None;
+    }
+    let rsi_value = rsi(&closes, rsi_period)?;
+    if rsi_value <= cfg.f64_of("rsi_min", 50.0) {
+        return None;
+    }
+    // 市场趋势过滤：RiskOff 不做多，广度不足不做多。
+    let breadth = input.breadth_pct.unwrap_or(0.5);
+    if input.market_regime == MarketRegime::RiskOff || breadth < cfg.f64_of("breadth_min", 0.4) {
+        return None;
+    }
+    // 波动率倒数加权：ATR 越高分数越低（目标波动 / 实际波动，夹在 [min,max]）。
+    let target_vol = cfg.f64_of("target_vol_pct", 2.0).max(0.01);
+    let vol_weight = (target_vol / input.atr_pct.max(0.01)).clamp(
+        cfg.f64_of("vol_weight_min", 0.25),
+        cfg.f64_of("vol_weight_max", 1.0),
+    );
+    let trend_strength = ((last / sma_now - 1.0) * 100.0
+        / cfg.f64_of("trend_scale_pct", 3.0).max(0.01))
+    .clamp(0.0, 1.0);
+    let rsi_strength = ((rsi_value - 50.0) / 20.0).clamp(0.0, 1.0);
+    let score = (cfg.f64_of("score_base", 0.35)
+        + cfg.f64_of("score_trend_weight", 0.35) * trend_strength
+        + cfg.f64_of("score_rsi_weight", 0.30) * rsi_strength)
+        * vol_weight;
+    if score < cfg.f64_of("signal_min_score", 0.10) {
+        return None;
+    }
+    Some(StrategySignal::new(
+        StrategyKind::DailyLong,
+        "long",
+        score,
+        format!(
+            "日线只做多：收盘 {last:.2} 上穿 SMA{sma_days} {sma_now:.2}，RSI {rsi_value:.1}，波动权重 {vol_weight:.2}"
+        ),
+        json!({
+            "daily_bars": daily.len(),
+            "sma": sma_now,
+            "rsi": rsi_value,
+            "vol_weight": vol_weight,
+            "breadth_pct": breadth,
+            "regime": format!("{:?}", input.market_regime).to_lowercase(),
+        }),
+    ))
+}
+
 fn factor_cross_section(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     if input.universe_size < cfg.i64_of("min_universe", 10).clamp(1, 1000) as usize
         || input.quote_volume < cfg.f64_of("min_quote_volume", 10_000_000.0).max(0.0)
@@ -1737,6 +1896,40 @@ fn factor_cross_section(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<
 }
 
 fn factor_carry_funding(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
+    // S3：费率截面差 sleeve——按全池 8h 归一费率排名，做多低费率 / 做空高费率，两腿对称。
+    if let Some(rank) = input.funding_cross_rank.filter(|value| value.is_finite()) {
+        let rank = rank.clamp(0.0, 1.0);
+        let low = cfg.f64_of("cross_long_max", 0.10).clamp(0.0, 0.5);
+        let high = cfg.f64_of("cross_short_min", 0.90).clamp(0.5, 1.0);
+        let (side, distance) = if rank <= low {
+            ("long", ((0.5 - rank) / 0.5).clamp(0.0, 1.0))
+        } else if rank >= high {
+            ("short", ((rank - 0.5) / 0.5).clamp(0.0, 1.0))
+        } else {
+            return None;
+        };
+        let score = (cfg.f64_of("cross_score_base", 0.35)
+            + cfg.f64_of("cross_score_weight", 0.55) * distance)
+            .clamp(0.05, 0.95);
+        return Some(StrategySignal::new(
+            StrategyKind::CarryFunding,
+            side,
+            score,
+            format!(
+                "费率截面差（美元中性腿）：排名 {rank:.2}，费率 {}",
+                input
+                    .funding_rate
+                    .map(|rate| format!("{:+.4}%", rate * 100.0))
+                    .unwrap_or_else(|| "-".into())
+            ),
+            json!({
+                "mode": "cross_section",
+                "funding_cross_rank": rank,
+                "funding_rate": input.funding_rate,
+                "funding_percentile": input.funding_percentile,
+            }),
+        ));
+    }
     let percentile = input.funding_percentile?;
     let rate = input.funding_rate.filter(|value| value.is_finite())?;
     let result_24h = input.return_24h_pct?;
@@ -1965,12 +2158,12 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
     let rsi_period = cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize;
     let rsi = rsi(closing, rsi_period)?;
     let adx = adx(bars, cfg.i64_of("adx_period", 14).clamp(5, 50) as usize).unwrap_or(100.0);
-    if adx > cfg.f64_of("adx_max", 22.0) {
+    if adx > cfg.f64_of("adx_max", 18.0) {
         return None;
     }
-    let z_entry = cfg.f64_of("z_entry", 2.0).max(0.5);
-    let rsi_low = cfg.f64_of("rsi_low", 32.0);
-    let rsi_high = cfg.f64_of("rsi_high", 68.0);
+    let z_entry = cfg.f64_of("z_entry", 2.5).max(0.5);
+    let rsi_low = cfg.f64_of("rsi_low", 25.0);
+    let rsi_high = cfg.f64_of("rsi_high", 75.0);
     let last = *closing.last()?;
     let ema20 = ema(
         closing,
@@ -1981,12 +2174,12 @@ fn mean_reversion(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Strate
         && rsi <= rsi_low
         && last_bullish(bars)
         && input.prior_24h_trend_pct >= cfg.f64_of("trend24_min", -15.0)
-        && input.range_pos_24h <= cfg.f64_of("range_pos_max", 0.5);
+        && input.range_pos_24h <= cfg.f64_of("range_pos_max", 0.35);
     let short = z >= z_entry
         && rsi >= rsi_high
         && last_bearish(bars)
         && input.prior_24h_trend_pct <= cfg.f64_of("trend24_max", 15.0)
-        && input.range_pos_24h >= cfg.f64_of("range_pos_min", 0.5);
+        && input.range_pos_24h >= cfg.f64_of("range_pos_min", 0.65);
     let side = if long {
         "long"
     } else if short {

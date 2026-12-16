@@ -255,6 +255,14 @@ pub fn record_round(
     }
     let reversal_zscores = crate::signal_model::features::cross_section_zscore(&reversal_raw);
     let momentum_zscores = crate::signal_model::features::cross_section_zscore(&momentum_raw);
+    let mut funding_rates_raw = std::collections::BTreeMap::new();
+    for market in &snapshot.markets {
+        if market.funding_rate.is_finite() {
+            funding_rates_raw.insert(market.symbol.clone(), market.funding_rate);
+        }
+    }
+    let funding_cross_ranks =
+        crate::signal_model::features::cross_section_rank(&funding_rates_raw);
     let return_series: HashMap<String, Vec<f64>> = snapshot
         .markets
         .iter()
@@ -386,6 +394,7 @@ pub fn record_round(
             vol_rank: atr_ranks.get(symbol).copied(),
             funding_rate: Some(market.funding_rate),
             funding_percentile: funding_percentiles.get(symbol).copied(),
+            funding_cross_rank: funding_cross_ranks.get(symbol).copied(),
             interval_hours: interval_ms as f64 / 3_600_000.0,
             now_sec: crate::now(),
             atr_percentile: entry_strategies::atr_percentile(&market.candles, 14, 100),
@@ -827,7 +836,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 20, "12 个候选（11 策略 + 综合因子）+ 8 个原始因子");
+        assert_eq!(rows, 21, "13 个候选（12 策略 + 综合因子）+ 8 个原始因子");
         let factor_rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM strategy_eval_rows WHERE kind='factor'",

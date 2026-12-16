@@ -170,6 +170,9 @@ struct Options {
     only_strategy: Option<String>,
     universe_file: Option<String>,
     no_flow_guard: bool,
+    equal_vol_sleeves: bool,
+    no_funding_tail_filter: bool,
+    no_oi_deleverage_filter: bool,
 
     interval: Option<String>,
     entry_mode: Option<String>,
@@ -425,6 +428,9 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut only_strategy = None;
     let mut universe_file = None;
     let mut no_flow_guard = false;
+    let mut equal_vol_sleeves = false;
+    let mut no_funding_tail_filter = false;
+    let mut no_oi_deleverage_filter = false;
     let mut register = false;
     let mut audit = false;
 
@@ -895,6 +901,9 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 universe_file = argv.get(index).cloned();
             }
             "--no-flow-guard" => no_flow_guard = true,
+            "--equal-vol-sleeves" => equal_vol_sleeves = true,
+            "--no-funding-tail-filter" => no_funding_tail_filter = true,
+            "--no-oi-deleveraging-filter" => no_oi_deleverage_filter = true,
             "--families" => {
                 index += 1;
                 families = argv.get(index).cloned();
@@ -1103,6 +1112,9 @@ fn parse(argv: &[String], config: &Config) -> Options {
         only_strategy,
         universe_file,
         no_flow_guard,
+        equal_vol_sleeves,
+        no_funding_tail_filter,
+        no_oi_deleverage_filter,
     }
 }
 
@@ -2906,6 +2918,35 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 "flow_guard_enabled".to_string(),
                 serde_json::json!(false),
             );
+        }
+    }
+    if options.equal_vol_sleeves
+        || options.no_funding_tail_filter
+        || options.no_oi_deleverage_filter
+    {
+        if !strategy_cfg.get("ensemble").is_some_and(Value::is_object) {
+            strategy_cfg["ensemble"] = serde_json::json!({});
+        }
+        if let Some(root) = strategy_cfg["ensemble"].as_object_mut() {
+            if options.equal_vol_sleeves {
+                root.insert(
+                    "sleeve_weights".to_string(),
+                    serde_json::json!({"momentum": 1.0, "relative_value": 1.0, "carry": 1.0}),
+                );
+                root.insert("sleeve_vol_scaling".to_string(), serde_json::json!(true));
+            }
+            if options.no_funding_tail_filter {
+                root.insert(
+                    "funding_tail_filter_enabled".to_string(),
+                    serde_json::json!(false),
+                );
+            }
+            if options.no_oi_deleverage_filter {
+                root.insert(
+                    "oi_deleverage_filter_enabled".to_string(),
+                    serde_json::json!(false),
+                );
+            }
         }
     }
     let exit_model = crate::backtest::ExitModel {
