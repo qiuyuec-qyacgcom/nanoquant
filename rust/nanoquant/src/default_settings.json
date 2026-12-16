@@ -130,6 +130,9 @@
     },
     "ensemble": {
       "enabled": true,
+      "flow_guard_enabled": true,
+      "flow_adverse_block": 0.35,
+      "flow_adverse_slippage_bps": 2.0,
       "family_regime_weights": {},
       "family_condition_weights": {},
       "calibration_enabled": true,
@@ -264,15 +267,6 @@
         "score_bonus": 0.1,
         "score_extension_weight": 0.1
       },
-      "quarter_hour": {
-        "imbalance": 0.2,
-        "window_min": 2,
-        "min_bars": 20,
-        "ema_period": 20,
-        "score_base": 0.55,
-        "score_imbalance_weight": 0.2,
-        "score_bonus": 0.15
-      },
       "trend_pullback": {
         "adx_min": 20,
         "pullback_atr": 0.8,
@@ -328,36 +322,6 @@
         "score_z_scale": 2.0,
         "score_rsi_weight": 0.2,
         "score_rsi_scale": 20.0,
-        "score_bonus": 0.1
-      },
-      "order_flow": {
-        "imbalance": 0.25,
-        "spread_max": 8,
-        "min_bars": 20,
-        "ema_period": 20,
-        "cvd_scale": 20.0,
-        "taker_ratio_scale": 0.5,
-        "wall_max_distance_pct": 0.6,
-        "wall_resistance_distance_pct": 0.4,
-        "wall_min_ratio": 3.0,
-        "wall_min_usd": 20000.0,
-        "wall_bias_weight": 0.03,
-        "score_base": 0.5,
-        "score_imbalance_weight": 0.25,
-        "score_cvd_weight": 0.15,
-        "score_taker_weight": 0.05,
-        "score_vpin_weight": 0.05,
-        "score_footprint_weight": 0.03,
-        "score_bonus": 0.1
-      },
-      "flow_absorption": {
-        "taker_delta": 20,
-        "price_atr": 0.1,
-        "score_base": 0.55,
-        "score_taker_weight": 0.2,
-        "score_taker_scale": 3.0,
-        "score_imbalance_weight": 0.15,
-        "score_vpin_weight": 0.05,
         "score_bonus": 0.1
       },
       "news_event": {

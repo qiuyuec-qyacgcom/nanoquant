@@ -1,10 +1,11 @@
-//! 内置策略证据插件：把 `entry_strategies` 的 14 个规则策略包装成模型证据。
+//! 内置策略证据插件：把 `entry_strategies` 的 11 个规则策略包装成模型证据。
 //!
 //! 模型内部不再让策略互相竞争，而是把每个策略当成一条带置信度的证据；
 //! 哪些证据在当前市场状态下可信，由模型的思考层（注意力门控与自检）决定。
 //!
 //! `nq_qxqy`（模型自身）与 `composite_factor`（8 因子的加权合成）不进入证据向量：
 //! 前者与模型输出循环依赖，后者的信息已经由 8 个因子证据逐条提供。
+//! Flow 族（原 OrderFlow / FlowAbsorption / QuarterHour）已降级为执行与风控输入，不再产出开仓证据。
 
 use serde_json::{json, Map, Value};
 
@@ -18,7 +19,7 @@ use crate::plugin::{
 };
 
 /// 进入模型证据向量的规则策略。
-pub const EVIDENCE_STRATEGIES: [StrategyKind; 14] = [
+pub const EVIDENCE_STRATEGIES: [StrategyKind; 11] = [
     StrategyKind::Trend,
     StrategyKind::Tsmom,
     StrategyKind::RegimeSwitch,
@@ -28,9 +29,6 @@ pub const EVIDENCE_STRATEGIES: [StrategyKind; 14] = [
     StrategyKind::MeanReversion,
     StrategyKind::CrossSection,
     StrategyKind::CarryFunding,
-    StrategyKind::OrderFlow,
-    StrategyKind::FlowAbsorption,
-    StrategyKind::QuarterHour,
     StrategyKind::NewsEvent,
     StrategyKind::LiquidationReversal,
 ];
@@ -87,7 +85,7 @@ pub fn evidence_name(kind: StrategyKind) -> String {
     format!("strategy.{}", kind.name())
 }
 
-/// 14 个策略证据名，按 `EVIDENCE_STRATEGIES` 顺序。
+/// 11 个策略证据名，按 `EVIDENCE_STRATEGIES` 顺序。
 pub fn evidence_names() -> Vec<String> {
     EVIDENCE_STRATEGIES
         .iter()
@@ -95,7 +93,7 @@ pub fn evidence_names() -> Vec<String> {
         .collect()
 }
 
-/// 内置策略插件：一次评估全部规则策略，产出 14 条具名证据。
+/// 内置策略插件：一次评估全部规则策略，产出 11 条具名证据。
 pub struct StrategyEnsemblePlugin;
 
 impl EvidencePlugin for StrategyEnsemblePlugin {
@@ -123,7 +121,8 @@ impl EvidencePlugin for StrategyEnsemblePlugin {
         let cfg = cached_config(params);
         let strategy_input = to_strategy_input(input);
         let signals = entry_strategies::evaluate(&strategy_input, &cfg);
-        let mut by_kind: [Option<&StrategySignal>; 16] = [None; 16];
+        let mut by_kind: [Option<&StrategySignal>; StrategyKind::ALL.len()] =
+            [None; StrategyKind::ALL.len()];
         for signal in &signals {
             by_kind[signal.strategy.slot()] = Some(signal);
         }
@@ -446,25 +445,19 @@ mod tests {
     }
 
     #[test]
-    fn footprint_reaches_order_flow_score() {
+    fn footprint_feeds_flow_pressure_and_flow_entry_strategies_are_removed() {
         let bars = uptrend();
-        let mut extras = BTreeMap::new();
-        extras.insert("taker_delta_usd".to_string(), 50.0);
-        let params = PluginParams::new();
-        let score = |levels: &[crate::FootprintLevel]| {
+        let extra = BTreeMap::new();
+        let pressure = |levels: &[crate::FootprintLevel]| {
             let mut input = PluginInput::new("BTCUSDT", &bars, &[], 1.0, 1_699_999_200);
-            input.book_imbalance = Some(0.6);
-            input.cvd_usd = Some(5e6);
+            input.book_imbalance = Some(0.2);
+            input.cvd_usd = None;
             input.quote_volume_24h = Some(1e8);
-            input.extras = &extras;
+            input.extras = &extra;
             input.footprint = levels;
-            assert_eq!(to_strategy_input(&input).flow.footprint.len(), levels.len());
-            StrategyEnsemblePlugin
-                .evaluate_many(&input, &params)
-                .into_iter()
-                .find(|(name, _)| name == "strategy.order_flow")
-                .map(|(_, output)| output.score)
-                .expect("order_flow 证据")
+            let strategy_input = to_strategy_input(&input);
+            assert_eq!(strategy_input.flow.footprint.len(), levels.len());
+            entry_strategies::flow_pressure(&strategy_input.flow, 1e8).expect("应有流压力")
         };
         let buy_heavy = [crate::FootprintLevel {
             price: 100.0,
@@ -476,12 +469,20 @@ mod tests {
             buy_usd: 1e5,
             sell_usd: 9e5,
         }];
-        let base = score(&[]);
-        let supportive = score(&buy_heavy);
-        let opposing = score(&sell_heavy);
+        let base = pressure(&[]);
+        let supportive = pressure(&buy_heavy);
+        let opposing = pressure(&sell_heavy);
         assert!(supportive > base && base > opposing, "{supportive} {base} {opposing}");
-        // 买盘占优与卖盘占优的偏差各 0.8，权重 0.03。
-        assert!((supportive - opposing - 0.03 * 1.6).abs() < 1e-9);
+        // Flow 族已从开仓信号降级，模型证据里不再出现 order_flow / flow_absorption / quarter_hour。
+        let input = PluginInput::new("BTCUSDT", &bars, &[], 1.0, 1_699_999_200);
+        let names: Vec<String> = StrategyEnsemblePlugin
+            .evaluate_many(&input, &PluginParams::new())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for removed in ["strategy.order_flow", "strategy.flow_absorption", "strategy.quarter_hour"] {
+            assert!(!names.iter().any(|name| name == removed), "{removed}");
+        }
     }
 
     #[test]

@@ -487,7 +487,7 @@ mod tests {
     fn builtin_engine_exposes_factors_and_strategies() {
         let engine = EvidenceEngine::builtin(MetaParams::default());
         let names = engine.names();
-        assert_eq!(names.len(), 8 + 14);
+        assert_eq!(names.len(), 8 + 11);
         let unique: std::collections::HashSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
         assert_eq!(names[0], "factor.trend");
@@ -533,36 +533,26 @@ mod tests {
         );
         let evidence = engine.evaluate_frame(&frame);
         let btc = evidence.get("BTCUSDT").expect("BTC 证据");
-        let order_flow = btc.get("strategy.order_flow").expect("order_flow 证据");
-        assert!(order_flow.has_opinion() && order_flow.score > 0.0, "{order_flow:?}");
+        // Flow 族已降级为执行/风控输入，不再作为模型开仓证据。
+        assert!(btc.get("strategy.order_flow").is_none());
+        assert!(btc.get("strategy.flow_absorption").is_none());
+        assert!(btc.get("strategy.quarter_hour").is_none());
         let news = btc.get("strategy.news_event").expect("news_event 证据");
         assert!(news.has_opinion() && news.score > 0.0, "{news:?}");
     }
 
     #[test]
-    fn footprints_reach_order_flow_evidence() {
+    fn footprints_do_not_recreate_removed_flow_strategy_evidence() {
         let engine = EvidenceEngine::builtin(MetaParams::default());
-        let base = {
-            let mut sym = symbol("BTCUSDT", &uptrend());
-            sym.book_imbalance = Some(0.6);
-            sym.cvd_usd = Some(5e6);
-            let mut frame = frame(vec![sym]);
-            frame.extras.insert(
-                "BTCUSDT".into(),
-                BTreeMap::from([("taker_delta_usd".to_string(), 50.0)]),
-            );
-            frame
-        };
-        let score = |frame: &nanoquant_model_sdk::FeatureFrame| {
-            engine
-                .evaluate_frame(frame)
-                .get("BTCUSDT")
-                .and_then(|map| map.get("strategy.order_flow"))
-                .map(|output| output.score)
-                .expect("order_flow 证据")
-        };
-        let mut with_buy_footprint = base.clone();
-        with_buy_footprint.footprints.insert(
+        let mut sym = symbol("BTCUSDT", &uptrend());
+        sym.book_imbalance = Some(0.6);
+        sym.cvd_usd = Some(5e6);
+        let mut frame = frame(vec![sym]);
+        frame.extras.insert(
+            "BTCUSDT".into(),
+            BTreeMap::from([("taker_delta_usd".to_string(), 50.0)]),
+        );
+        frame.footprints.insert(
             "BTCUSDT".into(),
             vec![nanoquant_model_sdk::FootprintLevel {
                 price: 100.0,
@@ -570,19 +560,15 @@ mod tests {
                 sell_usd: 1e5,
             }],
         );
-        let mut with_sell_footprint = base.clone();
-        with_sell_footprint.footprints.insert(
-            "BTCUSDT".into(),
-            vec![nanoquant_model_sdk::FootprintLevel {
-                price: 100.0,
-                buy_usd: 1e5,
-                sell_usd: 9e5,
-            }],
-        );
-        let plain = score(&base);
-        let supportive = score(&with_buy_footprint);
-        let opposing = score(&with_sell_footprint);
-        assert!(supportive > plain && plain > opposing, "{supportive} {plain} {opposing}");
+        let evidence = engine.evaluate_frame(&frame);
+        let btc = evidence.get("BTCUSDT").expect("BTC 证据");
+        for name in [
+            "strategy.order_flow",
+            "strategy.flow_absorption",
+            "strategy.quarter_hour",
+        ] {
+            assert!(btc.get(name).is_none(), "{name} 不应再产出开仓证据");
+        }
     }
 
     #[test]
@@ -595,12 +581,12 @@ mod tests {
         for name in ["factor.trend", "factor.mean_reversion", "factor.breakout", "factor.reversal", "factor.volume_vol"] {
             assert!(!btc.contains_key(name), "{name} 不应有证据");
         }
-        // 14 条策略证据仍然存在，但全部无观点。
+        // 11 条策略证据仍然存在（Flow 三策略已降级为执行/风控输入），但全部无观点。
         let strategies = btc
             .iter()
             .filter(|(name, _)| name.starts_with("strategy."))
             .count();
-        assert_eq!(strategies, 14);
+        assert_eq!(strategies, 11);
         assert!(btc
             .iter()
             .filter(|(name, _)| name.starts_with("strategy."))

@@ -368,6 +368,37 @@ fn round(value: f64) -> f64 {
     (value * 1e6).round() / 1e6
 }
 
+/// 执行质量：按主仓成交统计单位名义额的执行成本（bps，含开平两边滑点/点差）。
+pub fn execution_quality(trades: &[Trade]) -> Value {
+    let mut values: Vec<f64> = trades
+        .iter()
+        .filter(|trade| !trade.hedge_leg)
+        .map(|trade| trade.execution_cost_roi_pct * 100.0)
+        .filter(|value| value.is_finite())
+        .collect();
+    let count = values.len();
+    if count == 0 {
+        return json!({
+            "trades": 0,
+            "avg_slippage_bps": 0.0,
+            "median_slippage_bps": 0.0,
+            "p95_slippage_bps": 0.0,
+        });
+    }
+    values.sort_by(|left, right| left.total_cmp(right));
+    let mean = values.iter().sum::<f64>() / count as f64;
+    let median = values[count / 2];
+    let p95_index = ((count as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(count - 1);
+    json!({
+        "trades": count,
+        "avg_slippage_bps": round(mean),
+        "median_slippage_bps": round(median),
+        "p95_slippage_bps": round(values[p95_index]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +438,19 @@ mod tests {
             mfe_pct: pnl.max(0.0),
             mae_pct: pnl.min(0.0),
         }
+    }
+
+    #[test]
+    fn execution_quality_reports_slippage_bps() {
+        let mut low = trade(1.0);
+        low.execution_cost_roi_pct = 0.03;
+        let mut high = trade(-1.0);
+        high.execution_cost_roi_pct = 0.05;
+        let quality = execution_quality(&[low, high]);
+        assert_eq!(quality["trades"], 2);
+        assert!((quality["avg_slippage_bps"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+        assert!(quality["p95_slippage_bps"].as_f64().unwrap() >= 5.0);
+        assert_eq!(execution_quality(&[])["trades"], 0);
     }
 
     #[test]

@@ -639,6 +639,9 @@ fn run_once(
     let mut last_exit: BTreeMap<String, usize> = BTreeMap::new();
     // 每个 UTC 日（按执行 bar 时间戳）已开主仓笔数，用于显式每日开仓上限。
     let mut daily_entries: BTreeMap<i64, usize> = BTreeMap::new();
+    let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&config.strategy);
+    let mut flow_checked = 0usize;
+    let mut flow_blocked = 0usize;
     let mut pending: Vec<PendingEntry> = Vec::new();
     // 上一根决策 bar 算出的方向分（带符号：多头为正、空头为负），用于信号翻转平仓。
     let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
@@ -716,9 +719,52 @@ fn run_once(
             let Some(bar) = dataset.bar_at(&entry.signal.symbol, ts) else {
                 continue;
             };
-            let bar_costs = if in_settlement && config.exit.settlement_extra_slippage_bps > 0.0 {
+            // Flow 族降级为执行/风控输入：按 signal_ts 时点的主动差/CVD 计算逆向选择分数。
+            // 逆向流超阈值 → 等待下一轮（跳过本根）；残余逆向流按 bps 增量计入开仓滑点。
+            let (flow, _) = crate::backtest::runtime_replay::flow_input(
+                dataset,
+                &entry.signal.symbol,
+                entry.signal_ts,
+                bar.open,
+            );
+            let quote_volume: f64 = dataset
+                .window(&entry.signal.symbol, entry.signal_ts, 24)
+                .map(|bars| bars.iter().map(|bar| bar.close * bar.volume).sum())
+                .unwrap_or(0.0);
+            let side_name = if side == Side::Long { "long" } else { "short" };
+            let flow_has_data = crate::entry_strategies::flow_pressure(&flow, quote_volume).is_some();
+            let flow_adverse = if flow_has_data {
+                crate::entry_strategies::flow_adverse_score(side_name, &flow, quote_volume)
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            if flow_has_data {
+                flow_checked += 1;
+                if flow_cfg.enabled
+                    && crate::entry_strategies::flow_entry_guard_reason(
+                        side_name,
+                        &flow,
+                        quote_volume,
+                        &flow_cfg,
+                    )
+                    .is_some()
+                {
+                    flow_blocked += 1;
+                    continue;
+                }
+            }
+            let flow_slippage_bps = flow_adverse * flow_cfg.adverse_slippage_bps;
+            let settlement_slippage_bps = if in_settlement {
+                config.exit.settlement_extra_slippage_bps.max(0.0)
+            } else {
+                0.0
+            };
+            let bar_costs = if settlement_slippage_bps > 0.0 || flow_slippage_bps > 0.0 {
                 crate::backtest::costs::Costs {
-                    slippage_bps: config.costs.slippage_bps + config.exit.settlement_extra_slippage_bps,
+                    slippage_bps: config.costs.slippage_bps
+                        + settlement_slippage_bps
+                        + flow_slippage_bps,
                     ..config.costs.clone()
                 }
             } else {
@@ -1139,6 +1185,24 @@ fn run_once(
         config.initial_equity,
         config.trials,
     );
+    if let Some(object) = metrics.as_object_mut() {
+        object.insert("execution_quality".to_string(), metrics::execution_quality(&trades));
+        object.insert(
+            "flow_guard".to_string(),
+            serde_json::json!({
+                "enabled": flow_cfg.enabled,
+                "adverse_block": flow_cfg.adverse_block,
+                "adverse_slippage_bps": flow_cfg.adverse_slippage_bps,
+                "checked": flow_checked,
+                "blocked": flow_blocked,
+                "pass_rate_pct": if flow_checked > 0 {
+                    (flow_checked - flow_blocked) as f64 / flow_checked as f64 * 100.0
+                } else {
+                    100.0
+                },
+            }),
+        );
+    }
     // 成本三段归因：策略边际 / 执行成本（滑点+点差）/ 手续费 / 资金费。
     // 恒等式：净 ROI = 策略边际 - 执行成本 - 手续费 - 资金费。
     if let Some(object) = metrics.as_object_mut() {

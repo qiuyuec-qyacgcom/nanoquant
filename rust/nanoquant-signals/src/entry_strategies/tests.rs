@@ -47,7 +47,6 @@ fn disabled_families_only_cover_migratable_six() {
     assert!(!config.active(StrategyKind::Breakout));
     assert!(!config.active(StrategyKind::CrossSection));
     assert!(!config.active(StrategyKind::CarryFunding));
-    assert!(!config.active(StrategyKind::OrderFlow));
     // 事件类与模型/综合因子不受族停用影响，保证 veto 与替代者仍在。
     assert!(config.active(StrategyKind::NewsEvent));
     assert!(config.active(StrategyKind::LiquidationReversal));
@@ -60,7 +59,7 @@ fn empty_disabled_families_keep_all_strategies() {
     let config = cfg();
     assert!(config.disabled_families.is_empty());
     assert!(config.active(StrategyKind::Trend));
-    assert!(config.active(StrategyKind::OrderFlow));
+    assert!(config.active(StrategyKind::CarryFunding));
 }
 
 fn base_input<'a>(_symbol: &str, bars: &'a [CandleSnapshot]) -> StrategyInput<'a> {
@@ -112,27 +111,53 @@ fn ensemble_can_be_disabled_as_a_whole() {
 }
 
 #[test]
-fn order_flow_requires_all_flow_components() {
-    let bars = candles(
-        &(0..80)
-            .map(|index| 100.0 - index as f64 * 0.1)
-            .collect::<Vec<_>>(),
-    );
-    let mut input = base_input("BTCUSDT", &bars);
-    input.flow = FlowInput {
-        imbalance: Some(-0.6),
-        taker_delta: Some(-30.0),
+fn flow_guard_blocks_adverse_side_and_ignores_missing_flow() {
+    let flow = FlowInput {
+        imbalance: Some(-0.8),
+        taker_delta: Some(-0.7),
         cvd_usd: Some(-5_000_000.0),
+        vpin: Some(0.5),
         ..FlowInput::default()
     };
-    let signals = evaluate(&input, &cfg());
-    assert!(signals
-        .iter()
-        .any(|signal| signal.strategy == StrategyKind::OrderFlow));
-    assert!(signals
-        .iter()
-        .find(|signal| signal.strategy == StrategyKind::OrderFlow)
-        .is_some_and(|signal| signal.side == "short"));
+    let guard = FlowGuardCfg::default();
+    let adverse = flow_adverse_score("long", &flow, 100_000_000.0).expect("应有逆向分数");
+    assert!(adverse >= guard.adverse_block, "{adverse}");
+    let reason = flow_entry_guard_reason("long", &flow, 100_000_000.0, &guard)
+        .expect("多头遇强逆向卖流应等待下一轮");
+    assert!(reason.contains("逆向订单流"), "{reason}");
+    assert!(
+        flow_entry_guard_reason("short", &flow, 100_000_000.0, &guard).is_none(),
+        "空头遇卖流是顺向，不应阻断"
+    );
+    assert!(
+        flow_entry_guard_reason("long", &FlowInput::default(), 100_000_000.0, &guard).is_none(),
+        "无订单流数据时不得阻断"
+    );
+    let mut relaxed = guard;
+    relaxed.enabled = false;
+    assert!(flow_entry_guard_reason("long", &flow, 100_000_000.0, &relaxed).is_none());
+}
+
+#[test]
+fn flow_pressure_reads_footprint_and_available_components() {
+    let base = FlowInput {
+        taker_delta: Some(-0.5),
+        cvd_usd: Some(-2_000_000.0),
+        ..FlowInput::default()
+    };
+    let plain = flow_pressure(&base, 100_000_000.0).expect("应有压力");
+    assert!(plain < 0.0);
+    let with_sell_footprint = FlowInput {
+        footprint: vec![crate::FootprintLevel {
+            price: 100.0,
+            buy_usd: 100_000.0,
+            sell_usd: 900_000.0,
+        }],
+        ..base.clone()
+    };
+    let pressured = flow_pressure(&with_sell_footprint, 100_000_000.0).expect("应有压力");
+    assert!(pressured < plain, "卖盘 footprint 应加强卖压：{pressured} vs {plain}");
+    assert!(flow_pressure(&FlowInput::default(), 100_000_000.0).is_none());
 }
 
 #[test]
@@ -203,21 +228,17 @@ fn extreme_greed_reduces_long_scores() {
             .collect::<Vec<_>>(),
     );
     let mut input = base_input("BTCUSDT", &bars);
-    input.flow = FlowInput {
-        imbalance: Some(0.6),
-        taker_delta: Some(30.0),
-        cvd_usd: Some(5_000_000.0),
-        ..FlowInput::default()
-    };
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(2.5);
     let baseline = evaluate(&input, &cfg())
         .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
-        .expect("订单流多单应触发");
+        .find(|signal| signal.strategy == StrategyKind::CrossSection && signal.side == "long")
+        .expect("横截面多单应触发");
     input.context.fear_greed = Some(92.0);
     let adjusted = evaluate(&input, &cfg())
         .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
-        .expect("订单流多单仍应触发");
+        .find(|signal| signal.strategy == StrategyKind::CrossSection && signal.side == "long")
+        .expect("横截面多单仍应触发");
     assert!(adjusted.score < baseline.score);
 }
 
@@ -245,16 +266,12 @@ fn macro_risk_off_reduces_long_scores() {
             .collect::<Vec<_>>(),
     );
     let mut input = base_input("BTCUSDT", &bars);
-    input.flow = FlowInput {
-        imbalance: Some(0.6),
-        taker_delta: Some(30.0),
-        cvd_usd: Some(5_000_000.0),
-        ..FlowInput::default()
-    };
+    input.reversal_zscore = Some(-2.5);
+    input.slow_momentum_zscore = Some(2.5);
     let baseline = evaluate(&input, &cfg())
         .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
-        .expect("订单流多单应触发");
+        .find(|signal| signal.strategy == StrategyKind::CrossSection && signal.side == "long")
+        .expect("横截面多单应触发");
     input.context.macro_context = MacroInput {
         stablecoin_change_7d_pct: Some(-2.0),
         dxy_change_5d_pct: Some(2.0),
@@ -262,23 +279,9 @@ fn macro_risk_off_reduces_long_scores() {
     };
     let adjusted = evaluate(&input, &cfg())
         .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::OrderFlow && signal.side == "long")
-        .expect("订单流多单仍应触发");
+        .find(|signal| signal.strategy == StrategyKind::CrossSection && signal.side == "long")
+        .expect("横截面多单仍应触发");
     assert!(adjusted.score < baseline.score);
-}
-
-#[test]
-fn wall_bias_rewards_support_and_penalizes_resistance() {
-    let wall = WallInput {
-        usd: Some(200_000.0),
-        distance_pct: Some(0.3),
-        ratio: Some(6.0),
-    };
-    let empty = WallInput::default();
-    assert!(wall_bias("long", wall, empty, &default_cfg()) > 0.0);
-    assert!(wall_bias("long", empty, wall, &default_cfg()) < 0.0);
-    assert!(wall_bias("short", empty, wall, &default_cfg()) > 0.0);
-    assert_eq!(wall_bias("long", empty, empty, &default_cfg()), 0.0);
 }
 
 #[test]
@@ -715,26 +718,6 @@ fn volatility_breakout_fires_after_squeeze() {
 }
 
 #[test]
-fn quarter_hour_only_fires_near_opening_marks() {
-    let bars = candles(
-        &(0..80)
-            .map(|index| 100.0 + index as f64 * 0.2)
-            .collect::<Vec<_>>(),
-    );
-    let mut input = base_input("SOLUSDT", &bars);
-    input.flow = FlowInput {
-        imbalance: Some(0.8),
-        taker_delta: Some(100.0),
-        cvd_usd: Some(5_000_000.0),
-        ..FlowInput::default()
-    };
-    input.now_sec = 1_699_999_200; // 整点
-    assert!(quarter_hour(&input, &cfg().cfg(StrategyKind::QuarterHour)).is_some());
-    input.now_sec = 1_699_999_200 + 7 * 60; // 第 7 分钟
-    assert!(quarter_hour(&input, &cfg().cfg(StrategyKind::QuarterHour)).is_none());
-}
-
-#[test]
 fn nq_qxqy_model_signal_passes_through_as_strategy() {
     let bars = candles(
         &(0..80)
@@ -805,30 +788,6 @@ fn trend_pullback_fires_on_uptrend_pullback() {
     };
     let signal = trend_pullback(&input, &cfg).expect("趋势回调应触发");
     assert_eq!(signal.side, "long");
-}
-
-#[test]
-fn flow_absorption_fires_when_aggressive_sells_are_absorbed() {
-    let bars = candles(
-        &(0..80)
-            .map(|index| 100.0 + (index as f64 * 0.05).min(0.4))
-            .collect::<Vec<_>>(),
-    );
-    let mut input = base_input("BTCUSDT", &bars);
-    input.atr_pct = 1.0;
-    input.flow = FlowInput {
-        imbalance: Some(0.45),
-        taker_delta: Some(-60.0),
-        cvd_usd: Some(-2_000_000.0),
-        ..FlowInput::default()
-    };
-    let cfg = StrategyCfg {
-        enabled: true,
-        params: json!({"taker_delta": 20.0, "price_atr": 0.1}),
-    };
-    let signal = flow_absorption(&input, &cfg).expect("主动卖出被吸收应触发");
-    assert_eq!(signal.side, "long");
-    assert_eq!(signal.features["source"], "order_flow_absorption");
 }
 
 #[test]

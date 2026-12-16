@@ -22,9 +22,6 @@ pub enum StrategyKind {
     MeanReversion,
     CrossSection,
     CarryFunding,
-    OrderFlow,
-    FlowAbsorption,
-    QuarterHour,
     NewsEvent,
     LiquidationReversal,
     /// 8 个内置因子加权合成的独立候选，不修改其他策略的分数。
@@ -101,7 +98,7 @@ impl MarketRegime {
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 16] = [
+    pub const ALL: [StrategyKind; 13] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
         StrategyKind::Tsmom,
@@ -112,9 +109,6 @@ impl StrategyKind {
         StrategyKind::MeanReversion,
         StrategyKind::CrossSection,
         StrategyKind::CarryFunding,
-        StrategyKind::OrderFlow,
-        StrategyKind::FlowAbsorption,
-        StrategyKind::QuarterHour,
         StrategyKind::NewsEvent,
         StrategyKind::LiquidationReversal,
         StrategyKind::CompositeFactor,
@@ -133,12 +127,9 @@ impl StrategyKind {
             Self::MeanReversion => 7,
             Self::CrossSection => 8,
             Self::CarryFunding => 9,
-            Self::OrderFlow => 10,
-            Self::FlowAbsorption => 11,
-            Self::QuarterHour => 12,
-            Self::NewsEvent => 13,
-            Self::LiquidationReversal => 14,
-            Self::CompositeFactor => 15,
+            Self::NewsEvent => 10,
+            Self::LiquidationReversal => 11,
+            Self::CompositeFactor => 12,
         }
     }
 
@@ -154,9 +145,6 @@ impl StrategyKind {
             Self::MeanReversion => "mean_reversion",
             Self::CrossSection => "cross_section",
             Self::CarryFunding => "carry_funding",
-            Self::OrderFlow => "order_flow",
-            Self::FlowAbsorption => "flow_absorption",
-            Self::QuarterHour => "quarter_hour",
             Self::NewsEvent => "news_event",
             Self::LiquidationReversal => "liquidation_reversal",
             Self::CompositeFactor => "composite_factor",
@@ -171,19 +159,17 @@ impl StrategyKind {
             Self::MeanReversion | Self::RegimeSwitch => StrategyFamily::MeanReversion,
             Self::CrossSection => StrategyFamily::RelativeValue,
             Self::CarryFunding => StrategyFamily::Carry,
-            Self::OrderFlow | Self::FlowAbsorption | Self::QuarterHour => StrategyFamily::Flow,
             Self::NewsEvent => StrategyFamily::News,
             Self::LiquidationReversal => StrategyFamily::Liquidation,
             Self::CompositeFactor => StrategyFamily::Combined,
         }
     }
 
-    /// 同分时的优先级：事件类优先，其次突破/趋势，最后均值回归与订单流。
+    /// 同分时的优先级：事件类优先，其次突破/趋势，最后均值回归。
     pub fn priority(self) -> u8 {
         match self {
             Self::NewsEvent => 70,
             Self::LiquidationReversal => 65,
-            Self::QuarterHour => 60,
             Self::Breakout => 55,
             Self::VolatilityBreakout => 54,
             Self::Trend => 53,
@@ -191,10 +177,8 @@ impl StrategyKind {
             Self::TrendPullback => 50,
             Self::RegimeSwitch => 48,
             Self::CrossSection => 45,
-            Self::FlowAbsorption => 44,
             Self::CarryFunding => 42,
             Self::MeanReversion => 40,
-            Self::OrderFlow => 35,
             Self::NqQxqy => 30,
             // 与模型同族；同分时让模型优先，综合因子作为补充候选。
             Self::CompositeFactor => 29,
@@ -415,6 +399,135 @@ pub struct FlowInput {
     pub vpin: Option<f64>,
     /// 最近 5 分钟 footprint 前几档主动买卖额。
     pub footprint: Vec<crate::FootprintLevel>,
+}
+
+/// 订单流执行/风控配置：Flow 族从开仓信号降级后，只用于逆向选择规避与执行成本估计。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowGuardCfg {
+    pub enabled: bool,
+    /// 逆向订单流分数达到该值时拒绝本轮开仓（等待下一轮再评估）。
+    pub adverse_block: f64,
+    /// 剩余逆向流的额外滑点成本（bps/满分）：执行质量估计。
+    pub adverse_slippage_bps: f64,
+}
+
+impl Default for FlowGuardCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            adverse_block: 0.35,
+            adverse_slippage_bps: 2.0,
+        }
+    }
+}
+
+impl FlowGuardCfg {
+    /// 从 strategy 配置读取 `ensemble.flow_guard_enabled` / `flow_adverse_block` /
+    /// `flow_adverse_slippage_bps`；缺省用默认值。
+    pub fn from_strategy(strategy: &Value) -> Self {
+        let default = Self::default();
+        let Some(root) = strategy.get("ensemble").and_then(Value::as_object) else {
+            return default;
+        };
+        let enabled = root
+            .get("flow_guard_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(default.enabled);
+        let adverse_block = root
+            .get("flow_adverse_block")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .unwrap_or(default.adverse_block)
+            .clamp(0.0, 1.0);
+        let adverse_slippage_bps = root
+            .get("flow_adverse_slippage_bps")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .unwrap_or(default.adverse_slippage_bps)
+            .clamp(0.0, 20.0);
+        Self {
+            enabled,
+            adverse_block,
+            adverse_slippage_bps,
+        }
+    }
+}
+
+/// 可用的订单流是否足以给出方向压力：至少一个分量存在。
+pub fn flow_pressure(flow: &FlowInput, quote_volume: f64) -> Option<f64> {
+    let mut weighted = 0.0;
+    let mut total_weight = 0.0;
+    if let Some(imbalance) = flow
+        .imbalance
+        .filter(|value| value.is_finite() && *value >= -1.0 && *value <= 1.0)
+    {
+        weighted += 0.40 * imbalance;
+        total_weight += 0.40;
+    }
+    if let Some(taker) = flow.taker_delta.filter(|value| value.is_finite()) {
+        weighted += 0.30 * taker.clamp(-1.0, 1.0);
+        total_weight += 0.30;
+    }
+    if let Some(cvd) = flow.cvd_usd.filter(|value| value.is_finite()) {
+        if quote_volume.is_finite() && quote_volume > 0.0 {
+            let normalized = (cvd / quote_volume * 20.0).clamp(-1.0, 1.0);
+            weighted += 0.20 * normalized;
+            total_weight += 0.20;
+        }
+    }
+    if !flow.footprint.is_empty() {
+        let bias = footprint_bias(&flow.footprint);
+        weighted += 0.10 * bias;
+        total_weight += 0.10;
+    }
+    if total_weight <= 0.0 {
+        return None;
+    }
+    let pressure = (weighted / total_weight).clamp(-1.0, 1.0);
+    pressure.is_finite().then_some(pressure)
+}
+
+/// VPIN 毒性（0..1）；缺失按 0 处理。
+pub fn flow_toxicity(flow: &FlowInput) -> f64 {
+    flow.vpin
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0)
+}
+
+/// 相对持仓方向的逆向订单流分数（0..1）：正压力对多头/负压力对空头为逆向。
+/// 无可用流数据返回 None（缺失不阻断）。VPIN 高时放大毒性。
+pub fn flow_adverse_score(side: &str, flow: &FlowInput, quote_volume: f64) -> Option<f64> {
+    let pressure = flow_pressure(flow, quote_volume)?;
+    let direction = match side {
+        "long" => 1.0,
+        "short" => -1.0,
+        _ => return None,
+    };
+    let directional = (-pressure * direction).max(0.0);
+    let toxicity = flow_toxicity(flow);
+    Some((directional * (1.0 + 0.25 * toxicity)).clamp(0.0, 1.0))
+}
+
+/// 执行/风控闸门：逆向流达到阈值时返回拒绝原因（等待下一轮，不追单）。
+pub fn flow_entry_guard_reason(
+    side: &str,
+    flow: &FlowInput,
+    quote_volume: f64,
+    cfg: &FlowGuardCfg,
+) -> Option<String> {
+    if !cfg.enabled || cfg.adverse_block <= 0.0 {
+        return None;
+    }
+    let adverse = flow_adverse_score(side, flow, quote_volume)?;
+    if adverse >= cfg.adverse_block {
+        Some(format!(
+            "逆向订单流 {adverse:.2} ≥ {:.2}，等待下一轮",
+            cfg.adverse_block
+        ))
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -684,7 +797,7 @@ fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Stra
 type StrategyFn = for<'a> fn(&StrategyInput<'a>, &StrategyCfg) -> Option<StrategySignal>;
 
 /// 评测顺序必须与历史硬编码顺序一致：输出顺序会传递到下游的同分排序与族内去重。
-const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 16] = [
+const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 13] = [
     (StrategyKind::NqQxqy, nq_qxqy),
     (StrategyKind::CompositeFactor, composite_factor),
     (StrategyKind::TrendPullback, trend_pullback),
@@ -696,9 +809,6 @@ const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 16] = [
     (StrategyKind::CarryFunding, factor_carry_funding),
     (StrategyKind::Breakout, breakout),
     (StrategyKind::MeanReversion, mean_reversion),
-    (StrategyKind::OrderFlow, order_flow),
-    (StrategyKind::FlowAbsorption, flow_absorption),
-    (StrategyKind::QuarterHour, quarter_hour),
     (StrategyKind::NewsEvent, news_event),
     (StrategyKind::LiquidationReversal, liquidation_reversal),
 ];
@@ -1473,54 +1583,6 @@ fn volatility_breakout(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<S
     ))
 }
 
-/// 季度小时订单流：只在整点/15/30/45 分钟附近评估。
-fn quarter_hour(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
-    let minute = input.now_sec.rem_euclid(3600) / 60;
-    let offset = minute % 15;
-    let window = cfg.i64_of("window_min", 2).clamp(1, 4);
-    if offset > window && offset < 15 - window {
-        return None;
-    }
-    let imbalance = input.flow.imbalance.filter(|value| value.is_finite())?;
-    let taker = input.flow.taker_delta.unwrap_or(0.0);
-    let cvd = input.flow.cvd_usd.unwrap_or(0.0);
-    let closing = input.closing.as_slice();
-    if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
-        return None;
-    }
-    let ema20 = ema(
-        closing,
-        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
-    )?;
-    let last = *closing.last()?;
-    let threshold = cfg.f64_of("imbalance", 0.20).max(0.01);
-    let long = imbalance >= threshold && taker > 0.0 && cvd >= 0.0 && last > ema20;
-    let short = imbalance <= -threshold && taker < 0.0 && cvd <= 0.0 && last < ema20;
-    let side = if long {
-        "long"
-    } else if short {
-        "short"
-    } else {
-        return None;
-    };
-    let score = cfg.f64_of("score_base", 0.55)
-        + cfg.f64_of("score_imbalance_weight", 0.20) * imbalance.abs().min(1.0)
-        + cfg.f64_of("score_bonus", 0.15);
-    Some(StrategySignal::new(
-        StrategyKind::QuarterHour,
-        side,
-        score,
-        format!("季度小时订单流：分钟 {minute}，盘口不平衡 {imbalance:.2}，主动差 {taker:.2}"),
-        json!({
-            "minute_of_hour": minute,
-            "imbalance": imbalance,
-            "taker_delta": taker,
-            "cvd_usd": cvd,
-            "source": "quarter_hour_open",
-        }),
-    ))
-}
-
 fn factor_trend(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
     let bars = input.candles;
     if bars.len() < cfg.i64_of("min_bars", 60).clamp(20, 500) as usize {
@@ -1976,176 +2038,6 @@ fn footprint_bias(levels: &[crate::FootprintLevel]) -> f64 {
         return 0.0;
     }
     ((buy - sell) / total).clamp(-1.0, 1.0)
-}
-
-fn wall_bias(side: &str, bid: WallInput, ask: WallInput, cfg: &StrategyCfg) -> f64 {
-    let (support, resistance) = if side == "long" {
-        (bid, ask)
-    } else {
-        (ask, bid)
-    };
-    let max_distance = cfg.f64_of("wall_max_distance_pct", 0.6);
-    let resistance_distance = cfg.f64_of("wall_resistance_distance_pct", 0.4);
-    let min_ratio = cfg.f64_of("wall_min_ratio", 3.0);
-    let min_usd = cfg.f64_of("wall_min_usd", 20_000.0);
-    let bias_weight = cfg.f64_of("wall_bias_weight", 0.03);
-    let valid = |wall: WallInput| {
-        wall.distance_pct
-            .is_some_and(|distance| distance <= max_distance)
-            && wall.ratio.is_some_and(|ratio| ratio >= min_ratio)
-            && wall.usd.is_some_and(|usd| usd >= min_usd)
-    };
-    let mut bias = 0.0;
-    if valid(support) {
-        bias += bias_weight;
-    }
-    if resistance
-        .distance_pct
-        .is_some_and(|distance| distance <= resistance_distance)
-        && resistance.ratio.is_some_and(|ratio| ratio >= min_ratio)
-        && resistance.usd.is_some_and(|usd| usd >= min_usd)
-    {
-        bias -= bias_weight;
-    }
-    bias
-}
-
-fn order_flow(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
-    let imbalance = input.flow.imbalance.filter(|value| value.is_finite())?;
-    let taker = input.flow.taker_delta.filter(|value| value.is_finite());
-    let cvd = input.flow.cvd_usd.filter(|value| value.is_finite());
-    if input.spread_bps > cfg.f64_of("spread_max", 8.0) {
-        return None;
-    }
-    let closing = input.closing.as_slice();
-    if closing.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
-        return None;
-    }
-    let ema20 = ema(
-        closing,
-        cfg.i64_of("ema_period", 20).clamp(2, 200) as usize,
-    )?;
-    let last = *closing.last()?;
-    let threshold = cfg.f64_of("imbalance", 0.25).max(0.01);
-    let cvd_norm = cvd
-        .filter(|_| input.quote_volume > 0.0)
-        .map(|value| (value / input.quote_volume * cfg.f64_of("cvd_scale", 20.0)).clamp(-1.0, 1.0))
-        .unwrap_or(0.0);
-    let long = imbalance >= threshold
-        && taker.unwrap_or(0.0) > 0.0
-        && cvd.unwrap_or(0.0) >= 0.0
-        && last > ema20;
-    let short = imbalance <= -threshold
-        && taker.unwrap_or(0.0) < 0.0
-        && cvd.unwrap_or(0.0) <= 0.0
-        && last < ema20;
-    let side = if long {
-        "long"
-    } else if short {
-        "short"
-    } else {
-        return None;
-    };
-    // 全市场主动买卖比只做同向加分/逆向小幅减分，避免和逐笔主动差重复惩罚。
-    let taker_ratio = input
-        .context
-        .taker_buy_sell_ratio_fast
-        .or(input.context.taker_buy_sell_ratio);
-    let taker_ratio_bias = taker_ratio
-        .filter(|ratio| ratio.is_finite())
-        .map(|ratio| {
-            ((ratio - 1.0) / cfg.f64_of("taker_ratio_scale", 0.5).max(0.01)).clamp(-1.0, 1.0)
-        })
-        .unwrap_or(0.0);
-    let side_sign = if side == "long" { 1.0 } else { -1.0 };
-    let vpin = input
-        .flow
-        .vpin
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0);
-    let footprint = footprint_bias(&input.flow.footprint);
-    let walls = wall_bias(side, input.context.bid_wall, input.context.ask_wall, cfg);
-    let score = cfg.f64_of("score_base", 0.50)
-        + cfg.f64_of("score_imbalance_weight", 0.25) * imbalance.abs().min(1.0)
-        + cfg.f64_of("score_cvd_weight", 0.15) * cvd_norm.abs()
-        + cfg.f64_of("score_taker_weight", 0.05) * taker_ratio_bias * side_sign
-        + cfg.f64_of("score_vpin_weight", 0.05) * vpin * imbalance.abs().min(1.0)
-        + cfg.f64_of("score_footprint_weight", 0.03) * footprint * side_sign
-        + walls
-        + cfg.f64_of("score_bonus", 0.10);
-    Some(StrategySignal::new(
-        StrategyKind::OrderFlow,
-        side,
-        score,
-        format!(
-            "订单流同向：盘口不平衡 {imbalance:.2}，主动差 {:.2}，CVD {:.0}，VPIN {vpin:.2}",
-            taker.unwrap_or(0.0),
-            cvd.unwrap_or(0.0)
-        ),
-        json!({
-            "imbalance": imbalance,
-            "taker_delta": taker,
-            "cvd_usd": cvd,
-            "cvd_norm": cvd_norm,
-            "taker_buy_sell_ratio": taker_ratio,
-            "vpin": vpin,
-            "footprint_bias": footprint,
-            "footprint_levels": input.flow.footprint,
-            "wall_bias": walls,
-            "bid_wall": input.context.bid_wall,
-            "ask_wall": input.context.ask_wall,
-            "ema20": ema20,
-        }),
-    ))
-}
-
-fn flow_absorption(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
-    let taker = input.flow.taker_delta.filter(|value| value.is_finite())?;
-    let imbalance = input.flow.imbalance.unwrap_or(0.0);
-    let cvd = input.flow.cvd_usd.unwrap_or(0.0);
-    let price_change = change_pct(input.candles, 1)?;
-    let atr = input.atr_pct.max(0.01);
-    let threshold = cfg.f64_of("taker_delta", 20.0).max(1.0);
-    let hold = cfg.f64_of("price_atr", 0.1).max(0.01) * atr;
-    // 主动卖出很大但价格不跌，且买盘回补 → 吸收做多；反向为做空。
-    let long = taker <= -threshold && price_change >= -hold && imbalance > 0.0;
-    let short = taker >= threshold && price_change <= hold && imbalance < 0.0;
-    let side = if long {
-        "long"
-    } else if short {
-        "short"
-    } else {
-        return None;
-    };
-    let vpin = input
-        .flow
-        .vpin
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0);
-    let score = cfg.f64_of("score_base", 0.55)
-        + cfg.f64_of("score_taker_weight", 0.20)
-            * ((taker.abs() / threshold) / cfg.f64_of("score_taker_scale", 3.0).max(0.01))
-                .clamp(0.0, 1.0)
-        + cfg.f64_of("score_imbalance_weight", 0.15) * imbalance.abs().min(1.0)
-        + cfg.f64_of("score_vpin_weight", 0.05) * vpin
-        + cfg.f64_of("score_bonus", 0.10);
-    Some(StrategySignal::new(
-        StrategyKind::FlowAbsorption,
-        side,
-        score,
-        format!(
-            "订单流吸收：主动差 {taker:+.1}，价格 {price_change:+.2}%，盘口不平衡 {imbalance:+.2}，VPIN {vpin:.2}"
-        ),
-        json!({
-            "taker_delta": taker,
-            "price_change_pct": price_change,
-            "imbalance": imbalance,
-            "cvd_usd": cvd,
-            "vpin": vpin,
-            "footprint_levels": input.flow.footprint,
-            "source": "order_flow_absorption",
-        }),
-    ))
 }
 
 fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {

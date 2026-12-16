@@ -169,6 +169,7 @@ struct Options {
     signal_snapshot: Option<String>,
     only_strategy: Option<String>,
     universe_file: Option<String>,
+    no_flow_guard: bool,
 
     interval: Option<String>,
     entry_mode: Option<String>,
@@ -423,6 +424,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut signal_snapshot = None;
     let mut only_strategy = None;
     let mut universe_file = None;
+    let mut no_flow_guard = false;
     let mut register = false;
     let mut audit = false;
 
@@ -892,6 +894,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 universe_file = argv.get(index).cloned();
             }
+            "--no-flow-guard" => no_flow_guard = true,
             "--families" => {
                 index += 1;
                 families = argv.get(index).cloned();
@@ -1099,6 +1102,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         signal_snapshot,
         only_strategy,
         universe_file,
+        no_flow_guard,
     }
 }
 
@@ -2891,6 +2895,17 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             } else {
                 *item = serde_json::json!({"enabled": name == only});
             }
+        }
+    }
+    if options.no_flow_guard {
+        if !strategy_cfg.get("ensemble").is_some_and(Value::is_object) {
+            strategy_cfg["ensemble"] = serde_json::json!({});
+        }
+        if let Some(root) = strategy_cfg["ensemble"].as_object_mut() {
+            root.insert(
+                "flow_guard_enabled".to_string(),
+                serde_json::json!(false),
+            );
         }
     }
     let exit_model = crate::backtest::ExitModel {

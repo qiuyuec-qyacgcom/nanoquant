@@ -2,7 +2,7 @@
 /**
  * 策略与因子：主进程多策略评估 + 模型进程内部证据的对照面板。
  * ------------------------------------------------------------------
- * 统一信号模型上线后，14 个策略与 8 个因子在模型进程内部作为「证据」再跑一遍，
+ * 统一信号模型上线后，11 个策略与 8 个因子在模型进程内部作为「证据」再跑一遍，
  * 由注意力门控决定权重；主进程的多策略评估仍然决定开仓门禁。两侧输入不同
  * （模型帧带扩展输入、footprint、单独拉取的主周期 K 线），数值不会逐位一致，
  * 因此本页把两套口径分开标注，并展示当前权重固定了哪些证据。
@@ -111,9 +111,6 @@ const strategyLabels: Record<string, string> = {
   mean_reversion: '均值回归',
   cross_section: '截面轮动',
   carry_funding: '资金费套利',
-  order_flow: '订单流',
-  flow_absorption: '订单流吸收',
-  quarter_hour: '15 分钟窗口',
   news_event: '新闻事件',
   liquidation_reversal: '清算反转',
   composite_factor: '综合因子',
@@ -152,7 +149,7 @@ const FACTOR_SHORT: Record<string, string> = {
   volume_vol: '量能',
 }
 
-/** 模型进程内部作为证据运行的 14 个策略（主进程的 nq_qxqy 与 composite_factor 不在其中）。 */
+/** 模型进程内部作为证据运行的 11 个策略（主进程的 nq_qxqy 与 composite_factor 不在其中；Flow 族已降级为执行/风控输入）。 */
 const MODEL_EVIDENCE_STRATEGIES = new Set([
   'trend',
   'tsmom',
@@ -163,9 +160,6 @@ const MODEL_EVIDENCE_STRATEGIES = new Set([
   'mean_reversion',
   'cross_section',
   'carry_funding',
-  'order_flow',
-  'flow_absorption',
-  'quarter_hour',
   'news_event',
   'liquidation_reversal',
 ])
@@ -432,9 +426,9 @@ useSilentRefresh(() => load(true), 15_000)
       </div>
       <div class="panel-body">
         <div class="hint" style="line-height: 1.75">
-          主进程每轮把标的池内每个标的送进 <b>15 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
+          主进程每轮把标的池内每个标的送进 <b>12 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
           「综合因子」独立候选（合计 {{ strategyModules.length }} 个候选），与策略一起竞争最高分——<b>这一套决定开仓门禁</b>。
-          统一信号模型在模型进程内部把 <b>14 个策略 + 8 个因子</b>再跑一遍作为「证据」，由注意力门控决定权重——
+          统一信号模型在模型进程内部把 <b>11 个策略 + 8 个因子</b>再跑一遍作为「证据」，由注意力门控决定权重——
           <b>这一套决定模型方向与交易计划</b>。两侧输入不同（模型帧带订单流/新闻/清算/宏观扩展输入与 footprint），
           数值不会逐位一致，本页把两套口径分开标注。
         </div>

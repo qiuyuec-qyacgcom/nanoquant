@@ -5784,6 +5784,7 @@ impl EngineRuntime {
         let mut audit: Vec<crate::signal_audit::AuditSignal> = Vec::new();
         let mut reported_ai = std::collections::HashSet::new();
         let reverse_entry = reverse_entry_enabled(tx)?;
+        let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&strategy_cfg);
         for ReviewedDraft { mut draft, result } in reviewed {
             let reviewed = match result {
                 Ok(reviewed) => reviewed,
@@ -5990,6 +5991,25 @@ impl EngineRuntime {
                 }
             }
             let target_margin = snapshot.account.equity * margin_pct / 100.0;
+            // Flow 族降级为执行/风控输入：按盘口失衡、主动差、CVD、footprint 判断逆向选择；
+            // 逆向流超阈值时不追单（等待下一轮扫描），缺失流数据不阻断。
+            let flow_input = crate::entry_strategies::FlowInput {
+                imbalance: crate::book_stream::imbalance(&draft.symbol),
+                taker_delta: crate::book_stream::taker_delta(&draft.symbol),
+                cvd_usd: crate::book_stream::cvd_usd(&draft.symbol),
+                vpin: crate::book_stream::vpin(&draft.symbol),
+                footprint: crate::book_stream::footprint(&draft.symbol, 5),
+            };
+            let quote_volume = features_value
+                .get("quote_volume")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let flow_block_reason = crate::entry_strategies::flow_entry_guard_reason(
+                &final_side,
+                &flow_input,
+                quote_volume,
+                &flow_cfg,
+            );
             // 先走持仓数量/同标的/冷却门禁：同标的已有仓位时，直接给出「已有持仓」，
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
@@ -6005,6 +6025,8 @@ impl EngineRuntime {
             } else if let Some(reason) =
                 Self::entry_allowed(tx, mode, snapshot, &draft.symbol, &final_side, now)?
             {
+                Some(reason)
+            } else if let Some(reason) = flow_block_reason.clone() {
                 Some(reason)
             } else if position_margin_too_small(
                 qty,
@@ -6022,7 +6044,7 @@ impl EngineRuntime {
                 None
             };
             if let Some(reason) = blocked {
-                let row = draft
+                let mut row = draft
                     .audit_row(
                         "rejected",
                         draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
@@ -6043,6 +6065,23 @@ impl EngineRuntime {
                             "target_margin": target_margin,
                         }),
                     );
+                if flow_block_reason.is_some() {
+                    row = row.with_feature(
+                        "flow_guard",
+                        serde_json::json!({
+                            "adverse_score": crate::entry_strategies::flow_adverse_score(
+                                &final_side,
+                                &flow_input,
+                                quote_volume
+                            ),
+                            "threshold": flow_cfg.adverse_block,
+                            "enabled": flow_cfg.enabled,
+                            "vpin": flow_input.vpin,
+                            "taker_delta": flow_input.taker_delta,
+                            "imbalance": flow_input.imbalance,
+                        }),
+                    );
+                }
                 audit.push(row);
                 continue;
             }

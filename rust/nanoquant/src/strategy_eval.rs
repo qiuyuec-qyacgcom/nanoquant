@@ -24,7 +24,7 @@ use crate::providers::{CandleMetrics, CandleSnapshot, TradingSnapshot};
 pub const MAX_ROUNDS: i64 = 20;
 
 /// 原始因子顺序与模型 `FACTOR_ORDER` 保持一致；它们只做诊断展示，
-/// 实际竞争由 15 个策略 + `composite_factor` 综合因子候选参与。
+/// 实际竞争由 12 个策略 + `composite_factor` 综合因子候选参与。
 pub const FACTOR_NAMES: [&str; 8] = [
     "trend",
     "mean_reversion",
@@ -450,7 +450,7 @@ pub fn record_round(
             };
             symbol_rows.push(row);
         }
-        // 同轮同标的：15 个策略 + 综合因子候选中分数最高者胜出。
+        // 同轮同标的：12 个策略 + 综合因子候选中分数最高者胜出。
         let mut winner: Option<usize> = None;
         for (index, row) in symbol_rows.iter().enumerate() {
             if row.side == "flat" || row.score <= 0.0 {
@@ -827,7 +827,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 24, "16 个候选（15 策略 + 综合因子）+ 8 个原始因子");
+        assert_eq!(rows, 21, "13 个候选（12 策略 + 综合因子）+ 8 个原始因子");
         let factor_rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM strategy_eval_rows WHERE kind='factor'",

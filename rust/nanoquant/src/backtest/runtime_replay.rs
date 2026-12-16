@@ -305,7 +305,7 @@ fn oi_state(points: &[crate::backtest::data::OiPoint], as_of: i64) -> (f64, Opti
     (change, four_hour)
 }
 
-fn flow_input(dataset: &Dataset, symbol: &str, as_of: i64, price: f64) -> (FlowInput, Option<f64>) {
+pub(crate) fn flow_input(dataset: &Dataset, symbol: &str, as_of: i64, price: f64) -> (FlowInput, Option<f64>) {
     let Some(points) = dataset.flow.get(symbol) else {
         return (FlowInput::default(), None);
     };
