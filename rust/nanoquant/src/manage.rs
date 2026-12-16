@@ -19,6 +19,10 @@ pub enum ManageAction {
     AdlReduce {
         qty: f64,
     },
+    /// 清算级联主动降仓：级联方向与持仓同向时按比例减仓（运行时注入）。
+    LiquidationReduce {
+        qty: f64,
+    },
     /// 全部平仓，附带原因。
     Close {
         reason: String,
@@ -302,7 +306,7 @@ fn partial_tp_r(side: &str, entry: f64, initial_sl: f64, mark: f64) -> f64 {
 }
 
 /// 部分止盈的下单量：按步进取整，取整后低于最小量就返回 0，避免发出必被拒的单。
-fn partial_close_qty(qty: f64, ratio: f64, step: f64, min_qty: f64) -> f64 {
+pub(crate) fn partial_close_qty(qty: f64, ratio: f64, step: f64, min_qty: f64) -> f64 {
     if qty <= 0.0 || ratio <= 0.0 {
         return 0.0;
     }

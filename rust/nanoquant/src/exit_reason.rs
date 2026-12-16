@@ -23,6 +23,8 @@ pub enum ExitReason {
     PartialTakeProfit,
     /// ADL 风险主动减仓（部分或整仓）。
     AdlReduce,
+    /// 清算级联主动降仓（部分减仓）。
+    LiquidationReduce,
     /// 盈利侧反向对冲腿（单向模式退化为减仓锁盈）。
     ProfitHedge,
     /// 主仓已离场，反向对冲腿随之平掉。
@@ -49,6 +51,7 @@ impl ExitReason {
             ExitReason::RiskHalt => "halt_flatten",
             ExitReason::PartialTakeProfit => "partial_take_profit",
             ExitReason::AdlReduce => "adl_reduce",
+            ExitReason::LiquidationReduce => "liquidation_reduce",
             ExitReason::ProfitHedge => "profit_hedge",
             ExitReason::HedgeParentClosed => "hedge_parent_closed",
             ExitReason::Manual => "manual",
@@ -74,6 +77,7 @@ impl ExitReason {
             "halt_flatten" => ExitReason::RiskHalt,
             "partial_take_profit" => ExitReason::PartialTakeProfit,
             "adl_reduce" => ExitReason::AdlReduce,
+            "liquidation_reduce" => ExitReason::LiquidationReduce,
             "profit_hedge" => ExitReason::ProfitHedge,
             "hedge_parent_closed" => ExitReason::HedgeParentClosed,
             "manual" => ExitReason::Manual,
@@ -99,6 +103,7 @@ impl ExitReason {
             ExitReason::RiskHalt,
             ExitReason::PartialTakeProfit,
             ExitReason::AdlReduce,
+            ExitReason::LiquidationReduce,
             ExitReason::ProfitHedge,
             ExitReason::HedgeParentClosed,
             ExitReason::Manual,
@@ -132,6 +137,7 @@ mod tests {
                 "hedge_parent_closed",
                 "invalidation",
                 "liquidation",
+                "liquidation_reduce",
                 "manual",
                 "partial_take_profit",
                 "profit_hedge",
@@ -158,7 +164,7 @@ mod tests {
 
     /// `purpose` 位置允许的非退出原因订单用途。
     const NON_EXIT_PURPOSES: &[&str] =
-        &["entry", "close", "partial-tp", "protection", "loss_hedge"];
+        &["entry", "close", "partial-tp", "protection", "loss_hedge", "liquidation-reduce"];
 
     #[test]
     fn no_unknown_reason_literal_is_left_in_the_production_path() {

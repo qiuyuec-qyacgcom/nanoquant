@@ -66,6 +66,7 @@ mod interpreter_refs;
 
 mod kline_stream;
 mod live;
+mod liquidation_risk;
 mod loss_signature;
 mod loss_signature_api;
 mod manage;

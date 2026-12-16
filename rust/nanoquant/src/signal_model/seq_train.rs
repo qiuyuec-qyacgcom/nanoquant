@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(header["version"], 3);
         let dim = header["evidence"]["dim"].as_u64().unwrap() as usize;
         let names = header["evidence"]["names"].as_array().unwrap();
-        assert_eq!(names.len(), 19, "内置 8 因子 + 11 策略（Flow 三策略已降级）");
+        assert_eq!(names.len(), 18, "内置 8 因子 + 10 策略（Flow 三策略与清算反转已降级）");
         assert_eq!(names.len() * 2, dim);
         assert_eq!(header["plan"]["fields"].as_array().unwrap().len(), 4);
         let support = header["evidence"]["support"].as_object().unwrap();

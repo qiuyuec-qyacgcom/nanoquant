@@ -3,7 +3,7 @@
 //! 强平、止损、止盈顺序按保守原则：强平 -> 止损 -> 止盈 -> 超时。
 //! 同一根 bar 同时触发止损和止盈时，按止损成交。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nanoquant_model_sdk::{Action, Signal};
@@ -12,6 +12,7 @@ use crate::backtest::costs;
 use crate::backtest::data::{Bar, Dataset};
 use crate::backtest::metrics;
 use crate::backtest::{ExecutionMode, RunConfig, RunResult, Side, Trade};
+use crate::liquidation_risk::LiquidationRiskCfg;
 
 /// 止损区间折算成价格百分比时用的 ATR 口径（K 线根数）。
 ///
@@ -55,6 +56,8 @@ struct Position {
     partial_fee: f64,
     /// 是否已经执行过分批止盈（只做一次）。
     partial_taken: bool,
+    /// 上次清算级联主动降仓的时间（ms）；用于冷却。
+    cascade_reduced_at: i64,
     /// 初始下单数量：分批止盈后仓位会变小，成交记录仍按初始量报。
     initial_qty: f64,
     /// 参考入场价（未含滑点与点差）：用于把执行成本从策略边际里拆出来。
@@ -612,6 +615,35 @@ fn funding_cost_estimate_at_entry(
     }
 }
 
+/// 记录一次级联风控状态：触发时开启冷却并返回级联方向；冷却期内仍返回该方向。
+fn mark_liquidation_cascade(
+    symbol: &str,
+    as_of: i64,
+    active_side: Option<&'static str>,
+    cfg: &LiquidationRiskCfg,
+    states: &mut BTreeMap<String, (i64, &'static str)>,
+    days: &mut BTreeSet<i64>,
+    events: &mut usize,
+) -> Option<&'static str> {
+    if !cfg.enabled {
+        return None;
+    }
+    let cooldown_ms = (cfg.cooldown_minutes.max(0.0) * 60_000.0) as i64;
+    if let Some(side) = active_side {
+        let first = states.get(symbol).is_none_or(|(until, _)| as_of >= *until);
+        if first {
+            *events += 1;
+        }
+        days.insert(as_of.div_euclid(86_400_000));
+        let until = as_of.saturating_add(cooldown_ms);
+        states.insert(symbol.to_string(), (until, side));
+        return Some(side);
+    }
+    states
+        .get(symbol)
+        .and_then(|(until, side)| (as_of < *until).then_some(*side))
+}
+
 /// 单次运行；`entry_seed` 为 Some 时是随机入场孪生体（入场标的与方向都随机）。
 fn run_once(
     dataset: &Dataset,
@@ -642,6 +674,12 @@ fn run_once(
     let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&config.strategy);
     let mut flow_checked = 0usize;
     let mut flow_blocked = 0usize;
+    let liquidation_cfg = config.liquidation_risk;
+    let mut cascade_states: BTreeMap<String, (i64, &'static str)> = BTreeMap::new();
+    let mut cascade_days: BTreeSet<i64> = BTreeSet::new();
+    let mut cascade_events = 0usize;
+    let mut cascade_blocked_entries = 0usize;
+    let mut cascade_reductions = 0usize;
     let mut pending: Vec<PendingEntry> = Vec::new();
     // 上一根决策 bar 算出的方向分（带符号：多头为正、空头为负），用于信号翻转平仓。
     let mut latest_scores: BTreeMap<String, f64> = BTreeMap::new();
@@ -690,6 +728,27 @@ fn run_once(
             if config.max_daily_entries > 0
                 && daily_entries.get(&entry_day).copied().unwrap_or(0) >= config.max_daily_entries
             {
+                continue;
+            }
+            // 清算级联风控：级联期间（含冷却）暂停该标的新开仓。
+            let cascade_trigger = crate::liquidation_risk::backtest_cascade(
+                dataset,
+                &entry.signal.symbol,
+                entry.signal_ts,
+                &liquidation_cfg,
+            );
+            if mark_liquidation_cascade(
+                &entry.signal.symbol,
+                entry.signal_ts,
+                cascade_trigger.map(|trigger| trigger.side),
+                &liquidation_cfg,
+                &mut cascade_states,
+                &mut cascade_days,
+                &mut cascade_events,
+            )
+            .is_some()
+            {
+                cascade_blocked_entries += 1;
                 continue;
             }
             if positions.values().any(|position| {
@@ -925,6 +984,7 @@ fn run_once(
                     realized_pnl: 0.0,
                     partial_fee: 0.0,
                     partial_taken: false,
+                    cascade_reduced_at: 0,
                     initial_qty: qty,
                     entry_ref: opening_price_ref,
                     partial_gross_ref: 0.0,
@@ -951,9 +1011,34 @@ fn run_once(
                 continue;
             };
             let symbol = position.symbol.clone();
+            let position_side = position.side;
             let Some(bar) = dataset.bar_at(&symbol, ts) else {
                 continue;
             };
+            // 清算级联风控：级联（含冷却）期间该标的退出/减仓按 ×N 滑点计价并主动降仓。
+            let cascade_side = mark_liquidation_cascade(
+                &symbol,
+                previous_ts,
+                crate::liquidation_risk::backtest_cascade(
+                    dataset,
+                    &symbol,
+                    previous_ts,
+                    &liquidation_cfg,
+                )
+                .map(|trigger| trigger.side),
+                &liquidation_cfg,
+                &mut cascade_states,
+                &mut cascade_days,
+                &mut cascade_events,
+            );
+            let mut cascade_config: Option<RunConfig> = None;
+            if cascade_side.is_some() && liquidation_cfg.slippage_mult > 1.0 {
+                let mut adjusted = config.clone();
+                adjusted.costs.slippage_bps =
+                    adjusted.costs.slippage_bps.max(0.0) * liquidation_cfg.slippage_mult;
+                cascade_config = Some(adjusted);
+            }
+            let exit_config = cascade_config.as_ref().unwrap_or(config);
             let mut peak = position.peak;
             let mut trough = position.trough;
             peak = peak.max(bar.high);
@@ -967,9 +1052,9 @@ fn run_once(
             // 成交记录仍按初始数量报，避免分批后把 ROI 的分母缩小。
             if partial_qty > 0.0 {
                 if let Some(position) = positions.get_mut(&key) {
-                    let price = costs::fill_price(bar.close, position.side, false, &config.costs);
+                    let price = costs::fill_price(bar.close, position.side, false, &exit_config.costs);
                     let gross = (price - position.entry) * partial_qty * position.side.sign();
-                    let fee = costs::fee(partial_qty * price, config.costs.taker_bps);
+                    let fee = costs::fee(partial_qty * price, exit_config.costs.taker_bps);
                     position.realized_pnl += gross - fee;
                     position.partial_fee += fee;
                     // 分批腿的参考价毛利（bar.close 即该腿的参考价）。
@@ -995,6 +1080,48 @@ fn run_once(
                 }
             }
 
+            // 主动降仓：级联方向与持仓同向且未在冷却中时，按 reduce_ratio 减仓（成本按 ×N 滑点）。
+            if exit.is_none()
+                && cascade_side.is_some_and(|side| {
+                    (position_side == Side::Long && side == "long")
+                        || (position_side == Side::Short && side == "short")
+                })
+            {
+                if let Some(position) = positions.get_mut(&key) {
+                    let cooldown_ms = (liquidation_cfg.cooldown_minutes.max(0.0) * 60_000.0) as i64;
+                    let cooled = cooldown_ms <= 0
+                        || previous_ts.saturating_sub(position.cascade_reduced_at) >= cooldown_ms;
+                    let ratio = liquidation_cfg.reduce_ratio.clamp(0.0, 0.95);
+                    if cooled && ratio > 0.0 && position.qty > 0.0 {
+                        let reduce_qty = position.qty * ratio;
+                        if reduce_qty > 0.0 {
+                            let price = costs::fill_price(
+                                bar.close,
+                                position.side,
+                                false,
+                                &exit_config.costs,
+                            );
+                            let gross =
+                                (price - position.entry) * reduce_qty * position.side.sign();
+                            let fee =
+                                costs::fee(reduce_qty * price, exit_config.costs.taker_bps);
+                            position.realized_pnl += gross - fee;
+                            position.partial_fee += fee;
+                            position.partial_gross_ref += (bar.close - position.entry_ref)
+                                * reduce_qty
+                                * position.side.sign();
+                            position.partial_gross_fill += (price - position.entry_ref)
+                                * reduce_qty
+                                * position.side.sign();
+                            position.qty = (position.qty - reduce_qty).max(0.0);
+                            position.cascade_reduced_at = previous_ts;
+                            wallet += gross - fee;
+                            cascade_reductions += 1;
+                        }
+                    }
+                }
+            }
+
             if let Some((price, reason)) = exit {
                 let Some(position) = positions.remove(&key) else {
                     continue;
@@ -1004,7 +1131,8 @@ fn run_once(
                     last_exit.insert(position.symbol.clone(), index);
                 }
                 let bars = index.saturating_sub(position.entry_index);
-                let (trade, cash) = settle(position, price, ts, bars, reason, peak, trough, config);
+                let (trade, cash) =
+                    settle(position, price, ts, bars, reason, peak, trough, exit_config);
                 wallet += cash;
                 trades.push(trade);
                 // 主仓离场后，反向对冲腿立即按同一价格离场，避免裸反向仓。
@@ -1019,8 +1147,16 @@ fn run_once(
                             continue;
                         };
                         let bars = index.saturating_sub(hedge.entry_index);
-                        let (trade, cash) =
-                            settle(hedge, price, ts, bars, "hedge_orphan", peak, trough, config);
+                        let (trade, cash) = settle(
+                            hedge,
+                            price,
+                            ts,
+                            bars,
+                            "hedge_orphan",
+                            peak,
+                            trough,
+                            exit_config,
+                        );
                         wallet += cash;
                         trades.push(trade);
                     }
@@ -1036,7 +1172,7 @@ fn run_once(
                     .any(|other| other.parent_key.as_deref() == Some(key.as_str()));
                 let mut hedge: Option<Position> = None;
                 if let Some(position) = positions.get_mut(&key) {
-                    if position.parent_key.is_none() && !has_hedge {
+                    if position.parent_key.is_none() && !has_hedge && cascade_side.is_none() {
                         // 亏损方向对冲优先于盈利对冲：接近止损时开反向腿。
                         hedge = maybe_open_loss_hedge(
                             position,
@@ -1200,6 +1336,18 @@ fn run_once(
                 } else {
                     100.0
                 },
+            }),
+        );
+        object.insert(
+            "liquidation_risk".to_string(),
+            serde_json::json!({
+                "enabled": liquidation_cfg.enabled,
+                "cascade_events": cascade_events,
+                "cascade_days": cascade_days.len(),
+                "blocked_entries": cascade_blocked_entries,
+                "reduced_positions": cascade_reductions,
+                "slippage_mult": liquidation_cfg.slippage_mult,
+                "reduce_ratio": liquidation_cfg.reduce_ratio,
             }),
         );
     }
@@ -1595,6 +1743,7 @@ fn maybe_open_hedge(
         realized_pnl: 0.0,
         partial_fee: 0.0,
         partial_taken: false,
+                    cascade_reduced_at: 0,
         initial_qty: qty,
         entry_ref: entry_price,
         partial_gross_ref: 0.0,
@@ -1715,6 +1864,7 @@ fn maybe_open_loss_hedge(
         realized_pnl: 0.0,
         partial_fee: 0.0,
         partial_taken: false,
+                    cascade_reduced_at: 0,
         initial_qty: qty,
         entry_ref: entry_price,
         partial_gross_ref: 0.0,
@@ -2131,6 +2281,48 @@ mod tests {
     }
 
     #[test]
+    fn liquidation_cascade_simulates_cascade_day_and_blocks_entries() {
+        let hour = 3_600_000_i64;
+        let mut data = dataset();
+        data.open_interest.insert(
+            "BTCUSDT".to_string(),
+            vec![
+                crate::backtest::data::OiPoint {
+                    ts: 0,
+                    value: 1_000.0,
+                    change_pct: 0.0,
+                },
+                crate::backtest::data::OiPoint {
+                    ts: 60 * hour,
+                    value: 900.0,
+                    change_pct: -10.0,
+                },
+            ],
+        );
+        {
+            let bars = data.bars.get_mut("BTCUSDT").unwrap();
+            bars[59].close = 100.0;
+            bars[59].open = 104.0;
+            bars[59].high = 104.0;
+            bars[59].low = 99.0;
+        }
+        let mut cfg = config();
+        cfg.max_hold_bars = 30;
+        let result = run_once(&data, &cfg, &AtomicBool::new(false), Some(1)).unwrap();
+        let info = &result.metrics["liquidation_risk"];
+        assert!(info["enabled"].as_bool().unwrap());
+        assert!(info["cascade_events"].as_u64().unwrap() >= 1, "{info}");
+        assert!(info["cascade_days"].as_u64().unwrap() >= 1, "{info}");
+        assert!(info["blocked_entries"].as_u64().unwrap() >= 1, "{info}");
+        assert_eq!(info["slippage_mult"], 5.0);
+        let mut disabled = cfg;
+        disabled.liquidation_risk.enabled = false;
+        let baseline = run_once(&data, &disabled, &AtomicBool::new(false), Some(1)).unwrap();
+        assert_eq!(baseline.metrics["liquidation_risk"]["cascade_events"], 0);
+        assert_eq!(baseline.metrics["liquidation_risk"]["blocked_entries"], 0);
+    }
+
+    #[test]
     fn flat_size_multiplier_clamps_at_bounds() {
         assert!((flat_size_multiplier(0.20, 0.5) - 1.0).abs() < 1e-9);
         assert!((flat_size_multiplier(0.25, 0.5) - 1.0).abs() < 1e-9);
@@ -2170,6 +2362,7 @@ mod tests {
             realized_pnl: 0.0,
             partial_fee: 0.0,
             partial_taken: false,
+                    cascade_reduced_at: 0,
             initial_qty: 1.0,
             entry_ref: 100.0,
             partial_gross_ref: 0.0,

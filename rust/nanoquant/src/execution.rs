@@ -1262,6 +1262,13 @@ pub(crate) fn demo_fill_for_manage(
             "adl-reduce",
             crate::exit_reason::ExitReason::AdlReduce.as_str().to_string(),
         ),
+        ManageAction::LiquidationReduce { qty } => (
+            *qty,
+            "liquidation-reduce",
+            crate::exit_reason::ExitReason::LiquidationReduce
+                .as_str()
+                .to_string(),
+        ),
         ManageAction::Close { reason } => (position_qty, "close", reason.clone()),
         ManageAction::Hold | ManageAction::MoveToBreakeven { .. } => return None,
     };

@@ -189,6 +189,21 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['adl_reduce_score_pct', 'adl_reduce_ratio', 'adl_reduce_cooldown_minutes'],
     },
     {
+      title: '清算风控开关',
+      hint: '原 LiquidationReversal 已降级：清算级联期间暂停开仓、滑点 ×倍数并对同向持仓主动降仓；无强平流时回测用 OI+价格代理模拟级联日',
+      fields: [
+        'liquidation_risk_enabled',
+        'liquidation_cascade_min_usd',
+        'liquidation_cascade_volume_ratio',
+        'liquidation_cascade_ratio',
+        'liquidation_cascade_slippage_mult',
+        'liquidation_cascade_reduce_ratio',
+        'liquidation_cascade_cooldown_minutes',
+        'liquidation_cascade_oi_drop_pct',
+        'liquidation_cascade_price_move_pct',
+      ],
+    },
+    {
       title: '结算窗口',
       hint: '资金费结算前后盘口深度收缩时回避开仓，并把额外滑点计入成本',
       fields: ['settlement_avoid_minutes', 'settlement_extra_slippage_bps'],

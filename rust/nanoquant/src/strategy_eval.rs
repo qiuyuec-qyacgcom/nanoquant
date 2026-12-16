@@ -827,7 +827,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 21, "13 个候选（12 策略 + 综合因子）+ 8 个原始因子");
+        assert_eq!(rows, 20, "12 个候选（11 策略 + 综合因子）+ 8 个原始因子");
         let factor_rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM strategy_eval_rows WHERE kind='factor'",

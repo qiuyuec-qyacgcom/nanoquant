@@ -2306,6 +2306,126 @@ fn enforce_adl_guard(
     Ok(())
 }
 
+/// S5：清算级联风控开关——实时优先读强平流，未连接时退回 OI+价格代理。
+fn runtime_cascade_trigger(
+    market: &crate::providers::MarketSnapshot,
+    now_ms: i64,
+    cfg: &crate::liquidation_risk::LiquidationRiskCfg,
+) -> Option<crate::liquidation_risk::CascadeTrigger> {
+    let price_change = crate::liquidation_risk::two_bar_change_pct(&market.candles);
+    let oi_change = market
+        .open_interest_change_4h_pct
+        .or(Some(market.open_interest_change_pct));
+    crate::liquidation_risk::live_cascade(
+        &market.symbol,
+        now_ms,
+        market.quote_volume,
+        oi_change,
+        price_change,
+        crate::market_context::liquidation_ready(),
+        cfg,
+    )
+}
+
+/// S5：级联期间主动降仓——只减与级联同向的持仓，冷却期内不重复减；
+/// 降仓单沿用既有仓位管理执行路径，退出原因 `liquidation_reduce`。
+#[allow(clippy::too_many_arguments)]
+fn enforce_liquidation_cascade(
+    tx: &rusqlite::Transaction<'_>,
+    mode: &str,
+    snapshot: &crate::providers::TradingSnapshot,
+    symbols: &[String],
+    positions: &[crate::manage::ManagedPosition],
+    position_ids: &[i64],
+    actions: &mut [crate::manage::ManageAction],
+    cfg: &crate::liquidation_risk::LiquidationRiskCfg,
+    filters: &std::collections::BTreeMap<String, crate::live::SymbolFilter>,
+    now: i64,
+    now_ms: i64,
+) -> Result<usize, String> {
+    if !cfg.enabled || cfg.reduce_ratio <= 0.0 {
+        return Ok(0);
+    }
+    let cooldown_sec = (cfg.cooldown_minutes.max(0.0) * 60.0) as i64;
+    let mut reduced = 0usize;
+    for (index, action) in actions.iter_mut().enumerate() {
+        if !matches!(*action, crate::manage::ManageAction::Hold) {
+            continue;
+        }
+        let (Some(symbol), Some(position), Some(position_id)) = (
+            symbols.get(index),
+            positions.get(index),
+            position_ids.get(index),
+        ) else {
+            continue;
+        };
+        let Some(market) = snapshot.markets.iter().find(|m| m.symbol == *symbol) else {
+            continue;
+        };
+        let Some(trigger) = runtime_cascade_trigger(market, now_ms, cfg) else {
+            continue;
+        };
+        if trigger.side != position.side {
+            continue;
+        }
+        let (qty_step, min_qty) = filters
+            .get(symbol)
+            .map(|filter| (filter.qty_step, filter.min_qty))
+            .unwrap_or((0.0, 0.0));
+        let qty = crate::manage::partial_close_qty(position.qty, cfg.reduce_ratio, qty_step, min_qty);
+        if qty <= 0.0 {
+            continue;
+        }
+        let key = format!("liquidation_reduce_at.{mode}.{position_id}");
+        let last_reduce: i64 = tx
+            .query_row(
+                "SELECT value FROM engine_state WHERE key=?1",
+                [&key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        if cooldown_sec > 0 && last_reduce > 0 && now.saturating_sub(last_reduce) < cooldown_sec {
+            continue;
+        }
+        if cooldown_sec > 0 {
+            upsert_state(tx, &key, &now.to_string())?;
+        }
+        *action = crate::manage::ManageAction::LiquidationReduce { qty };
+        reduced += 1;
+        let message = format!(
+            "{} 清算级联（{} 强平 ${:.0} / 阈值 ${:.0}，{}）主动减仓 {:.4}，滑点×{:.1}",
+            symbol, trigger.side, trigger.liquidated_usd, trigger.threshold_usd, trigger.source, qty, cfg.slippage_mult
+        );
+        let payload = serde_json::json!({
+            "symbol": symbol,
+            "side": position.side,
+            "position_id": position_id,
+            "cascade_side": trigger.side,
+            "liquidated_usd": trigger.liquidated_usd,
+            "threshold_usd": trigger.threshold_usd,
+            "source": trigger.source,
+            "reduce_qty": qty,
+            "reduce_ratio": cfg.reduce_ratio,
+            "slippage_mult": cfg.slippage_mult,
+            "mark_price": position.mark_price,
+            "entry_price": position.entry_price,
+            "qty": position.qty,
+        })
+        .to_string();
+        if let Err(error) = tx.execute(
+            "INSERT INTO engine_events(ts,level,category,message,payload) \
+             VALUES(?1,'warn','risk',?2,?3)",
+            (now, message, payload),
+        ) {
+            tracing::warn!(%error, "清算级联告警写入失败，不影响本轮减仓");
+        }
+    }
+    Ok(reduced)
+}
+
 /// 实盘开仓频率按引擎时区（`engine.timezone_offset`）的自然日聚合。
 /// 返回该自然日对应的 UTC 秒区间 `[start, end)`，与日内亏损锚点同一把日切尺。
 fn local_day_bounds(now: i64, timezone_offset: i64) -> (i64, i64) {
@@ -3223,6 +3343,12 @@ impl EngineRuntime {
                     crate::manage::ManageAction::AdlReduce { qty } => (
                         *qty,
                         crate::exit_reason::ExitReason::AdlReduce.as_str().to_string(),
+                    ),
+                    crate::manage::ManageAction::LiquidationReduce { qty } => (
+                        *qty,
+                        crate::exit_reason::ExitReason::LiquidationReduce
+                            .as_str()
+                            .to_string(),
                     ),
                     crate::manage::ManageAction::Hold
                     | crate::manage::ManageAction::MoveToBreakeven { .. } => return None,
@@ -4338,6 +4464,25 @@ impl EngineRuntime {
             scan_gates: &gates,
             budget: engine["max_symbols_per_cycle"].as_u64().unwrap_or(12) as usize,
         });
+        // S5：清算级联风控开关——级联期间暂停该标的新开仓（apply_entries 检查），
+        // 并对级联同向持仓主动降仓；与 X4 ADL 防护按不同风险来源各自生效。
+        let liquidation_cfg = crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg);
+        if liquidation_cfg.enabled && liquidation_cfg.reduce_ratio > 0.0 {
+            let filters = crate::live::load_filters(tx, &symbols);
+            enforce_liquidation_cascade(
+                tx,
+                mode,
+                snapshot,
+                &symbols,
+                &positions,
+                &position_ids,
+                &mut report.manage,
+                &liquidation_cfg,
+                &filters,
+                now,
+                now_ms,
+            )?;
+        }
         // X4：ADL 防护的每仓位冷却与实盘告警；命中后仍保留减仓动作。
         let adl_threshold = risk_cfg["adl_reduce_score_pct"]
             .as_f64()
@@ -5785,6 +5930,7 @@ impl EngineRuntime {
         let mut reported_ai = std::collections::HashSet::new();
         let reverse_entry = reverse_entry_enabled(tx)?;
         let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&strategy_cfg);
+        let liquidation_cfg = crate::liquidation_risk::LiquidationRiskCfg::from_risk(&cfg);
         for ReviewedDraft { mut draft, result } in reviewed {
             let reviewed = match result {
                 Ok(reviewed) => reviewed,
@@ -6010,6 +6156,19 @@ impl EngineRuntime {
                 quote_volume,
                 &flow_cfg,
             );
+            let cascade_block_reason = snapshot
+                .markets
+                .iter()
+                .find(|market| market.symbol == draft.symbol)
+                .and_then(|market| {
+                    runtime_cascade_trigger(market, crate::now_millis(), &liquidation_cfg)
+                })
+                .map(|trigger| {
+                    format!(
+                        "清算级联（{} 强平 ${:.0} ≥ ${:.0}，{}），暂停开仓",
+                        trigger.side, trigger.liquidated_usd, trigger.threshold_usd, trigger.source
+                    )
+                });
             // 先走持仓数量/同标的/冷却门禁：同标的已有仓位时，直接给出「已有持仓」，
             // 不能被后面的「仓位过小」抢先，导致审计原因看起来像仓位计算错误。
             let blocked = if qty <= 0.0 {
@@ -6025,6 +6184,8 @@ impl EngineRuntime {
             } else if let Some(reason) =
                 Self::entry_allowed(tx, mode, snapshot, &draft.symbol, &final_side, now)?
             {
+                Some(reason)
+            } else if let Some(reason) = cascade_block_reason.clone() {
                 Some(reason)
             } else if let Some(reason) = flow_block_reason.clone() {
                 Some(reason)

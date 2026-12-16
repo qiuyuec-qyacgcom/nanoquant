@@ -219,6 +219,9 @@ pub struct RunConfig {
     /// 每个 UTC 日最大新开仓笔数；0 = 不限制。与单笔风险上限共同约束仓位规模与交易频率。
     #[serde(default)]
     pub max_daily_entries: usize,
+    /// 清算级联风控开关配置（risk 组）；默认值不参与配置回显以保持历史基准字节稳定。
+    #[serde(default, skip_serializing_if = "crate::liquidation_risk::LiquidationRiskCfg::is_default")]
+    pub liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg,
     /// 同一标的离场后至少等待的 bar 数，0 = 允许下一根立即重入。
     #[serde(default)]
     pub symbol_cooldown_bars: usize,
@@ -365,6 +368,7 @@ impl Default for RunConfig {
             max_trade_risk_pct: 0.0,
             max_portfolio_risk_pct: 0.0,
             max_daily_entries: 0,
+            liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::default(),
             symbol_cooldown_bars: 0,
             min_signal_margin: 0.0,
             btc_trend_filter: false,

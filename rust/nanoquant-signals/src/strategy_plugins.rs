@@ -1,11 +1,12 @@
-//! 内置策略证据插件：把 `entry_strategies` 的 11 个规则策略包装成模型证据。
+//! 内置策略证据插件：把 `entry_strategies` 的 10 个规则策略包装成模型证据。
 //!
 //! 模型内部不再让策略互相竞争，而是把每个策略当成一条带置信度的证据；
 //! 哪些证据在当前市场状态下可信，由模型的思考层（注意力门控与自检）决定。
 //!
 //! `nq_qxqy`（模型自身）与 `composite_factor`（8 因子的加权合成）不进入证据向量：
 //! 前者与模型输出循环依赖，后者的信息已经由 8 个因子证据逐条提供。
-//! Flow 族（原 OrderFlow / FlowAbsorption / QuarterHour）已降级为执行与风控输入，不再产出开仓证据。
+//! Flow 族（原 OrderFlow / FlowAbsorption / QuarterHour）已降级为执行与风控输入，不再产出开仓证据；
+//! 原 LiquidationReversal 已降级为清算级联风控开关，同样不再产出开仓证据。
 
 use serde_json::{json, Map, Value};
 
@@ -19,7 +20,7 @@ use crate::plugin::{
 };
 
 /// 进入模型证据向量的规则策略。
-pub const EVIDENCE_STRATEGIES: [StrategyKind; 11] = [
+pub const EVIDENCE_STRATEGIES: [StrategyKind; 10] = [
     StrategyKind::Trend,
     StrategyKind::Tsmom,
     StrategyKind::RegimeSwitch,
@@ -30,7 +31,6 @@ pub const EVIDENCE_STRATEGIES: [StrategyKind; 11] = [
     StrategyKind::CrossSection,
     StrategyKind::CarryFunding,
     StrategyKind::NewsEvent,
-    StrategyKind::LiquidationReversal,
 ];
 
 /// 标的级扩展键：`PluginInput::extras` 中由主进程写入、策略读取的键。
@@ -85,7 +85,7 @@ pub fn evidence_name(kind: StrategyKind) -> String {
     format!("strategy.{}", kind.name())
 }
 
-/// 11 个策略证据名，按 `EVIDENCE_STRATEGIES` 顺序。
+/// 10 个策略证据名，按 `EVIDENCE_STRATEGIES` 顺序。
 pub fn evidence_names() -> Vec<String> {
     EVIDENCE_STRATEGIES
         .iter()
@@ -93,7 +93,7 @@ pub fn evidence_names() -> Vec<String> {
         .collect()
 }
 
-/// 内置策略插件：一次评估全部规则策略，产出 11 条具名证据。
+/// 内置策略插件：一次评估全部规则策略，产出 10 条具名证据。
 pub struct StrategyEnsemblePlugin;
 
 impl EvidencePlugin for StrategyEnsemblePlugin {

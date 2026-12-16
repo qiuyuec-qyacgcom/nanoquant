@@ -487,7 +487,7 @@ mod tests {
     fn builtin_engine_exposes_factors_and_strategies() {
         let engine = EvidenceEngine::builtin(MetaParams::default());
         let names = engine.names();
-        assert_eq!(names.len(), 8 + 11);
+        assert_eq!(names.len(), 8 + 10);
         let unique: std::collections::HashSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
         assert_eq!(names[0], "factor.trend");
@@ -566,6 +566,7 @@ mod tests {
             "strategy.order_flow",
             "strategy.flow_absorption",
             "strategy.quarter_hour",
+            "strategy.liquidation_reversal",
         ] {
             assert!(btc.get(name).is_none(), "{name} 不应再产出开仓证据");
         }
@@ -581,12 +582,12 @@ mod tests {
         for name in ["factor.trend", "factor.mean_reversion", "factor.breakout", "factor.reversal", "factor.volume_vol"] {
             assert!(!btc.contains_key(name), "{name} 不应有证据");
         }
-        // 11 条策略证据仍然存在（Flow 三策略已降级为执行/风控输入），但全部无观点。
+        // 10 条策略证据仍然存在（Flow 三策略与清算反转已降级为执行/风控输入），但全部无观点。
         let strategies = btc
             .iter()
             .filter(|(name, _)| name.starts_with("strategy."))
             .count();
-        assert_eq!(strategies, 11);
+        assert_eq!(strategies, 10);
         assert!(btc
             .iter()
             .filter(|(name, _)| name.starts_with("strategy."))

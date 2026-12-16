@@ -23,7 +23,6 @@ pub enum StrategyKind {
     CrossSection,
     CarryFunding,
     NewsEvent,
-    LiquidationReversal,
     /// 8 个内置因子加权合成的独立候选，不修改其他策略的分数。
     CompositeFactor,
 }
@@ -98,7 +97,7 @@ impl MarketRegime {
 }
 
 impl StrategyKind {
-    pub const ALL: [StrategyKind; 13] = [
+    pub const ALL: [StrategyKind; 12] = [
         StrategyKind::NqQxqy,
         StrategyKind::Trend,
         StrategyKind::Tsmom,
@@ -110,7 +109,6 @@ impl StrategyKind {
         StrategyKind::CrossSection,
         StrategyKind::CarryFunding,
         StrategyKind::NewsEvent,
-        StrategyKind::LiquidationReversal,
         StrategyKind::CompositeFactor,
     ];
 
@@ -128,8 +126,7 @@ impl StrategyKind {
             Self::CrossSection => 8,
             Self::CarryFunding => 9,
             Self::NewsEvent => 10,
-            Self::LiquidationReversal => 11,
-            Self::CompositeFactor => 12,
+            Self::CompositeFactor => 11,
         }
     }
 
@@ -146,7 +143,6 @@ impl StrategyKind {
             Self::CrossSection => "cross_section",
             Self::CarryFunding => "carry_funding",
             Self::NewsEvent => "news_event",
-            Self::LiquidationReversal => "liquidation_reversal",
             Self::CompositeFactor => "composite_factor",
         }
     }
@@ -160,7 +156,6 @@ impl StrategyKind {
             Self::CrossSection => StrategyFamily::RelativeValue,
             Self::CarryFunding => StrategyFamily::Carry,
             Self::NewsEvent => StrategyFamily::News,
-            Self::LiquidationReversal => StrategyFamily::Liquidation,
             Self::CompositeFactor => StrategyFamily::Combined,
         }
     }
@@ -169,7 +164,6 @@ impl StrategyKind {
     pub fn priority(self) -> u8 {
         match self {
             Self::NewsEvent => 70,
-            Self::LiquidationReversal => 65,
             Self::Breakout => 55,
             Self::VolatilityBreakout => 54,
             Self::Trend => 53,
@@ -797,7 +791,7 @@ fn composite_factor(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<Stra
 type StrategyFn = for<'a> fn(&StrategyInput<'a>, &StrategyCfg) -> Option<StrategySignal>;
 
 /// 评测顺序必须与历史硬编码顺序一致：输出顺序会传递到下游的同分排序与族内去重。
-const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 13] = [
+const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 12] = [
     (StrategyKind::NqQxqy, nq_qxqy),
     (StrategyKind::CompositeFactor, composite_factor),
     (StrategyKind::TrendPullback, trend_pullback),
@@ -810,7 +804,6 @@ const EVALUATION_ORDER: [(StrategyKind, StrategyFn); 13] = [
     (StrategyKind::Breakout, breakout),
     (StrategyKind::MeanReversion, mean_reversion),
     (StrategyKind::NewsEvent, news_event),
-    (StrategyKind::LiquidationReversal, liquidation_reversal),
 ];
 
 /// 模型方向直接作为候选：分数即模型置信度。
@@ -2081,135 +2074,6 @@ fn news_event(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySi
     ))
 }
 
-fn liquidation_reversal(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
-    let bars = input.candles;
-    if bars.len() < cfg.i64_of("min_bars", 20).clamp(5, 200) as usize {
-        return None;
-    }
-    let closing = input.closing.as_slice();
-    let rsi = rsi(
-        closing,
-        cfg.i64_of("rsi_period", 14).clamp(2, 100) as usize,
-    )?;
-    let change_bars = cfg.i64_of("change_bars", 2).clamp(1, 20) as usize;
-    let price_change = change_pct(bars, change_bars)?;
-    let atr_move = input.atr_pct.max(0.01) * cfg.f64_of("price_atr", 1.5);
-    let expected_5m = if input.quote_volume > 0.0 {
-        input.quote_volume / cfg.f64_of("expected_5m_divisor", 288.0).max(1.0)
-    } else {
-        0.0
-    };
-    let min_liq_usd = if expected_5m > 0.0 {
-        expected_5m * cfg.f64_of("liq_volume_ratio", 0.2).max(0.01)
-    } else {
-        cfg.f64_of("min_liq_usd", 100_000.0).max(1.0)
-    };
-    // 真实清算可用时以 WS 强平流为准；未连接时退回 OI+价格代理。
-    let cascade_ratio = cfg.f64_of("cascade_ratio", 1.5).max(1.0);
-    let strength_scale = cfg.f64_of("strength_scale", 3.0).max(0.01);
-    let (long_liquidation, short_liquidation, liq_strength, source) =
-        if input.context.liquidation_ready {
-            let liquidation = input.context.liquidation.unwrap_or_default();
-            let long_cascade = liquidation.long_usd_5m >= min_liq_usd
-                && liquidation.long_usd_5m > liquidation.short_usd_5m * cascade_ratio;
-            let short_cascade = liquidation.short_usd_5m >= min_liq_usd
-                && liquidation.short_usd_5m > liquidation.long_usd_5m * cascade_ratio;
-            let strongest = liquidation.long_usd_5m.max(liquidation.short_usd_5m);
-            let strength = if expected_5m > 0.0 {
-                (strongest / expected_5m / strength_scale).clamp(0.0, 1.0)
-            } else {
-                (strongest / min_liq_usd / strength_scale).clamp(0.0, 1.0)
-            };
-            (long_cascade, short_cascade, strength, "force_order")
-        } else {
-            let liquidation_like = input.oi_change_pct.is_finite()
-                && input.oi_change_pct <= cfg.f64_of("oi_drop_pct", -2.0);
-            let strength = (input.oi_change_pct.abs()
-                / cfg.f64_of("oi_strength_scale", 10.0).max(0.01))
-            .clamp(0.0, 1.0);
-            (
-                liquidation_like,
-                liquidation_like,
-                strength,
-                "oi_price_proxy",
-            )
-        };
-    // 清算瀑布反转：价格快速下杀 + 强平/减仓 + 最后一根出现反包。
-    let long = long_liquidation
-        && price_change <= -atr_move
-        && last_bullish(bars)
-        && rsi <= cfg.f64_of("rsi_long_max", 42.0);
-    let short = short_liquidation
-        && price_change >= atr_move
-        && last_bearish(bars)
-        && rsi >= cfg.f64_of("rsi_short_min", 58.0);
-    let side = if long {
-        "long"
-    } else if short {
-        "short"
-    } else {
-        return None;
-    };
-    // 当日清算密集区：顺方向的大额档位是磁吸目标，逆方向过近则视为风险。
-    let cluster = input.context.liquidation_cluster;
-    let cluster_min_usd = cfg.f64_of("cluster_min_usd", 25_000.0).max(0.0);
-    let cluster_bonus_weight = cfg.f64_of("cluster_bonus", 0.05);
-    let magnet_atr = cfg.f64_of("cluster_magnet_atr", 2.0).max(0.0);
-    let risk_atr = cfg.f64_of("cluster_risk_atr", 1.0).max(0.0);
-    let significant = |usd: Option<f64>| usd.is_some_and(|value| value >= cluster_min_usd);
-    let cluster_bonus = if side == "long" {
-        let magnet = cluster
-            .above_pct
-            .is_some_and(|distance| distance <= atr_move * magnet_atr)
-            && significant(cluster.above_usd);
-        let risk = cluster
-            .below_pct
-            .is_some_and(|distance| distance <= atr_move * risk_atr)
-            && significant(cluster.below_usd);
-        (if magnet { cluster_bonus_weight } else { 0.0 })
-            - (if risk { cluster_bonus_weight } else { 0.0 })
-    } else {
-        let magnet = cluster
-            .below_pct
-            .is_some_and(|distance| distance <= atr_move * magnet_atr)
-            && significant(cluster.below_usd);
-        let risk = cluster
-            .above_pct
-            .is_some_and(|distance| distance <= atr_move * risk_atr)
-            && significant(cluster.above_usd);
-        (if magnet { cluster_bonus_weight } else { 0.0 })
-            - (if risk { cluster_bonus_weight } else { 0.0 })
-    };
-    let score = cfg.f64_of("score_base", 0.55)
-        + cfg.f64_of("score_move_weight", 0.20)
-            * ((price_change.abs() / atr_move.max(0.01))
-                / cfg.f64_of("score_move_scale", 3.0).max(0.01))
-            .clamp(0.0, 1.0)
-        + cfg.f64_of("score_strength_weight", 0.15) * liq_strength
-        + cluster_bonus
-        + cfg.f64_of("score_bonus", 0.10);
-    Some(StrategySignal::new(
-        StrategyKind::LiquidationReversal,
-        side,
-        score,
-        format!(
-            "清算瀑布反转（{source}）：2 根价格 {price_change:+.2}%，OI {:.2}%，RSI {rsi:.1}",
-            input.oi_change_pct
-        ),
-        json!({
-            "source": source,
-            "price_change_pct": price_change,
-            "oi_change_pct": input.oi_change_pct,
-            "oi_change_4h_pct": input.oi_change_4h_pct,
-            "rsi": rsi,
-            "atr_move_pct": atr_move,
-            "min_liq_usd": min_liq_usd,
-            "cluster_bonus": cluster_bonus,
-            "liquidation_cluster": cluster,
-            "liquidation": input.context.liquidation,
-        }),
-    ))
-}
 
 #[cfg(test)]
 mod tests;

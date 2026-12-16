@@ -500,6 +500,7 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         max_trade_risk_pct: request.max_trade_risk_pct,
         max_portfolio_risk_pct: request.max_portfolio_risk_pct,
         max_daily_entries: request.max_daily_entries,
+        liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::default(),
         symbol_cooldown_bars: request.symbol_cooldown_bars,
         min_signal_margin: request.min_signal_margin,
         btc_trend_filter: request.btc_trend_filter,

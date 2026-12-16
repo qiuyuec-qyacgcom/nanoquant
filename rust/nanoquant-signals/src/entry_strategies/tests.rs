@@ -49,7 +49,6 @@ fn disabled_families_only_cover_migratable_six() {
     assert!(!config.active(StrategyKind::CarryFunding));
     // 事件类与模型/综合因子不受族停用影响，保证 veto 与替代者仍在。
     assert!(config.active(StrategyKind::NewsEvent));
-    assert!(config.active(StrategyKind::LiquidationReversal));
     assert!(config.active(StrategyKind::NqQxqy));
     assert!(config.active(StrategyKind::CompositeFactor));
 }
@@ -161,66 +160,6 @@ fn flow_pressure_reads_footprint_and_available_components() {
 }
 
 #[test]
-fn liquidation_reversal_needs_price_oi_and_bullish_reversal() {
-    let mut prices: Vec<f64> = (0..78).map(|index| 100.0 + index as f64 * 0.1).collect();
-    prices.push(90.0);
-    prices.push(91.0);
-    let bars = candles(&prices);
-    let mut input = base_input("ETHUSDT", &bars);
-    input.oi_change_pct = -6.0;
-    input.atr_pct = 1.0;
-    let signals = evaluate(&input, &cfg());
-    let signal = signals
-        .iter()
-        .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
-        .expect("清算代理应触发");
-    assert_eq!(signal.side, "long");
-    assert!(signal.features["source"] == "oi_price_proxy");
-}
-
-#[test]
-fn liquidation_reversal_uses_real_force_order_flow() {
-    let mut prices: Vec<f64> = (0..78).map(|index| 100.0 + index as f64 * 0.1).collect();
-    prices.push(90.0);
-    prices.push(91.0);
-    let bars = candles(&prices);
-    let mut input = base_input("ETHUSDT", &bars);
-    input.oi_change_pct = 0.0;
-    input.quote_volume = 100_000_000.0;
-    input.context.liquidation_ready = true;
-    input.context.liquidation = Some(LiquidationInput {
-        long_usd_5m: 5_000_000.0,
-        short_usd_5m: 100_000.0,
-        long_usd_15m: 6_000_000.0,
-        short_usd_15m: 200_000.0,
-        count_15m: 12,
-        last_ts_ms: 1_700_000_000_000,
-    });
-    let signals = evaluate(&input, &cfg());
-    let signal = signals
-        .iter()
-        .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
-        .expect("真实强平流应触发");
-    assert_eq!(signal.side, "long");
-    assert!(signal.features["source"] == "force_order");
-}
-
-#[test]
-fn liquidation_reversal_stops_using_proxy_after_stream_connects() {
-    let mut prices: Vec<f64> = (0..78).map(|index| 100.0 + index as f64 * 0.1).collect();
-    prices.push(90.0);
-    prices.push(91.0);
-    let bars = candles(&prices);
-    let mut input = base_input("ETHUSDT", &bars);
-    input.oi_change_pct = -6.0;
-    input.context.liquidation_ready = true;
-    input.context.liquidation = None;
-    assert!(!evaluate(&input, &cfg())
-        .iter()
-        .any(|signal| signal.strategy == StrategyKind::LiquidationReversal));
-}
-
-#[test]
 fn extreme_greed_reduces_long_scores() {
     let bars = candles(
         &(0..80)
@@ -282,47 +221,6 @@ fn macro_risk_off_reduces_long_scores() {
         .find(|signal| signal.strategy == StrategyKind::CrossSection && signal.side == "long")
         .expect("横截面多单仍应触发");
     assert!(adjusted.score < baseline.score);
-}
-
-#[test]
-fn liquidation_cluster_bonus_uses_direction_and_distance() {
-    let mut prices: Vec<f64> = (0..78).map(|index| 100.0 + index as f64 * 0.1).collect();
-    prices.push(90.0);
-    prices.push(91.0);
-    let bars = candles(&prices);
-    let mut input = base_input("ETHUSDT", &bars);
-    input.oi_change_pct = 0.0;
-    input.quote_volume = 100_000_000.0;
-    input.context.liquidation_ready = true;
-    input.context.liquidation = Some(LiquidationInput {
-        long_usd_5m: 5_000_000.0,
-        short_usd_5m: 100_000.0,
-        long_usd_15m: 6_000_000.0,
-        short_usd_15m: 200_000.0,
-        count_15m: 12,
-        last_ts_ms: 1_700_000_000_000,
-    });
-    input.context.liquidation_cluster = LiquidationClusterInput {
-        above_pct: Some(0.5),
-        below_pct: Some(3.0),
-        above_usd: Some(500_000.0),
-        below_usd: Some(500_000.0),
-    };
-    let boosted = evaluate(&input, &cfg())
-        .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
-        .expect("清算反转应触发");
-    input.context.liquidation_cluster = LiquidationClusterInput {
-        above_pct: Some(10.0),
-        below_pct: Some(0.3),
-        above_usd: Some(500_000.0),
-        below_usd: Some(500_000.0),
-    };
-    let penalized = evaluate(&input, &cfg())
-        .into_iter()
-        .find(|signal| signal.strategy == StrategyKind::LiquidationReversal)
-        .expect("清算反转应触发");
-    assert!(boosted.score > penalized.score);
 }
 
 #[test]

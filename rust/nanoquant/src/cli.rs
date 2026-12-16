@@ -3006,6 +3006,7 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         max_trade_risk_pct: options.max_trade_risk_pct.unwrap_or(0.0),
         max_portfolio_risk_pct: options.max_portfolio_risk_pct.unwrap_or(0.0),
         max_daily_entries: options.max_daily_entries.unwrap_or(0),
+        liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg),
         symbol_cooldown_bars: options.symbol_cooldown_bars.unwrap_or(0),
         min_signal_margin: options.min_signal_margin.unwrap_or(0.0),
         btc_trend_filter: options.btc_trend_filter,
