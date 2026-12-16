@@ -756,6 +756,9 @@ fn validate_calibration(calibration: &CalibrationWeights) -> Result<(), ModelErr
 }
 
 #[cfg(test)]
+pub(crate) use tests::sample as sample_weights;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::seq::CONTEXT_NAMES;
@@ -1005,6 +1008,3 @@ mod tests {
         assert!(weights.validate().is_err());
     }
 }
-
-#[cfg(test)]
-pub(crate) use tests::sample as sample_weights;

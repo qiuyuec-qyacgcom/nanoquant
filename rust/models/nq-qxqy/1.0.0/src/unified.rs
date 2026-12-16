@@ -683,7 +683,7 @@ mod tests {
         weights
     }
 
-    fn field<'a>(signal: &'a Signal, name: &str) -> Option<f64> {
+    fn field(signal: &Signal, name: &str) -> Option<f64> {
         signal
             .factor_scores
             .iter()

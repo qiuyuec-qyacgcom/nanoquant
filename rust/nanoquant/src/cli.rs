@@ -2601,6 +2601,10 @@ fn model_families_command(options: &Options) -> Result<(i32, Value), (i32, Strin
     ))
 }
 
+fn model_train_should_register(options: &Options) -> bool {
+    options.register && !options.dry_run
+}
+
 fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let timeframe = options.interval.clone().unwrap_or_else(|| "4h".to_string());
@@ -2630,7 +2634,7 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
         families_dir: options.families.as_ref().map(std::path::PathBuf::from),
     };
     let outcome = crate::signal_model::seq_train::run(&db, &request).map_err(|error| (1, error))?;
-    let registration = if options.register && !options.dry_run {
+    let registration = if model_train_should_register(options) {
         let weights = outcome
             .weights_path
             .clone()
@@ -4156,6 +4160,25 @@ mod tests {
         );
         assert_eq!(options.command, "model-train");
         assert_eq!(options.interval.as_deref(), Some("1h"));
+    }
+
+    #[test]
+    fn model_train_dry_run_overrides_register() {
+        let options = parse(
+            &[
+                "model-train".to_string(),
+                "--register".to_string(),
+                "--dry-run".to_string(),
+            ],
+            &config(),
+        );
+        assert!(options.register && options.dry_run);
+        assert!(!model_train_should_register(&options));
+        let options = parse(
+            &["model-train".to_string(), "--register".to_string()],
+            &config(),
+        );
+        assert!(model_train_should_register(&options));
     }
 
     #[test]

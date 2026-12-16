@@ -153,7 +153,7 @@ impl EvidenceEngine {
         }
         // 标的之间互不依赖：按线程数并行，结果按标的顺序合并，逐位确定。
         let chunk_size = frame.symbols.len().div_ceil(threads).max(1);
-        let engine = &*self;
+        let engine = self;
         let context_ref = &context;
         let market_extras_ref = &market_extras;
         let empty_ref = &empty;
@@ -207,7 +207,7 @@ impl EvidenceEngine {
     ) -> (String, BTreeMap<String, PluginOutput>) {
         let candles = to_snapshots(&symbol.candles_1h, MAX_EVIDENCE_BARS);
         let candles_4h = to_snapshots(&symbol.candles_4h, MAX_EVIDENCE_BARS);
-        let extras = frame.extras.get(&symbol.symbol).unwrap_or(&empty);
+        let extras = frame.extras.get(&symbol.symbol).unwrap_or(empty);
         let footprint: Vec<nanoquant_signals::FootprintLevel> = frame
             .footprints
             .get(&symbol.symbol)
@@ -229,9 +229,9 @@ impl EvidenceEngine {
             &candles_4h,
             &footprint,
             extras,
-            &market_extras,
-            &context,
-            &derived,
+            market_extras,
+            context,
+            derived,
         );
         let mut map: BTreeMap<String, PluginOutput> = BTreeMap::new();
         for (name, output) in self.registry.evaluate(&input, &self.plugin_params) {

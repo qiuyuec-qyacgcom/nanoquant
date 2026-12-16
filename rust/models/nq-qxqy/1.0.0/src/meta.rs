@@ -481,9 +481,11 @@ mod tests {
 
     #[test]
     fn parameter_round_trip_preserves_values() {
-        let mut params = MetaParams::default();
-        params.entry_threshold = 0.52;
-        params.stop_atr_multiple = 1.4;
+        let mut params = MetaParams {
+            entry_threshold: 0.52,
+            stop_atr_multiple: 1.4,
+            ..MetaParams::default()
+        };
         params.weights[1][4] = 0.30;
         let decoded = MetaParams::from_map(&params.to_map());
         assert!((decoded.entry_threshold - 0.52).abs() < 1e-9);

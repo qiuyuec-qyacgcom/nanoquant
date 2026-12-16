@@ -524,14 +524,14 @@ mod tests {
             w2: vec![0.1; 3 * 4],
             b2: vec![0.0; 3],
         };
-        assert_eq!(mlp_forward(&vec![0.5; CONTEXT_FEATURES], &mlp).len(), 3);
+        assert_eq!(mlp_forward(&[0.5; CONTEXT_FEATURES], &mlp).len(), 3);
         let head = HeadWeights {
             in_dim: 5,
             out_dim: 3,
             w: vec![0.1; 15],
             b: vec![0.0; 3],
         };
-        assert_eq!(head_forward(&vec![0.5; 5], &head).len(), 3);
+        assert_eq!(head_forward(&[0.5; 5], &head).len(), 3);
     }
 
     #[test]

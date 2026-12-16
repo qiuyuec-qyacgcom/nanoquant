@@ -159,11 +159,13 @@ pub fn evaluate_frame_with_plugins_serial_prevalidated(
 /// 族头 + 门控合成：只有 `heads` 与 `gate` 同时存在时生效（文档 §8.4/§8.5）。
 ///
 /// 返回 `(合成概率, 门控权重, 各族概率)`；门控第 i 个输出对应 `FAMILY_ORDER[i]`。
+type FamilyForward = (Vec<f32>, Vec<f32>, Vec<Vec<f32>>);
+
 fn family_forward(
     head_input: &[f32],
     context_input: &[f32],
     weights: &weights::Weights,
-) -> Option<(Vec<f32>, Vec<f32>, Vec<Vec<f32>>)> {
+) -> Option<FamilyForward> {
     let gate = weights.gate.as_ref()?;
     let mut family_probs = Vec::with_capacity(weights::FAMILY_ORDER.len());
     let mut max_probs = Vec::with_capacity(weights::FAMILY_ORDER.len());
@@ -496,8 +498,8 @@ mod tests {
     fn eight_factors_are_optional_and_default_off() {
         let mut prices: Vec<f64> = (0..120).map(|index| 100.0 * 1.003f64.powi(index)).collect();
         let peak = prices[95];
-        for index in 96..120 {
-            prices[index] = peak * 0.995f64.powi((index - 95) as i32);
+        for (offset, price) in prices[96..120].iter_mut().enumerate() {
+            *price = peak * 0.995f64.powi((offset + 1) as i32);
         }
         let mut sym = symbol("BTCUSDT", &prices);
         // 放大最后 14 根波动，让 volume_vol 产生信号。
@@ -570,8 +572,8 @@ mod tests {
         weights.threshold = 0.0;
         let in_dim = weights.head.in_dim;
         weights.head.w = vec![0.0; in_dim * 3];
-        for index in 0..in_dim {
-            weights.head.w[index] = 0.1;
+        for value in weights.head.w.iter_mut().take(in_dim) {
+            *value = 0.1;
         }
         weights
     }
