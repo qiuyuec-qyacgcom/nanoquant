@@ -4845,6 +4845,79 @@ fn funding_percentile_from_history_uses_normalized_fixed_window() {
     assert!(funding_percentile_from_history(&conn, "BTCUSDT", 0.0005, as_of).is_none());
 }
 
+#[test]
+fn funding_roi_estimate_adds_cross_slot_cost_to_journal_snapshot() {
+    let hour = 3_600_000_i64;
+    let now_ms = 10 * 24 * hour + 6 * hour;
+    let mut points = Vec::new();
+    for day in 8..=9_i64 {
+        let base = day * 24 * hour;
+        points.push(crate::funding::FundingPoint {
+            ts: base,
+            rate: 0.0012,
+        });
+        points.push(crate::funding::FundingPoint {
+            ts: base + 8 * hour,
+            rate: 0.00084,
+        });
+        points.push(crate::funding::FundingPoint {
+            ts: base + 16 * hour,
+            rate: 0.00071,
+        });
+    }
+    points.push(crate::funding::FundingPoint {
+        ts: 10 * 24 * hour,
+        rate: 0.0012,
+    });
+    let profile = crate::funding::slot_profile(&points, now_ms);
+    let market = crate::providers::MarketSnapshot {
+        symbol: "BTCUSDT".into(),
+        funding_rate: 0.0005,
+        next_funding_time_ms: 10 * 24 * hour + 8 * hour,
+        funding_interval_ms: 8 * hour,
+        ..Default::default()
+    };
+    let mut signal = crate::quant::EntrySignal {
+        side: "long".into(),
+        score: 0.5,
+        quant_side: None,
+        quant_score: None,
+        preview_side: None,
+        preview_score: None,
+        quant_passed: true,
+        reason: None,
+        leverage: 5.0,
+        margin_pct: 20.0,
+        stop_price: 0.0,
+        take_profit: 0.0,
+        scale: 1.0,
+        journal_snapshot: json!({
+            "expected_edge_bps": 20.0,
+            "horizon_bars": 4,
+            "max_hold_minutes": 720
+        }),
+    };
+    apply_funding_roi_estimate(&mut signal, &market, &profile, hour, now_ms);
+    assert_eq!(signal.journal_snapshot["estimated_funding_slots"], 2);
+    assert_eq!(signal.journal_snapshot["holding_horizon_minutes"], 720.0);
+    assert!(
+        (signal.journal_snapshot["estimated_funding_cost_bps"]
+            .as_f64()
+            .unwrap()
+            - 15.5)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (signal.journal_snapshot["estimated_net_edge_bps"]
+            .as_f64()
+            .unwrap()
+            - 4.5)
+            .abs()
+            < 1e-9
+    );
+}
+
 fn feature_build() -> crate::signal_model::feature_store::FrameBuild {
     use crate::signal_model::feature_store::SymbolInput;
     let mut input = SymbolInput::new("BTCUSDT");

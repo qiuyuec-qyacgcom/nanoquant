@@ -241,6 +241,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
             "factor_scores": votes,
             "expected_edge_bps": input.signal.expected_edge_bps,
             "horizon_bars": input.signal.horizon_bars,
+            "max_hold_minutes": input.signal.max_hold_minutes,
             "suggested_stop_atr_band": input.signal.stop_atr_band,
             "direction_strength": input.signal.direction_strength,
         }),

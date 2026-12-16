@@ -16,6 +16,8 @@ pub struct MarketSnapshot {
     pub funding_rate: f64,
     /// 下一次资金费结算时刻（ms）；不可得时为 0。
     pub next_funding_time_ms: i64,
+    /// 资金费结算周期（ms，1h / 4h / 8h）；未知时为 0（调用方按 8h 兜底）。
+    pub funding_interval_ms: i64,
     pub open_interest: f64,
     pub open_interest_change_pct: f64,
     /// 最近 4 小时持仓量变化（%）；数据不可用时为 None。
@@ -724,13 +726,13 @@ impl BinanceProvider {
         }
     }
 
-    /// 最近 30 天资金费率的当前分位（[0,1]，含自身，先按结算周期折算到 8h）。
-    /// `limit` 最大 1000；1h 合约 30 天最多 720 期，调用方应传 1000。
-    pub async fn funding_percentile(
+    /// 拉取 `/fapi/v1/fundingRate` 最近 `limit` 期历史（按时间升序）。
+    /// 同时顺手刷新结算周期缓存，供分位、时段槽画像与快照归一共用。
+    pub async fn funding_samples(
         &self,
         symbol: &str,
         limit: usize,
-    ) -> Result<f64, ProviderError> {
+    ) -> Result<Vec<crate::funding::FundingPoint>, ProviderError> {
         let limit = limit.clamp(1, 1_000);
         let value = self
             .get_json(
@@ -749,7 +751,27 @@ impl BinanceProvider {
                 crate::now_millis() + FUNDING_INTERVAL_TTL_MS,
             );
         }
-        parse_funding_percentile(&value)
+        let points = parse_funding_history(&value);
+        if points.is_empty() {
+            Err(ProviderError::InvalidData("资金费历史不足".into()))
+        } else {
+            Ok(points)
+        }
+    }
+
+    /// 最近 30 天资金费率的当前分位（[0,1]，含自身，先按结算周期折算到 8h）。
+    /// `limit` 最大 1000；1h 合约 30 天最多 720 期，调用方应传 1000。
+    /// 说明：runtime 直接使用 [`Self::funding_samples`] 同时算分位与时段槽画像。
+    #[allow(dead_code)]
+    pub async fn funding_percentile(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> Result<f64, ProviderError> {
+        let points = self.funding_samples(symbol, limit).await?;
+        let latest = points.last().map(|point| point.ts).unwrap_or(0);
+        let as_of = crate::now_millis().max(latest);
+        crate::funding::percentile_30d(&points, as_of, None)
             .ok_or_else(|| ProviderError::InvalidData("资金费历史不足".into()))
     }
 
@@ -1164,6 +1186,7 @@ impl BinanceProvider {
             quote_volume,
             funding_rate,
             next_funding_time_ms,
+            funding_interval_ms: funding_interval,
             open_interest,
             open_interest_change_pct,
             open_interest_change_4h_pct,
@@ -1693,6 +1716,7 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
 
 /// 当前资金费率的固定 30 天窗口分位（含自身）：窗口内每一期先按各自结算周期
 /// 折算到 8h，窗口内不足 30 期视为缺失。
+#[allow(dead_code)]
 pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
     let points = parse_funding_history(value);
     let latest = points.last()?.ts;

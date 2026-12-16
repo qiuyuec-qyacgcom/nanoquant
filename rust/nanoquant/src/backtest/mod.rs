@@ -417,6 +417,18 @@ pub struct Trade {
     pub roi_pct: f64,
     pub fees: f64,
     pub funding: f64,
+    /// 入场时信号给出的预期边际（bps，未扣实际成交成本）。
+    #[serde(default)]
+    pub expected_edge_bps: f64,
+    /// 入场时按结算槽历史画像预估的资金费成本（bps；正=净支出，负=净收取）。
+    #[serde(default)]
+    pub estimated_funding_cost_bps: f64,
+    /// 预估持仓窗口内跨过的结算槽数。
+    #[serde(default)]
+    pub estimated_funding_slots: usize,
+    /// 预期净边际：expected_edge_bps - estimated_funding_cost_bps。
+    #[serde(default)]
+    pub estimated_net_edge_bps: f64,
     /// 策略边际（ROI 百分数）：按**参考价**（未含滑点与点差）计算的价格变动。
     /// 与 `roi_pct` 的差额 = 执行成本（滑点 + 点差）+ 手续费 + 资金费。
     #[serde(default)]

@@ -944,6 +944,9 @@ pub(crate) struct EngineRuntime {
     model_failures: AtomicU32,
     /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
     funding_percentile_cache: std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
+    /// 资金费时段槽画像缓存：symbol → (缓存时间, UTC 24 小时均值)；与分位共用 30 分钟 TTL。
+    funding_slot_profile_cache:
+        std::sync::Mutex<std::collections::HashMap<String, (i64, crate::funding::FundingSlotProfile)>>,
     /// 4h K 线缓存：每轮独立刷新并整体覆盖，拉取失败即清空，绝不沿用上一轮旧数据。
     candles_4h_cache:
         std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
@@ -2120,6 +2123,65 @@ fn manual_exit_block_reason(
     Ok(None)
 }
 
+/// X2：按结算槽历史画像把持仓跨槽资金费成本写入信号审计快照（ROI 预估）。
+/// 只补审计字段，不改评分、杠杆、门禁与下单。
+fn apply_funding_roi_estimate(
+    signal: &mut crate::quant::EntrySignal,
+    market: &crate::providers::MarketSnapshot,
+    profile: &crate::funding::FundingSlotProfile,
+    timeframe_ms: i64,
+    now_ms: i64,
+) {
+    let horizon_ms = crate::funding::signal_horizon_ms(
+        signal.journal_snapshot["max_hold_minutes"]
+            .as_i64()
+            .unwrap_or(0),
+        signal.journal_snapshot["horizon_bars"].as_i64().unwrap_or(0),
+        timeframe_ms,
+    );
+    let funding_interval_ms = if market.funding_interval_ms > 0 {
+        market.funding_interval_ms
+    } else {
+        crate::funding::EIGHT_HOUR_MS
+    };
+    let fallback_slot_rate = if market.funding_rate.is_finite() {
+        market.funding_rate * funding_interval_ms as f64 / crate::funding::EIGHT_HOUR_MS as f64
+    } else {
+        0.0
+    };
+    let side_sign = if signal.side == "short" { -1.0 } else { 1.0 };
+    let holding_cost = crate::funding::estimate_future_holding_cost(
+        profile,
+        market.next_funding_time_ms,
+        funding_interval_ms,
+        now_ms,
+        horizon_ms,
+        side_sign,
+        fallback_slot_rate,
+    );
+    let expected_edge_bps = signal.journal_snapshot["expected_edge_bps"]
+        .as_f64()
+        .unwrap_or(0.0);
+    if let Some(object) = signal.journal_snapshot.as_object_mut() {
+        object.insert(
+            "holding_horizon_minutes".to_string(),
+            json!(horizon_ms as f64 / 60_000.0),
+        );
+        object.insert(
+            "estimated_funding_slots".to_string(),
+            json!(holding_cost.slots),
+        );
+        object.insert(
+            "estimated_funding_cost_bps".to_string(),
+            json!(holding_cost.funding_cost_bps),
+        );
+        object.insert(
+            "estimated_net_edge_bps".to_string(),
+            json!(expected_edge_bps - holding_cost.funding_cost_bps),
+        );
+    }
+}
+
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
 fn synthesize_strategy_entry(
     symbol: &str,
@@ -2243,6 +2305,7 @@ impl EngineRuntime {
             model_client: tokio::sync::Mutex::new(None),
             model_failures: AtomicU32::new(0),
             funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            funding_slot_profile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             candles_4h_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -2524,6 +2587,19 @@ impl EngineRuntime {
                     .collect()
             })
             .unwrap_or_default();
+        let funding_slot_profiles: std::collections::HashMap<
+            String,
+            crate::funding::FundingSlotProfile,
+        > = self
+            .funding_slot_profile_cache
+            .lock()
+            .map(|cache| {
+                cache
+                    .iter()
+                    .map(|(symbol, (_, profile))| (symbol.clone(), *profile))
+                    .collect()
+            })
+            .unwrap_or_default();
         // 因子先算一次，同时供实际交易的综合因子候选与逐轮诊断使用。
         let timeframe = strategy["timeframe"].as_str().unwrap_or("15m");
         let factor_signals = match crate::strategy_eval::compute_factor_scores(
@@ -2562,6 +2638,7 @@ impl EngineRuntime {
                 &strategy_symbols,
                 &candles_4h,
                 &funding_percentiles,
+                &funding_slot_profiles,
                 &factor_signals,
             )?
         } else {
@@ -4246,6 +4323,10 @@ impl EngineRuntime {
         scanned: &[String],
         candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
         funding_percentiles: &std::collections::HashMap<String, f64>,
+        funding_slot_profiles: &std::collections::HashMap<
+            String,
+            crate::funding::FundingSlotProfile,
+        >,
         factor_signals: &std::collections::HashMap<
             String,
             Vec<crate::entry_strategies::FactorSignal>,
@@ -4727,6 +4808,13 @@ impl EngineRuntime {
                     exchange_max,
                 )
             };
+            // X2：按结算槽（UTC 小时画像）把持仓跨槽资金费成本纳入 ROI 预估；
+            // 只写入信号审计快照，不参与门禁/排序，保持策略行为不变。
+            let profile = funding_slot_profiles
+                .get(symbol)
+                .copied()
+                .unwrap_or_default();
+            apply_funding_roi_estimate(&mut signal, market, &profile, interval_ms, now_ms);
             // 趋势/突破族：限制杠杆，让 ATR 止损先于 15% 资金止损生效。
             // trend 状态下的 regime_switch 实际也是趋势突破，同样受该上限约束。
             if trend_leverage_cap_applies(winner.strategy, &winner.features) {
@@ -8476,7 +8564,26 @@ impl EngineRuntime {
             let now = crate::now();
             let now_ms = crate::now_millis();
             let mut cache = self.funding_percentile_cache.lock().ok();
+            let mut profile_cache = self.funding_slot_profile_cache.lock().ok();
             for market in markets {
+                // X2：时段槽画像（最近 30 天按 UTC 小时的平均每期费率），只补一次缓存。
+                let profile_fresh = profile_cache
+                    .as_ref()
+                    .and_then(|cache| cache.get(&market.symbol))
+                    .is_some_and(|(cached_at, profile)| {
+                        now - *cached_at < 1_800 && !profile.is_empty()
+                    });
+                if !profile_fresh {
+                    if let Some(profile) =
+                        funding_slot_profile_from_history(&conn, &market.symbol, now_ms)
+                    {
+                        if !profile.is_empty() {
+                            if let Some(cache) = profile_cache.as_mut() {
+                                cache.insert(market.symbol.clone(), (now, profile));
+                            }
+                        }
+                    }
+                }
                 if let Some(cached) = cache
                     .as_ref()
                     .and_then(|cache| cache.get(&market.symbol))
@@ -8507,17 +8614,28 @@ impl EngineRuntime {
             }
         }
         // REST 兜底每轮最多补 10 个，失败不阻塞本轮模型评估；1h 合约 30 天最多 720 期，
-        // 必须取满 1000 期才能覆盖固定 30 天时间窗。
+        // 必须取满 1000 期才能覆盖固定 30 天时间窗与时段槽画像。
         for symbol in pending.into_iter().take(10) {
-            match provider.funding_percentile(&symbol, 1_000).await {
-                Ok(percentile) if percentile.is_finite() => {
-                    extras.funding_percentile.insert(symbol.clone(), percentile);
-                    if let Ok(mut cache) = self.funding_percentile_cache.lock() {
-                        cache.insert(symbol, (crate::now(), percentile));
+            match provider.funding_samples(&symbol, 1_000).await {
+                Ok(points) => {
+                    let as_of =
+                        crate::now_millis().max(points.last().map(|point| point.ts).unwrap_or(0));
+                    if let Some(percentile) =
+                        crate::funding::percentile_30d(&points, as_of, None)
+                    {
+                        extras.funding_percentile.insert(symbol.clone(), percentile);
+                        if let Ok(mut cache) = self.funding_percentile_cache.lock() {
+                            cache.insert(symbol.clone(), (crate::now(), percentile));
+                        }
+                    }
+                    let profile = crate::funding::slot_profile(&points, as_of);
+                    if !profile.is_empty() {
+                        if let Ok(mut cache) = self.funding_slot_profile_cache.lock() {
+                            cache.insert(symbol, (crate::now(), profile));
+                        }
                     }
                 }
-                Ok(_) => {}
-                Err(error) => tracing::debug!(%symbol, ?error, "资金费分位 REST 兜底失败"),
+                Err(error) => tracing::debug!(%symbol, ?error, "资金费历史 REST 兜底失败"),
             }
         }
         extras
@@ -9568,6 +9686,38 @@ fn funding_percentile_from_history(
         crate::funding::rate_8h_at(&points, points.len() - 1)
     };
     crate::funding::percentile_30d(&points, as_of_ms, Some(current))
+}
+
+/// 从本地 `funding_history` 取最近 30 天，按 UTC 小时聚合每期结算费率画像。
+/// 表缺失或窗口内无数据时返回 None。
+fn funding_slot_profile_from_history(
+    conn: &rusqlite::Connection,
+    symbol: &str,
+    as_of_ms: i64,
+) -> Option<crate::funding::FundingSlotProfile> {
+    let start_ms = as_of_ms.saturating_sub(crate::funding::FUNDING_WINDOW_MS);
+    let mut stmt = conn
+        .prepare(
+            "SELECT ts, rate FROM funding_history \
+             WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts ASC",
+        )
+        .ok()?;
+    let points: Vec<crate::funding::FundingPoint> = stmt
+        .query_map((symbol, start_ms, as_of_ms), |row| {
+            Ok(crate::funding::FundingPoint {
+                ts: row.get(0)?,
+                rate: row.get(1)?,
+            })
+        })
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|point| point.rate.is_finite())
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    let profile = crate::funding::slot_profile(&points, as_of_ms);
+    (!profile.is_empty()).then_some(profile)
 }
 
 /// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。

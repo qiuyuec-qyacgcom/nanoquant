@@ -41,6 +41,10 @@ struct Position {
 
     model_version: String,
     factor_scores: Vec<(String, f64)>,
+    expected_edge_bps: f64,
+    estimated_funding_cost_bps: f64,
+    estimated_funding_slots: usize,
+    estimated_net_edge_bps: f64,
     peak: f64,
     trough: f64,
     /// 初始风险（1R）：入场价到初始止损价的距离。止损上移后仍按它算 R。
@@ -501,8 +505,7 @@ fn random_entry_summary(
     }
 }
 
-/// 随机入场孪生体：同窗口、同出场机制、同成本、同仓位规则，只有入场是随机的。
-///
+/// 随机入场孪生体：同窗口、同出场机制、同成本、同仓位规则，只有入场是随机的。///
 /// 主策略与孪生体的单笔期望（ROI）可直接横向比：ROI 与交易笔数无关，
 /// 不会用"少做几笔所以看起来更稳"来掩盖单笔质量。
 fn random_entry_baseline(
@@ -556,6 +559,57 @@ fn random_entry_baseline(
         strategy_trades: strategy_count,
         random_trades: trades,
     })
+}
+
+/// X2：入场时按「实际会跨过的结算槽 × 该 UTC 小时历史槽均值」预估持仓资金费成本。
+/// 与实盘共用 `funding::estimate_future_holding_cost`，只用于 ROI 预估/审计，不改成交价与收益。
+fn funding_cost_estimate_at_entry(
+    dataset: &Dataset,
+    config: &RunConfig,
+    signal: &Signal,
+    entry_ts: i64,
+    side: Side,
+) -> crate::funding::HoldingCostEstimate {
+    let timeframe_ms = crate::history::interval_ms(&config.timeframe).unwrap_or(3_600_000);
+    let horizon_ms = crate::funding::signal_horizon_ms(
+        signal.max_hold_minutes,
+        signal.horizon_bars,
+        timeframe_ms,
+    );
+    if let Some(points) = dataset.funding.get(&signal.symbol) {
+        let profile = crate::funding::slot_profile(points, entry_ts);
+        let end = points.partition_point(|point| point.ts <= entry_ts);
+        let next_funding_time_ms = points.get(end).map(|point| point.ts).unwrap_or(0);
+        let interval_ms = if points.is_empty() {
+            crate::funding::EIGHT_HOUR_MS
+        } else {
+            crate::funding::interval_ms_at(points, end.min(points.len() - 1))
+        };
+        let fallback_slot_rate = if end > 0 {
+            points[end - 1].rate
+        } else {
+            config.costs.funding_default_bps_8h / 10_000.0
+        };
+        crate::funding::estimate_future_holding_cost(
+            &profile,
+            next_funding_time_ms,
+            interval_ms,
+            entry_ts,
+            horizon_ms,
+            side.sign(),
+            fallback_slot_rate,
+        )
+    } else {
+        crate::funding::estimate_future_holding_cost(
+            &crate::funding::FundingSlotProfile::default(),
+            0,
+            crate::funding::EIGHT_HOUR_MS,
+            entry_ts,
+            horizon_ms,
+            side.sign(),
+            config.costs.funding_default_bps_8h / 10_000.0,
+        )
+    }
 }
 
 /// 单次运行；`entry_seed` 为 Some 时是随机入场孪生体（入场标的与方向都随机）。
@@ -777,6 +831,13 @@ fn run_once(
             };
             let entry_fee = costs::fee(notional, config.costs.taker_bps);
             wallet -= entry_fee;
+            let estimated_funding = funding_cost_estimate_at_entry(
+                dataset,
+                config,
+                &entry.signal,
+                ts,
+                side,
+            );
             positions.insert(
                 entry.signal.symbol.clone(),
                 Position {
@@ -798,6 +859,11 @@ fn run_once(
 
                     model_version: config.model_version.clone(),
                     factor_scores: entry.signal.factor_scores.clone(),
+                    expected_edge_bps: entry.signal.expected_edge_bps,
+                    estimated_funding_cost_bps: estimated_funding.funding_cost_bps,
+                    estimated_funding_slots: estimated_funding.slots,
+                    estimated_net_edge_bps: entry.signal.expected_edge_bps
+                        - estimated_funding.funding_cost_bps,
                     peak: opening_price,
                     trough: opening_price,
                     initial_risk: (opening_price - stop_price).abs().max(1e-9),
@@ -1166,6 +1232,28 @@ fn run_once(
                 "notional_usdt": notional,
             }),
         );
+        // X2：入场时的跨结算槽成本/ROI 预估汇总（与实际 funding_roi_pct 对照）。
+        let count = trades.len().max(1) as f64;
+        let estimated_funding_slots: usize = trades
+            .iter()
+            .map(|trade| trade.estimated_funding_slots)
+            .sum();
+        let estimated_funding_cost_usdt: f64 = trades
+            .iter()
+            .map(|trade| trade.estimated_funding_cost_bps / 10_000.0 * trade.notional)
+            .sum();
+        object.insert(
+            "roi_estimate".to_string(),
+            serde_json::json!({
+                "basis": "expected_edge_bps - estimated_funding_cost_bps（跨结算槽）",
+                "trades": trades.len(),
+                "estimated_funding_slots": estimated_funding_slots,
+                "avg_expected_edge_bps": trades.iter().map(|trade| trade.expected_edge_bps).sum::<f64>() / count,
+                "avg_estimated_funding_cost_bps": trades.iter().map(|trade| trade.estimated_funding_cost_bps).sum::<f64>() / count,
+                "avg_estimated_net_edge_bps": trades.iter().map(|trade| trade.estimated_net_edge_bps).sum::<f64>() / count,
+                "estimated_funding_cost_roi_pct": to_roi(estimated_funding_cost_usdt),
+            }),
+        );
     }
     let signal_baselines = build_signal_baselines(
         dataset,
@@ -1292,6 +1380,10 @@ fn settle(
         },
         fees: position.entry_fee + exit_fee + position.partial_fee,
         funding: position.funding,
+        expected_edge_bps: position.expected_edge_bps,
+        estimated_funding_cost_bps: position.estimated_funding_cost_bps,
+        estimated_funding_slots: position.estimated_funding_slots,
+        estimated_net_edge_bps: position.estimated_net_edge_bps,
         gross_roi_pct: if position.notional > 0.0 {
             gross_ref / position.notional * 100.0
         } else {
@@ -1417,6 +1509,10 @@ fn maybe_open_hedge(
         parent_key: Some(position.symbol.clone()),
         model_version: config.model_version.clone(),
         factor_scores: Vec::new(),
+        expected_edge_bps: 0.0,
+        estimated_funding_cost_bps: 0.0,
+        estimated_funding_slots: 0,
+        estimated_net_edge_bps: 0.0,
         peak: entry_price,
         trough: entry_price,
         initial_risk: (entry_price - stop_price).abs().max(1e-9),
@@ -1533,6 +1629,10 @@ fn maybe_open_loss_hedge(
         parent_key: Some(position.symbol.clone()),
         model_version: config.model_version.clone(),
         factor_scores: Vec::new(),
+        expected_edge_bps: 0.0,
+        estimated_funding_cost_bps: 0.0,
+        estimated_funding_slots: 0,
+        estimated_net_edge_bps: 0.0,
         peak: entry_price,
         trough: entry_price,
         initial_risk: (entry_price - stop_price).abs().max(1e-9),
@@ -1783,6 +1883,106 @@ mod tests {
     }
 
     #[test]
+    fn funding_estimate_counts_crossed_slots_by_utc_hour() {
+        let hour = 3_600_000_i64;
+        let mut funding = BTreeMap::new();
+        let mut points = Vec::new();
+        for day in 0..12_i64 {
+            let base = day * 24 * hour;
+            points.push(crate::funding::FundingPoint {
+                ts: base,
+                rate: 0.0012,
+            });
+            points.push(crate::funding::FundingPoint {
+                ts: base + 8 * hour,
+                rate: 0.00084,
+            });
+            points.push(crate::funding::FundingPoint {
+                ts: base + 16 * hour,
+                rate: 0.00071,
+            });
+        }
+        funding.insert("BTCUSDT".to_string(), points);
+        let data = dataset().with_funding(funding);
+        let mut signal = Signal {
+            symbol: "BTCUSDT".into(),
+            action: Action::Long,
+            score: 0.5,
+            expected_edge_bps: 20.0,
+            horizon_bars: 4,
+            max_hold_minutes: 720,
+            direction_probs: [0.0; 3],
+            direction_strength: 0,
+            stop_atr_band: [2.0, 2.0],
+            factor_scores: Vec::new(),
+            plan_band: None,
+        };
+        // day10 06:00 UTC 入场持有 12h（到 18:00）：跨 08:00 与 16:00 两槽。
+        let entry_ts = 10 * 24 * hour + 6 * hour;
+        let long = funding_cost_estimate_at_entry(&data, &config(), &signal, entry_ts, Side::Long);
+        assert_eq!(long.slots, 2);
+        assert!((long.funding_cost_bps - 15.5).abs() < 1e-9);
+        let short =
+            funding_cost_estimate_at_entry(&data, &config(), &signal, entry_ts, Side::Short);
+        assert!((short.funding_cost_bps + 15.5).abs() < 1e-9);
+
+        // 持有 6h 只跨 08:00 一槽 → 8.4 bps。
+        signal.max_hold_minutes = 360;
+        let one = funding_cost_estimate_at_entry(&data, &config(), &signal, entry_ts, Side::Long);
+        assert_eq!(one.slots, 1);
+        assert!((one.funding_cost_bps - 8.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trade_carries_cross_slot_roi_estimate() {
+        let hour = 3_600_000_i64;
+        let mut data = dataset();
+        let mut funding = BTreeMap::new();
+        let mut points = Vec::new();
+        for day in 0..12_i64 {
+            let base = day * 24 * hour;
+            points.push(crate::funding::FundingPoint {
+                ts: base,
+                rate: 0.0012,
+            });
+            points.push(crate::funding::FundingPoint {
+                ts: base + 8 * hour,
+                rate: 0.00084,
+            });
+            points.push(crate::funding::FundingPoint {
+                ts: base + 16 * hour,
+                rate: 0.00071,
+            });
+        }
+        funding.insert("BTCUSDT".to_string(), points);
+        data.funding = funding;
+        let result = run_once(
+            &data,
+            &config(),
+            &AtomicBool::new(false),
+            Some(1),
+        )
+        .unwrap();
+        assert!(!result.trades.is_empty(), "随机入场孪生体应产生成交");
+        for trade in &result.trades {
+            assert!(
+                (trade.estimated_net_edge_bps
+                    - (trade.expected_edge_bps - trade.estimated_funding_cost_bps))
+                    .abs()
+                    < 1e-9
+            );
+        }
+        let summary = &result.metrics["roi_estimate"];
+        assert_eq!(summary["trades"], result.trades.len());
+        let slots: usize = result
+            .trades
+            .iter()
+            .map(|trade| trade.estimated_funding_slots)
+            .sum();
+        assert_eq!(summary["estimated_funding_slots"], slots);
+    }
+
+    #[test]
     fn result_is_deterministic_and_equity_is_finite() {
         let data = dataset();
         let cfg = config();
@@ -1858,6 +2058,10 @@ mod tests {
             parent_key: None,
             model_version: "test".into(),
             factor_scores: Vec::new(),
+            expected_edge_bps: 0.0,
+            estimated_funding_cost_bps: 0.0,
+            estimated_funding_slots: 0,
+            estimated_net_edge_bps: 0.0,
             peak: 100.0,
             trough: 100.0,
             initial_risk: 10.0,
