@@ -26,7 +26,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("archive-replay", "回放归档 JSONL 到临时库"),
     (
         "backtest",
-        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--max-daily-entries/--only-strategy/--universe-file/--model-flat-veto/--signal-snapshot）",
+        "NQ-BT 回测：用本地历史 K 线跑最近 --bars 根（--symbols/--interval/--format json；可选 --max-trade-risk-pct/--max-portfolio-risk-pct/--max-daily-entries/--min-net-edge-bps/--trading-windows/--timezone-offset/--strategy-overrides/--only-strategy/--universe-file/--max-hold-hours/--exit-threshold/--model-flat-veto/--signal-snapshot）",
     ),
     (
         "xs-backtest",
@@ -190,6 +190,8 @@ struct Options {
     max_positions: Option<usize>,
     max_same_direction: Option<usize>,
     hold_bars: Option<usize>,
+    max_hold_hours: Option<f64>,
+    exit_threshold: Option<f64>,
     stop_pct: Option<f64>,
     tp_pct: Option<f64>,
     tp_rr: Option<f64>,
@@ -199,6 +201,13 @@ struct Options {
     max_daily_entries: Option<usize>,
     symbol_cooldown_bars: Option<usize>,
     min_signal_margin: Option<f64>,
+    /// 预期净边际门槛（bps）；0 = 关闭。
+    min_net_edge_bps: Option<f64>,
+    /// 入场时段列表（本地时间 `HH:MM-HH:MM`）。
+    trading_windows: Option<Vec<String>>,
+    timezone_offset: Option<i64>,
+    /// 回测策略配置覆盖 JSON 文件（仅回测；递归合并到 strategy 配置）。
+    strategy_overrides: Option<String>,
     btc_trend_filter: bool,
     model_veto: Option<f64>,
     model_flat_veto: Option<f64>,
@@ -328,6 +337,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut max_positions = None;
     let mut max_same_direction = None;
     let mut hold_bars = None;
+    let mut max_hold_hours = None;
+    let mut exit_threshold = None;
     let mut stop_pct = None;
     let mut tp_pct = None;
     let mut tp_rr = None;
@@ -337,6 +348,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut max_daily_entries = None;
     let mut symbol_cooldown_bars = None;
     let mut min_signal_margin = None;
+    let mut min_net_edge_bps = None;
+    let mut trading_windows: Option<Vec<String>> = None;
+    let mut timezone_offset: Option<i64> = None;
+    let mut strategy_overrides: Option<String> = None;
     let mut btc_trend_filter = false;
     let mut model_veto = None;
     let mut model_flat_veto = None;
@@ -592,6 +607,14 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 hold_bars = argv.get(index).and_then(|value| value.parse().ok());
             }
+            "--max-hold-hours" => {
+                index += 1;
+                max_hold_hours = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--exit-threshold" => {
+                index += 1;
+                exit_threshold = argv.get(index).and_then(|value| value.parse().ok());
+            }
             "--stop-pct" => {
                 index += 1;
                 stop_pct = argv.get(index).and_then(|value| value.parse().ok());
@@ -627,6 +650,29 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--min-signal-margin" => {
                 index += 1;
                 min_signal_margin = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--min-net-edge-bps" => {
+                index += 1;
+                min_net_edge_bps = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--trading-windows" => {
+                index += 1;
+                trading_windows = argv.get(index).map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                });
+            }
+            "--timezone-offset" => {
+                index += 1;
+                timezone_offset = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--strategy-overrides" => {
+                index += 1;
+                strategy_overrides = argv.get(index).cloned();
             }
             "--model-veto" => {
                 index += 1;
@@ -1001,6 +1047,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
         max_positions,
         max_same_direction,
         hold_bars,
+        max_hold_hours,
+        exit_threshold,
         stop_pct,
         tp_pct,
         tp_rr,
@@ -1010,6 +1058,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
         max_daily_entries,
         symbol_cooldown_bars,
         min_signal_margin,
+        min_net_edge_bps,
+        trading_windows,
+        timezone_offset,
+        strategy_overrides,
         btc_trend_filter,
         model_veto,
         model_flat_veto,
@@ -2836,6 +2888,22 @@ fn import_klines_command(options: &Options) -> Result<(i32, Value), (i32, String
     ))
 }
 
+fn merge_json_object(target: &mut Value, patch: &Value) {
+    let (Some(target_object), Some(patch_object)) = (target.as_object_mut(), patch.as_object())
+    else {
+        return;
+    };
+    for (key, value) in patch_object {
+        if let Some(slot) = target_object.get_mut(key) {
+            if slot.is_object() && value.is_object() {
+                merge_json_object(slot, value);
+                continue;
+            }
+        }
+        target_object.insert(key.clone(), value.clone());
+    }
+}
+
 fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let interval = options.interval.clone().unwrap_or_else(|| "1h".to_string());
@@ -2883,6 +2951,12 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             crate::settings_api::group_value_public(&conn, "risk"),
         )
     };
+    if let Some(value) = options.max_hold_hours {
+        strategy_cfg["max_hold_hours"] = serde_json::json!(value.max(0.0));
+    }
+    if let Some(value) = options.exit_threshold {
+        strategy_cfg["exit_threshold"] = serde_json::json!(value.clamp(0.0, 1.0));
+    }
     if let Some(only) = options.only_strategy.as_deref() {
         if !crate::entry_strategies::StrategyKind::ALL
             .iter()
@@ -2951,6 +3025,16 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 );
             }
         }
+    }
+    if let Some(path) = options.strategy_overrides.as_deref() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|error| (2, format!("读取策略覆盖文件失败: {error}")))?;
+        let patch: Value = serde_json::from_str(&raw)
+            .map_err(|error| (2, format!("策略覆盖文件非法: {error}")))?;
+        if !patch.is_object() {
+            return Err((2, "策略覆盖文件必须是 JSON 对象".to_string()));
+        }
+        merge_json_object(&mut strategy_cfg, &patch);
     }
     let exit_model = crate::backtest::ExitModel {
         stop_distance_atr_mult: risk_cfg["stop_distance_atr_mult"].as_f64().unwrap_or(0.0),
@@ -3053,6 +3137,9 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg),
         symbol_cooldown_bars: options.symbol_cooldown_bars.unwrap_or(0),
         min_signal_margin: options.min_signal_margin.unwrap_or(0.0),
+        min_expected_net_edge_bps: options.min_net_edge_bps.unwrap_or(0.0),
+        trading_windows: options.trading_windows.clone().unwrap_or_default(),
+        timezone_offset: options.timezone_offset.unwrap_or(0),
         btc_trend_filter: options.btc_trend_filter,
         model_veto_threshold: options.model_veto.unwrap_or(0.0),
         model_flat_veto: options.model_flat_veto.unwrap_or(0.0),
@@ -4160,6 +4247,67 @@ mod tests {
         );
         assert_eq!(options.command, "model-train");
         assert_eq!(options.interval.as_deref(), Some("1h"));
+    }
+
+    #[test]
+    fn backtest_min_net_edge_flag_parses() {
+        let options = parse(
+            &[
+                "backtest".to_string(),
+                "--min-net-edge-bps".to_string(),
+                "12.5".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(options.min_net_edge_bps, Some(12.5));
+    }
+
+    #[test]
+    fn backtest_strategy_overrides_flag_parses() {
+        let options = parse(
+            &[
+                "backtest".to_string(),
+                "--strategy-overrides".to_string(),
+                "override.json".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(options.strategy_overrides.as_deref(), Some("override.json"));
+    }
+
+    #[test]
+    fn backtest_trading_window_flags_parse() {
+        let options = parse(
+            &[
+                "backtest".to_string(),
+                "--trading-windows".to_string(),
+                "13:00-14:00,18:00-19:00".to_string(),
+                "--timezone-offset".to_string(),
+                "0".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(
+            options.trading_windows,
+            Some(vec!["13:00-14:00".to_string(), "18:00-19:00".to_string()])
+        );
+        assert_eq!(options.timezone_offset, Some(0));
+    }
+
+    #[test]
+    fn backtest_exit_override_flags_parse() {
+        let options = parse(
+            &[
+                "backtest".to_string(),
+                "--max-hold-hours".to_string(),
+                "24".to_string(),
+                "--exit-threshold".to_string(),
+                "0".to_string(),
+            ],
+            &config(),
+        );
+        assert_eq!(options.max_hold_hours, Some(24.0));
+        assert_eq!(options.exit_threshold, Some(0.0));
     }
 
     #[test]

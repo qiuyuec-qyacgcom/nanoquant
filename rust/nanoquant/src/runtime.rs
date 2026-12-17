@@ -5158,6 +5158,76 @@ impl EngineRuntime {
                 .copied()
                 .unwrap_or_default();
             apply_funding_roi_estimate(&mut signal, market, &profile, interval_ms, now_ms);
+            // 净边际门槛：预期方向边际扣除往返手续费/滑点/点差与跨槽资金费；
+            // 0 = 关闭。开启后低于门槛的候选写入审计并跳过，不改已有默认行为。
+            let fee_bps = cfg["fee_rate_taker"]
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0005)
+                .max(0.0)
+                * 10_000.0;
+            let slippage_bps = cfg["estimated_slippage_bps"]
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .unwrap_or(1.0)
+                .max(0.0);
+            let expected_edge_bps = signal.journal_snapshot["expected_edge_bps"]
+                .as_f64()
+                .unwrap_or(0.0);
+            let funding_cost_bps = signal.journal_snapshot["estimated_funding_cost_bps"]
+                .as_f64()
+                .unwrap_or(0.0);
+            let net_edge = crate::net_edge::estimate(
+                expected_edge_bps,
+                funding_cost_bps,
+                fee_bps,
+                slippage_bps,
+                market.spread_bps,
+            );
+            if let Some(object) = signal.journal_snapshot.as_object_mut() {
+                object.insert(
+                    "estimated_round_trip_cost_bps".to_string(),
+                    json!(net_edge.round_trip_cost_bps),
+                );
+                object.insert(
+                    "estimated_net_edge_after_cost_bps".to_string(),
+                    json!(net_edge.net_edge_bps),
+                );
+            }
+            let min_net_edge = cfg["min_expected_net_edge_bps"]
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .max(0.0);
+            if !crate::net_edge::passes(min_net_edge, net_edge.net_edge_bps) {
+                let reason = format!(
+                    "净边际不足：{:.2}bps < 门槛 {:.2}bps（预期 {:.2} − funding {:.2} − 成本 {:.2}）",
+                    net_edge.net_edge_bps,
+                    min_net_edge,
+                    expected_edge_bps,
+                    funding_cost_bps,
+                    net_edge.round_trip_cost_bps
+                );
+                let row = crate::signal_audit::AuditSignal::new(symbol)
+                    .with_direction(&signal.side)
+                    .with_score(signal.preview_score.unwrap_or(0.0))
+                    .with_stage("evaluate")
+                    .with_strategy_type(strategy_type)
+                    .with_features(json!({
+                        "expected_edge_bps": expected_edge_bps,
+                        "estimated_funding_cost_bps": funding_cost_bps,
+                        "estimated_round_trip_cost_bps": net_edge.round_trip_cost_bps,
+                        "estimated_net_edge_after_cost_bps": net_edge.net_edge_bps,
+                        "min_expected_net_edge_bps": min_net_edge,
+                        "spread_bps": market.spread_bps,
+                    }))
+                    .with_decision("rejected")
+                    .with_reject_reason(&reason);
+                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
+                    tracing::warn!(%error, "净边际门槛审计写入失败，不影响本轮周期");
+                }
+                continue;
+            }
             // N4：四源拥挤度分位合成仪表（只写审计快照，不参与开仓信号/排序）。
             if let Some(crowding) = crate::crowding::composite_crowding_percentile([
                 funding_percentiles.get(symbol).copied(),

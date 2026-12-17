@@ -92,6 +92,9 @@ struct RunRequest {
     symbol_cooldown_bars: usize,
     #[serde(default)]
     min_signal_margin: f64,
+    /// 预期净边际门槛（bps）：0 = 关闭。
+    #[serde(default)]
+    min_expected_net_edge_bps: f64,
     #[serde(default)]
     btc_trend_filter: bool,
     #[serde(default)]
@@ -503,6 +506,9 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::default(),
         symbol_cooldown_bars: request.symbol_cooldown_bars,
         min_signal_margin: request.min_signal_margin,
+        min_expected_net_edge_bps: request.min_expected_net_edge_bps,
+        trading_windows: Vec::new(),
+        timezone_offset: 0,
         btc_trend_filter: request.btc_trend_filter,
         model_veto_threshold: 0.0,
         model_flat_veto: 0.0,

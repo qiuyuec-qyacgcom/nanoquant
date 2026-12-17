@@ -123,6 +123,10 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_trade_risk_pct", 0.0, 20.0, 0.5),
     ("risk", "max_portfolio_risk_pct", 0.0, 40.0, 0.5),
     ("risk", "max_daily_entries", 0.0, 200.0, 1.0),
+    // 净边际门槛：0 = 关闭；开启后低于门槛的新开仓被拒并写审计。
+    ("risk", "min_expected_net_edge_bps", 0.0, 100.0, 0.5),
+    // 实盘净边际估算使用的单边滑点假设；不影响实际下单价格。
+    ("risk", "estimated_slippage_bps", 0.0, 100.0, 0.1),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
     // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。

@@ -601,6 +601,40 @@ fn tsmom_fires_on_persistent_uptrend() {
 }
 
 #[test]
+fn tsmom_4h_slow_mode_uses_4h_candles() {
+    let primary = candles(&[100.0, 101.0, 102.0]);
+    let bars_4h: Vec<CandleSnapshot> = (0..180)
+        .map(|index| {
+            let close = 100.0 * 1.01f64.powi(index);
+            CandleSnapshot {
+                close_time: index as i64 * 4 * 3_600_000,
+                open: close / 1.01,
+                high: close * 1.002,
+                low: close * 0.998,
+                close,
+                volume: 100.0,
+            }
+        })
+        .collect();
+    let mut input = base_input("BTCUSDT", &primary);
+    input.candles_4h = &bars_4h;
+    let cfg = StrategyCfg {
+        enabled: true,
+        params: json!({
+            "use_4h": true,
+            "horizon_short_h": 168.0,
+            "horizon_mid_h": 336.0,
+            "horizon_long_h": 672.0,
+            "min_agree": 2,
+            "signal_min_score": 0.1
+        }),
+    };
+    let signal = tsmom(&input, &cfg).expect("4h 慢速时序动量应触发");
+    assert_eq!(signal.side, "long");
+    assert!(signal.reason.contains("6h") || signal.reason.contains("24h"));
+}
+
+#[test]
 fn regime_switch_fires_on_low_choppiness_breakout() {
     let bars = candles(
         &(0..120)

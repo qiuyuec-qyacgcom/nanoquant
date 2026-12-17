@@ -25,9 +25,17 @@ interface SignalRow {
   repeats: number
 }
 
+interface RuntimeStatus {
+  state: {
+    available?: boolean
+    signals?: unknown[]
+  } | null
+}
+
 const items = ref<SignalRow[]>([])
 const summary = ref<any>(null)
 const model = ref<{ id?: number; version?: string } | null>(null)
+const runtime = ref<RuntimeStatus | null>(null)
 const loading = ref(false)
 const symbolFilter = ref('')
 const decisionFilter = ref('')
@@ -55,7 +63,7 @@ function featureLine(row: SignalRow): string {
   const rsi = f.rsi != null ? `RSI ${Number(f.rsi).toFixed(1)}` : ''
   const atr = f.atr_pct != null ? `ATR ${Number(f.atr_pct).toFixed(2)}%` : ''
   const vol = f.vol_ratio != null ? `量比 ${Number(f.vol_ratio).toFixed(2)}` : ''
-  const ret = f.ret_5 != null ? `5m ${pct(Number(f.ret_5))}` : ''
+  const ret = f.ret_5 != null ? `5根 ${pct(Number(f.ret_5))}` : ''
   const regime = f.regime && f.regime !== 'unknown' ? `regime ${f.regime}` : ''
   const strategy = f.strategy_type && f.strategy_type !== 'unknown' ? `策略 ${f.strategy_type}` : ''
   const stage = trace.stage ? `阶段 ${trace.stage}` : ''
@@ -65,6 +73,15 @@ function featureLine(row: SignalRow): string {
 const modelUnavailable = computed(
   () => items.value.filter((row) => row.features?.model_available === false).length
 )
+
+const modelRuntime = computed(() => {
+  if (!model.value) return { text: '未激活', cls: 'down' }
+  const state = runtime.value?.state
+  if (!state) return { text: '未评估', cls: 'warn' }
+  if (state.available === false) return { text: '不可用', cls: 'down' }
+  if (!state.signals?.length) return { text: '存活但无信号', cls: 'warn' }
+  return { text: '可用', cls: 'up' }
+})
 
 const topReasons = computed(() => summary.value?.top_reasons || [])
 const flatSummary = computed(() => flatReasonText(summary.value))
@@ -87,15 +104,17 @@ async function load() {
   if (decisionFilter.value) params.set('decision', decisionFilter.value)
   if (directionFilter.value) params.set('direction', directionFilter.value)
   try {
-    const [res, modelStatus] = await Promise.all([
+    const [res, modelStatus, runtimeStatus] = await Promise.all([
       http.get<{ items: SignalRow[]; summary: any }>(`/engine/signals?${params.toString()}`),
       http
         .get<{ active: { id?: number; version?: string } | null }>('/signal-model/status')
         .catch(() => null),
+      http.get<RuntimeStatus>('/signal-model/runtime').catch(() => null),
     ])
     items.value = res.items || []
     summary.value = res.summary || null
     model.value = modelStatus?.active ?? null
+    runtime.value = runtimeStatus
   } catch (err: any) {
     items.value = []
   } finally {
@@ -133,9 +152,9 @@ onMounted(load)
           <span class="muted" style="font-size: 11px">每轮扫描 · 周期见总览，仅当前交易环境</span>
         </div>
         <div class="hint" style="margin-top: 8px">
-          引擎每一轮对标的池逐标的跑 NQ-QXQY 模型、风控闸门与 AI 复核，才可能开仓。
+          引擎每一轮对标的池逐标的跑 NQ-QXQY 模型、主进程多策略评估、风控闸门与 AI 复核，才可能开仓。
           任何一步不通过都会写入「拒绝原因」，本页按时间倒序摊开；历史 legacy 信号仍保留。
-          所有池内标的每轮都会进入模型参与竞争，只有模型不可用才会阻塞开仓。
+          所有池内标的每轮都会进入模型与多策略评估，模型不可用会写入审计；是否开仓由候选竞争、风控与 AI 复核决定。
         </div>
       </div>
     </div>
@@ -148,8 +167,8 @@ onMounted(load)
       </div>
       <div class="kpi">
         <div class="kpi-label">模型状态</div>
-        <div class="kpi-value" :class="model ? 'up' : 'down'">{{ model ? model.version || '已激活' : '未激活' }}</div>
-        <div class="kpi-foot">最近 200 条中 {{ modelUnavailable }} 条模型不可用</div>
+        <div class="kpi-value" :class="modelRuntime.cls">{{ model ? model.version || '已激活' : '未激活' }}</div>
+        <div class="kpi-foot">运行态 {{ modelRuntime.text }} · 最近 200 条中 {{ modelUnavailable }} 条模型不可用</div>
       </div>
       <div class="kpi kpi-drill" title="点击只看已开仓" @click="drill('opened')">
         <div class="kpi-label">已开仓</div>
@@ -319,6 +338,9 @@ onMounted(load)
 }
 .audit-table {
   min-width: 940px;
+}
+.kpi-value.warn {
+  color: var(--warn);
 }
 .kpi-drill {
   cursor: pointer;

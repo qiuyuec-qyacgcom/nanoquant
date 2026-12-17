@@ -27,6 +27,7 @@ const maxSame = ref(2)
 const maxTradeRiskPct = ref(0)
 const maxPortfolioRiskPct = ref(0)
 const maxDailyEntries = ref(0)
+const minNetEdgeBps = ref(0)
 const maxHoldBars = ref(0)
 const stopPct = ref(0)
 const tpPct = ref(0)
@@ -88,6 +89,7 @@ async function runBacktest() {
     max_trade_risk_pct: maxTradeRiskPct.value,
     max_portfolio_risk_pct: maxPortfolioRiskPct.value,
     max_daily_entries: maxDailyEntries.value,
+    min_expected_net_edge_bps: minNetEdgeBps.value,
     max_hold_bars: maxHoldBars.value,
     global_stop_pct: stopPct.value,
     take_profit_pct: tpPct.value,
@@ -216,7 +218,7 @@ onMounted(() => {
           <span class="muted" style="font-size: 11px">同步执行 · 结果落库可导出</span>
         </div>
         <div class="hint" style="margin-top: 8px">
-          信号只在收盘后生成、下一根开盘成交；模型不可用时回测失败，不回退旧策略。
+          信号只在收盘后生成、下一根开盘成交；默认按多策略口径回放，不依赖在线模型进程。
           缺少 4h/1d/盘口/OI 时按缺失处理，不填 0。
         </div>
         <div v-if="result?.caliber_notes?.length" class="hint" style="margin-top: 8px; color: var(--warn)">
@@ -289,6 +291,7 @@ onMounted(() => {
             <label class="field"><span class="label">单笔风险上限 %（0=关）</span><input v-model.number="maxTradeRiskPct" type="number" class="input mono" /></label>
             <label class="field"><span class="label">组合风险上限 %（0=关）</span><input v-model.number="maxPortfolioRiskPct" type="number" class="input mono" /></label>
             <label class="field"><span class="label">每日开仓上限笔（0=关）</span><input v-model.number="maxDailyEntries" type="number" min="0" class="input mono" /></label>
+            <label class="field"><span class="label">净边际门槛 bps（0=关）</span><input v-model.number="minNetEdgeBps" type="number" min="0" step="0.5" class="input mono" /></label>
             <label class="field"><span class="label">最长持仓 bar（0=关）</span><input v-model.number="maxHoldBars" type="number" class="input mono" /></label>
             <label class="field"><span class="label">强制止损 %（0=模型）</span><input v-model.number="stopPct" type="number" class="input mono" /></label>
             <label class="field"><span class="label">固定止盈 %（0=关）</span><input v-model.number="tpPct" type="number" class="input mono" /></label>
@@ -329,7 +332,7 @@ onMounted(() => {
             {{ running ? '回测中…' : mode === 'walkforward' ? '运行 Walk-forward' : mode === 'grid' ? '运行参数扫描' : '运行回测' }}
           </button>
           <button v-if="running" class="btn" @click="cancelBacktest">取消</button>
-          <span class="hint">同步执行，结果落库后可导出 CSV；模型不可用时回测失败，不回退旧策略。</span>
+          <span class="hint">同步执行，结果落库后可导出 CSV；默认按多策略口径评估。</span>
         </div>
       </div>
     </div>

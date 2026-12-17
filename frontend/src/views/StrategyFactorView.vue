@@ -176,6 +176,18 @@ const latestRound = computed(() => rounds.value[0] || null)
 const modelState = computed(() => runtime.value?.state || null)
 const modelSignals = computed<RuntimeSignal[]>(() => modelState.value?.signals || [])
 const modelAvailable = computed(() => Boolean(modelState.value?.available))
+const modelStatusText = computed(() => {
+  if (!modelState.value) return '—'
+  if (!modelAvailable.value) return '不可用'
+  if (!modelSignals.value.length) return '无信号'
+  return '可用'
+})
+const modelStatusClass = computed(() => {
+  if (!modelState.value) return ''
+  if (!modelAvailable.value) return 'down'
+  if (!modelSignals.value.length) return 'warn'
+  return 'up'
+})
 /** 对比表的模型三列：本轮模型没输出时全为「—」，表头要讲清原因。 */
 const comparisonHint = computed(() =>
   modelSignals.value.length
@@ -192,7 +204,7 @@ const modelRowWarning = computed(() => {
   const row = (scoreboard.value?.items || []).find((item: any) => item.strategy === 'nq_qxqy')
   if (!row || !row.samples) return ''
   if (row.total_pnl >= 0) return ''
-  return `模型信号近 ${row.samples} 笔累计亏损 ${row.total_pnl.toFixed(2)} USDT（胜率 ${(row.win_rate * 100).toFixed(0)}%，最大连亏 ${row.max_consecutive_losses}）。继续用它开仓前，先到「信号模型」页确认权重与版本，或把 AI 复核降级为 shadow。`
+  return `模型信号近 ${row.samples} 笔累计亏损 ${row.total_pnl.toFixed(2)} USDT（胜率 ${(row.win_rate * 100).toFixed(0)}%，最大连亏 ${row.max_consecutive_losses}）。继续用它开仓前，先到「信号模型」页确认权重与版本；若确认停用，请在参数配置关闭 ensemble.nq_qxqy.enabled，不要用 AI shadow 替代风控。`
 })
 
 const evidenceNames = computed(() => new Set(weights.value?.evidence?.names || []))
@@ -428,7 +440,7 @@ useSilentRefresh(() => load(true), 15_000)
           主进程每轮把标的池内每个标的送进 <b>12 个策略</b>，并由 <b>8 个内置因子</b>按固定权重合成 1 个
           「综合因子」独立候选（合计 {{ strategyModules.length }} 个候选），与策略一起竞争最高分——<b>这一套决定开仓门禁</b>。
           统一信号模型在模型进程内部把 <b>10 个策略 + 8 个因子</b>再跑一遍作为「证据」，由注意力门控决定权重——
-          <b>这一套决定模型方向与交易计划</b>。两侧输入不同（模型帧带订单流/新闻/清算/宏观扩展输入与 footprint），
+          <b>这一套输出模型方向、评分与交易计划</b>（是否作为独立候选由 <code>ensemble.nq_qxqy.enabled</code> 控制）。两侧输入不同（模型帧带订单流/新闻/清算/宏观扩展输入与 footprint），
           数值不会逐位一致，本页把两套口径分开标注。
         </div>
         <div v-if="error" class="note error" style="margin-top: 10px">{{ error }}</div>
@@ -443,8 +455,8 @@ useSilentRefresh(() => load(true), 15_000)
       </div>
       <div class="kpi">
         <div class="kpi-label">模型状态</div>
-        <div class="kpi-value" :class="modelAvailable ? 'up' : 'down'">
-          {{ modelState ? (modelAvailable ? '可用' : '不可用') : '—' }}
+        <div class="kpi-value" :class="modelStatusClass">
+          {{ modelStatusText }}
         </div>
         <div class="kpi-foot">{{ modelState?.model_version || weights?.active?.version || '未激活' }}</div>
       </div>
@@ -832,5 +844,8 @@ useSilentRefresh(() => load(true), 15_000)
   padding: 1px 6px;
   border-radius: var(--r-pill);
   background: var(--panel-3);
+}
+.kpi-value.warn {
+  color: var(--warn);
 }
 </style>

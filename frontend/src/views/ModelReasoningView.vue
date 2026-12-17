@@ -3,8 +3,8 @@
  * 模型推理：回放引擎最近一轮统一信号模型的输出。
  * ---------------------------------------------------------------
  * 证据得分（ev.*）、注意力（att.*）、思考层（think.*）、序列概率（seq.*）
- * 与交易计划（入场价 / 目标价 / 失效价 / 预期到达时间）全部来自模型进程，
- * 本页只做回放与展示，不触发任何评估。
+ * 与交易计划（目标距离 / 止损距离 / 入场偏移 / 预期持有时间，均为 ATR/bar 区间）
+ * 全部来自模型进程，本页只做回放与展示，不触发任何评估。
  * 计划字段仅用于监控：预注册 U5 未通过前不得用于下单。
  */
 import { computed, onMounted, ref } from 'vue'
@@ -134,7 +134,7 @@ const stateReasonText = computed(() => {
 /** 空态说明：要讲清是「没跑」还是「跑了但没输出」。 */
 const emptyReasonText = computed(() => {
   if (evaluations.value > 0) {
-    return `引擎已评估 ${evaluations.value} 次，但模型没有产出推理轨迹（旧序列路径不会回传证据/注意力/共识）。想看轨迹需要先部署权重并启用统一模型路径。`
+    return `引擎已评估 ${evaluations.value} 次，但模型没有产出推理轨迹：可能当前权重仍走旧序列路径（不回传证据/注意力/共识），或统一模型的概率阈值与自检全部弃权。想看轨迹需部署带证据分支的权重。`
   }
   return '暂无模型输出。引擎启动并完成一轮扫描后，这里会出现每个标的的推理轨迹。'
 })
@@ -286,7 +286,7 @@ useSilentRefresh(() => load(true), 20_000)
         </div>
         <div class="hint" style="margin-top: 8px">
           引擎每轮把模型进程的完整输出写进 engine_state，本页原样回放：证据得分、注意力权重、共识/分歧、
-          序列概率与交易计划。计划字段（入场价、目标价、预期到达时间、时机分、盈亏比）只用于监控与事后评估，
+          序列概率与交易计划区间（目标距离、止损距离、入场偏移、预期持有时间）。计划字段只用于监控与事后评估，
           预注册 U5 未通过前不参与下单。
         </div>
         <div v-if="error" class="hint" style="margin-top: 6px; color: var(--warn)">{{ error }}</div>
@@ -373,8 +373,8 @@ useSilentRefresh(() => load(true), 20_000)
           </div>
         </div>
         <div class="hint" style="margin-top: 8px">
-          方向归因只统计落库时带 <code>features.model_action</code> 的平仓；计划评估用 <code>features.model_plan</code>
-          的入场价、目标价与预期持有 bar 对照实际成交与平仓时间。两者都只用于监控，计划字段不参与下单。
+          方向归因只统计落库时带 <code>features.model_action</code> 的平仓；计划评估用 <code>features.model_plan_band</code>
+          的目标 ATR 区间与预期持有 bar，对照实际平仓价与持仓时间。两者都只用于监控，区间计划不参与下单。
         </div>
       </div>
     </div>

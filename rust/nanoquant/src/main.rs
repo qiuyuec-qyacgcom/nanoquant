@@ -74,6 +74,7 @@ mod manage;
 mod market_context;
 mod market_store;
 mod market_stream;
+mod net_edge;
 
 mod news;
 mod oi_regime;

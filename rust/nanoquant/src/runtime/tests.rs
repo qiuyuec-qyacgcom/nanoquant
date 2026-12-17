@@ -938,6 +938,41 @@ async fn every_cycle_leaves_a_signal_audit_row() {
 }
 
 #[tokio::test]
+async fn net_edge_gate_blocks_and_writes_audit() {
+    let (db, snapshot) = entry_fixture().await;
+    db.lock()
+        .execute(
+            "UPDATE app_settings SET value=json_set(value,'$.min_expected_net_edge_bps',500.0) WHERE key='risk'",
+            [],
+        )
+        .unwrap();
+    let runtime = test_runtime(&db);
+    runtime.persist_snapshot("demo", &snapshot).unwrap();
+    let conn = db.lock();
+    let opened: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM signals WHERE mode='demo' AND decision='opened'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(opened, 0, "净边际门槛开启且高于预期时应阻止开仓");
+    let (reason, features): (String, String) = conn
+        .query_row(
+            "SELECT reject_reason, features FROM signals \
+             WHERE mode='demo' AND decision='rejected' AND reject_reason LIKE '%净边际不足%' LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(reason.contains("净边际不足"), "{reason}");
+    assert!(
+        features.contains("estimated_net_edge_after_cost_bps"),
+        "审计特征必须包含扣成本后的净边际: {features}"
+    );
+}
+
+#[tokio::test]
 async fn gate_rejections_keep_preview_direction_score_and_stage() {
     let (db, mut snapshot) = entry_fixture().await;
     let market = &mut snapshot.markets[0];

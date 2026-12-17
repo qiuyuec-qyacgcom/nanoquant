@@ -46,6 +46,8 @@
     "max_trade_risk_pct": 0.0,
     "max_portfolio_risk_pct": 0.0,
     "max_daily_entries": 0,
+    "min_expected_net_edge_bps": 0.0,
+    "estimated_slippage_bps": 1.0,
     "min_equity_usdt": 0.5,
     "fee_rate_taker": 0.0005,
     "fee_rate_maker": 0.0002,

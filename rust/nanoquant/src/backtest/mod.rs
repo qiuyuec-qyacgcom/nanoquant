@@ -228,6 +228,15 @@ pub struct RunConfig {
     /// 只保留与当根最高分差距不超过该值的信号；0 = 不过滤。
     #[serde(default)]
     pub min_signal_margin: f64,
+    /// 预测净边际门槛（bps）：0 = 关闭；开启后低于门槛的入场在成交前被跳过。
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub min_expected_net_edge_bps: f64,
+    /// 回测入场时段（本地时间 `HH:MM-HH:MM` 列表）；空 = 全天。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trading_windows: Vec<String>,
+    /// 入场时段使用的时区偏移（小时）；仅 `trading_windows` 非空时生效。
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub timezone_offset: i64,
     /// 只做与 BTC 24h 收益同向的信号（趋势 regime 过滤）。
     #[serde(default)]
     pub btc_trend_filter: bool,
@@ -328,6 +337,10 @@ fn is_zero_f64(value: &f64) -> bool {
     *value == 0.0
 }
 
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
 fn default_max_stop_margin_loss() -> f64 {
     100.0
 }
@@ -371,6 +384,9 @@ impl Default for RunConfig {
             liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::default(),
             symbol_cooldown_bars: 0,
             min_signal_margin: 0.0,
+            min_expected_net_edge_bps: 0.0,
+            trading_windows: Vec::new(),
+            timezone_offset: 0,
             btc_trend_filter: false,
             model_veto_threshold: 0.0,
             model_flat_veto: 0.0,

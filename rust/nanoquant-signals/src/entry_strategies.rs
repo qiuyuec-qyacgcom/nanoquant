@@ -1417,8 +1417,17 @@ pub fn choppiness(candles: &[CandleSnapshot], period: usize) -> Option<f64> {
 
 /// 多周期时序动量：6h/24h/72h 同向，按 ATR 缩放。
 fn tsmom(input: &StrategyInput<'_>, cfg: &StrategyCfg) -> Option<StrategySignal> {
-    let bars = input.candles;
-    let interval = input.interval_hours.max(0.1);
+    // 默认沿用主周期；`use_4h=true` 时在 4h 聚合 K 线上计算长周期时序动量。
+    let use_4h = cfg
+        .params
+        .get("use_4h")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let (bars, interval) = if use_4h {
+        (input.candles_4h, 4.0)
+    } else {
+        (input.candles, input.interval_hours.max(0.1))
+    };
     let horizon_short = cfg.f64_of("horizon_short_h", 6.0).max(0.1);
     let horizon_mid = cfg.f64_of("horizon_mid_h", 24.0).max(0.1);
     let horizon_long = cfg.f64_of("horizon_long_h", 72.0).max(0.1);

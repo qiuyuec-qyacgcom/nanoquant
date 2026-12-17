@@ -674,6 +674,8 @@ fn run_once(
     let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&config.strategy);
     let mut flow_checked = 0usize;
     let mut flow_blocked = 0usize;
+    let mut net_edge_checked = 0usize;
+    let mut net_edge_blocked = 0usize;
     let liquidation_cfg = config.liquidation_risk;
     let mut cascade_states: BTreeMap<String, (i64, &'static str)> = BTreeMap::new();
     let mut cascade_days: BTreeSet<i64> = BTreeSet::new();
@@ -729,6 +731,14 @@ fn run_once(
                 && daily_entries.get(&entry_day).copied().unwrap_or(0) >= config.max_daily_entries
             {
                 continue;
+            }
+            if !config.trading_windows.is_empty() {
+                let local_minutes = (ts.div_euclid(60_000)
+                    + config.timezone_offset.saturating_mul(60))
+                .rem_euclid(1_440);
+                if !crate::risk::trading_window_open(&config.trading_windows, local_minutes) {
+                    continue;
+                }
             }
             // 清算级联风控：级联期间（含冷却）暂停该标的新开仓。
             let cascade_trigger = crate::liquidation_risk::backtest_cascade(
@@ -854,6 +864,25 @@ fn run_once(
             if same_direction >= config.max_same_direction {
                 continue;
             }
+            let estimated_funding =
+                funding_cost_estimate_at_entry(dataset, config, &entry.signal, ts, side);
+            let net_edge = crate::net_edge::estimate(
+                entry.signal.expected_edge_bps,
+                estimated_funding.funding_cost_bps,
+                bar_costs.taker_bps,
+                bar_costs.slippage_bps,
+                bar_costs.spread_bps,
+            );
+            if config.min_expected_net_edge_bps > 0.0 {
+                net_edge_checked += 1;
+                if !crate::net_edge::passes(
+                    config.min_expected_net_edge_bps,
+                    net_edge.net_edge_bps,
+                ) {
+                    net_edge_blocked += 1;
+                    continue;
+                }
+            }
             // 信号时 ATR%（止损与止盈同源，线上 quant::model_entry 同口径）。
             let atr_pct = dataset
                 .window(&entry.signal.symbol, entry.signal_ts, MODEL_ATR_PERIOD + 1)
@@ -945,13 +974,6 @@ fn run_once(
             };
             let entry_fee = costs::fee(notional, config.costs.taker_bps);
             wallet -= entry_fee;
-            let estimated_funding = funding_cost_estimate_at_entry(
-                dataset,
-                config,
-                &entry.signal,
-                ts,
-                side,
-            );
             positions.insert(
                 entry.signal.symbol.clone(),
                 Position {
@@ -1338,6 +1360,22 @@ fn run_once(
                 },
             }),
         );
+        if config.min_expected_net_edge_bps > 0.0 {
+            object.insert(
+                "net_edge_gate".to_string(),
+                serde_json::json!({
+                    "enabled": true,
+                    "min_expected_net_edge_bps": config.min_expected_net_edge_bps,
+                    "checked": net_edge_checked,
+                    "blocked": net_edge_blocked,
+                    "pass_rate_pct": if net_edge_checked > 0 {
+                        (net_edge_checked - net_edge_blocked) as f64 / net_edge_checked as f64 * 100.0
+                    } else {
+                        100.0
+                    },
+                }),
+            );
+        }
         object.insert(
             "liquidation_risk".to_string(),
             serde_json::json!({
@@ -1977,6 +2015,29 @@ mod tests {
         );
         assert!(execution >= 0.0, "执行成本不应为负: {}", execution);
         assert!(fees >= 0.0, "手续费不应为负: {}", fees);
+    }
+
+    #[test]
+    fn net_edge_gate_blocks_entries_below_threshold() {
+        let data = dataset();
+        let mut base = config();
+        base.max_hold_bars = 2;
+        let baseline =
+            run_once(&data, &base, &AtomicBool::new(false), Some(7)).unwrap();
+        assert!(!baseline.trades.is_empty(), "随机入场基线应至少产生一笔交易");
+        assert!(baseline.metrics.get("net_edge_gate").is_none(), "0=关闭时不输出门禁指标");
+
+        let mut blocked = base;
+        blocked.min_expected_net_edge_bps = 1_000.0;
+        let result =
+            run_once(&data, &blocked, &AtomicBool::new(false), Some(7)).unwrap();
+        assert!(result.trades.is_empty(), "门槛过高时不应开仓");
+        let gate = &result.metrics["net_edge_gate"];
+        assert_eq!(gate["enabled"], serde_json::json!(true));
+        assert_eq!(gate["min_expected_net_edge_bps"], serde_json::json!(1_000.0));
+        assert!(gate["checked"].as_u64().unwrap() > 0);
+        assert_eq!(gate["blocked"], gate["checked"]);
+        assert_eq!(gate["pass_rate_pct"], serde_json::json!(0.0));
     }
 
     #[test]

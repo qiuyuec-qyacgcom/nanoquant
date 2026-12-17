@@ -54,7 +54,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   ensemble: {
     label: '多策略独立评估',
     widget: 'json',
-    hint: '每条策略独立判断每个标的，触发的都进入风控与 AI 复核；分数只用于同轮排序，不再作为开仓门槛；可分别启停与调阈值',
+    hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；分数只用于同轮排序，不再作为开仓门槛；可分别启停与调阈值',
   },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
@@ -129,6 +129,20 @@ export const BASE_META: Record<string, FieldMeta> = {
     min: 0,
     max: 200,
     hint: '每个自然日（按引擎时区）最多新开的仓位数，独立于 max_positions 的持仓槽位；失败/撤单不计，0 = 关闭',
+  },
+  min_expected_net_edge_bps: {
+    label: '净边际门槛',
+    unit: 'bps',
+    min: 0,
+    max: 100,
+    hint: '预期方向边际扣除往返手续费、滑点、点差与跨槽资金费后的净边际低于该值时不开仓；0 = 关闭',
+  },
+  estimated_slippage_bps: {
+    label: '预估单边滑点',
+    unit: 'bps',
+    min: 0,
+    max: 100,
+    hint: '实盘净边际估算使用的单边滑点假设，只影响门槛审计，不改变实际下单价格',
   },
   liquidation_risk_enabled: {
     label: '清算级联风控',

@@ -216,8 +216,8 @@ useSilentRefresh(() => load(true), 30_000)
           <span class="muted" style="font-size: 11px">每 30s 静默刷新 · 只读</span>
         </div>
         <div class="hint" style="margin-top: 8px">
-          引擎每小时按平仓笔数、账户回撤、版本年龄、漂移与 ECE 评估一次触发条件；触发后由离线脚本完成
-          导出 → 重训 → 门禁，门禁通过才替换权重文件，权重不原地覆盖。本页只展示状态与记录，
+          引擎每小时按平仓笔数、账户回撤、版本年龄、漂移与 ECE 评估一次触发条件；部署进化脚本（<code>NQ_EVOLVE_SCRIPT</code>）后，
+          触发会由离线脚本完成导出 → 重训 → 门禁，门禁通过才替换权重文件，权重不原地覆盖。本页只展示状态与记录，
           不登记任务、不训练、不激活。
         </div>
         <div v-if="error" class="hint" style="margin-top: 6px; color: var(--warn)">{{ error }}</div>
@@ -233,7 +233,7 @@ useSilentRefresh(() => load(true), 30_000)
       <div class="kpi">
         <div class="kpi-label">进化运行</div>
         <div class="kpi-value">{{ evolution?.runs?.length ?? 0 }}<span class="muted" style="font-size: 11px"> 次</span></div>
-        <div class="kpi-foot">引擎每小时只判定触发条件；离线重训需执行 ops model-evolve</div>
+        <div class="kpi-foot">引擎每小时判定触发；离线脚本未部署时用 ops model-evolve 登记任务、ops model-train 重训</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">平仓笔数</div>
@@ -289,7 +289,7 @@ useSilentRefresh(() => load(true), 30_000)
         </div>
         <div class="hint">
           漂移与 ECE 观测来自离线 model-health 报告，仅在 <code>ops model-evolve</code> 运行时写入状态；
-          未跑过离线报告时恒为「未告警 / 未观测」，不代表没有漂移。
+          未跑过离线报告时显示「未观测」，不代表没有漂移。
         </div>
         <div class="hint">
           训练窗口 {{ config?.train_days ?? '—' }} 天 · 门禁窗口 {{ config?.gate_days ?? '—' }} 天 ·

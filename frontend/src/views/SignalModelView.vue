@@ -123,7 +123,7 @@ const modelAvailable = computed(() => Boolean(modelState.value?.available))
  * 「进程活着」不等于「模型在参与决策」，第三档必须单独点出来。
  */
 const modelStatus = computed(() => {
-  if (!modelState.value) return { text: '未评估', cls: 'down' }
+  if (!modelState.value) return { text: '未评估', cls: 'warn' }
   if (!modelAvailable.value) return { text: '不可用', cls: 'down' }
   const signals = modelState.value?.signals?.length ?? 0
   if (signals === 0) return { text: '存活但无信号', cls: 'warn' }
@@ -405,10 +405,11 @@ useSilentRefresh(() => load(true), 30_000)
     <div v-if="modelSilent" class="panel">
       <div class="panel-body">
         <div class="note warn">
-          <b>模型进程活着，但没有产出任何信号。</b>
+          <b>模型进程活着，但本轮没有产出任何方向信号。</b>
           累计评估 {{ runtime?.metrics?.lifetime_evaluations ?? 0 }} 次、失败 {{ runtime?.metrics?.lifetime_failures ?? 0 }} 次、
           本轮信号 {{ modelState?.signals?.length ?? 0 }} 个{{ modelState?.signals?.length ? '' : '，权重状态：' + activeWeightsText }}。
-          这说明当前跑的是旧序列路径，模型没有参与方向决策；先在「模型进化」页确认权重文件与门禁是否就绪，再谈激活新版本。
+          零信号不一定是故障：统一模型的概率阈值或共识 / 时机 / 盈亏比自检可能全部弃权，也可能当前权重仍走旧序列路径。
+          请先核对上方的权重与路径状态，再到「信号审计」页查看本轮拒因；证据与注意力轨迹见「模型推理」页。
         </div>
       </div>
     </div>
@@ -658,6 +659,9 @@ useSilentRefresh(() => load(true), 30_000)
 <style scoped>
 .version-table {
   min-width: 1180px;
+}
+.kpi-value.warn {
+  color: var(--warn);
 }
 .sub-panel {
   background: var(--panel-2);

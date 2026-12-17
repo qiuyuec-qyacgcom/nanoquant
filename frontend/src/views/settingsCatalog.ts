@@ -71,7 +71,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '多策略独立评估',
-      hint: '每条策略独立判断每个标的，任一通过即可进入风控与 AI 复核；可用 JSON 启停单条策略或调整阈值',
+      hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；可用 JSON 启停单条策略或调整阈值',
       fields: ['ensemble'],
     },
     {
@@ -110,7 +110,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '信号模型',
-      hint: '统一信号层由独立模型进程给出方向；模型版本在「AI 相关 → 信号模型」上传、构建、激活与回滚。',
+      hint: '统一信号层由独立模型进程输出方向、评分、交易计划与推理轨迹，作为候选与审计输入；模型版本在「AI 相关 → 信号模型」上传、构建、激活与回滚。',
       fields: [],
     },
   ],
@@ -172,6 +172,11 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       title: '仓位与频率约束',
       hint: '单笔/组合风险按止损距离压缩名义额；每日开仓上限按自然日限制新开仓笔数，三项 0 均为关闭',
       fields: ['max_trade_risk_pct', 'max_portfolio_risk_pct', 'max_daily_entries'],
+    },
+    {
+      title: '净边际门禁',
+      hint: '预期净边际 = 预期方向边际 − 往返手续费/滑点/点差 − 跨槽资金费；低于门槛的新开仓被拒绝并写入信号审计，0=关闭',
+      fields: ['min_expected_net_edge_bps', 'estimated_slippage_bps'],
     },
     {
       title: '止损与盈亏比',
