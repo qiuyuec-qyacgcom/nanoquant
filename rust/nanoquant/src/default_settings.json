@@ -193,7 +193,7 @@
       "mvrv_extreme_low": 1.0,
       "mvrv_low_short_mult": 0.9,
       "nq_qxqy": {
-        "enabled": false
+        "enabled": true
       },
       "trend": {
         "signal_min_score": 0.15,

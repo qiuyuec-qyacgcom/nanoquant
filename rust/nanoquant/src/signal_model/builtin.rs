@@ -60,20 +60,17 @@ pub fn ensure_builtin_active(db: &Db, data_dir: &Path) -> Result<(), String> {
         // 旧库内置基底版本的 manifest 可能仍停留在旧 SDK 协议号；部署更新已重建二进制，
         // 仅同步内置版本的 sdk_version，保留权重演进等其他字段。
         if active.version == registry::BUILTIN_VERSION {
-            if let Ok(mut active_manifest) =
-                serde_json::from_str::<ModelManifest>(&active.manifest_json)
-            {
-                if active_manifest.sdk_version != manifest.sdk_version {
-                    active_manifest.sdk_version = manifest.sdk_version.clone();
-                    if active_manifest.validate().is_ok() {
-                        if let Ok(synced_text) = serde_json::to_string(&active_manifest) {
-                            let _ = conn.execute(
-                                "UPDATE model_versions SET manifest_json=?1 WHERE id=?2",
-                                params![synced_text, active.id],
-                            );
-                        }
-                    }
-                }
+            // 更新内置 1.0.0 的 manifest（权重格式/参数/SDK 版本随发行版同步）。
+            let old_text = serde_json::from_str::<ModelManifest>(&active.manifest_json)
+                .ok()
+                .and_then(|old| serde_json::to_string(&old).ok())
+                .unwrap_or_default();
+            let new_text = serde_json::to_string(&manifest).unwrap_or_default();
+            if old_text != new_text {
+                let _ = conn.execute(
+                    "UPDATE model_versions SET manifest_json=?1 WHERE id=?2",
+                    params![new_text, active.id],
+                );
             }
         }
         return Ok(());
