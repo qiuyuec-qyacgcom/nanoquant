@@ -2560,6 +2560,9 @@ fn model_health_command(
         .start_ts
         .unwrap_or_else(|| end - days * 86_400_000);
     let load_start = start - interval * 160;
+    if nq_qxqy::xs_rank::is_xs_rank_file(std::path::Path::new(&weights_path)) {
+        return Err((2, "nq-xs-rank-v1 模型暂不支持 TCN 健康报告".to_string()));
+    }
     let weights = nq_qxqy::weights::Weights::load(std::path::Path::new(&weights_path))
         .map_err(|error| (1, format!("加载权重失败: {error}")))?;
     let symbols: Vec<String> = match options.symbols.clone() {

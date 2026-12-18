@@ -33,6 +33,12 @@ pub struct XsRankArtifact {
     pub rank_frac: f64,
 }
 
+pub fn is_xs_rank_file(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|text| text.contains("nq-xs-rank-v1"))
+        .unwrap_or(false)
+}
+
 impl XsRankArtifact {
     pub fn load(path: &std::path::Path) -> Result<Self, ModelError> {
         let text = std::fs::read_to_string(path)
@@ -138,7 +144,7 @@ pub fn evaluate_frame(
         rows.push((symbol.symbol.clone(), feats, atr));
     }
     let n = rows.len();
-    if n == 0 {
+    if n < 5 {
         return Ok(SignalBatch {
             as_of: frame.as_of,
             model_version: MODEL_VERSION.to_string(),
@@ -223,7 +229,7 @@ pub fn evaluate_frame(
 mod tests {
     #[test]
     fn loads_trained_xs_rank_artifact() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("xs_rank_base77.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("weights.json");
         let artifact = crate::xs_rank::XsRankArtifact::load(&path).unwrap();
         assert_eq!(artifact.feature_dim, 77);
         assert!(!artifact.mlp_seeds.is_empty());

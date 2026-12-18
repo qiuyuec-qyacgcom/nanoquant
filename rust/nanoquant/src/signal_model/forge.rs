@@ -410,6 +410,7 @@ pub async fn contract_check(
     weights_path: Option<&Path>,
 ) -> Result<(), String> {
     let interval_ms = match weights_path {
+        Some(path) if nq_qxqy::xs_rank::is_xs_rank_file(path) => 3_600_000,
         Some(path) => {
             nq_qxqy::weights::Weights::load(path)
                 .map_err(|error| format!("契约权重加载失败: {error}"))?
@@ -760,6 +761,9 @@ pub async fn activate_trained_candidate(
     mode: String,
 ) -> Result<BuildOutcome, String> {
     ensure_family_active(&models_root)?;
+    if nq_qxqy::xs_rank::is_xs_rank_file(&weights_path) {
+        return Err("nq-xs-rank-v1 权重不支持 TCN 候选训练激活流程".to_string());
+    }
     let weights_bytes =
         std::fs::read(&weights_path).map_err(|error| format!("读取候选权重失败: {error}"))?;
     let weights = nq_qxqy::weights::Weights::load(&weights_path)
@@ -1043,7 +1047,13 @@ pub(crate) async fn run_candidate_gate(
                 Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
             };
         let horizon_bars = candidate_weights
-            .and_then(|path| nq_qxqy::weights::Weights::load(path).ok())
+            .and_then(|path| {
+                if nq_qxqy::xs_rank::is_xs_rank_file(path) {
+                    None
+                } else {
+                    nq_qxqy::weights::Weights::load(path).ok()
+                }
+            })
             .map(|weights| {
                 nq_qxqy::timeframe::scale_horizon_bars(
                     weights.label.horizon_bars,

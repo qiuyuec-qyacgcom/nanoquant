@@ -436,10 +436,12 @@ nanoquant ops model-input --db F:/nq-bench/bench_ext.db --interval 1h \
 - 结论：计入资金费后 H24 仍全面正净（时间 +4.45~+6.41bps，holdout +6.74~+8.44bps，12~13/17 折正），IC holdout 0.052~0.062；H72 时间仍正、但 holdout IC/净收益变弱（资金费对 72h 影响更大）。仍非每折 >0.05，未做滑点冲击与 Rust 引擎接入；默认不变。
 
 ### 6.30 本地项目信号模型接入（2026-12-17）
-- 冻结模型：`rust/models/nq-qxqy/1.0.0/xs_rank_base77.json`（format `nq-xs-rank-v1`，用 637 标的 2025-01→2026-09 base_json 77 特征训练；5 种子 MLP + ridge，H=24，val IC≈0.093；特征=末根 63 维 JSON 通道 + 14 维 context，全部可由 `FeatureFrame` 计算）。
-- Rust 推理：`rust/models/nq-qxqy/1.0.0/src/xs_rank.rs`（加载 artifact → 逐时点横截面 zscore → 全局 scaler → 5 MLP+ridge 集成 → 按 rank_frac=0.2 输出 Long/Short SignalBatch）；`main.rs` 的 `--serve`/`--analyze` 自动识别 `nq-xs-rank-v1` 权重并走新路径；`backtest/strategy.rs` 与 `cli.rs` 同步支持该权重文件（不再强制按 TCN Weights 解析）。
-- 已通过：模型 crate 83 passed；主 crate 1262 passed / 2 ignored；`ops backtest --weights rust/models/nq-qxqy/1.0.0/xs_rank_base77.json` 实测运行成功（20 标的 2026_90：1223 笔，nq_qxqy 胜出 1006 笔；测试产物 `data/backtest/model_integration/xs_integration_test.json`）。
-- 使用方式：把 `xs_rank_base77.json` 作为 `--weights` 传入即可（模型进程/回测均自动分流到 xs-rank 推理）；默认配置未切换，未开启真实资金引擎。
+- 冻结模型：`rust/models/nq-qxqy/1.0.0/weights.json`（format `nq-xs-rank-v1`，77 维 base 特征训练；5 种子 MLP + ridge，H=24，val IC≈0.093）。manifest 已更新权重格式/参数（max_hold_minutes=1440）/sha256；`xs_rank_base77.json` 副本已删除。
+- Rust 推理：`rust/models/nq-qxqy/1.0.0/src/xs_rank.rs`（加载 artifact → 逐时点横截面 zscore → 全局 scaler → 5 MLP+ridge 集成 → 按 rank_frac=0.2 输出 Long/Short SignalBatch；横截面少于 5 个标的时返回空信号）；`main.rs` 的 `--serve`/`--analyze` 自动识别 `nq-xs-rank-v1`；`backtest/strategy.rs` 与 `cli.rs` 同步支持。
+- 默认启用：`default_settings.json` 中 `strategy.ensemble.nq_qxqy.enabled=true`；`builtin.rs` 激活内置 1.0.0 时同步新版 manifest。
+- 兼容护栏：`model-gate`/`model-weights-install`/`model-health`/TCN 候选激活遇到 xs 权重返回明确不支持错误；`forge.rs`、`weights_install.rs`、`cli.rs` 不再用 TCN `Weights::load` 强制解析 xs 文件。
+- 已通过：模型 crate 83 passed；主 crate 1262 passed / 2 ignored；`ops backtest --weights rust/models/nq-qxqy/1.0.0/weights.json` 实测运行成功（20 标的 2026_90：1223 笔，nq_qxqy 胜出 1006 笔）。
+- 使用方式：把 `weights.json` 作为 `--weights` 传入即可（模型进程/回测均自动分流到 xs-rank 推理）；未开启真实资金引擎。
 
 ---
 

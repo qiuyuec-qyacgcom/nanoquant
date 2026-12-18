@@ -152,6 +152,9 @@ pub fn install(
     let previous = current_ref(&manifest);
     let bytes = std::fs::read(candidate).map_err(|error| format!("读取候选权重失败: {error}"))?;
     let text = String::from_utf8(bytes.clone()).map_err(|error| format!("候选权重不是 UTF-8: {error}"))?;
+    if text.contains("nq-xs-rank-v1") {
+        return Err("nq-xs-rank-v1 权重不支持 TCN 权重安装/回滚".to_string());
+    }
     let weights = nq_qxqy::weights::Weights::from_json(&text)
         .map_err(|error| format!("候选权重非法: {}", error.message))?;
     if weights
