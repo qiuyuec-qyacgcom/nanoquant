@@ -9,6 +9,7 @@
 //! 指标周期本身仍按 bar 数计算（EMA12/48、ATR14 等为技术指标标准窗口）。
 
 pub mod evidence;
+pub mod json;
 pub mod market_state;
 pub mod indicators;
 pub mod meta;
@@ -18,6 +19,7 @@ pub mod tcn;
 pub mod timeframe;
 pub mod unified;
 pub mod weights;
+pub mod xs_rank;
 
 use nanoquant_model_sdk::{Action, FeatureFrame, ModelError, Signal, SignalBatch, SignalModel};
 
@@ -207,17 +209,19 @@ fn evaluate_frame_seq_prevalidated(
                 symbol.symbol, interval, weights.interval_ms
             )));
         }
-        let Some(raw_sequence) = seq::sequence_from_bars(&symbol.candles_1h) else {
+        let Some(raw_sequence) =
+            seq::sequence_for_channel_version(&symbol.candles_1h, weights.channel_version)
+        else {
             continue;
         };
         let context = seq::context_from_features(symbol, &frame.market, weights.context_version);
-        let sequence_input = tcn::normalize_seq(&raw_sequence, &weights.norm);
+        let sequence_input = tcn::normalize_seq_dynamic(&raw_sequence, &weights.norm);
         let context_input = tcn::normalize_context(&context, &weights.norm);
         // 单模型走原路径；有 members 时对各 TCN 的概率取平均。
         // 收益头可选：没有 return_head 的权重不计算收益，输出与 v1.1 逐位一致。
         // 族头 + 门控可选：只有同时存在 heads 与 gate 时才合成最终概率。
         let (base_probabilities, return_atr, family) = if weights.members.is_empty() {
-            let sequence = tcn::encoder_forward(&sequence_input, &weights.encoder);
+            let sequence = tcn::encoder_forward_dynamic(&sequence_input, &weights.encoder);
             let context = tcn::mlp_forward(&context_input, &weights.context_mlp);
             let mut head_input = Vec::with_capacity(sequence.len() + context.len());
             head_input.extend_from_slice(&sequence);
@@ -237,7 +241,7 @@ fn evaluate_frame_seq_prevalidated(
             let mut return_sum = 0.0f32;
             let mut return_count = 0usize;
             for member in &weights.members {
-                let sequence = tcn::encoder_forward(&sequence_input, &member.encoder);
+                let sequence = tcn::encoder_forward_dynamic(&sequence_input, &member.encoder);
                 let context = tcn::mlp_forward(&context_input, &member.context_mlp);
                 let mut head_input = Vec::with_capacity(sequence.len() + context.len());
                 head_input.extend_from_slice(&sequence);
@@ -280,14 +284,28 @@ fn evaluate_frame_seq_prevalidated(
         let p_down = probabilities[1] as f64;
         let p_flat = probabilities[2] as f64;
         let threshold = weights.threshold as f64;
-        let action = if p_up >= threshold && p_up > p_down {
-            Action::Long
+        // 有逐类校准时绝对方向概率可能被 p_flat 压低，阈值改按非盘整方向内的相对占比判定。
+        let (action, probability) = if weights.class_calibration().is_some() {
+            let directional = p_up + p_down;
+            if directional <= 0.0 || !directional.is_finite() {
+                continue;
+            }
+            let rel_up = p_up / directional;
+            let rel_down = p_down / directional;
+            if rel_up >= threshold && rel_up > rel_down {
+                (Action::Long, rel_up)
+            } else if rel_down >= threshold && rel_down > rel_up {
+                (Action::Short, rel_down)
+            } else {
+                continue;
+            }
+        } else if p_up >= threshold && p_up > p_down {
+            (Action::Long, p_up)
         } else if p_down >= threshold && p_down > p_up {
-            Action::Short
+            (Action::Short, p_down)
         } else {
             continue;
         };
-        let probability = if action == Action::Long { p_up } else { p_down };
         let close = symbol.candles_1h.last().map(|bar| bar.close).unwrap_or(0.0);
         let atr = indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
         if close <= 0.0 || !atr.is_finite() || atr <= 0.0 {
@@ -868,5 +886,31 @@ mod tests {
             .find(|(name, _)| name == "seq.p_up")
             .map(|(_, value)| *value)
             .unwrap());
+    }
+
+    #[test]
+    fn calibrated_weights_threshold_on_directional_ratio() {
+        let prices: Vec<f64> = (0..130).map(|index| 100.0 * 1.002f64.powi(index)).collect();
+        let input = frame_with_interval(
+            vec![symbol_with_interval("BTCUSDT", &prices, HOUR_MS)],
+            HOUR_MS,
+        );
+        let mut weights = sequence_weights(HOUR_MS);
+        weights.threshold = 0.55;
+        weights.class_scale = Some([1.0, 1.0, 1.0]);
+        weights.class_bias = Some([-2.0, -2.0, 2.0]);
+        let batch =
+            evaluate_frame_with_weights(&input, &meta::MetaParams::default(), Some(&weights))
+                .unwrap();
+        let signal = batch.signals.first().expect("校准权重仍应产出方向信号");
+        assert_eq!(signal.action, Action::Long);
+        let p_up = signal
+            .factor_scores
+            .iter()
+            .find(|(name, _)| name == "seq.p_up")
+            .map(|(_, value)| *value)
+            .unwrap();
+        assert!(p_up < 0.55, "绝对方向概率应被 p_flat 压低: {p_up}");
+        assert!(signal.score >= 0.55);
     }
 }

@@ -128,6 +128,7 @@ pub fn import_klines(
     }
     crate::market_store::ensure_table(conn)?;
     crate::market_store::ensure_flow_table(conn)?;
+    let now_ms = crate::now_millis();
     let text = read_text(path)?;
     let bars = parse_klines_csv_with_flow(&text)?;
     let tx = conn
@@ -137,14 +138,16 @@ pub fn import_klines(
     {
         let mut stmt = tx
             .prepare(
-                "INSERT OR REPLACE INTO market_candles(symbol, interval, close_time, open, high, low, close, volume) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR REPLACE INTO market_candles(symbol, interval, close_time, open, high, low, close, volume, \
+                 source_ts, received_at, available_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?3, ?9, ?3)",
             )
             .map_err(|error| format!("准备导入失败: {error}"))?;
         let mut flow_stmt = tx
             .prepare(
-                "INSERT OR REPLACE INTO market_flow(symbol, interval, close_time, taker_buy_volume, taker_sell_volume) \
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO market_flow(symbol, interval, close_time, taker_buy_volume, taker_sell_volume, \
+                 source_ts, received_at, available_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?3, ?6, ?3)",
             )
             .map_err(|error| format!("准备导入主动买卖量失败: {error}"))?;
         for (bar, flow) in bars {
@@ -156,7 +159,8 @@ pub fn import_klines(
                 bar.high,
                 bar.low,
                 bar.close,
-                bar.volume
+                bar.volume,
+                now_ms
             ])
             .map_err(|error| format!("写入导入行失败: {error}"))?;
             if let Some((buy, sell)) = flow {
@@ -166,7 +170,8 @@ pub fn import_klines(
                         interval,
                         bar.close_time,
                         buy,
-                        sell
+                        sell,
+                        now_ms
                     ])
                     .map_err(|error| format!("写入主动买卖量失败: {error}"))?;
             }
@@ -182,12 +187,15 @@ pub fn import_klines(
 pub fn ensure_metrics_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS funding_history(\
-         symbol TEXT NOT NULL, ts INTEGER NOT NULL, rate REAL NOT NULL, PRIMARY KEY(symbol, ts)); \
+         symbol TEXT NOT NULL, ts INTEGER NOT NULL, rate REAL NOT NULL, \
+         source_ts INTEGER, received_at INTEGER, available_at INTEGER, PRIMARY KEY(symbol, ts)); \
          CREATE TABLE IF NOT EXISTS open_interest_history(\
          symbol TEXT NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL, change_pct REAL NOT NULL, \
+         source_ts INTEGER, received_at INTEGER, available_at INTEGER, \
          PRIMARY KEY(symbol, ts));",
     )
-    .map_err(|error| format!("建表 funding_history/open_interest_history 失败: {error}"))
+    .map_err(|error| format!("建表 funding_history/open_interest_history 失败: {error}"))?;
+    crate::market_store::ensure_time_columns(conn)
 }
 
 /// 只解析 K 线数量，供 `--dry-run` 使用。
@@ -246,15 +254,19 @@ pub fn import_metrics(
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("开启 metrics 导入事务失败: {error}"))?;
+    let now_ms = crate::now_millis();
     let mut written = 0;
     {
         let mut funding = tx
-            .prepare("INSERT OR REPLACE INTO funding_history(symbol, ts, rate) VALUES(?1, ?2, ?3)")
+            .prepare(
+                "INSERT OR REPLACE INTO funding_history(symbol, ts, rate, source_ts, received_at, available_at) \
+                 VALUES(?1, ?2, ?3, ?2, ?4, ?2)",
+            )
             .map_err(|error| format!("准备 funding 导入失败: {error}"))?;
         let mut oi = tx
             .prepare(
-                "INSERT OR REPLACE INTO open_interest_history(symbol, ts, value, change_pct) \
-                 VALUES(?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO open_interest_history(symbol, ts, value, change_pct, \
+                 source_ts, received_at, available_at) VALUES(?1, ?2, ?3, ?4, ?2, ?5, ?2)",
             )
             .map_err(|error| format!("准备 OI 导入失败: {error}"))?;
         for line in rows {
@@ -276,7 +288,7 @@ pub fn import_metrics(
             }
             if kind == "funding" {
                 funding
-                    .execute(rusqlite::params![symbol, ts, value])
+                    .execute(rusqlite::params![symbol, ts, value, now_ms])
                     .map_err(|error| format!("写入 funding 失败: {error}"))?;
             } else {
                 let change = change_index
@@ -284,7 +296,7 @@ pub fn import_metrics(
                     .and_then(|index| fields[index].parse::<f64>().ok())
                     .filter(|value| value.is_finite())
                     .unwrap_or(0.0);
-                oi.execute(rusqlite::params![symbol, ts, value, change])
+                oi.execute(rusqlite::params![symbol, ts, value, change, now_ms])
                     .map_err(|error| format!("写入 OI 失败: {error}"))?;
             }
             written += 1;
@@ -342,6 +354,17 @@ mod tests {
         assert_eq!(count, 2);
         let flow = crate::market_store::load_flow(&conn, "BTCUSDT", "1h", 0, 4000);
         assert_eq!(flow, vec![(2000, 4.0, 6.0), (3000, 12.0, 8.0)]);
+        let (source_ts, received_at, available_at): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT source_ts, received_at, available_at FROM market_candles \
+                 WHERE symbol='BTCUSDT' AND close_time=2000",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(source_ts, 2000);
+        assert_eq!(available_at, 2000, "历史归档按交易所事件时间可用");
+        assert!(received_at >= 2000, "received_at 记录本地入库时间");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

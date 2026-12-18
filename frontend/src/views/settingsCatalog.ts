@@ -71,7 +71,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '多策略独立评估',
-      hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；可用 JSON 启停单条策略或调整阈值',
+      hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；可用 JSON 启停单条策略、调整阈值或冻结族（disabled_families）',
       fields: ['ensemble'],
     },
     {

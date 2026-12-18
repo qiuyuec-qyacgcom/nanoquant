@@ -6,10 +6,10 @@
 //! 避免正态近似把特征天然形状放大成假漂移。
 //! 同时输出 flat 二分类诊断：`p_flat` 对真实 flat 的 AUC，以及 ATR% 基线的增量。
 
-use nq_qxqy::seq::{CHANNEL_NAMES, CONTEXT_NAMES};
+use nq_qxqy::seq::CONTEXT_NAMES;
 use nq_qxqy::tcn::{
-    encoder_forward, head_forward, mlp_forward, normalize_context, normalize_seq,
-    softmax_with_temperature,
+    encoder_forward_dynamic, head_forward, mlp_forward, normalize_context,
+    normalize_seq_dynamic, softmax_with_temperature,
 };
 use nq_qxqy::weights::Weights;
 use serde::Serialize;
@@ -172,14 +172,10 @@ fn moment_shift_significant(
 }
 
 /// 用导出权重做单头前向，返回三分类概率。
-fn predict(
-    weights: &Weights,
-    window: &[[f32; nq_qxqy::seq::SEQ_CHANNELS]],
-    context: &[f32],
-) -> Vec<f32> {
-    let seq = normalize_seq(window, &weights.norm);
+fn predict(weights: &Weights, window: &[Vec<f32>], context: &[f32]) -> Vec<f32> {
+    let seq = normalize_seq_dynamic(window, &weights.norm);
     let ctx = normalize_context(context, &weights.norm);
-    let encoded = encoder_forward(&seq, &weights.encoder);
+    let encoded = encoder_forward_dynamic(&seq, &weights.encoder);
     let context_out = mlp_forward(&ctx, &weights.context_mlp);
     let mut head_input = encoded;
     head_input.extend(context_out);
@@ -325,12 +321,12 @@ pub fn build(
     let mut flat_labels: Vec<bool> = Vec::with_capacity(indices.len());
     // 一次采样同时收集漂移所需的通道/上下文值，避免逐特征重复 sample（O(特征数×样本数)）。
     let mut channel_values: Vec<Vec<f64>> =
-        vec![Vec::with_capacity(indices.len()); CHANNEL_NAMES.len()];
+        vec![Vec::with_capacity(indices.len()); weights.seq_channels.len()];
     let mut context_values: Vec<Vec<f64>> =
         vec![Vec::with_capacity(indices.len()); CONTEXT_NAMES.len()];
     for sample in indices {
         let (window, context, label) = dataset.sample(*sample);
-        let fallback = [0.0f32; 7];
+        let fallback = vec![0.0f32; weights.seq_channels.len()];
         let last = window.last().unwrap_or(&fallback);
         for (channel, values) in channel_values.iter_mut().enumerate() {
             values.push(f64::from(*last.get(channel).unwrap_or(&0.0f32)));
@@ -395,15 +391,15 @@ pub fn build(
     let flat_increment = flat_auc - flat_auc_atr;
 
     // 特征漂移：7 个序列通道 + CONTEXT_FEATURES 个上下文。
-    let mut drift = Vec::with_capacity(CHANNEL_NAMES.len() + CONTEXT_NAMES.len());
-    for (channel, name) in CHANNEL_NAMES.iter().enumerate() {
+    let mut drift = Vec::with_capacity(weights.seq_channels.len() + CONTEXT_NAMES.len());
+    for (channel, name) in weights.seq_channels.iter().enumerate() {
         let actual = &channel_values[channel];
         let (actual_mean, actual_std) = mean_std(actual);
         let reference_mean = norm.seq_mean[channel] as f64;
         let reference_std = norm.seq_std[channel] as f64;
         let value = psi(reference_mean, reference_std, actual);
         drift.push(FeatureDrift {
-            feature: (*name).to_string(),
+            feature: name.to_string(),
             kind: "channel",
             psi: value,
             z_mean: if reference_std > 1e-3 {

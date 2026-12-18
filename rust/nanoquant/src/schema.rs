@@ -141,6 +141,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
             }
         }
         backfill_sort_order(conn)?;
+        crate::market_store::ensure_time_columns(conn)?;
 
         ensure_parameter_changes(conn)?;
         ensure_signal_model(conn)?;
@@ -742,5 +743,37 @@ mod tests {
         .unwrap();
         ensure_signal_model(&conn).unwrap();
         ensure_signal_model(&conn).unwrap();
+    }
+
+    #[test]
+    fn migrate_adds_event_time_columns_to_legacy_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE signals(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL); \
+             CREATE TABLE market_flow(symbol TEXT NOT NULL, interval TEXT NOT NULL, \
+             close_time INTEGER NOT NULL, taker_buy_volume REAL NOT NULL, taker_sell_volume REAL NOT NULL); \
+             CREATE TABLE funding_history(symbol TEXT NOT NULL, ts INTEGER NOT NULL, rate REAL NOT NULL); \
+             CREATE TABLE open_interest_history(symbol TEXT NOT NULL, ts INTEGER NOT NULL, \
+             value REAL NOT NULL, change_pct REAL NOT NULL);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        for table in [
+            "market_candles",
+            "market_metrics",
+            "market_flow",
+            "funding_history",
+            "open_interest_history",
+            "signals",
+        ] {
+            for column in ["source_ts", "received_at", "available_at"] {
+                assert!(
+                    crate::db::column_exists(&conn, table, column),
+                    "{table}.{column} 迁移后应存在"
+                );
+            }
+        }
+        let second = migrate(&conn).unwrap();
+        assert!(second.added_columns.is_empty(), "迁移必须幂等");
     }
 }

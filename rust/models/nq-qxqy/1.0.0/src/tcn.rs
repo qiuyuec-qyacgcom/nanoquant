@@ -201,6 +201,12 @@ pub fn relu(values: &mut [Vec<f32>]) {
 
 /// 编码器前向：Conv1x1 -> 残差块 -> mean + last 池化。
 pub fn encoder_forward(seq: &[[f32; SEQ_CHANNELS]], weights: &EncoderWeights) -> Vec<f32> {
+    let dynamic: Vec<Vec<f32>> = seq.iter().map(|row| row.to_vec()).collect();
+    encoder_forward_dynamic(&dynamic, weights)
+}
+
+/// 动态通道数的前向入口（v2 JSON packet 使用）；结构与 v1 完全一致。
+pub fn encoder_forward_dynamic(seq: &[Vec<f32>], weights: &EncoderWeights) -> Vec<f32> {
     let time = seq.len();
     if time == 0 {
         return Vec::new();
@@ -208,7 +214,7 @@ pub fn encoder_forward(seq: &[[f32; SEQ_CHANNELS]], weights: &EncoderWeights) ->
     let in_ch = weights.conv_in.in_channels;
     let mut input = vec![0.0f32; in_ch * time];
     for (t, row) in seq.iter().enumerate() {
-        for channel in 0..in_ch.min(SEQ_CHANNELS) {
+        for channel in 0..in_ch.min(row.len()) {
             input[channel * time + t] = row[channel];
         }
     }
@@ -374,6 +380,31 @@ pub fn normalize_seq(seq: &[[f32; SEQ_CHANNELS]], norm: &NormWeights) -> Vec<[f3
                     normalized(value, norm.seq_mean[index], norm.seq_std[index], norm.clip);
             }
             out
+        })
+        .collect()
+}
+
+/// 动态通道数标准化（v2 JSON packet 使用）。
+pub fn normalize_seq_dynamic(seq: &[Vec<f32>], norm: &NormWeights) -> Vec<Vec<f32>> {
+    let dim = seq.first().map(|row| row.len()).unwrap_or(0);
+    seq.iter()
+        .map(|row| {
+            (0..dim)
+                .map(|index| {
+                    let value = row.get(index).copied().unwrap_or(f32::NAN);
+                    let value = if value.is_finite() {
+                        value
+                    } else {
+                        norm.seq_mean.get(index).copied().unwrap_or(0.0)
+                    };
+                    normalized(
+                        value,
+                        norm.seq_mean.get(index).copied().unwrap_or(0.0),
+                        norm.seq_std.get(index).copied().unwrap_or(1.0),
+                        norm.clip,
+                    )
+                })
+                .collect()
         })
         .collect()
 }

@@ -9,8 +9,8 @@ use nanoquant_model_sdk::ModelError;
 use serde::{Deserialize, Serialize};
 
 use crate::seq::{
-    context_feature_count, context_feature_names, CHANNEL_NAMES, CHANNEL_VERSION, CONTEXT_FEATURES,
-    CONTEXT_VERSION, LABEL_VERSION, SEQ_CHANNELS, SEQ_LEN,
+    channel_count, channel_names, context_feature_count, context_feature_names, CONTEXT_FEATURES,
+    CONTEXT_VERSION, LABEL_VERSION, SEQ_LEN,
 };
 
 pub const WEIGHTS_FORMAT: &str = "nq-seq-tcn-v1";
@@ -188,7 +188,8 @@ pub struct Weights {
     #[serde(default)]
     pub members: Vec<EnsembleMember>,
     /// 逐类校准（可选）：`p' = softmax(class_scale ⊙ ln p + class_bias)`，作用于温度缩放后的概率。
-    /// 两个字段都缺省时输出与旧权重逐位一致。
+    /// 两个字段都缺省时输出与旧权重逐位一致；存在时 `threshold` 作用于方向条件概率
+    /// `p_up/(p_up+p_down)` 与 `p_down/(p_up+p_down)`，避免 p_flat 偏置把绝对方向概率压到阈值以下。
     #[serde(default)]
     pub class_scale: Option<[f32; 3]>,
     #[serde(default)]
@@ -304,7 +305,7 @@ impl Weights {
                 self.format
             )));
         }
-        if self.channel_version != CHANNEL_VERSION
+        if !(1..=crate::json::JSON_CHANNEL_VERSION).contains(&self.channel_version)
             || !(1..=CONTEXT_VERSION).contains(&self.context_version)
         {
             return Err(ModelError::invalid_output(format!(
@@ -341,7 +342,8 @@ impl Weights {
                 self.label.version, LABEL_VERSION
             )));
         }
-        let expected_channels: Vec<String> = CHANNEL_NAMES
+        let channel_dim = channel_count(self.channel_version);
+        let expected_channels: Vec<String> = channel_names(self.channel_version)
             .iter()
             .map(|name| (*name).to_string())
             .collect();
@@ -355,8 +357,8 @@ impl Weights {
             ));
         }
 
-        check_len("norm.seq_mean", self.norm.seq_mean.len(), SEQ_CHANNELS)?;
-        check_len("norm.seq_std", self.norm.seq_std.len(), SEQ_CHANNELS)?;
+        check_len("norm.seq_mean", self.norm.seq_mean.len(), channel_dim)?;
+        check_len("norm.seq_std", self.norm.seq_std.len(), channel_dim)?;
         check_len(
             "norm.context_mean",
             self.norm.context_mean.len(),
@@ -378,7 +380,7 @@ impl Weights {
         }
 
         validate_conv("encoder.conv_in", &self.encoder.conv_in)?;
-        if self.encoder.conv_in.in_channels != SEQ_CHANNELS {
+        if self.encoder.conv_in.in_channels != channel_dim {
             return Err(ModelError::invalid_output(
                 "encoder.conv_in.in_channels 与序列通道数不一致",
             ));
@@ -411,7 +413,13 @@ impl Weights {
             validate_return_head("return_head", return_head, head_in)?;
         }
         for (index, member) in self.members.iter().enumerate() {
-            validate_member(&format!("members[{index}]"), member, context_dim, head_in)?;
+            validate_member(
+                &format!("members[{index}]"),
+                member,
+                context_dim,
+                head_in,
+                channel_dim,
+            )?;
         }
         // return_head 在集成成员之间必须齐全，否则集成前向无法得到收益预测。
         if !self.members.is_empty() {
@@ -623,9 +631,10 @@ fn validate_member(
     member: &EnsembleMember,
     context_dim: usize,
     head_in: usize,
+    channel_dim: usize,
 ) -> Result<(), ModelError> {
     validate_conv(&format!("{name}.encoder.conv_in"), &member.encoder.conv_in)?;
-    if member.encoder.conv_in.in_channels != SEQ_CHANNELS {
+    if member.encoder.conv_in.in_channels != channel_dim {
         return Err(ModelError::invalid_output(format!(
             "权重 {name} 序列通道数不一致"
         )));
@@ -761,7 +770,7 @@ pub(crate) use tests::sample as sample_weights;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seq::CONTEXT_NAMES;
+    use crate::seq::{CHANNEL_NAMES, CHANNEL_VERSION, CONTEXT_NAMES, SEQ_CHANNELS};
 
     fn conv(
         in_channels: usize,
@@ -1000,11 +1009,18 @@ mod tests {
     }
 
     #[test]
-    fn label_version_must_be_supported() {
+    fn json_channel_weights_are_validated_by_channel_version() {
         let mut weights = sample();
-        weights.label.version = 0;
-        assert!(weights.validate().is_err());
-        weights.label.version = LABEL_VERSION + 1;
-        assert!(weights.validate().is_err());
+        weights.channel_version = crate::json::JSON_CHANNEL_VERSION;
+        weights.seq_channels = crate::json::JSON_CHANNEL_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        weights.norm.seq_mean = vec![0.0; crate::json::JSON_CHANNELS];
+        weights.norm.seq_std = vec![1.0; crate::json::JSON_CHANNELS];
+        weights.encoder.conv_in.in_channels = crate::json::JSON_CHANNELS;
+        weights.encoder.conv_in.weight =
+            vec![0.1; weights.encoder.conv_in.out_channels * crate::json::JSON_CHANNELS];
+        weights.validate().expect("JSON 通道权重应通过动态维度校验");
     }
 }

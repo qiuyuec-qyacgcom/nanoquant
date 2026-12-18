@@ -264,6 +264,10 @@ pub struct RunConfig {
     /// T8：按族停用的旧策略（只接受六族可迁移族，事件类与模型不受影响）。
     #[serde(default)]
     pub disabled_families: Vec<String>,
+    /// O8：严格可用时间语义。开启后回测只使用 `available_at <= as_of` 的事件；
+    /// 默认关闭以保持既有黄金基准逐字节不变（关闭时不序列化该字段）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strict_available_at: bool,
     /// P3：按 regime 调整六族分数（family -> regime -> multiplier）；空 = 原行为。
     #[serde(default)]
     pub family_regime_weights: BTreeMap<String, BTreeMap<String, f64>>,
@@ -337,6 +341,10 @@ fn is_zero_f64(value: &f64) -> bool {
     *value == 0.0
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn is_zero_i64(value: &i64) -> bool {
     *value == 0
 }
@@ -395,6 +403,7 @@ impl Default for RunConfig {
             meta_min_prob: 0.0,
             flat_size_alpha: 0.0,
             disabled_families: Vec::new(),
+            strict_available_at: false,
             family_regime_weights: BTreeMap::new(),
             family_condition_weights: BTreeMap::new(),
             costs: costs::Costs::default(),

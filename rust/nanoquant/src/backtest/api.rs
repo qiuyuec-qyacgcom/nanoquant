@@ -83,7 +83,7 @@ struct RunRequest {
     #[serde(default = "default_max_stop_margin_loss")]
     max_stop_margin_loss_pct: f64,
     #[serde(default)]
-    max_trade_risk_pct: f64,
+    max_trade_risk_pct: Option<f64>,
     #[serde(default)]
     max_portfolio_risk_pct: f64,
     #[serde(default)]
@@ -95,6 +95,12 @@ struct RunRequest {
     /// 预期净边际门槛（bps）：0 = 关闭。
     #[serde(default)]
     min_expected_net_edge_bps: f64,
+    /// 冻结的策略族（与 settings.strategy.ensemble.disabled_families / CLI --disable-families 同口径）。
+    #[serde(default)]
+    disabled_families: Vec<String>,
+    /// O8：严格 available_at 因果过滤（默认关）。
+    #[serde(default)]
+    strict_available_at: bool,
     #[serde(default)]
     btc_trend_filter: bool,
     #[serde(default)]
@@ -180,12 +186,99 @@ fn allowed_timeframes() -> &'static [&'static str] {
 /// 区间查询时在 `start_ts` 之前多取的 K 线根数：策略与模型最多回看 240 根，留 60 根余量。
 const PRELOAD_BARS: usize = 300;
 
+/// O8：读取某表区间内事件的可用时间映射（event_time -> available_at）。
+/// 兼容旧库：三列都不存在返回空；旧行三列全 NULL 时跳过，回测按事件时间本身处理。
+fn load_available_map(
+    conn: &rusqlite::Connection,
+    table: &str,
+    time_col: &str,
+    interval: Option<&str>,
+    symbol: &str,
+    start_ts: i64,
+    end_ts: i64,
+) -> BTreeMap<i64, i64> {
+    let has_available = crate::db::column_exists(conn, table, "available_at");
+    let has_received = crate::db::column_exists(conn, table, "received_at");
+    let has_source = crate::db::column_exists(conn, table, "source_ts");
+    if !has_available && !has_received && !has_source {
+        return BTreeMap::new();
+    }
+    let col = |exists: bool, name: &'static str| -> &'static str {
+        if exists {
+            name
+        } else {
+            "NULL"
+        }
+    };
+    let sql = match interval {
+        Some(_) => format!(
+            "SELECT {time_col}, {}, {}, {} FROM {table} \
+             WHERE symbol=?1 AND interval=?2 AND {time_col}>=?3 AND {time_col}<=?4",
+            col(has_available, "available_at"),
+            col(has_received, "received_at"),
+            col(has_source, "source_ts"),
+        ),
+        None => format!(
+            "SELECT {time_col}, {}, {}, {} FROM {table} \
+             WHERE symbol=?1 AND {time_col}>=?2 AND {time_col}<=?3",
+            col(has_available, "available_at"),
+            col(has_received, "received_at"),
+            col(has_source, "source_ts"),
+        ),
+    };
+    let mut map = BTreeMap::new();
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return map;
+    };
+    fn collect_rows(
+        mut rows: rusqlite::Rows<'_>,
+    ) -> BTreeMap<i64, i64> {
+        let mut out = BTreeMap::new();
+        while let Ok(Some(row)) = rows.next() {
+            let Ok(event_ts) = row.get::<_, i64>(0) else {
+                continue;
+            };
+            let available = row.get::<_, Option<i64>>(1).unwrap_or(None);
+            let received = row.get::<_, Option<i64>>(2).unwrap_or(None);
+            let source = row.get::<_, Option<i64>>(3).unwrap_or(None);
+            if let Some(value) = available.or(received).or(source) {
+                out.insert(event_ts, value);
+            }
+        }
+        out
+    }
+    if let Some(interval_name) = interval {
+        if let Ok(rows) =
+            stmt.query(rusqlite::params![symbol, interval_name, start_ts, end_ts])
+        {
+            map = collect_rows(rows);
+        }
+    } else if let Ok(rows) = stmt.query(rusqlite::params![symbol, start_ts, end_ts]) {
+        map = collect_rows(rows);
+    }
+    map
+}
+
 pub(crate) fn load_dataset(
     conn: &rusqlite::Connection,
     symbols: &[String],
     timeframe: &str,
     start_ts: i64,
     end_ts: i64,
+) -> Result<Dataset, String> {
+    load_dataset_with_causality(conn, symbols, timeframe, start_ts, end_ts, false)
+}
+
+/// O8：`strict_available_at=true` 时加载每类事件显式写入的
+/// `available_at / received_at / source_ts`，回测查询按 `available_at <= as_of` 过滤；
+/// 关闭时完全不读这些列，保证既有结果与 data_hash 不变。
+pub(crate) fn load_dataset_with_causality(
+    conn: &rusqlite::Connection,
+    symbols: &[String],
+    timeframe: &str,
+    start_ts: i64,
+    end_ts: i64,
+    strict_available_at: bool,
 ) -> Result<Dataset, String> {
     let step = crate::history::interval_ms(timeframe)
         .ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
@@ -202,6 +295,12 @@ pub(crate) fn load_dataset(
     let mut bars_4h = BTreeMap::new();
     let mut bars_1d = BTreeMap::new();
     let mut funding = BTreeMap::new();
+    let mut bar_available = BTreeMap::new();
+    let mut bar_4h_available = BTreeMap::new();
+    let mut bar_1d_available = BTreeMap::new();
+    let mut funding_available = BTreeMap::new();
+    let mut open_interest_available = BTreeMap::new();
+    let mut flow_available = BTreeMap::new();
     for symbol in symbols {
         let candles = crate::market_store::load_candles_between(
             conn,
@@ -225,6 +324,20 @@ pub(crate) fn load_dataset(
             .collect();
         if converted.is_empty() {
             return Err(format!("{symbol} 在所选区间没有 {timeframe} K 线"));
+        }
+        if strict_available_at {
+            let map = load_available_map(
+                conn,
+                "market_candles",
+                "close_time",
+                Some(timeframe),
+                symbol,
+                load_start,
+                end_ts,
+            );
+            if !map.is_empty() {
+                bar_available.insert(symbol.clone(), map);
+            }
         }
         bars.insert(symbol.clone(), converted);
         for (target, map) in [("4h", &mut bars_4h), ("1d", &mut bars_1d)] {
@@ -257,6 +370,24 @@ pub(crate) fn load_dataset(
                     })
                     .collect();
                 if !converted.is_empty() {
+                    if strict_available_at {
+                        let map = load_available_map(
+                            conn,
+                            "market_candles",
+                            "close_time",
+                            Some(target),
+                            symbol,
+                            target_start,
+                            end_ts,
+                        );
+                        if !map.is_empty() {
+                            if target == "4h" {
+                                bar_4h_available.insert(symbol.clone(), map);
+                            } else if target == "1d" {
+                                bar_1d_available.insert(symbol.clone(), map);
+                            }
+                        }
+                    }
                     map.insert(symbol.clone(), converted);
                 }
             }
@@ -274,6 +405,7 @@ pub(crate) fn load_dataset(
                 points = rows.filter_map(Result::ok).collect();
             }
         }
+        let funding_from_history = !points.is_empty();
         if points.is_empty() {
             points = crate::market_store::load_funding_points(conn, symbol, start_ts, end_ts)
                 .into_iter()
@@ -284,6 +416,17 @@ pub(crate) fn load_dataset(
                 .collect();
         }
         if !points.is_empty() {
+            if strict_available_at {
+                let table = if funding_from_history {
+                    "funding_history"
+                } else {
+                    "market_metrics"
+                };
+                let map = load_available_map(conn, table, "ts", None, symbol, start_ts, end_ts);
+                if !map.is_empty() {
+                    funding_available.insert(symbol.clone(), map);
+                }
+            }
             funding.insert(symbol.clone(), points);
         }
     }
@@ -320,8 +463,27 @@ pub(crate) fn load_dataset(
                 }
             }
         }
+        let oi_from_history: bool = conn
+            .query_row(
+                "SELECT count(*) FROM open_interest_history WHERE symbol=?1 AND ts>=?2 AND ts<=?3",
+                rusqlite::params![symbol.as_str(), start_ts, end_ts],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false);
         points.retain(|point| point.value.is_finite() && point.value > 0.0);
         if !points.is_empty() {
+            if strict_available_at {
+                let table = if oi_from_history {
+                    "open_interest_history"
+                } else {
+                    "market_metrics"
+                };
+                let map = load_available_map(conn, table, "ts", None, symbol, start_ts, end_ts);
+                if !map.is_empty() {
+                    open_interest_available.insert(symbol.clone(), map);
+                }
+            }
             open_interest.insert(symbol.clone(), points);
         }
     }
@@ -339,6 +501,20 @@ pub(crate) fn load_dataset(
                 )
                 .collect();
         if !points.is_empty() {
+            if strict_available_at {
+                let map = load_available_map(
+                    conn,
+                    "market_flow",
+                    "close_time",
+                    Some(timeframe),
+                    symbol,
+                    start_ts,
+                    end_ts,
+                );
+                if !map.is_empty() {
+                    flow_available.insert(symbol.clone(), map);
+                }
+            }
             flow.insert(symbol.clone(), points);
         }
     }
@@ -363,12 +539,23 @@ pub(crate) fn load_dataset(
         }
     }
     let meta = Dataset::build_meta("binance", timeframe, start_ts, end_ts, "market_candles");
-    Ok(Dataset::new(meta, bars)
+    let mut dataset = Dataset::new(meta, bars)
         .with_periods(bars_4h, bars_1d)
         .with_funding(funding)
         .with_open_interest(open_interest)
         .with_flow(flow)
-        .with_universe(universe))
+        .with_universe(universe);
+    if strict_available_at {
+        dataset = dataset.with_availability(
+            bar_available,
+            bar_4h_available,
+            bar_1d_available,
+            funding_available,
+            open_interest_available,
+            flow_available,
+        );
+    }
+    Ok(dataset)
 }
 
 /// 按显式区间加载某个周期的 K 线，供路径模拟等需要跨月高频数据的场景使用。
@@ -484,7 +671,7 @@ fn default_max_stop_margin_loss() -> f64 {
     100.0
 }
 
-fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
+fn config_from(request: &RunRequest, symbols: Vec<String>, risk_cfg: &Value) -> RunConfig {
     RunConfig {
         symbols,
         start_ts: request.start_ts,
@@ -500,7 +687,9 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         take_profit_pct: request.take_profit_pct,
         take_profit_rr: request.take_profit_rr,
         max_stop_margin_loss_pct: request.max_stop_margin_loss_pct,
-        max_trade_risk_pct: request.max_trade_risk_pct,
+        max_trade_risk_pct: request.max_trade_risk_pct.unwrap_or_else(|| {
+            risk_cfg["max_trade_risk_pct"].as_f64().unwrap_or(0.0)
+        }),
         max_portfolio_risk_pct: request.max_portfolio_risk_pct,
         max_daily_entries: request.max_daily_entries,
         liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::default(),
@@ -516,7 +705,8 @@ fn config_from(request: &RunRequest, symbols: Vec<String>) -> RunConfig {
         meta_prob_path: None,
         meta_min_prob: 0.0,
         flat_size_alpha: 0.0,
-        disabled_families: Vec::new(),
+        disabled_families: request.disabled_families.clone(),
+        strict_available_at: request.strict_available_at,
         family_regime_weights: BTreeMap::new(),
         family_condition_weights: BTreeMap::new(),
         signal_snapshot_path: None,
@@ -557,16 +747,28 @@ fn prepare(db: &Db, request: &RunRequest) -> Result<(Dataset, RunConfig), ApiErr
             request.model_version
         )));
     }
+    for family in &request.disabled_families {
+        if crate::entry_strategies::StrategyFamily::from_name(family).is_none() {
+            return Err(bad(format!(
+                "不支持的策略族: {family}（可选 momentum/breakout/mean_reversion/relative_value/carry/flow）"
+            )));
+        }
+    }
     let symbols = resolve_symbols(db, &request.symbols)?;
-    let config = config_from(request, symbols.clone());
+    let risk_cfg = {
+        let conn = db.lock();
+        crate::settings_api::group_value_public(&conn, "risk")
+    };
+    let config = config_from(request, symbols.clone(), &risk_cfg);
     let mut dataset = {
         let conn = db.lock();
-        load_dataset(
+        load_dataset_with_causality(
             &conn,
             &symbols,
             &config.timeframe,
             config.start_ts,
             config.end_ts,
+            config.strict_available_at,
         )
         .map_err(bad)?
     };
@@ -864,4 +1066,118 @@ pub(crate) fn attach_context(dataset: &mut Dataset, db: &crate::db::Db) {
     dataset.context_loader = Some(crate::backtest::data::ContextLoaderHandle::new(
         std::sync::Arc::new(prefetched),
     ));
+}
+
+#[cfg(test)]
+mod causal_time_tests {
+    use super::*;
+
+    #[test]
+    fn strict_available_at_blocks_future_published_events_loaded_from_db() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        crate::market_store::ensure_flow_table(&conn).unwrap();
+        crate::backtest::import::ensure_metrics_tables(&conn).unwrap();
+        let step = 3_600_000_i64;
+        let start = 1_700_000_000_000_i64;
+        let end = start + 4 * step;
+        let symbol = "BTCUSDT";
+        let insert_candle = |close_time: i64, close: f64, available_at: i64| {
+            conn.execute(
+                "INSERT INTO market_candles(symbol, interval, close_time, open, high, low, close, volume, \
+                 source_ts, received_at, available_at) VALUES(?1,'1h',?2,?3,?3,?3,?3,10.0,?2,?4,?4)",
+                rusqlite::params![symbol, close_time, close, available_at],
+            )
+            .unwrap();
+        };
+        let insert_flow = |close_time: i64, buy: f64, available_at: i64| {
+            conn.execute(
+                "INSERT INTO market_flow(symbol, interval, close_time, taker_buy_volume, taker_sell_volume, \
+                 source_ts, received_at, available_at) VALUES(?1,'1h',?2,?3,1.0,?2,?4,?4)",
+                rusqlite::params![symbol, close_time, buy, available_at],
+            )
+            .unwrap();
+        };
+        for index in 0..5 {
+            let close_time = start + index * step;
+            insert_candle(close_time, 100.0 + index as f64, close_time);
+            insert_flow(close_time, 1.0 + index as f64, close_time);
+            conn.execute(
+                "INSERT INTO funding_history(symbol, ts, rate, source_ts, received_at, available_at) \
+                 VALUES(?1, ?2, ?3, ?2, ?2, ?2)",
+                rusqlite::params![symbol, close_time, 0.001 * (index + 1) as f64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO open_interest_history(symbol, ts, value, change_pct, source_ts, received_at, available_at) \
+                 VALUES(?1, ?2, ?3, 0.0, ?2, ?2, ?2)",
+                rusqlite::params![symbol, close_time, 10.0 + index as f64],
+            )
+            .unwrap();
+        }
+        // 最后一根 K 线/funding/OI/flow 在 end 时点已存在，但到 end+step 才发布/可用。
+        let future_available = end + step;
+        let future_polluted_time = end;
+        conn.execute(
+            "UPDATE market_candles SET available_at=?1 WHERE symbol=?2 AND close_time=?3",
+            rusqlite::params![future_available, symbol, future_polluted_time],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE market_flow SET available_at=?1 WHERE symbol=?2 AND close_time=?3",
+            rusqlite::params![future_available, symbol, future_polluted_time],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE funding_history SET available_at=?1 WHERE symbol=?2 AND ts=?3",
+            rusqlite::params![future_available, symbol, future_polluted_time],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE open_interest_history SET available_at=?1 WHERE symbol=?2 AND ts=?3",
+            rusqlite::params![future_available, symbol, future_polluted_time],
+        )
+        .unwrap();
+
+        let symbols = vec![symbol.to_string()];
+        let legacy = load_dataset_with_causality(&conn, &symbols, "1h", start, end, false).unwrap();
+        assert!(legacy.bar_available_at.is_empty(), "关闭新字段时不得污染默认 dataset");
+        let legacy_window = legacy.window(symbol, end, 10).unwrap();
+        assert_eq!(legacy_window.len(), 5, "非严格模式保持既有的 5 根窗口");
+        assert!(legacy.bar_at(symbol, end).is_some());
+        assert!((legacy.funding_rate_at(symbol, end).unwrap() - 0.04).abs() < 1e-12);
+
+        let strict = load_dataset_with_causality(&conn, &symbols, "1h", start, end, true).unwrap();
+        assert!(!strict.bar_available_at.is_empty());
+        let strict_window = strict.window(symbol, end, 10).unwrap();
+        assert_eq!(
+            strict_window.iter().map(|bar| bar.close_time).collect::<Vec<_>>(),
+            vec![start, start + step, start + 2 * step, start + 3 * step],
+            "未来 available_at 的 K 线不能进入 as_of=end 的特征窗口"
+        );
+        assert!(
+            strict.bar_at(symbol, end).is_none(),
+            "未来可用的 K 线不能在 as_of=end 时成交/计价"
+        );
+        assert!(
+            (strict.funding_rate_at(symbol, end).unwrap() - 0.032).abs() < 1e-12,
+            "未来可用的 funding 点不得被采用"
+        );
+        assert_eq!(
+            strict.open_interest_at(symbol, end).unwrap().value,
+            13.0,
+            "未来可用的 OI 点不得被采用"
+        );
+        assert_eq!(
+            strict.flow_point_at(symbol, end).unwrap().buy_volume,
+            4.0,
+            "未来可用的 flow 点不得被采用"
+        );
+        // 到达 available_at 之后恢复可用。
+        let later_window = strict.window(symbol, future_available, 10).unwrap();
+        assert_eq!(later_window.len(), 5);
+        assert!(strict.bar_at(symbol, end).is_none(), "事件自身时间点仍不可成交");
+        assert!((strict.funding_rate_at(symbol, future_available).unwrap() - 0.04).abs() < 1e-12);
+        assert_eq!(strict.open_interest_at(symbol, future_available).unwrap().value, 14.0);
+    }
 }

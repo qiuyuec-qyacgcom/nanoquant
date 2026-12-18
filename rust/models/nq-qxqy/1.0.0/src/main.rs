@@ -16,6 +16,7 @@ use nq_qxqy::evidence::EvidenceEngine;
 use nq_qxqy::market_state::{self, Fetcher, MarketCache, MarketConfig};
 use nq_qxqy::meta::MetaParams;
 use nq_qxqy::weights::Weights;
+use nq_qxqy::xs_rank::XsRankArtifact;
 
 /// 启动期失败：回写结构化错误后退出，由主服务决定回滚。
 fn fail(message: String) -> ! {
@@ -77,6 +78,15 @@ fn load_engine(params: &MetaParams, raw_params: BTreeMap<String, f64>) -> Eviden
     engine
 }
 
+fn load_xs_artifact(path: Option<PathBuf>) -> Option<Result<XsRankArtifact, ModelError>> {
+    let path = path?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    if !text.contains("nq-xs-rank-v1") {
+        return None;
+    }
+    Some(XsRankArtifact::load(&path))
+}
+
 fn load_weights(path: Option<PathBuf>) -> Option<Weights> {
     match path {
         Some(path) => match Weights::load(&path) {
@@ -136,13 +146,6 @@ fn main() {
             print_json(&state);
             return;
         }
-        let weights = match load_weights(option(&args, "--weights-file").map(PathBuf::from)) {
-            Some(weights) => weights,
-            None => {
-                eprintln!("--analyze 需要 --weights-file <path>");
-                std::process::exit(2);
-            }
-        };
         let raw_params = std::env::var("NQ_MODEL_PARAMS")
             .ok()
             .and_then(|raw| serde_json::from_str::<BTreeMap<String, f64>>(&raw).ok())
@@ -151,7 +154,28 @@ fn main() {
         let engine = load_engine(&params, raw_params);
         let btc = fetcher.fetch("BTCUSDT").ok();
         let frame = market_state::frame_from_state(&state, btc.as_ref());
-        match nq_qxqy::evaluate_frame_with_plugins(&frame, &params, Some(&weights), &engine) {
+        let weights_path = option(&args, "--weights-file").map(PathBuf::from);
+        let xs_artifact = match load_xs_artifact(weights_path.clone()) {
+            Some(Ok(artifact)) => Some(artifact),
+            Some(Err(error)) => {
+                eprintln!("评估失败: {}", error.message);
+                std::process::exit(1);
+            }
+            None => None,
+        };
+        let result = if let Some(artifact) = &xs_artifact {
+            nq_qxqy::xs_rank::evaluate_frame(&frame, artifact, &params)
+        } else {
+            let weights = match load_weights(weights_path) {
+                Some(weights) => weights,
+                None => {
+                    eprintln!("--analyze 需要 --weights-file <path>");
+                    std::process::exit(2);
+                }
+            };
+            nq_qxqy::evaluate_frame_with_plugins(&frame, &params, Some(&weights), &engine)
+        };
+        match result {
             Ok(batch) => print_json(&batch),
             Err(error) => {
                 eprintln!("评估失败: {}", error.message);
@@ -168,7 +192,17 @@ fn main() {
         .unwrap_or_default();
     let params = MetaParams::from_map(&raw_params);
     let engine = load_engine(&params, raw_params);
-    let weights = load_weights(option(&args, "--weights-file").map(PathBuf::from));
+    let weights_path = option(&args, "--weights-file").map(PathBuf::from);
+    let xs_artifact = match load_xs_artifact(weights_path.clone()) {
+        Some(Ok(artifact)) => Some(artifact),
+        Some(Err(error)) => fail(error.message),
+        None => None,
+    };
+    let weights = if xs_artifact.is_none() {
+        load_weights(weights_path)
+    } else {
+        None
+    };
 
     // 联网：后台刷新市场状态，评估前用缓存补齐帧里缺失的字段。
     let cache = Arc::new(MarketCache::new());
@@ -199,7 +233,12 @@ fn main() {
             let _ = sender.send(symbols);
             cache.apply(&mut frame, *max_age);
         }
-        match nq_qxqy::evaluate_frame_with_plugins(&frame, &params, weights.as_ref(), &engine) {
+        let result = if let Some(artifact) = &xs_artifact {
+            nq_qxqy::xs_rank::evaluate_frame(&frame, artifact, &params)
+        } else {
+            nq_qxqy::evaluate_frame_with_plugins(&frame, &params, weights.as_ref(), &engine)
+        };
+        match result {
             Ok(batch) => {
                 if write_frame(&mut output, &batch).is_err() {
                     break;

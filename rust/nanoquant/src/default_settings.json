@@ -43,7 +43,7 @@
     "strategy_low_profit_threshold": 0.0,
     "strategy_cooldown_minutes": 30,
     "min_notional_buffer": 1.05,
-    "max_trade_risk_pct": 0.0,
+    "max_trade_risk_pct": 1.0,
     "max_portfolio_risk_pct": 0.0,
     "max_daily_entries": 0,
     "min_expected_net_edge_bps": 0.0,
@@ -151,6 +151,9 @@
       "sleeve_weights": {},
       "sleeve_vol_scaling": true,
       "sleeve_vol_target_pct": 2.0,
+      "disabled_families": [
+        "breakout"
+      ],
       "family_regime_weights": {},
       "family_condition_weights": {},
       "calibration_enabled": true,

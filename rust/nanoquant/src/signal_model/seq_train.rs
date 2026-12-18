@@ -30,6 +30,8 @@ pub struct TrainRequest {
     /// 集成 TCN 数量；1 = 单模型，>1 时各成员用不同 dilation/种子并行训练。
     pub ensemble: usize,
     pub enforce_quality: bool,
+    /// 序列通道版本：1 = 原 K 线，2 = ASTRA JSON packet。
+    pub channel_version: u32,
     /// `--stage 2` 时读取的族权重目录（含 `families.bin` / `families.json`）。
     pub families_dir: Option<PathBuf>,
 }
@@ -105,13 +107,14 @@ pub fn run(db: &Db, request: &TrainRequest) -> Result<TrainOutcome, String> {
         end_ts: end,
         ..RunConfig::default()
     };
-    let data = seq_dataset::build(
+    let data = seq_dataset::build_with_channel_version(
         &dataset,
         &config,
         start,
         end,
         seq_dataset::LABEL_HORIZON_BARS,
         seq_dataset::LABEL_STOP_ATR,
+        request.channel_version,
     )?;
     let audit = data.audit();
     if request.audit_only {
@@ -564,12 +567,24 @@ pub struct ExportSummary {
 }
 
 /// 旁路文件（证据 / 计划标签）的导出选项。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ExportOptions {
+    /// 序列通道版本：1 = 原 K 线，2 = ASTRA JSON packet。
+    pub channel_version: u32,
     /// 写出 `evidence.bin` 与 `plan.bin`，`dataset.json` 升到 version 3。
     pub evidence: bool,
     /// 声明式插件文件；给出时始终校验（即使 `evidence=false`）。
     pub plugins: Option<PathBuf>,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            channel_version: nq_qxqy::seq::CHANNEL_VERSION,
+            evidence: false,
+            plugins: None,
+        }
+    }
 }
 
 /// 把序列/上下文/标签导出为二进制，供 GPU 训练器读取。
@@ -656,18 +671,27 @@ pub fn export_dataset(
         ..RunConfig::default()
     };
     let (data, side) = if options.evidence {
-        let (data, side) = seq_dataset::build_with_side(
+        let (data, side) = seq_dataset::build_with_side_and_channel_version(
             &dataset,
             &config,
             start,
             end,
             label_horizon,
             label_stop_atr,
+            options.channel_version,
         )?;
         (data, Some(side))
     } else {
         (
-            seq_dataset::build(&dataset, &config, start, end, label_horizon, label_stop_atr)?,
+            seq_dataset::build_with_channel_version(
+                &dataset,
+                &config,
+                start,
+                end,
+                label_horizon,
+                label_stop_atr,
+                options.channel_version,
+            )?,
             None,
         )
     };
@@ -794,7 +818,8 @@ pub fn export_dataset(
         "context_version": nq_qxqy::seq::CONTEXT_VERSION,
         "interval_ms": data.interval_ms,
         "seq_len": nq_qxqy::seq::SEQ_LEN,
-        "seq_channels": nq_qxqy::seq::CHANNEL_NAMES,
+        "channel_version": data.channel_version,
+        "seq_channels": nq_qxqy::seq::channel_names(data.channel_version),
         "context_features": nq_qxqy::seq::CONTEXT_NAMES,
         "label_stop_atr": label_stop_atr,
         "label_horizon_bars": data.label_horizon,
@@ -937,6 +962,7 @@ mod tests {
             seed: 42,
             ensemble: 1,
             enforce_quality: false,
+            channel_version: 1,
             families_dir: None,
         };
         let outcome = run(&db, &request).unwrap();
@@ -976,6 +1002,7 @@ mod tests {
             seed: 42,
             ensemble: 2,
             enforce_quality: false,
+            channel_version: 1,
             families_dir: None,
         };
         let outcome = run(&db, &request).unwrap();
@@ -1052,6 +1079,7 @@ mod tests {
             1.2,
             &out_dir,
             &ExportOptions {
+                channel_version: 1,
                 evidence: true,
                 plugins: None,
             },
@@ -1138,6 +1166,7 @@ mod tests {
             1.2,
             &out_dir,
             &ExportOptions {
+                channel_version: 1,
                 evidence: true,
                 plugins: None,
             },
@@ -1220,6 +1249,7 @@ mod tests {
             1.2,
             &out_dir,
             &ExportOptions {
+                channel_version: 1,
                 evidence: false,
                 plugins: Some(bad.clone()),
             },

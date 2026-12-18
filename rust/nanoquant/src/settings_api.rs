@@ -790,6 +790,26 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
             _ => return Err(format!("{key}: 必须是数字")),
         }
     }
+    if group == "strategy" {
+        if let Some(items) = object
+            .get("ensemble")
+            .and_then(|ensemble| ensemble.get("disabled_families"))
+        {
+            let items = items
+                .as_array()
+                .ok_or_else(|| "ensemble.disabled_families: 类型应为 array".to_string())?;
+            for item in items {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| "ensemble.disabled_families: 元素必须是字符串".to_string())?;
+                if crate::entry_strategies::StrategyFamily::from_name(name).is_none() {
+                    return Err(format!(
+                        "ensemble.disabled_families 含未知族: {name}（可选 momentum/breakout/mean_reversion/relative_value/carry/flow）"
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1644,5 +1664,26 @@ mod tests {
             "落库失败必须返回 500，不能用 expect 把请求打成 panic"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn strategy_ensemble_disabled_families_validates_known_family_names() {
+        assert!(validate(
+            "strategy",
+            &json!({"ensemble": {"disabled_families": ["breakout", "relative_value"]}})
+        )
+        .is_ok());
+        let err = validate(
+            "strategy",
+            &json!({"ensemble": {"disabled_families": ["combined"]}}),
+        )
+        .unwrap_err();
+        assert!(err.contains("未知族"), "{err}");
+        let err = validate(
+            "strategy",
+            &json!({"ensemble": {"disabled_families": "breakout"}}),
+        )
+        .unwrap_err();
+        assert!(err.contains("类型应为 array"), "{err}");
     }
 }

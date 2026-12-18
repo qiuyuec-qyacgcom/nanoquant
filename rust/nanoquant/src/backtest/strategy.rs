@@ -8,6 +8,7 @@ use nanoquant_model_sdk::{
     Action, FeatureFrame, MarketContext, Signal, SymbolFeatures,
 };
 use nq_qxqy::weights::Weights;
+use nq_qxqy::xs_rank::XsRankArtifact;
 
 use crate::backtest::data::{Bar, Dataset};
 use crate::backtest::RunConfig;
@@ -29,17 +30,15 @@ fn quote_volume_24h(bars: &[Bar]) -> Option<f64> {
 }
 
 fn flow_delta_at(dataset: &Dataset, symbol: &str, as_of: i64) -> Option<f64> {
-    let points = dataset.flow.get(symbol)?;
-    let end = points.partition_point(|point| point.ts <= as_of);
-    let point = points.get(end.checked_sub(1)?)?;
+    let point = dataset.flow_point_at(symbol, as_of)?;
     let total = point.buy_volume + point.sell_volume;
     (total > 0.0).then_some((point.buy_volume - point.sell_volume) / total)
 }
 
 fn funding_percentile_at(dataset: &Dataset, symbol: &str, as_of: i64) -> Option<f64> {
-    let points = dataset.funding.get(symbol)?;
+    let points = dataset.funding_points_at(symbol, as_of);
     // 与回测主路径、实盘共用同一套 8h 归一 + 固定 30 天时间窗口径。
-    crate::funding::percentile_30d(points, as_of, None)
+    crate::funding::percentile_30d(points.as_ref(), as_of, None)
 }
 
 fn return_since(bars: &[Bar], lookback: usize) -> Option<f64> {
@@ -190,7 +189,7 @@ pub(crate) fn build_frame(
     let mut returns_24h = BTreeMap::new();
     for symbol in &symbols_at {
         if let Some(window) = dataset.window(symbol, as_of, 60) {
-            if let Some(value) = return_since(window, 24) {
+            if let Some(value) = return_since(&window, 24) {
                 returns_24h.insert(symbol.clone(), value);
             }
         }
@@ -199,7 +198,7 @@ pub(crate) fn build_frame(
     let zscores = crate::signal_model::features::cross_section_zscore(&returns_24h);
     let btc_return = dataset
         .window("BTCUSDT", as_of, 60)
-        .and_then(|window| return_since(window, 24));
+        .and_then(|window| return_since(&window, 24));
 
     let mut symbols = Vec::new();
     for symbol in &symbols_at {
@@ -212,12 +211,12 @@ pub(crate) fn build_frame(
         let bars_4h = if config.model_weights_path.is_some() {
             dataset.window_4h(symbol, as_of, FOUR_HOUR_LOOKBACK)
         } else {
-            &[]
+            crate::backtest::data::BarWindow::Borrowed(&[])
         };
         let bars_1d = if config.model_weights_path.is_some() {
             dataset.window_1d(symbol, as_of, DAY_LOOKBACK)
         } else {
-            &[]
+            crate::backtest::data::BarWindow::Borrowed(&[])
         };
         let oi = dataset.open_interest_at(symbol, as_of);
         symbols.push(SymbolFeatures {
@@ -235,7 +234,7 @@ pub(crate) fn build_frame(
                 .filter(|value| value.is_finite()),
             taker_buy_sell_delta: flow_delta_at(dataset, symbol, as_of),
             spread_bps: Some(config.costs.spread_bps),
-            quote_volume_24h: quote_volume_24h(window),
+            quote_volume_24h: quote_volume_24h(&window),
             cross_section_rank: ranks.get(symbol).copied(),
             cross_section_zscore: zscores.get(symbol).copied(),
             ..Default::default()
@@ -282,7 +281,10 @@ pub(crate) fn model_signals_at(
 ) -> Result<BTreeMap<String, Signal>, String> {
     let params_key = serde_json::to_string(&config.model_params).unwrap_or_default();
     let weights_key = match config.model_weights_path.as_deref() {
-        Some(path) => load_weights(path)?.2,
+        Some(path) => match load_weights(path) {
+            Ok((_, _, fingerprint)) => fingerprint,
+            Err(_) => weights_fingerprint(path).unwrap_or_else(|_| path.to_string()),
+        },
         None => "-".to_string(),
     };
     let context_key = dataset
@@ -326,12 +328,25 @@ pub(crate) struct PreparedModel {
     weights: Option<Arc<Weights>>,
     meta: nq_qxqy::meta::MetaParams,
     engine: Option<nq_qxqy::evidence::EvidenceEngine>,
+    xs_rank: Option<Arc<XsRankArtifact>>,
 }
 
 pub(crate) fn prepare_model(config: &RunConfig) -> Result<PreparedModel, String> {
     let meta = nq_qxqy::meta::MetaParams::from_map(&config.model_params);
     match config.model_weights_path.as_deref() {
         Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| format!("读取权重文件失败 {path}: {error}"))?;
+            if text.contains("nq-xs-rank-v1") {
+                let artifact = XsRankArtifact::load(std::path::Path::new(path))
+                    .map_err(|error| error.to_string())?;
+                return Ok(PreparedModel {
+                    weights: None,
+                    meta,
+                    engine: None,
+                    xs_rank: Some(Arc::new(artifact)),
+                });
+            }
             let (weights, plugins, _fingerprint) = load_weights(path)?;
             // 证据引擎与插件声明只依赖权重与参数，整批构建一次，避免每个 as_of 轮次重复解析。
             let engine = if weights.evidence.is_some() {
@@ -355,12 +370,14 @@ pub(crate) fn prepare_model(config: &RunConfig) -> Result<PreparedModel, String>
                 weights: Some(weights),
                 meta,
                 engine,
+                xs_rank: None,
             })
         }
         None => Ok(PreparedModel {
             weights: None,
             meta,
             engine: None,
+            xs_rank: None,
         }),
     }
 }
@@ -374,6 +391,10 @@ impl PreparedModel {
     ) -> Result<nanoquant_model_sdk::SignalBatch, String> {
         if version != "nq-qxqy-1.0.0" {
             return Err(format!("回测不支持模型版本 {version}"));
+        }
+        if let Some(artifact) = self.xs_rank.as_deref() {
+            return nq_qxqy::xs_rank::evaluate_frame(frame, artifact, &self.meta)
+                .map_err(|error| error.to_string());
         }
         if let (Some(weights), Some(engine)) = (self.weights.as_deref(), self.engine.as_ref()) {
             if weights.evidence.is_some() {
@@ -605,7 +626,7 @@ mod tests {
         for sample in 0..samples {
             let label = if sample % 2 == 0 { 0 } else { 1 };
             for time in 0..SEQ_LEN {
-                channels[0].push([
+                channels[0].push(vec![
                     (time as f32 / SEQ_LEN as f32) * 0.1,
                     0.1,
                     0.05,
@@ -627,6 +648,8 @@ mod tests {
         let data = SeqDataset {
             symbols: vec!["BTCUSDT".into()],
             channels,
+            channel_version: nq_qxqy::seq::CHANNEL_VERSION,
+            channel_dim: SEQ_CHANNELS,
             contexts,
             labels,
             returns: Vec::new(),

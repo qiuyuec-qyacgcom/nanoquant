@@ -15,6 +15,9 @@ pub(crate) const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_candles
     low FLOAT NOT NULL,\
     close FLOAT NOT NULL,\
     volume FLOAT NOT NULL,\
+    source_ts INTEGER,\
+    received_at INTEGER,\
+    available_at INTEGER,\
     PRIMARY KEY(symbol, interval, close_time)\
 )";
 
@@ -25,6 +28,9 @@ pub(crate) const CREATE_FLOW_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_fl
     close_time INTEGER NOT NULL,\
     taker_buy_volume FLOAT NOT NULL,\
     taker_sell_volume FLOAT NOT NULL,\
+    source_ts INTEGER,\
+    received_at INTEGER,\
+    available_at INTEGER,\
     PRIMARY KEY(symbol, interval, close_time)\
 )";
 
@@ -38,12 +44,50 @@ pub(crate) const CREATE_METRICS_TABLE: &str = "CREATE TABLE IF NOT EXISTS market
     bid FLOAT NOT NULL,\
     ask FLOAT NOT NULL,\
     spread_bps FLOAT NOT NULL,\
+    source_ts INTEGER,\
+    received_at INTEGER,\
+    available_at INTEGER,\
     PRIMARY KEY(symbol, ts)\
 )";
+
+/// O8：为行情/资金费/OI/flow/信号表补齐事件时间语义列（旧库可空兼容）。
+pub(crate) fn ensure_time_columns(conn: &Connection) -> Result<(), String> {
+    for table in [
+        "market_candles",
+        "market_metrics",
+        "market_flow",
+        "funding_history",
+        "open_interest_history",
+        "signals",
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                params![table],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        if !exists {
+            continue;
+        }
+        for column in ["source_ts", "received_at", "available_at"] {
+            if crate::db::column_exists(conn, table, column) {
+                continue;
+            }
+            conn.execute_batch(&format!(
+                "ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" INTEGER"
+            ))
+            .map_err(|e| format!("补列 {table}.{column} 失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(CREATE_TABLE)
         .map_err(|e| format!("建表 market_candles 失败: {e}"))?;
+    ensure_time_columns(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS ix_market_candles_symbol_interval \
          ON market_candles(symbol, interval, close_time)",
@@ -56,6 +100,7 @@ pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
 pub(crate) fn ensure_flow_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(CREATE_FLOW_TABLE)
         .map_err(|e| format!("建表 market_flow 失败: {e}"))?;
+    ensure_time_columns(conn)?;
     Ok(())
 }
 
@@ -91,6 +136,7 @@ pub(crate) fn load_flow(
 pub(crate) fn ensure_metrics_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(CREATE_METRICS_TABLE)
         .map_err(|e| format!("建表 market_metrics 失败: {e}"))?;
+    ensure_time_columns(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS ix_market_metrics_symbol_ts \
          ON market_metrics(symbol, ts)",
@@ -106,15 +152,18 @@ pub(crate) fn upsert_metrics(
     ts_ms: i64,
 ) -> Result<usize, String> {
     ensure_metrics_table(conn)?;
+    let now_ms = crate::now_millis();
     let mut stmt = conn
         .prepare(
             "INSERT INTO market_metrics(symbol, ts, funding_rate, open_interest, \
-             open_interest_change_pct, bid, ask, spread_bps) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8) \
+             open_interest_change_pct, bid, ask, spread_bps, source_ts, received_at, available_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?2,?9,?9) \
              ON CONFLICT(symbol, ts) DO UPDATE SET \
                funding_rate=excluded.funding_rate, open_interest=excluded.open_interest, \
                open_interest_change_pct=excluded.open_interest_change_pct, \
-               bid=excluded.bid, ask=excluded.ask, spread_bps=excluded.spread_bps",
+               bid=excluded.bid, ask=excluded.ask, spread_bps=excluded.spread_bps, \
+               source_ts=excluded.source_ts, received_at=excluded.received_at, \
+               available_at=excluded.available_at",
         )
         .map_err(|e| format!("准备写入资金费快照失败: {e}"))?;
     for market in markets {
@@ -127,6 +176,7 @@ pub(crate) fn upsert_metrics(
             market.bid,
             market.ask,
             market.spread_bps,
+            now_ms,
         ])
         .map_err(|e| format!("写入 {} 资金费快照失败: {e}", market.symbol))?;
     }
@@ -172,6 +222,7 @@ pub(crate) fn upsert_candles(
 ) -> Result<usize, String> {
     // 幂等 DDL：测试夹具与迁移前的老库都不必额外改表结构。
     ensure_table(conn)?;
+    let now_ms = crate::now_millis();
     let mut last_stmt = conn
         .prepare(
             "SELECT COALESCE(MAX(close_time), 0) FROM market_candles \
@@ -180,11 +231,14 @@ pub(crate) fn upsert_candles(
         .map_err(|e| format!("准备读取行情水位失败: {e}"))?;
     let mut stmt = conn
         .prepare(
-            "INSERT INTO market_candles(symbol, interval, close_time, open, high, low, close, volume) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8) \
+            "INSERT INTO market_candles(symbol, interval, close_time, open, high, low, close, volume, \
+             source_ts, received_at, available_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?3,?9,?9) \
              ON CONFLICT(symbol, interval, close_time) DO UPDATE SET \
                open=excluded.open, high=excluded.high, low=excluded.low, \
-               close=excluded.close, volume=excluded.volume",
+               close=excluded.close, volume=excluded.volume, \
+               source_ts=excluded.source_ts, received_at=excluded.received_at, \
+               available_at=excluded.available_at",
         )
         .map_err(|e| format!("准备写入行情失败: {e}"))?;
     let mut written = 0usize;
@@ -206,6 +260,7 @@ pub(crate) fn upsert_candles(
                 candle.low,
                 candle.close,
                 candle.volume,
+                now_ms,
             ])
             .map_err(|e| format!("写入 {} 行情失败: {e}", market.symbol))?;
             written += 1;

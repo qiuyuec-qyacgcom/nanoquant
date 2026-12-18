@@ -46,11 +46,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "model-train",
-        "训练序列信号模型：--stage 1 --timeframe 4h --days 730 [--audit|--dry-run]",
+        "训练序列信号模型：--stage 1 --timeframe 4h --days 730 [--audit|--dry-run] [--json-kline|--channel-version 2]",
     ),
     (
         "model-export",
-        "导出 GPU 训练集：--days 1100 --end-days 90 --out <dir> [--symbols ...] [--plugins <json>] [--no-evidence]",
+        "导出 GPU 训练集：--days 1100 --end-days 90 --out <dir> [--symbols ...] [--json-kline|--channel-version 2] [--plugins <json>] [--no-evidence]",
     ),
     (
         "context-sync",
@@ -164,6 +164,10 @@ struct Options {
     dump: Option<String>,
     families: Option<String>,
     disable_families: Option<Vec<String>>,
+    /// 信号模型序列通道版本：1=原 K 线，2=ASTRA JSON packet。
+    channel_version: Option<u32>,
+    /// O8：启用 available_at 严格因果过滤（默认关，保持黄金基准不变）。
+    strict_available_at: bool,
     family_regime_weights_file: Option<String>,
     family_condition_weights_file: Option<String>,
     signal_snapshot: Option<String>,
@@ -183,6 +187,10 @@ struct Options {
     leverage: Option<f64>,
     /// 回测吃单费率（bps）；缺省用实盘默认 5。用于测 maker 挂单的费用敏感性。
     taker_bps: Option<f64>,
+    /// 回测滑点（bps，单边）；缺省用实盘默认 1。
+    slippage_bps: Option<f64>,
+    /// 回测点差（bps，往返计一个点差）；缺省用实盘默认 2。
+    spread_bps: Option<f64>,
     /// 随机入场孪生体运行次数；0 = 不跑。用于判断信号是否真的强过随机入场。
     random_entry_runs: Option<usize>,
     /// 随机入场孪生体的随机种子。
@@ -193,6 +201,8 @@ struct Options {
     max_hold_hours: Option<f64>,
     exit_threshold: Option<f64>,
     stop_pct: Option<f64>,
+    /// ATR 止损倍数（覆盖 risk.stop_distance_atr_mult；仅在 --stop-pct 0 时生效）。
+    stop_atr_mult: Option<f64>,
     tp_pct: Option<f64>,
     tp_rr: Option<f64>,
     max_stop_margin_loss_pct: Option<f64>,
@@ -235,7 +245,6 @@ struct Options {
     decile: Option<f64>,
     gross: Option<f64>,
     fee_bps: Option<f64>,
-    slippage_bps: Option<f64>,
     min_symbols: Option<usize>,
     reversal: bool,
     score_mode: Option<String>,
@@ -340,6 +349,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut max_hold_hours = None;
     let mut exit_threshold = None;
     let mut stop_pct = None;
+    let mut stop_atr_mult = None;
     let mut tp_pct = None;
     let mut tp_rr = None;
     let mut max_stop_margin_loss_pct = None;
@@ -380,6 +390,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut gross = None;
     let mut fee_bps = None;
     let mut slippage_bps = None;
+    let mut spread_bps = None;
     let mut min_symbols = None;
     let mut reversal = false;
     let mut score_mode = None;
@@ -437,6 +448,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
     let mut seed: Option<u64> = None;
     let mut families: Option<String> = None;
     let mut disable_families: Option<Vec<String>> = None;
+    let mut channel_version: Option<u32> = None;
+    let mut strict_available_at = false;
     let mut family_regime_weights_file = None;
     let mut family_condition_weights_file = None;
     let mut signal_snapshot = None;
@@ -619,6 +632,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
                 index += 1;
                 stop_pct = argv.get(index).and_then(|value| value.parse().ok());
             }
+            "--stop-atr-mult" => {
+                index += 1;
+                stop_atr_mult = argv.get(index).and_then(|value| value.parse().ok());
+            }
             "--tp-pct" => {
                 index += 1;
                 tp_pct = argv.get(index).and_then(|value| value.parse().ok());
@@ -770,6 +787,10 @@ fn parse(argv: &[String], config: &Config) -> Options {
             "--slippage-bps" => {
                 index += 1;
                 slippage_bps = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--spread-bps" => {
+                index += 1;
+                spread_bps = argv.get(index).and_then(|value| value.parse().ok());
             }
             "--min-symbols" => {
                 index += 1;
@@ -926,6 +947,12 @@ fn parse(argv: &[String], config: &Config) -> Options {
                         .collect()
                 });
             }
+            "--channel-version" => {
+                index += 1;
+                channel_version = argv.get(index).and_then(|value| value.parse().ok());
+            }
+            "--json-kline" => channel_version = Some(2),
+            "--strict-available-at" => strict_available_at = true,
             "--family-regime-weights-file" => {
                 index += 1;
                 family_regime_weights_file = argv.get(index).cloned();
@@ -1042,6 +1069,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
         margin_pct,
         leverage,
         taker_bps,
+        slippage_bps,
+        spread_bps,
         random_entry_runs,
         random_entry_seed,
         max_positions,
@@ -1050,6 +1079,7 @@ fn parse(argv: &[String], config: &Config) -> Options {
         max_hold_hours,
         exit_threshold,
         stop_pct,
+        stop_atr_mult,
         tp_pct,
         tp_rr,
         max_stop_margin_loss_pct,
@@ -1089,7 +1119,6 @@ fn parse(argv: &[String], config: &Config) -> Options {
         decile,
         gross,
         fee_bps,
-        slippage_bps,
         min_symbols,
         reversal,
         score_mode,
@@ -1158,6 +1187,8 @@ fn parse(argv: &[String], config: &Config) -> Options {
         dump,
         families,
         disable_families,
+        channel_version,
+        strict_available_at,
         family_regime_weights_file,
         family_condition_weights_file,
         signal_snapshot,
@@ -2490,6 +2521,7 @@ fn model_export_command(options: &Options) -> Result<(i32, Value), (i32, String)
             .unwrap_or(crate::signal_model::seq_dataset::LABEL_STOP_ATR),
         &out_dir,
         &crate::signal_model::seq_train::ExportOptions {
+            channel_version: options.channel_version.unwrap_or(1),
             evidence: !options.no_evidence,
             plugins: options.plugins.clone().map(PathBuf::from),
         },
@@ -2668,6 +2700,10 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
             .join("training")
             .join(format!("seq-{}", crate::now()))
     });
+    let channel_version = options.channel_version.unwrap_or(1);
+    if channel_version != 1 && channel_version != 2 {
+        return Err((2, format!("不支持的通道版本: {channel_version}（可选 1 原 K 线 / 2 JSON packet）")));
+    }
     let request = crate::signal_model::seq_train::TrainRequest {
         mode: options.mode.clone().unwrap_or_else(|| "live".to_string()),
         timeframe,
@@ -2683,6 +2719,7 @@ fn model_train_command(options: &Options, config: &Config) -> Result<(i32, Value
         seed: options.seed.unwrap_or(42),
         ensemble: options.ensemble.unwrap_or(1),
         enforce_quality: !options.force,
+        channel_version,
         families_dir: options.families.as_ref().map(std::path::PathBuf::from),
     };
     let outcome = crate::signal_model::seq_train::run(&db, &request).map_err(|error| (1, error))?;
@@ -2918,6 +2955,18 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         None => 1,
     };
     let bars = options.bars.unwrap_or(500).clamp(50, 5_000);
+    if let Some(names) = options.disable_families.as_deref() {
+        for name in names {
+            if crate::entry_strategies::StrategyFamily::from_name(name).is_none() {
+                return Err((
+                    2,
+                    format!(
+                        "不支持的策略族: {name}（可选 momentum/breakout/mean_reversion/relative_value/carry/flow）"
+                    ),
+                ));
+            }
+        }
+    }
     let symbols: Vec<String> =
         split_symbols(&options.symbols.clone().unwrap_or_else(|| "BTCUSDT".to_string()));
     if symbols.is_empty() {
@@ -2930,8 +2979,15 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     }
     let mut dataset = {
         let conn = db.lock();
-        crate::backtest::api::load_dataset(&conn, &symbols, &interval, start_ts, end_ts)
-            .map_err(|error| (1, error))?
+        crate::backtest::api::load_dataset_with_causality(
+            &conn,
+            &symbols,
+            &interval,
+            start_ts,
+            end_ts,
+            options.strict_available_at,
+        )
+        .map_err(|error| (1, error))?
     };
     crate::backtest::api::attach_context(&mut dataset, &db);
     if let Some(path) = options.universe_file.as_deref() {
@@ -3037,7 +3093,9 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         merge_json_object(&mut strategy_cfg, &patch);
     }
     let exit_model = crate::backtest::ExitModel {
-        stop_distance_atr_mult: risk_cfg["stop_distance_atr_mult"].as_f64().unwrap_or(0.0),
+        stop_distance_atr_mult: options.stop_atr_mult.unwrap_or_else(|| {
+            risk_cfg["stop_distance_atr_mult"].as_f64().unwrap_or(0.0)
+        }),
         take_profit_atr_mult: strategy_cfg["take_profit_atr_mult"].as_f64().unwrap_or(0.0),
         min_reward_risk_ratio: risk_cfg["min_reward_risk_ratio"].as_f64().unwrap_or(0.0),
         partial_tp_at_r: strategy_cfg["partial_tp_at_r"].as_f64().unwrap_or(0.0),
@@ -3058,10 +3116,18 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
             .unwrap_or(0.0),
     };
     let weights_meta = match options.weights.as_deref() {
-        Some(path) => Some(
-            nq_qxqy::weights::Weights::load(std::path::Path::new(path))
-                .map_err(|error| (2, format!("权重文件非法: {error}")))?,
-        ),
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|error| (2, format!("读取权重文件失败: {error}")))?;
+            if raw.contains("nq-xs-rank-v1") {
+                None
+            } else {
+                Some(
+                    nq_qxqy::weights::Weights::load(std::path::Path::new(path))
+                        .map_err(|error| (2, format!("权重文件非法: {error}")))?,
+                )
+            }
+        }
         None => None,
     };
     if let Some(weights) = &weights_meta {
@@ -3131,7 +3197,9 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         take_profit_pct: options.tp_pct.unwrap_or(0.0),
         take_profit_rr,
         max_stop_margin_loss_pct: options.max_stop_margin_loss_pct.unwrap_or(100.0),
-        max_trade_risk_pct: options.max_trade_risk_pct.unwrap_or(0.0),
+        max_trade_risk_pct: options.max_trade_risk_pct.unwrap_or_else(|| {
+            risk_cfg["max_trade_risk_pct"].as_f64().unwrap_or(0.0)
+        }),
         max_portfolio_risk_pct: options.max_portfolio_risk_pct.unwrap_or(0.0),
         max_daily_entries: options.max_daily_entries.unwrap_or(0),
         liquidation_risk: crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg),
@@ -3148,6 +3216,7 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
         meta_min_prob: options.meta_min_prob.unwrap_or(0.0),
         flat_size_alpha: options.flat_size_alpha.unwrap_or(0.0),
         disabled_families: options.disable_families.clone().unwrap_or_default(),
+        strict_available_at: options.strict_available_at,
         family_regime_weights,
         family_condition_weights,
         signal_snapshot_path: options.signal_snapshot.clone(),
@@ -3168,6 +3237,8 @@ fn backtest_command(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let config = crate::backtest::RunConfig {
         costs: crate::backtest::costs::Costs {
             taker_bps: options.taker_bps.unwrap_or(config.costs.taker_bps),
+            slippage_bps: options.slippage_bps.unwrap_or(config.costs.slippage_bps),
+            spread_bps: options.spread_bps.unwrap_or(config.costs.spread_bps),
             ..config.costs
         },
         ..config

@@ -425,6 +425,10 @@ pub fn record(
     ts: i64,
     rows: &[AuditSignal],
 ) -> Result<usize, String> {
+    let time_columns = crate::db::column_exists(tx, "signals", "source_ts")
+        && crate::db::column_exists(tx, "signals", "received_at")
+        && crate::db::column_exists(tx, "signals", "available_at");
+    let now_ms = crate::now_millis();
     let mut affected = 0usize;
     for row in rows {
         if row.symbol.trim().is_empty() {
@@ -570,6 +574,18 @@ pub fn record(
                 ],
             )
             .map_err(|error| format!("写入信号审计失败: {error}"))?;
+        }
+        if time_columns {
+            let id = if let Some((id, _)) = mergeable {
+                id
+            } else {
+                tx.last_insert_rowid()
+            };
+            tx.execute(
+                "UPDATE signals SET source_ts=?1, received_at=?2, available_at=?3 WHERE id=?4",
+                rusqlite::params![ts, now_ms, now_ms, id],
+            )
+            .map_err(|error| format!("写入信号时间语义失败: {error}"))?;
         }
         affected += 1;
     }

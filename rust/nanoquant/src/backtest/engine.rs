@@ -446,8 +446,19 @@ fn buy_and_hold_baseline(
         if end <= start {
             return None;
         }
-        let first = bars[start].close;
-        let last = bars[end - 1].close;
+        let (Some(first_bar), Some(last_bar)) = (
+            bars[start..end]
+                .iter()
+                .find(|bar| dataset.bar_available(symbol, bar.close_time, end_ts)),
+            bars[start..end]
+                .iter()
+                .rev()
+                .find(|bar| dataset.bar_available(symbol, bar.close_time, end_ts)),
+        ) else {
+            return None;
+        };
+        let first = first_bar.close;
+        let last = last_bar.close;
         (first.is_finite() && first > 0.0 && last.is_finite())
             .then_some((last / first - 1.0) * 100.0)
     };
@@ -579,14 +590,24 @@ fn funding_cost_estimate_at_entry(
         signal.horizon_bars,
         timeframe_ms,
     );
-    if let Some(points) = dataset.funding.get(&signal.symbol) {
+    let funding_points = dataset.funding_points_at(&signal.symbol, entry_ts);
+    if !funding_points.is_empty() {
+        let points: &[crate::backtest::data::FundingPoint] = funding_points.as_ref();
         let profile = crate::funding::slot_profile(points, entry_ts);
         let end = points.partition_point(|point| point.ts <= entry_ts);
-        let next_funding_time_ms = points.get(end).map(|point| point.ts).unwrap_or(0);
         let interval_ms = if points.is_empty() {
             crate::funding::EIGHT_HOUR_MS
         } else {
             crate::funding::interval_ms_at(points, end.min(points.len() - 1))
+        };
+        // 回测资金费历史只在回测区间内加载；若区间起点前没有历史，首个未来点
+        // 可能是几天后的边界点，不能当成下一次结算（否则跨槽估计为 0）。
+        // 未来点超出当前结算周期时退回按周期对齐推下一槽。
+        let raw_next = points.get(end).map(|point| point.ts).unwrap_or(0);
+        let next_funding_time_ms = if raw_next > entry_ts.saturating_add(interval_ms) {
+            0
+        } else {
+            raw_next
         };
         let fallback_slot_rate = if end > 0 {
             points[end - 1].rate
@@ -888,7 +909,7 @@ fn run_once(
                 .window(&entry.signal.symbol, entry.signal_ts, MODEL_ATR_PERIOD + 1)
                 .and_then(|bars| {
                     super::signal_path::atr_pct(
-                        bars,
+                        &bars,
                         bars.len().saturating_sub(1),
                         MODEL_ATR_PERIOD,
                     )
@@ -1923,17 +1944,16 @@ fn funding_between(
     }
     for position in positions.values() {
         let symbol = position.symbol.as_str();
-        let from_points = dataset
-            .funding
-            .get(symbol)
-            .map(|points| {
-                // 按 ts 升序（`validate` 已校验）：区间用两次二分夹出来，
-                // 不再每根 bar 从头扫整段资金费率历史。
-                let start = points.partition_point(|point| point.ts <= previous_ts);
-                let end = points.partition_point(|point| point.ts <= ts);
-                points[start..end].iter().map(|point| point.rate).sum::<f64>()
-            })
-            .unwrap_or(0.0);
+        let points = dataset.funding_points_at(symbol, ts);
+        let from_points = if points.is_empty() {
+            0.0
+        } else {
+            // 按 ts 升序（`validate` 已校验）：区间用两次二分夹出来，
+            // 不再每根 bar 从头扫整段资金费率历史。
+            let start = points.partition_point(|point| point.ts <= previous_ts);
+            let end = points.partition_point(|point| point.ts <= ts);
+            points[start..end].iter().map(|point| point.rate).sum::<f64>()
+        };
         let rate = if from_points != 0.0 {
             from_points
         } else {

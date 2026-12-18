@@ -1,7 +1,9 @@
 //! 回测数据集：多标的、多周期、资金费与历史 universe。
 //! 所有时间 UTC 毫秒；所有查询都只允许 `close_time <= as_of`。
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -115,6 +117,28 @@ impl std::fmt::Debug for ContextLoaderHandle {
     }
 }
 
+/// 可用 `available_at` 约束过滤后的 K 线窗口；非严格模式直接借用原切片，零分配。
+#[derive(Debug, Clone)]
+pub enum BarWindow<'a> {
+    Borrowed(&'a [Bar]),
+    Owned(Vec<Bar>),
+}
+
+impl Deref for BarWindow<'_> {
+    type Target = [Bar];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(slice) => slice,
+            Self::Owned(vec) => vec.as_slice(),
+        }
+    }
+}
+
+fn is_empty_map<K: Ord, V>(map: &BTreeMap<K, V>) -> bool {
+    map.is_empty()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dataset {
     pub meta: DatasetMeta,
@@ -129,6 +153,20 @@ pub struct Dataset {
     /// 主动买卖量；缺失时 flow 因子只保留盘口/点差相关部分。
     #[serde(default)]
     pub flow: BTreeMap<String, Vec<FlowPoint>>,
+    /// O8：严格因果模式下的 `available_at` 映射（symbol -> event_time -> available_at）。
+    /// 非严格模式为空且不参与序列化/哈希，保证默认黄金基准逐字节不变。
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub bar_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub bar_4h_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub bar_1d_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub funding_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub open_interest_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub flow_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
     /// as_of -> 可交易 universe；缺省时使用配置 symbols（会标注幸存者风险）。
     pub universe: BTreeMap<i64, Vec<String>>,
     /// 数据哈希缓存；信号缓存依赖它，避免每帧重新序列化整个 Dataset。
@@ -149,10 +187,34 @@ impl Dataset {
             funding: BTreeMap::new(),
             open_interest: BTreeMap::new(),
             flow: BTreeMap::new(),
+            bar_available_at: BTreeMap::new(),
+            bar_4h_available_at: BTreeMap::new(),
+            bar_1d_available_at: BTreeMap::new(),
+            funding_available_at: BTreeMap::new(),
+            open_interest_available_at: BTreeMap::new(),
+            flow_available_at: BTreeMap::new(),
             universe: BTreeMap::new(),
             hash_cache: OnceLock::new(),
             context_loader: None,
         }
+    }
+
+    pub fn with_availability(
+        mut self,
+        bar_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+        bar_4h_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+        bar_1d_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+        funding_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+        open_interest_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+        flow_available_at: BTreeMap<String, BTreeMap<i64, i64>>,
+    ) -> Self {
+        self.bar_available_at = bar_available_at;
+        self.bar_4h_available_at = bar_4h_available_at;
+        self.bar_1d_available_at = bar_1d_available_at;
+        self.funding_available_at = funding_available_at;
+        self.open_interest_available_at = open_interest_available_at;
+        self.flow_available_at = flow_available_at;
+        self
     }
 
 
@@ -283,26 +345,54 @@ impl Dataset {
         Ok(issues)
     }
 
-    /// 只返回 `close_time <= as_of` 的尾部窗口。
-    pub fn window(&self, symbol: &str, as_of: i64, lookback: usize) -> Option<&[Bar]> {
+    fn bar_available_ok(&self, symbol: &str, close_time: i64, as_of: i64) -> bool {
+        self.bar_available_at
+            .get(symbol)
+            .and_then(|map| map.get(&close_time))
+            .is_none_or(|available| *available <= as_of)
+    }
+
+    /// 严格因果模式下某根 K 线在 `as_of` 是否已可用；非严格模式恒为 true。
+    pub fn bar_available(&self, symbol: &str, close_time: i64, as_of: i64) -> bool {
+        self.bar_available_ok(symbol, close_time, as_of)
+    }
+
+    /// 只返回 `close_time <= as_of` 且 `available_at <= as_of` 的尾部窗口。
+    pub fn window(&self, symbol: &str, as_of: i64, lookback: usize) -> Option<BarWindow<'_>> {
         let bars = self.bars.get(symbol)?;
-        let end = bars.partition_point(|bar| bar.close_time <= as_of);
-        if end == 0 {
-            return None;
-        }
-        Some(&bars[end.saturating_sub(lookback.max(1))..end])
+        window_filtered(
+            bars,
+            self.bar_available_at.get(symbol),
+            as_of,
+            lookback,
+        )
     }
 
-    pub fn window_4h(&self, symbol: &str, as_of: i64, lookback: usize) -> &[Bar] {
-        window_or_empty(&self.bars_4h, symbol, as_of, lookback)
+    pub fn window_4h(&self, symbol: &str, as_of: i64, lookback: usize) -> BarWindow<'_> {
+        window_or_empty(
+            &self.bars_4h,
+            self.bar_4h_available_at.get(symbol),
+            symbol,
+            as_of,
+            lookback,
+        )
     }
 
-    pub fn window_1d(&self, symbol: &str, as_of: i64, lookback: usize) -> &[Bar] {
-        window_or_empty(&self.bars_1d, symbol, as_of, lookback)
+    pub fn window_1d(&self, symbol: &str, as_of: i64, lookback: usize) -> BarWindow<'_> {
+        window_or_empty(
+            &self.bars_1d,
+            self.bar_1d_available_at.get(symbol),
+            symbol,
+            as_of,
+            lookback,
+        )
     }
 
     pub fn bar_at(&self, symbol: &str, close_time: i64) -> Option<&Bar> {
         let bars = self.bars.get(symbol)?;
+        if !self.bar_available_ok(symbol, close_time, close_time) {
+            return None;
+        }
         // K 线按 close_time 严格递增（`validate` 已校验），二分查找而不是线性扫描：
         // 回测每根 bar 都要按持仓查一次，线性扫描是 O(历史长度)。
         bars.binary_search_by_key(&close_time, |bar| bar.close_time)
@@ -323,17 +413,127 @@ impl Dataset {
         // 按 ts 升序（`validate` 已校验）：二分找最后一个 ts <= as_of。
         // 原来的 `iter().rev().find()` 每帧每标的从头扫，回测整体是 O(N²)。
         let index = points.partition_point(|point| point.ts <= as_of);
-        index
-            .checked_sub(1)
-            .map(|index| funding_rate_8h(points, index))
+        let map = self.funding_available_at.get(symbol);
+        match map {
+            None => index
+                .checked_sub(1)
+                .map(|index| funding_rate_8h(points, index)),
+            Some(map) => {
+                for index in (0..index).rev() {
+                    if map.get(&points[index].ts).is_none_or(|a| *a <= as_of) {
+                        return Some(funding_rate_8h(points, index));
+                    }
+                }
+                None
+            }
+        }
     }
 
-    /// `as_of` 之前最近一条持仓量快照。
+    /// `as_of` 之前最近一条已可用的持仓量快照。
     pub fn open_interest_at(&self, symbol: &str, as_of: i64) -> Option<&OiPoint> {
         let points = self.open_interest.get(symbol)?;
-        // 同 funding：二分而不是反向线性扫描。
         let index = points.partition_point(|point| point.ts <= as_of);
-        index.checked_sub(1).map(|index| &points[index])
+        let map = self.open_interest_available_at.get(symbol);
+        match map {
+            None => index.checked_sub(1).map(|index| &points[index]),
+            Some(map) => {
+                for index in (0..index).rev() {
+                    if map.get(&points[index].ts).is_none_or(|a| *a <= as_of) {
+                        return Some(&points[index]);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// 严格因果模式下过滤 `available_at > as_of` 的资金费点；非严格模式零拷贝借用。
+    pub fn funding_points_at(&self, symbol: &str, as_of: i64) -> Cow<'_, [FundingPoint]> {
+        let Some(points) = self.funding.get(symbol) else {
+            return Cow::Borrowed(&[]);
+        };
+        let Some(map) = self.funding_available_at.get(symbol) else {
+            return Cow::Borrowed(points.as_slice());
+        };
+        let mut filtered = Vec::with_capacity(points.len());
+        for point in points {
+            if map.get(&point.ts).is_none_or(|a| *a <= as_of) {
+                filtered.push(point.clone());
+            }
+        }
+        if filtered.len() == points.len() {
+            Cow::Borrowed(points.as_slice())
+        } else {
+            Cow::Owned(filtered)
+        }
+    }
+
+    pub fn open_interest_points_at(&self, symbol: &str, as_of: i64) -> Cow<'_, [OiPoint]> {
+        let Some(points) = self.open_interest.get(symbol) else {
+            return Cow::Borrowed(&[]);
+        };
+        let Some(map) = self.open_interest_available_at.get(symbol) else {
+            return Cow::Borrowed(points.as_slice());
+        };
+        let mut filtered = Vec::with_capacity(points.len());
+        for point in points {
+            if map.get(&point.ts).is_none_or(|a| *a <= as_of) {
+                filtered.push(point.clone());
+            }
+        }
+        if filtered.len() == points.len() {
+            Cow::Borrowed(points.as_slice())
+        } else {
+            Cow::Owned(filtered)
+        }
+    }
+
+    /// `as_of` 之前最近一条已可用的 flow 点。
+    pub fn flow_point_at(&self, symbol: &str, as_of: i64) -> Option<&FlowPoint> {
+        let points = self.flow.get(symbol)?;
+        let index = points.partition_point(|point| point.ts <= as_of);
+        if index == 0 {
+            return None;
+        }
+        let map = self.flow_available_at.get(symbol);
+        match map {
+            None => Some(&points[index - 1]),
+            Some(map) => {
+                for index in (0..index).rev() {
+                    if map.get(&points[index].ts).is_none_or(|a| *a <= as_of) {
+                        return Some(&points[index]);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// 最近 `limit` 条已可用的 flow 点（按时间升序返回引用）。
+    pub fn flow_recent(&self, symbol: &str, as_of: i64, limit: usize) -> Vec<&FlowPoint> {
+        let Some(points) = self.flow.get(symbol) else {
+            return Vec::new();
+        };
+        let end = points.partition_point(|point| point.ts <= as_of);
+        if end == 0 {
+            return Vec::new();
+        }
+        let map = self.flow_available_at.get(symbol);
+        let mut out: Vec<&FlowPoint> = Vec::with_capacity(limit.min(end));
+        for index in (0..end).rev() {
+            let available = map.is_none_or(|map| {
+                map.get(&points[index].ts)
+                    .is_none_or(|a| *a <= as_of)
+            });
+            if available {
+                out.push(&points[index]);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// 合并后的时间轴（范围内所有 close_time）。
@@ -379,20 +579,57 @@ impl Dataset {
     }
 }
 
+fn window_filtered<'a>(
+    bars: &'a [Bar],
+    availability: Option<&BTreeMap<i64, i64>>,
+    as_of: i64,
+    lookback: usize,
+) -> Option<BarWindow<'a>> {
+    let end = bars.partition_point(|bar| bar.close_time <= as_of);
+    if end == 0 {
+        return None;
+    }
+    let take = lookback.max(1);
+    let Some(map) = availability else {
+        return Some(BarWindow::Borrowed(&bars[end.saturating_sub(take)..end]));
+    };
+    let mut indices = Vec::with_capacity(take);
+    for index in (0..end).rev() {
+        if map
+            .get(&bars[index].close_time)
+            .is_none_or(|available| *available <= as_of)
+        {
+            indices.push(index);
+            if indices.len() >= take {
+                break;
+            }
+        }
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    indices.reverse();
+    let first = indices[0];
+    let last = *indices.last().unwrap();
+    if last - first + 1 == indices.len() {
+        Some(BarWindow::Borrowed(&bars[first..=last]))
+    } else {
+        let owned: Vec<Bar> = indices.iter().map(|&index| bars[index].clone()).collect();
+        Some(BarWindow::Owned(owned))
+    }
+}
+
 fn window_or_empty<'a>(
     map: &'a BTreeMap<String, Vec<Bar>>,
+    availability: Option<&BTreeMap<i64, i64>>,
     symbol: &str,
     as_of: i64,
     lookback: usize,
-) -> &'a [Bar] {
+) -> BarWindow<'a> {
     let Some(bars) = map.get(symbol) else {
-        return &[];
+        return BarWindow::Borrowed(&[]);
     };
-    let end = bars.partition_point(|bar| bar.close_time <= as_of);
-    if end == 0 {
-        return &[];
-    }
-    &bars[end.saturating_sub(lookback.max(1))..end]
+    window_filtered(bars, availability, as_of, lookback).unwrap_or(BarWindow::Borrowed(&[]))
 }
 
 #[cfg(test)]
@@ -486,5 +723,66 @@ mod tests {
         let a = dataset();
         let b = dataset();
         assert_eq!(a.hash(), b.hash());
+    }
+
+    #[test]
+    fn future_available_events_are_blocked_until_available_at() {
+        let mut data = dataset();
+        data.funding.insert(
+            "BTCUSDT".to_string(),
+            vec![
+                FundingPoint { ts: 1_000, rate: 0.01 },
+                FundingPoint { ts: 2_000, rate: 0.02 },
+            ],
+        );
+        data.open_interest.insert(
+            "BTCUSDT".to_string(),
+            vec![
+                OiPoint { ts: 1_000, value: 10.0, change_pct: 0.0 },
+                OiPoint { ts: 2_000, value: 20.0, change_pct: 1.0 },
+            ],
+        );
+        data.flow.insert(
+            "BTCUSDT".to_string(),
+            vec![
+                FlowPoint { ts: 1_000, buy_volume: 1.0, sell_volume: 1.0 },
+                FlowPoint { ts: 2_000, buy_volume: 9.0, sell_volume: 1.0 },
+            ],
+        );
+        // 1000 可用；2000 的事件实际到 5000 才可用。
+        data = data.with_availability(
+            BTreeMap::from([(
+                "BTCUSDT".to_string(),
+                BTreeMap::from([(1_000, 1_000), (2_000, 5_000), (3_000, 3_000)]),
+            )]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([(
+                "BTCUSDT".to_string(),
+                BTreeMap::from([(1_000, 1_000), (2_000, 5_000)]),
+            )]),
+            BTreeMap::from([(
+                "BTCUSDT".to_string(),
+                BTreeMap::from([(1_000, 1_000), (2_000, 5_000)]),
+            )]),
+            BTreeMap::from([(
+                "BTCUSDT".to_string(),
+                BTreeMap::from([(1_000, 1_000), (2_000, 5_000)]),
+            )]),
+        );
+        // as_of=3000：2000 的 bar/funding/OI/flow 尚未可用，必须被拦截。
+        let window = data.window("BTCUSDT", 3_000, 10).unwrap();
+        assert_eq!(window.len(), 2);
+        assert_eq!(window.iter().map(|b| b.close_time).collect::<Vec<_>>(), vec![1_000, 3_000]);
+        assert!(data.bar_at("BTCUSDT", 2_000).is_none());
+        assert!((data.funding_rate_at("BTCUSDT", 3_000).unwrap() - 0.08).abs() < 1e-12);
+        assert_eq!(data.open_interest_at("BTCUSDT", 3_000).unwrap().value, 10.0);
+        assert_eq!(data.flow_point_at("BTCUSDT", 3_000).unwrap().buy_volume, 1.0);
+        // as_of=5000：晚到事件可用后应恢复（行为可解释，而非永久静默）。
+        let window = data.window("BTCUSDT", 5_000, 10).unwrap();
+        assert_eq!(window.len(), 3);
+        assert!((data.funding_rate_at("BTCUSDT", 5_000).unwrap() - 0.16).abs() < 1e-12);
+        assert_eq!(data.open_interest_at("BTCUSDT", 5_000).unwrap().value, 20.0);
+        assert_eq!(data.flow_point_at("BTCUSDT", 5_000).unwrap().buy_volume, 9.0);
     }
 }

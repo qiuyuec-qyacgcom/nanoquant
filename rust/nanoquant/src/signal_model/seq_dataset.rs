@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use nanoquant_model_sdk::{
     Bar as SdkBar, FeatureFrame, MarketContext, SymbolFeatures, MARKET_EXTRAS_KEY,
 };
-use nq_qxqy::seq::{self, CONTEXT_FEATURES, SEQ_CHANNELS, SEQ_LEN};
+use nq_qxqy::seq::{self, CONTEXT_FEATURES, SEQ_LEN};
 use nq_qxqy::timeframe::scale_horizon_bars;
 
 use crate::backtest::data::{Bar, Dataset};
@@ -32,7 +32,10 @@ pub struct SampleIndex {
 #[derive(Debug, Clone)]
 pub struct SeqDataset {
     pub symbols: Vec<String>,
-    pub channels: Vec<Vec<[f32; SEQ_CHANNELS]>>,
+    /// 每标的逐 bar 的动态通道；v1 为 7 维，v2 JSON packet 为 63 维。
+    pub channels: Vec<Vec<Vec<f32>>>,
+    pub channel_version: u32,
+    pub channel_dim: usize,
     pub contexts: Vec<Vec<[f32; CONTEXT_FEATURES]>>,
     pub labels: Vec<Vec<Option<u8>>>,
     /// 前向收益标签（ATR 单位，带符号）；与 `labels` 同形，缺失为 `None`。
@@ -366,7 +369,7 @@ struct SymbolWork {
     symbol: String,
     bars: Vec<Bar>,
     sdk: Vec<SdkBar>,
-    channels: Vec<[f32; SEQ_CHANNELS]>,
+    channels: Vec<Vec<f32>>,
     contexts: Vec<[f32; CONTEXT_FEATURES]>,
     labels: Vec<Option<u8>>,
     returns: Vec<Option<f32>>,
@@ -381,23 +384,60 @@ pub fn build(
     label_horizon: i64,
     label_stop_atr: f64,
 ) -> Result<SeqDataset, String> {
-    build_inner(dataset, config, start_ts, end_ts, label_horizon, label_stop_atr, false)
-        .map(|(data, _)| data)
+    build_with_channel_version(
+        dataset,
+        config,
+        start_ts,
+        end_ts,
+        label_horizon,
+        label_stop_atr,
+        nq_qxqy::seq::CHANNEL_VERSION,
+    )
 }
 
-/// 与 `build` 产出完全相同的 `SeqDataset`，并额外返回旁路文件需要的 K 线与逐 bar 原始上下文。
-///
-/// 只有导出旁路文件时才调用；训练路径仍走 `build`，不多算截面广度/波动名次，也不保留额外内存。
-pub fn build_with_side(
+/// 指定通道版本构建训练集；v2 使用 ASTRA JSON packet 特征。
+pub fn build_with_channel_version(
     dataset: &Dataset,
     config: &RunConfig,
     start_ts: i64,
     end_ts: i64,
     label_horizon: i64,
     label_stop_atr: f64,
+    channel_version: u32,
+) -> Result<SeqDataset, String> {
+    build_inner(
+        dataset,
+        config,
+        start_ts,
+        end_ts,
+        label_horizon,
+        label_stop_atr,
+        false,
+        channel_version,
+    )
+    .map(|(data, _)| data)
+}
+
+/// 指定通道版本的旁路构建；v2 使用 ASTRA JSON packet 特征。
+pub fn build_with_side_and_channel_version(
+    dataset: &Dataset,
+    config: &RunConfig,
+    start_ts: i64,
+    end_ts: i64,
+    label_horizon: i64,
+    label_stop_atr: f64,
+    channel_version: u32,
 ) -> Result<(SeqDataset, SideInputs), String> {
-    let (data, side) =
-        build_inner(dataset, config, start_ts, end_ts, label_horizon, label_stop_atr, true)?;
+    let (data, side) = build_inner(
+        dataset,
+        config,
+        start_ts,
+        end_ts,
+        label_horizon,
+        label_stop_atr,
+        true,
+        channel_version,
+    )?;
     let side = side.ok_or_else(|| "旁路输入未生成".to_string())?;
     Ok((data, side))
 }
@@ -433,9 +473,16 @@ fn build_inner(
     label_horizon: i64,
     label_stop_atr: f64,
     with_side: bool,
+    channel_version: u32,
 ) -> Result<(SeqDataset, Option<SideInputs>), String> {
+    if channel_version != nq_qxqy::seq::CHANNEL_VERSION
+        && channel_version != nq_qxqy::json::JSON_CHANNEL_VERSION
+    {
+        return Err(format!("不支持的通道版本: {channel_version}"));
+    }
     let interval_ms = crate::history::interval_ms(&config.timeframe)
         .ok_or_else(|| format!("未知周期: {}", config.timeframe))?;
+    let channel_count = seq::channel_count(channel_version);
     let horizon = scale_horizon_bars(label_horizon.max(1), interval_ms).max(1) as usize;
     let bars_24h = ((24 * 3_600_000) / interval_ms.max(1)).max(1) as usize;
 
@@ -464,10 +511,17 @@ fn build_inner(
             continue;
         }
         let sdk: Vec<SdkBar> = bars.iter().map(sdk_bar).collect();
-        let mut channels = Vec::with_capacity(sdk.len());
-        for index in 0..sdk.len() {
-            channels.push(seq::channel_at(&sdk, index).unwrap_or([f32::NAN; SEQ_CHANNELS]));
-        }
+        let channels: Vec<Vec<f32>> = if channel_version == nq_qxqy::json::JSON_CHANNEL_VERSION {
+            nq_qxqy::json::json_channels(&sdk)
+        } else {
+            (0..sdk.len())
+                .map(|index| {
+                    seq::channel_at(&sdk, index)
+                        .map(|row| row.to_vec())
+                        .unwrap_or_else(|| vec![f32::NAN; nq_qxqy::seq::SEQ_CHANNELS])
+                })
+                .collect()
+        };
         works.push(SymbolWork {
             symbol: symbol.clone(),
             bars: bars.clone(),
@@ -736,6 +790,8 @@ fn build_inner(
         SeqDataset {
             symbols,
             channels,
+            channel_version,
+            channel_dim: channel_count,
             contexts,
             labels,
             returns,
@@ -751,7 +807,7 @@ impl SeqDataset {
     pub fn sample(
         &self,
         index: SampleIndex,
-    ) -> (&[[f32; SEQ_CHANNELS]], &[f32; CONTEXT_FEATURES], u8) {
+    ) -> (&[Vec<f32>], &[f32; CONTEXT_FEATURES], u8) {
         let start = index.end + 1 - SEQ_LEN;
         let window = &self.channels[index.symbol][start..=index.end];
         let context = &self.contexts[index.symbol][index.end];
@@ -813,9 +869,9 @@ impl SeqDataset {
     }
 
     pub fn norm_stats(&self) -> NormStats {
-        let mut seq_sum = [0.0f64; SEQ_CHANNELS];
-        let mut seq_sq = [0.0f64; SEQ_CHANNELS];
-        let mut seq_count = [0usize; SEQ_CHANNELS];
+        let mut seq_sum = vec![0.0f64; self.channel_dim];
+        let mut seq_sq = vec![0.0f64; self.channel_dim];
+        let mut seq_count = vec![0usize; self.channel_dim];
         let mut context_sum = [0.0f64; CONTEXT_FEATURES];
         let mut context_sq = [0.0f64; CONTEXT_FEATURES];
         let mut context_count = [0usize; CONTEXT_FEATURES];
@@ -842,9 +898,9 @@ impl SeqDataset {
             }
         }
 
-        let mut seq_mean = vec![0.0f32; SEQ_CHANNELS];
-        let mut seq_std = vec![1.0f32; SEQ_CHANNELS];
-        for feature in 0..SEQ_CHANNELS {
+        let mut seq_mean = vec![0.0f32; self.channel_dim];
+        let mut seq_std = vec![1.0f32; self.channel_dim];
+        for feature in 0..self.channel_dim {
             if seq_count[feature] > 0 {
                 let mean = seq_sum[feature] / seq_count[feature] as f64;
                 let variance = (seq_sq[feature] / seq_count[feature] as f64 - mean * mean).max(0.0);

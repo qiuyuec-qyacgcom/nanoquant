@@ -212,7 +212,8 @@ pub fn backtest_cascade(
         return None;
     }
     let oi_change = {
-        let points = dataset.open_interest.get(symbol)?;
+        let points = dataset.open_interest_points_at(symbol, as_of);
+        let points = points.as_ref();
         let end = points.partition_point(|point| point.ts <= as_of);
         if end == 0 {
             None

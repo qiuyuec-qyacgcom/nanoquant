@@ -164,12 +164,12 @@ where
 /// 序列与上下文嵌入；有集成成员时对成员嵌入取平均。
 fn embeddings(
     weights: &Weights,
-    sequence_input: &[[f32; seq::SEQ_CHANNELS]],
+    sequence_input: &[Vec<f32>],
     context_input: &[f32],
 ) -> (Vec<f32>, Vec<f32>) {
     if weights.members.is_empty() {
         return (
-            tcn::encoder_forward(sequence_input, &weights.encoder),
+            tcn::encoder_forward_dynamic(sequence_input, &weights.encoder),
             tcn::mlp_forward(context_input, &weights.context_mlp),
         );
     }
@@ -178,7 +178,7 @@ fn embeddings(
     for member in &weights.members {
         for (slot, value) in seq_sum
             .iter_mut()
-            .zip(tcn::encoder_forward(sequence_input, &member.encoder))
+            .zip(tcn::encoder_forward_dynamic(sequence_input, &member.encoder))
         {
             *slot += value;
         }
@@ -333,11 +333,11 @@ fn process_symbol(
             symbol.symbol, interval, weights.interval_ms
         )));
     }
-    let Some(raw_sequence) = seq::sequence_from_bars(&symbol.candles_1h) else {
+    let Some(raw_sequence) = seq::sequence_for_channel_version(&symbol.candles_1h, weights.channel_version) else {
         return Ok(None);
     };
     let context = seq::context_from_features(symbol, &frame.market, weights.context_version);
-    let sequence_input = tcn::normalize_seq(&raw_sequence, &weights.norm);
+    let sequence_input = tcn::normalize_seq_dynamic(&raw_sequence, &weights.norm);
     let context_input = tcn::normalize_context(&context, &weights.norm);
     let (seq_embedding, ctx_embedding) = embeddings(weights, &sequence_input, &context_input);
 
@@ -373,14 +373,27 @@ fn process_symbol(
     let p_down = probabilities[1] as f64;
     let p_flat = probabilities[2] as f64;
     let threshold = weights.threshold as f64;
-    let action = if p_up >= threshold && p_up > p_down {
-        Action::Long
+    let (action, probability) = if weights.class_calibration().is_some() {
+        let directional = p_up + p_down;
+        if directional <= 0.0 || !directional.is_finite() {
+            return Ok(None);
+        }
+        let rel_up = p_up / directional;
+        let rel_down = p_down / directional;
+        if rel_up >= threshold && rel_up > rel_down {
+            (Action::Long, rel_up)
+        } else if rel_down >= threshold && rel_down > rel_up {
+            (Action::Short, rel_down)
+        } else {
+            return Ok(None);
+        }
+    } else if p_up >= threshold && p_up > p_down {
+        (Action::Long, p_up)
     } else if p_down >= threshold && p_down > p_up {
-        Action::Short
+        (Action::Short, p_down)
     } else {
         return Ok(None);
     };
-    let probability = if action == Action::Long { p_up } else { p_down };
     let close = symbol.candles_1h.last().map(|bar| bar.close).unwrap_or(0.0);
     let atr = indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
     if close <= 0.0 || !atr.is_finite() || atr <= 0.0 {

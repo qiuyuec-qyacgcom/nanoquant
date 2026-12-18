@@ -39,6 +39,36 @@ pub const CHANNEL_NAMES: [&str; SEQ_CHANNELS] = [
     "log_quote_volume",
 ];
 
+/// 按通道版本返回通道数；v2 为 ASTRA JSON packet 特征。
+pub fn channel_count(version: u32) -> usize {
+    if version == crate::json::JSON_CHANNEL_VERSION {
+        crate::json::JSON_CHANNELS
+    } else {
+        SEQ_CHANNELS
+    }
+}
+
+/// 按通道版本返回通道名；未知版本按 v1 处理，由权重校验负责拒绝。
+pub fn channel_names(version: u32) -> Vec<&'static str> {
+    if version == crate::json::JSON_CHANNEL_VERSION {
+        crate::json::JSON_CHANNEL_NAMES.to_vec()
+    } else {
+        CHANNEL_NAMES.to_vec()
+    }
+}
+
+/// 按通道版本取最近 `SEQ_LEN` 根的序列；v1 保持原固定数组实现，v2 使用 JSON packet。
+pub fn sequence_for_channel_version(
+    bars: &[Bar],
+    version: u32,
+) -> Option<Vec<Vec<f32>>> {
+    if version == crate::json::JSON_CHANNEL_VERSION {
+        crate::json::json_sequence_from_bars(bars, SEQ_LEN)
+    } else {
+        sequence_from_bars(bars).map(|rows| rows.into_iter().map(|row| row.to_vec()).collect())
+    }
+}
+
 pub const CONTEXT_NAMES_V1: [&str; CONTEXT_FEATURES_V1] = [
     "funding_rate",
     "oi_change_pct",

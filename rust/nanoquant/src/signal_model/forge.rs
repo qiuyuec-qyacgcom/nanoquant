@@ -1002,7 +1002,7 @@ pub(crate) async fn run_candidate_gate(
     symbols: &[String],
     timeframe_override: Option<&str>,
 ) -> GateDecision {
-    let (dataset, baseline_cfg, candidate_cfg) = {
+    let (mut dataset, baseline_cfg, candidate_cfg) = {
         let Ok(conn) = db.conn.lock() else {
             return GateDecision::Skip("数据库锁不可用".into());
         };
@@ -1039,10 +1039,7 @@ pub(crate) async fn run_candidate_gate(
         let start = end.saturating_sub(90 * 86_400_000);
         let dataset =
             match crate::backtest::api::load_dataset(&conn, &symbols, &timeframe, start, end) {
-                Ok(mut dataset) => {
-                    crate::backtest::api::attach_context(&mut dataset, db);
-                    dataset
-                }
+                Ok(dataset) => dataset,
                 Err(error) => return GateDecision::Skip(format!("回测数据不可用: {error}")),
             };
         let horizon_bars = candidate_weights
@@ -1077,6 +1074,8 @@ pub(crate) async fn run_candidate_gate(
             candidate_weights.map(|path| path.to_string_lossy().to_string());
         (dataset, baseline_cfg, candidate_cfg)
     };
+    // attach_context 会再次获取 db.conn 锁；必须在上面 conn guard 释放后再调用，否则自锁。
+    crate::backtest::api::attach_context(&mut dataset, db);
     let result = tokio::task::spawn_blocking(move || {
         let baseline_result = crate::backtest::engine::run(&dataset, &baseline_cfg)?;
         let candidate_result = crate::backtest::engine::run(&dataset, &candidate_cfg)?;

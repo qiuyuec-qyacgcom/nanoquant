@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use nanoquant_model_sdk::{Action, Signal};
 use serde_json::Value;
 
-use crate::backtest::data::{Bar, Dataset, FlowPoint};
+use crate::backtest::data::{Bar, Dataset};
 use crate::backtest::{EntryMode, RunConfig};
 use crate::entry_strategies::{
     dedup_by_family_owned, evaluate, EnsembleConfig, FactorSignal, FlowInput, MarketContextInput,
@@ -214,7 +214,17 @@ fn build_prepared(dataset: &Dataset, config: &RunConfig) -> Prepared {
             continue;
         };
         let start = bars.partition_point(|bar| bar.close_time < warmup_start);
-        let one_h: Vec<CandleSnapshot> = bars[start..].iter().map(snapshot).collect();
+        let availability = dataset.bar_available_at.get(symbol);
+        let one_h: Vec<CandleSnapshot> = bars[start..]
+            .iter()
+            .filter(|bar| {
+                availability.is_none_or(|map| {
+                    map.get(&bar.close_time)
+                        .is_none_or(|available| *available <= bar.close_time)
+                })
+            })
+            .map(snapshot)
+            .collect();
         if one_h.is_empty() {
             continue;
         }
@@ -306,16 +316,11 @@ fn oi_state(points: &[crate::backtest::data::OiPoint], as_of: i64) -> (f64, Opti
 }
 
 pub(crate) fn flow_input(dataset: &Dataset, symbol: &str, as_of: i64, price: f64) -> (FlowInput, Option<f64>) {
-    let Some(points) = dataset.flow.get(symbol) else {
-        return (FlowInput::default(), None);
-    };
-    let end = points.partition_point(|point: &FlowPoint| point.ts <= as_of);
-    if end == 0 {
+    let recent = dataset.flow_recent(symbol, as_of, 24);
+    if recent.is_empty() {
         return (FlowInput::default(), None);
     }
-    let start = end.saturating_sub(24);
-    let recent = &points[start..end];
-    let last = &recent[recent.len() - 1];
+    let last = *recent.last().unwrap();
     let total = last.buy_volume + last.sell_volume;
     let taker_delta = (total > 0.0).then_some((last.buy_volume - last.sell_volume) / total);
     let cvd_usd = recent
@@ -365,16 +370,14 @@ fn correlation_with_btc(
     btc_returns: Option<&[f64]>,
 ) -> Option<f64> {
     let btc = btc_returns?;
-    let candles = dataset.bars.get(symbol)?;
-    let end = candles.partition_point(|bar| bar.close_time <= as_of);
-    if end < 2 {
+    let window = dataset.window(symbol, as_of, 49)?;
+    if window.len() < 2 {
         return None;
     }
-    let start = end.saturating_sub(49);
-    let mut returns = Vec::with_capacity(end.saturating_sub(start).saturating_sub(1));
-    for index in start + 1..end {
-        let previous = candles[index - 1].close;
-        let current = candles[index].close;
+    let mut returns = Vec::with_capacity(window.len().saturating_sub(1));
+    for index in 1..window.len() {
+        let previous = window[index - 1].close;
+        let current = window[index].close;
         if previous > 0.0 && current > 0.0 {
             returns.push((current / previous).ln());
         }
@@ -667,8 +670,9 @@ fn prepare_round(
     let momentum_zscores = crate::signal_model::features::cross_section_zscore(&momentum_raw);
     let mut funding_rates_raw: BTreeMap<String, f64> = BTreeMap::new();
     for symbol in &active_symbols {
-        if let Some(points) = dataset.funding.get(symbol) {
-            let (rate, _) = funding_state(points, as_of);
+        let points = dataset.funding_points_at(symbol, as_of);
+        if !points.is_empty() {
+            let (rate, _) = funding_state(points.as_ref(), as_of);
             if let Some(rate) = rate.filter(|value| value.is_finite()) {
                 funding_rates_raw.insert(symbol.clone(), rate);
             }
@@ -706,16 +710,22 @@ fn prepare_round(
             })
             .unwrap_or(&[]);
         let (_, _, range_pos_24h, prior_24h_trend_pct) = range_and_trend(slice, 24);
-        let (funding_rate, funding_percentile) = dataset
-            .funding
-            .get(symbol)
-            .map(|points| funding_state(points, as_of))
-            .unwrap_or((None, None));
-        let (oi_change_pct, oi_change_4h_pct) = dataset
-            .open_interest
-            .get(symbol)
-            .map(|points| oi_state(points, as_of))
-            .unwrap_or((0.0, None));
+        let (funding_rate, funding_percentile) = {
+            let points = dataset.funding_points_at(symbol, as_of);
+            if points.is_empty() {
+                (None, None)
+            } else {
+                funding_state(points.as_ref(), as_of)
+            }
+        };
+        let (oi_change_pct, oi_change_4h_pct) = {
+            let points = dataset.open_interest_points_at(symbol, as_of);
+            if points.is_empty() {
+                (0.0, None)
+            } else {
+                oi_state(points.as_ref(), as_of)
+            }
+        };
         let (flow, taker_ratio) = flow_input(dataset, symbol, as_of, price);
         let model = model_signals.get(symbol);
         let model_view = model.and_then(model_input);
@@ -823,6 +833,28 @@ fn prepare_round(
         });
     }
     Ok(RoundWork { symbols })
+}
+
+/// 信号预期持有窗口：回测显式配置了慢速持有（>1 天）时按其取，
+/// 否则沿用 4h 默认。X2 资金费预估以此为跨槽窗口，避免慢速策略被按 4h 低估。
+/// 阈值 24h 只影响慢速研究配置，保持日内容默认配置与黄金基准逐字节不变。
+fn configured_signal_horizon(config: &RunConfig) -> (i64, i64) {
+    let step_ms = crate::history::interval_ms(&config.timeframe).unwrap_or(3_600_000);
+    let mut minutes: Option<i64> = None;
+    if config.max_hold_bars > 24 {
+        let value = (config.max_hold_bars as i64)
+            .saturating_mul(step_ms.max(1))
+            / 60_000;
+        minutes = Some(minutes.map_or(value, |current: i64| current.min(value)));
+    }
+    if config.exit.max_hold_hours > 24.0 {
+        let value = (config.exit.max_hold_hours * 60.0).round() as i64;
+        minutes = Some(minutes.map_or(value, |current: i64| current.min(value)));
+    }
+    match minutes {
+        Some(value) => (config.max_hold_bars as i64, value),
+        None => (4, 240),
+    }
 }
 
 /// 校准与门禁：校准器按「轮次 → 标的」累积样本，有顺序依赖，必须串行。
@@ -948,6 +980,7 @@ fn finish_round(
                 factor_scores.push(("veto.model_p_flat".to_string(), p_flat));
             }
         }
+        let (horizon_bars, max_hold_minutes) = configured_signal_horizon(config);
         out.insert(
             symbol.clone(),
             Signal {
@@ -955,8 +988,8 @@ fn finish_round(
                 action,
                 score: winner.score.clamp(0.0, 1.0),
                 expected_edge_bps: (winner.score * work.atr_pct * 60.0).max(1.0),
-                horizon_bars: 4,
-                max_hold_minutes: 240,
+                horizon_bars,
+                max_hold_minutes,
                 direction_probs: [0.0; 3],
                 direction_strength: 0,
                 stop_atr_band: [2.0, 2.0],
@@ -1005,6 +1038,19 @@ mod tests {
         assert_eq!(out[0].close, 103.5);
         assert!((out[0].volume - 4.0).abs() < 1e-9);
         assert_eq!(out[1].close_time, bars[7].close_time);
+    }
+
+    #[test]
+    fn configured_signal_horizon_matches_explicit_hold_and_defaults_to_4h() {
+        let mut config = RunConfig::default();
+        assert_eq!(configured_signal_horizon(&config), (4, 240));
+        config.max_hold_bars = 8;
+        config.exit.max_hold_hours = 12.0;
+        assert_eq!(configured_signal_horizon(&config), (4, 240));
+        config.max_hold_bars = 336;
+        assert_eq!(configured_signal_horizon(&config), (336, 336 * 60));
+        config.exit.max_hold_hours = 48.0;
+        assert_eq!(configured_signal_horizon(&config), (336, 48 * 60));
     }
 
     #[test]

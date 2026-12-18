@@ -5,8 +5,7 @@
 use std::collections::BTreeMap;
 
 use nq_qxqy::seq::{
-    CHANNEL_NAMES, CHANNEL_VERSION, CONTEXT_FEATURES, CONTEXT_NAMES, CONTEXT_VERSION, SEQ_CHANNELS,
-    SEQ_LEN,
+    channel_names, CONTEXT_FEATURES, CONTEXT_NAMES, CONTEXT_VERSION, SEQ_LEN,
 };
 use nq_qxqy::weights::{
     Conv1dWeights, EncoderWeights, EnsembleMember, GateWeights, HeadWeights, LabelSpec, MlpWeights,
@@ -338,11 +337,12 @@ pub(crate) struct TrainableModel {
     /// 第二期族头（T7b）；与 `head` 共享同一个编码器与 head_input。
     heads: Vec<DenseLayer>,
     hidden: usize,
+    channel_version: u32,
 }
 
 impl TrainableModel {
-    fn new(config: &TrainConfig, rng: &mut Rng) -> Self {
-        let conv_in = ConvLayer::new(SEQ_CHANNELS, config.hidden, 1, 1, rng);
+    fn new(config: &TrainConfig, channel_version: u32, channel_dim: usize, rng: &mut Rng) -> Self {
+        let conv_in = ConvLayer::new(channel_dim, config.hidden, 1, 1, rng);
         let blocks = config
             .dilations
             .iter()
@@ -362,6 +362,7 @@ impl TrainableModel {
             head,
             heads,
             hidden: config.hidden,
+            channel_version,
         }
     }
 
@@ -574,13 +575,13 @@ impl TrainableModel {
         };
         let weights = Weights {
             format: WEIGHTS_FORMAT.into(),
-            channel_version: CHANNEL_VERSION,
+            channel_version: self.channel_version,
             context_version: CONTEXT_VERSION,
             // Rust 训练器只产出旧路径权重；统一路径的证据分支由 GPU 训练器导出。
             evidence: None,
             interval_ms,
             seq_len: SEQ_LEN,
-            seq_channels: CHANNEL_NAMES
+            seq_channels: channel_names(self.channel_version)
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect(),
@@ -710,14 +711,14 @@ fn softmax(logits: &[f64]) -> Vec<f64> {
 }
 
 fn normalize_sample(
-    window: &[[f32; SEQ_CHANNELS]],
+    window: &[Vec<f32>],
     context: &[f32; CONTEXT_FEATURES],
     norm: &NormStats,
 ) -> (Vec<Vec<f64>>, Vec<f64>) {
     let mut seq = Vec::with_capacity(window.len());
     for row in window {
-        let mut out = vec![0.0; SEQ_CHANNELS];
-        for feature in 0..SEQ_CHANNELS {
+        let mut out = vec![0.0; row.len()];
+        for feature in 0..row.len() {
             let value = if row[feature].is_finite() {
                 row[feature]
             } else {
@@ -963,7 +964,12 @@ pub fn train(dataset: &SeqDataset, config: &TrainConfig) -> Result<Trained, Stri
     }
     let norm = dataset.norm_stats();
     let mut rng = Rng::new(config.seed);
-    let mut model = TrainableModel::new(config, &mut rng);
+    let mut model = TrainableModel::new(
+        config,
+        dataset.channel_version,
+        dataset.channel_dim,
+        &mut rng,
+    );
     let (train_indices, val_indices) = split_indices(dataset, config.val_ratio);
     let weights = class_weights(dataset, &train_indices);
 
@@ -1447,7 +1453,12 @@ pub fn train_families(
     }
     let norm = dataset.norm_stats();
     let mut rng = Rng::new(config.seed);
-    let mut model = TrainableModel::new(config, &mut rng);
+    let mut model = TrainableModel::new(
+        config,
+        dataset.channel_version,
+        dataset.channel_dim,
+        &mut rng,
+    );
     let (train_indices, val_indices) = split_indices(dataset, config.val_ratio);
     let class_weights = class_weights(dataset, &train_indices);
 
@@ -1596,7 +1607,7 @@ mod tests {
         (0..time)
             .map(|t| {
                 let value = t as f64 / time as f64;
-                vec![value; SEQ_CHANNELS]
+                vec![value; nq_qxqy::seq::SEQ_CHANNELS]
             })
             .collect()
     }
@@ -1609,7 +1620,12 @@ mod tests {
     #[test]
     fn gradients_match_finite_difference() {
         let mut rng = Rng::new(11);
-        let model = TrainableModel::new(&tiny_config(), &mut rng);
+        let model = TrainableModel::new(
+            &tiny_config(),
+            nq_qxqy::seq::CHANNEL_VERSION,
+            nq_qxqy::seq::SEQ_CHANNELS,
+            &mut rng,
+        );
         let window = sample_window(6);
         let context = vec![0.2; CONTEXT_FEATURES];
         let cache = model.forward(&window, &context);
@@ -1674,7 +1690,7 @@ mod tests {
         for index in 0..samples {
             let label = if index % 2 == 0 { 0 } else { 1 };
             for time in 0..SEQ_LEN {
-                channels[0].push([
+                channels[0].push(vec![
                     (time as f32 / SEQ_LEN as f32) * 0.1,
                     0.1,
                     0.05,
@@ -1696,6 +1712,8 @@ mod tests {
         SeqDataset {
             symbols: vec!["BTCUSDT".into()],
             channels,
+            channel_version: nq_qxqy::seq::CHANNEL_VERSION,
+            channel_dim: nq_qxqy::seq::SEQ_CHANNELS,
             contexts,
             labels,
             returns: Vec::new(),
@@ -1794,14 +1812,14 @@ mod tests {
         let dataset = synthetic_dataset(40);
         let trained = train(&dataset, &tiny_config()).unwrap();
         let weights = trained.to_weights(0.6).unwrap();
-        assert_eq!(weights.channel_version, CHANNEL_VERSION);
+        assert_eq!(weights.channel_version, nq_qxqy::seq::CHANNEL_VERSION);
         assert_eq!(weights.context_version, CONTEXT_VERSION);
         assert_eq!(weights.label.interval_ms, 3_600_000);
     }
 
     #[test]
     fn channel_names_are_stable() {
-        assert_eq!(CHANNEL_NAMES.len(), SEQ_CHANNELS);
+        assert_eq!(nq_qxqy::seq::CHANNEL_NAMES.len(), nq_qxqy::seq::SEQ_CHANNELS);
         let _ = BTreeMap::<String, usize>::new();
     }
 }
