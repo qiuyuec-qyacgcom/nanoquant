@@ -30,3 +30,4 @@ pub mod seq_train;
 pub mod tcn_train;
 pub mod universe;
 pub mod weights_install;
+pub mod xs_extras;

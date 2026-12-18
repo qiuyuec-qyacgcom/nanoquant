@@ -832,6 +832,25 @@ fn prepare_round(
             snapshot_row,
         });
     }
+    // Second pass for the 169-dim xs-rank model: expose the already-evaluated 12 entry-strategy
+    // scores/sides as snapshot features in FeatureFrame.extras, then re-score model signals.
+    let mut snap_extras = crate::signal_model::extras::FrameExtras::new();
+    for work in &symbols {
+        for signal in &work.signals {
+            let name = signal.strategy.name();
+            if name == "nq_qxqy" { continue; }
+            snap_extras.set_symbol(&work.symbol, &format!("xs_snap_sc_{name}"), Some(signal.score));
+            let code = match signal.side { "long" => 1.0, "short" => -1.0, _ => 0.0 };
+            snap_extras.set_symbol(&work.symbol, &format!("xs_snap_sd_{name}"), Some(code));
+        }
+    }
+    if !snap_extras.is_empty() {
+        if let Ok(model_signals2) = crate::backtest::strategy::model_signals_with_extras(dataset, config, as_of, model, Some(&snap_extras)) {
+            for work in &mut symbols {
+                work.model = model_signals2.get(&work.symbol).cloned();
+            }
+        }
+    }
     Ok(RoundWork { symbols })
 }
 

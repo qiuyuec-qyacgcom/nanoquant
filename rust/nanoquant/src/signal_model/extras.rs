@@ -259,6 +259,7 @@ pub struct ExtrasStats {
 /// 采集失败退化为缺失；没有任何可写内容时不改动帧。
 pub fn apply_live_extras(
     conn: &rusqlite::Connection,
+    mode: &str,
     strategy: &serde_json::Value,
     timeframe: &str,
     markets: &[MarketSnapshot],
@@ -290,6 +291,7 @@ pub fn apply_live_extras(
     if !extras.is_empty() {
         extras.apply(frame);
     }
+    crate::signal_model::xs_extras::apply_live(conn, mode, frame, markets, as_of_ms);
     stats
 }
 
@@ -481,7 +483,7 @@ CREATE TABLE news_messages(id INTEGER PRIMARY KEY, ts INTEGER, title TEXT,      
         });
         let conn = db.conn.lock().unwrap();
         let mut frame = frame();
-        let stats = apply_live_extras(&conn, &strategy, "1h", &markets, now, &mut frame);
+        let stats = apply_live_extras(&conn, "live", &strategy, "1h", &markets, now, &mut frame);
         assert!(frame.validate().is_ok());
         assert!(stats.market_keys >= 2, "{stats:?}");
         assert_eq!(stats.symbols, 1);

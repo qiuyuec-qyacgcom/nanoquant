@@ -19,6 +19,7 @@ pub mod tcn;
 pub mod timeframe;
 pub mod unified;
 pub mod weights;
+pub mod xs_features;
 pub mod xs_rank;
 
 use nanoquant_model_sdk::{Action, FeatureFrame, ModelError, Signal, SignalBatch, SignalModel};

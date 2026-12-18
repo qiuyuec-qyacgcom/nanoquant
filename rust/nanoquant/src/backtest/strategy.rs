@@ -268,6 +268,13 @@ pub(crate) fn build_frame(
             extras.apply(&mut frame);
         }
     }
+    crate::signal_model::xs_extras::apply_replay(
+        &mut frame,
+        &symbols_at,
+        &dataset.funding,
+        &dataset.open_interest,
+        &dataset.flow,
+    );
     frame
         .validate()
         .map_err(|error| format!("回测特征帧非法: {error}"))?;
@@ -384,7 +391,7 @@ pub(crate) fn prepare_model(config: &RunConfig) -> Result<PreparedModel, String>
 
 impl PreparedModel {
     /// 使用批次级预解析资源评估一帧；证据路径走单线程内部评估，避免与回测外层并行嵌套。
-    fn evaluate_frame(
+    pub(crate) fn evaluate_frame(
         &self,
         version: &str,
         frame: &nanoquant_model_sdk::FeatureFrame,
@@ -435,9 +442,22 @@ pub(crate) fn model_signals_with(
     as_of: i64,
     model: &PreparedModel,
 ) -> Result<BTreeMap<String, Signal>, String> {
-    let Some(frame) = build_frame(dataset, config, as_of)? else {
+    model_signals_with_extras(dataset, config, as_of, model, None)
+}
+
+pub(crate) fn model_signals_with_extras(
+    dataset: &Dataset,
+    config: &RunConfig,
+    as_of: i64,
+    model: &PreparedModel,
+    extra_extras: Option<&crate::signal_model::extras::FrameExtras>,
+) -> Result<BTreeMap<String, Signal>, String> {
+    let Some(mut frame) = build_frame(dataset, config, as_of)? else {
         return Ok(BTreeMap::new());
     };
+    if let Some(extras) = extra_extras {
+        extras.apply(&mut frame);
+    }
     let batch = model
         .evaluate_frame(&config.model_version, &frame)
         .map_err(|error| format!("NQ-QXQY 回测失败: {error}"))?;
@@ -563,7 +583,8 @@ mod tests {
 
         // 没有读取器：与旧行为一致，扩展输入为空。
         let plain = build_frame(&dataset, &config, as_of).unwrap().unwrap();
-        assert!(plain.extras.is_empty());
+        assert!(!plain.extras.contains_key(nanoquant_model_sdk::MARKET_EXTRAS_KEY));
+        assert!(plain.extras.get("BTCUSDT").is_none_or(|m| m.keys().all(|k| k.starts_with("xs_"))));
         assert!(plain.footprints.is_empty());
 
         let mut extras = crate::signal_model::extras::FrameExtras::new();

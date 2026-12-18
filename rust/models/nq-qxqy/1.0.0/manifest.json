@@ -2,7 +2,7 @@
   "model_name": "nq-qxqy",
   "version": "1.0.0",
   "sdk_version": "1.2.0",
-  "description": "NQ 横截面 rank 信号模型（nq-xs-rank-v1，77 维 JSON+context）",
+  "description": "NQ ??? rank ?????nq-xs-rank-v1?169 ??JSON+context+metrics+MTF+funding+rank+spot+?????",
   "entrypoint": "nq-signal-model",
   "dependencies": [
     "nanoquant-model-sdk",
@@ -17,7 +17,7 @@
   },
   "weights": {
     "file": "weights.json",
-    "sha256": "2b43ff09c5807b21fce7952144c2245ce9b857fd93f458d542f5bdb0a3656892",
+    "sha256": "baad9dc52818fbc86c99eccacbefd5076b2a72743c99c65f3b8d290dcc0cb0c1",
     "format": "nq-xs-rank-v1"
   }
 }

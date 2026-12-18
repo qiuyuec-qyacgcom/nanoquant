@@ -8880,6 +8880,7 @@ impl EngineRuntime {
         if let Ok(conn) = self.db.conn.lock() {
             let stats = crate::signal_model::extras::apply_live_extras(
                 &conn,
+                mode,
                 &strategy,
                 &timeframe,
                 &snapshot.markets,

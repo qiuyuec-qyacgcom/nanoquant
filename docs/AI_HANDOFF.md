@@ -443,7 +443,31 @@ nanoquant ops model-input --db F:/nq-bench/bench_ext.db --interval 1h \
 - 已通过：模型 crate 83 passed；主 crate 1262 passed / 2 ignored；`ops backtest --weights rust/models/nq-qxqy/1.0.0/weights.json` 实测运行成功（20 标的 2026_90：1223 笔，nq_qxqy 胜出 1006 笔）。
 - 使用方式：把 `weights.json` 作为 `--weights` 传入即可（模型进程/回测均自动分流到 xs-rank 推理）；未开启真实资金引擎。
 
+### 6.31 方向准确率重训：BCE + 类别加权 + 阈值校准（2026-12-17，GPU）
+- 改动（`xs_long_horizon_v2_gpu.py` 新增 `--direction-target --bce --class-weighted --threshold-calibrate`）：
+  - 标签=逐时点 beta 残差收益中位数方向（涨/跌各半）；损失=带类别权重的 BCEWithLogits；早停按方向准确率；测试按逐时点预测中位阈值校准（类别平衡）。
+  - 637 标的、H=24、17 折时间 walk-forward + 17 折跨标的 holdout。
+- 结果（`data/backtest/model_integration/xs_direction_bce_637.json`）：
+  - 时间 walk-forward：base+metrics+MTF 准确率 **53.03%**（std 1.33%，17/17 折>50%，min 50.49%，long 52.80% / short 53.25%）；base+metrics 52.87%；base_json 52.55%；metrics+MTF 52.50%。
+  - 跨标的 holdout：base+metrics **52.91%**（16/17 折>50%），base+metrics+MTF **52.83%**（17/17 折>50%，min 50.06%），metrics+MTF 52.64%。
+- 对比：此前 MSE/无校准版本仅 49.76%~51.21%；BCE+类别加权+阈值校准提升到约 **52.8%~53.0%**，稳定性明显改善。注意：分类目标下多空净收益未同步转正（q20 净约 −2~−9bps），方向准确率模型尚未写回部署权重。
+
+### 6.32 高置信度选择性预测（2026-12-17，GPU）
+- 按每个时点 `|prob - 阈值|` 取置信度前 50% / 前 25% 样本评估方向准确率（637 标的、H=24、BCE+类别加权+阈值校准）：
+  - base+metrics+MTF：整体 53.00%，**前 50% 置信度 54.73%**，**前 25% 置信度 56.49%**。
+  - base+metrics：整体 52.85%，前 50% 54.41%，前 25% 56.09%。
+  - metrics+MTF only：整体 52.49%，前 50% 54.18%，前 25% 56.26%。
+  - base_json：整体 52.53%，前 50% 54.02%，前 25% 54.96%。
+- 结论：通过高置信度筛选（覆盖率 25%）方向准确率可达 **56.5%**（覆盖率 50% 时 54.7%）；整体仍 53%，准确率提升以减少预测覆盖率为代价。结果在 `xs_direction_selective_637.json`。
+
 ---
+
+### 6.33 169? xs-rank ???2026-12-18??? 1.0.0?
+- `weights.json` ?? 169 ??json63+context14+metrics19+MTF8+funding4+rank31+spot6+snapshot24?`rank_frac=0.125`?????? 12.5% ???sha256 `baad9dc52818fbc86c99eccacbefd5076b2a72743c99c65f3b8d290dcc0cb0c1`?
+- ???`xs_features.rs` 169 ????`xs_rank.rs` ?? 77/169 ??????val_ic=0.1071?holdout ??? 53.23%??25%??? 57.96%??????? 56%?
+- ???`signal_model/xs_extras.rs` ? `xs_metric_*`/`xs_funding_*`/`xs_spot_*`/`xs_snap_*`???? `NQ_XS_CSV_ROOT`??? `data/backtest/independent_data`?? metrics/spot CSV ??????? SQLite ? `context_history`???? mode 6h ?????????`runtime_replay::prepare_round` ??????? snapshot24?
+- ???????? CSV ??? spot?top_count_ratio ? top_position ???CSV ?????????????????/?????
+- ????? crate 86 passed?? crate 1263 passed / 2 ignored?20 ???? smoke ???
 
 ## 7. 建议的下一步（按优先级）
 

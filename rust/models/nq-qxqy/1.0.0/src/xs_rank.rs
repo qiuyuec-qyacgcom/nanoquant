@@ -1,9 +1,9 @@
-﻿//! 横截面 rank 信号模型（nq-xs-rank-v1）本地接入。
+//! Cross-sectional rank signal model (nq-xs-rank-v1), generic 77/169-dim loader.
 
 use nanoquant_model_sdk::{Action, FeatureFrame, ModelError, Signal, SignalBatch};
 use serde::Deserialize;
 
-use crate::{meta, seq, MODEL_VERSION};
+use crate::{meta, seq, xs_features, MODEL_VERSION};
 
 const JSON_CHANNEL_VERSION: u32 = 2;
 const CONTEXT_VERSION: u32 = 2;
@@ -23,6 +23,8 @@ pub struct MlPSeed {
 pub struct XsRankArtifact {
     pub format: String,
     pub feature_dim: usize,
+    #[serde(default)]
+    pub feature_names: serde_json::Value,
     pub x_mean: Vec<f32>,
     pub x_std: Vec<f32>,
     pub ridge_beta: Vec<f32>,
@@ -42,9 +44,9 @@ pub fn is_xs_rank_file(path: &std::path::Path) -> bool {
 impl XsRankArtifact {
     pub fn load(path: &std::path::Path) -> Result<Self, ModelError> {
         let text = std::fs::read_to_string(path)
-            .map_err(|error| ModelError::internal(format!("读取权重文件失败: {error}")))?;
+            .map_err(|error| ModelError::internal(format!("read weights failed: {error}")))?;
         let artifact: Self = serde_json::from_str(&text)
-            .map_err(|error| ModelError::invalid_output(format!("xs-rank 权重 JSON 非法: {error}")))?;
+            .map_err(|error| ModelError::invalid_output(format!("xs-rank weights JSON invalid: {error}")))?;
         artifact.validate()?;
         Ok(artifact)
     }
@@ -52,21 +54,43 @@ impl XsRankArtifact {
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.format != "nq-xs-rank-v1" {
             return Err(ModelError::invalid_output(format!(
-                "xs-rank 格式不支持: {}",
-                self.format
+                "xs-rank unsupported format: {}", self.format
             )));
         }
-        if self.feature_dim != 77 {
-            return Err(ModelError::invalid_output("xs-rank feature_dim 必须为 77".to_string()));
+        let d = self.feature_dim;
+        if d != 77 && d != xs_features::FEATURE_DIM_169 {
+            return Err(ModelError::invalid_output("xs-rank feature_dim must be 77 or 169".to_string()));
         }
-        if self.x_mean.len() != 77 || self.x_std.len() != 77 {
-            return Err(ModelError::invalid_output("xs-rank 归一化长度非法".to_string()));
+        if self.x_mean.len() != d || self.x_std.len() != d {
+            return Err(ModelError::invalid_output("xs-rank normalization length invalid".to_string()));
         }
-        if self.ridge_beta.len() != 78 || self.mlp_seeds.is_empty() {
-            return Err(ModelError::invalid_output("xs-rank 线性/MLP 权重长度非法".to_string()));
+        if self.ridge_beta.len() != d + 1 || self.mlp_seeds.is_empty() {
+            return Err(ModelError::invalid_output("xs-rank ridge/MLP weight length invalid".to_string()));
+        }
+        for seed in &self.mlp_seeds {
+            if seed.w0.len() != self.mlp_hidden * d
+                || seed.b0.len() != self.mlp_hidden
+                || seed.w1.len() != (self.mlp_hidden / 2) * self.mlp_hidden
+                || seed.b1.len() != self.mlp_hidden / 2
+                || seed.w2.len() != self.mlp_hidden / 2
+                || seed.b2.len() != 1
+            {
+                return Err(ModelError::invalid_output("xs-rank MLP seed shape invalid".to_string()));
+            }
+        }
+        if d == xs_features::FEATURE_DIM_169 {
+            if let Some(names) = self.feature_names.as_array() {
+                let expected = xs_features::expected_names();
+                let got: Vec<String> = names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                if got != expected {
+                    return Err(ModelError::invalid_output("xs-rank 169 feature_names invalid".to_string()));
+                }
+            } else {
+                return Err(ModelError::invalid_output("xs-rank 169 requires feature_names array".to_string()));
+            }
         }
         if self.rank_frac <= 0.0 || self.rank_frac >= 0.5 {
-            return Err(ModelError::invalid_output("xs-rank rank_frac 非法".to_string()));
+            return Err(ModelError::invalid_output("xs-rank rank_frac invalid".to_string()));
         }
         Ok(())
     }
@@ -98,18 +122,29 @@ impl XsRankArtifact {
     }
 
     fn predict_one(&self, x: &[f32]) -> f32 {
+        let d = self.feature_dim;
         let mut mlp_sum = 0.0f32;
         for seed in &self.mlp_seeds {
             let raw = self.mlp_forward(seed, x);
             mlp_sum += raw / seed.scale.max(1e-6);
         }
         let mlp = mlp_sum / self.mlp_seeds.len() as f32;
-        let mut lin = self.ridge_beta[77];
-        for j in 0..77 {
+        let mut lin = self.ridge_beta[d];
+        for j in 0..d {
             lin += self.ridge_beta[j] * x[j];
         }
         let lin = lin / self.ridge_scale.max(1e-6);
         0.5 * mlp + 0.5 * lin
+    }
+
+    fn standardize(&self, z: &[f32]) -> Vec<f32> {
+        let d = self.feature_dim;
+        let mut out = vec![0.0f32; d];
+        for j in 0..d {
+            let scaled = (z[j] as f64 - self.x_mean[j] as f64) / (self.x_std[j] as f64).max(1e-6);
+            out[j] = if scaled.is_finite() { scaled.clamp(-5.0, 5.0) as f32 } else { 0.0 };
+        }
+        out
     }
 }
 
@@ -118,7 +153,8 @@ pub fn evaluate_frame(
     artifact: &XsRankArtifact,
     params: &meta::MetaParams,
 ) -> Result<SignalBatch, ModelError> {
-    let mut rows: Vec<(String, Vec<f32>, f64)> = Vec::new();
+    let dim = artifact.feature_dim;
+    let mut raw_rows: Vec<(String, xs_features::RawBlocks, f64)> = Vec::new();
     for symbol in &frame.symbols {
         let Some(sequence) =
             seq::sequence_for_channel_version(&symbol.candles_1h, JSON_CHANNEL_VERSION)
@@ -133,17 +169,12 @@ pub fn evaluate_frame(
         if ctx.len() < 14 {
             continue;
         }
-        let mut feats = Vec::with_capacity(77);
-        for value in last.iter().take(63) {
-            feats.push(if value.is_finite() { *value } else { 0.0 });
-        }
-        for value in ctx.iter().take(14) {
-            feats.push(if value.is_finite() { *value } else { 0.0 });
-        }
+        let extras = frame.extras.get(&symbol.symbol);
+        let blocks = xs_features::raw_blocks(symbol, last, &ctx, extras);
         let atr = crate::indicators::atr_pct(&symbol.candles_1h, 14).unwrap_or(0.0);
-        rows.push((symbol.symbol.clone(), feats, atr));
+        raw_rows.push((symbol.symbol.clone(), blocks, atr));
     }
-    let n = rows.len();
+    let n = raw_rows.len();
     if n < 5 {
         return Ok(SignalBatch {
             as_of: frame.as_of,
@@ -151,33 +182,19 @@ pub fn evaluate_frame(
             signals: Vec::new(),
         });
     }
-    // 逐时点横截面 zscore（对齐 Python cs_zscore）
-    let mut means = vec![0.0f64; 77];
-    let mut stds = vec![0.0f64; 77];
-    for j in 0..77 {
-        let mean = rows.iter().map(|(_, f, _)| f[j] as f64).sum::<f64>() / n as f64;
-        let var = rows
-            .iter()
-            .map(|(_, f, _)| {
-                let d = f[j] as f64 - mean;
-                d * d
-            })
-            .sum::<f64>()
-            / (n as f64).max(1.0);
-        means[j] = mean;
-        stds[j] = var.sqrt().max(1e-12);
-    }
+    // Cross-sectional normalization: legacy 77 path keeps the original population variance.
+    let z_rows = if dim == xs_features::FEATURE_DIM_169 {
+        let blocks: Vec<xs_features::RawBlocks> = raw_rows.iter().map(|r| r.1.clone()).collect();
+        xs_features::build_169(&blocks)
+    } else {
+        let base: Vec<Vec<f32>> = raw_rows.iter().map(|r| r.1.base.clone()).collect();
+        xs_features::zscore_rows(&base, xs_features::BASE_DIM, false)
+    };
     let mut scored: Vec<(usize, Vec<f32>, f32)> = Vec::with_capacity(n);
-    for (i, (_, raw, _)) in rows.iter().enumerate() {
-        let mut z = vec![0.0f32; 77];
-        for j in 0..77 {
-            let cs = (raw[j] as f64 - means[j]) / stds[j];
-            let scaled =
-                (cs - artifact.x_mean[j] as f64) / (artifact.x_std[j] as f64).max(1e-6);
-            z[j] = scaled.clamp(-5.0, 5.0) as f32;
-        }
-        let pred = artifact.predict_one(&z);
-        scored.push((i, z, pred));
+    for (i, z) in z_rows.iter().enumerate() {
+        let std_x = artifact.standardize(z);
+        let pred = artifact.predict_one(&std_x);
+        scored.push((i, std_x, pred));
     }
     scored.sort_by(|a, b| a.2.total_cmp(&b.2));
     let k = ((n as f64 * artifact.rank_frac).ceil() as usize).clamp(1, n / 2);
@@ -193,13 +210,13 @@ pub fn evaluate_frame(
         let rp = if n > 1 { rank as f64 / (n - 1) as f64 } else { 0.5 };
         let conviction = ((rp - 0.5).abs() * 2.0).clamp(0.0, 1.0);
         let score = (0.5 + 0.5 * conviction).clamp(0.0, 1.0);
-        let p_up = if action == Action::Long { rp } else { 1.0 - rp };
-        let p_down = 1.0 - p_up;
-        let symbol = &rows[*idx].0;
-        let atr = rows[*idx].2;
+        let symbol = &raw_rows[*idx].0;
+        let atr = raw_rows[*idx].2;
         if atr <= 0.0 || !atr.is_finite() {
             continue;
         }
+        let p_up = if action == Action::Long { rp } else { 1.0 - rp };
+        let p_down = 1.0 - p_up;
         signals.push(Signal {
             symbol: symbol.clone(),
             action,
@@ -224,16 +241,15 @@ pub fn evaluate_frame(
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn loads_trained_xs_rank_artifact() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("weights.json");
         let artifact = crate::xs_rank::XsRankArtifact::load(&path).unwrap();
-        assert_eq!(artifact.feature_dim, 77);
+        assert_eq!(artifact.feature_dim, 169);
         assert!(!artifact.mlp_seeds.is_empty());
-        assert_eq!(artifact.x_mean.len(), 77);
+        assert_eq!(artifact.x_mean.len(), 169);
+        assert_eq!(artifact.ridge_beta.len(), 170);
     }
 }
-
