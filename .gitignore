@@ -75,3 +75,6 @@ NQ_QXQY_TASKS.md
 rust/models/nq-exit/1.0.0/parity/nbeats_weights.json
 rust/models/nq-exit/1.0.0/parity/nhits_weights.json
 rust/models/nq-exit/1.0.0/parity/dlinear_weights.json
+
+# 本地任务/设计过程文档（不入库）
+docs/EXIT_MODEL_DESIGN.md
