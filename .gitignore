@@ -78,3 +78,7 @@ rust/models/nq-exit/1.0.0/parity/dlinear_weights.json
 
 # 本地任务/设计过程文档（不入库）
 docs/EXIT_MODEL_DESIGN.md
+docs/ADMIN_UI_FIXES.md
+docs/AI_HANDOFF.md
+docs/SIGNAL_MODEL_TASKS.md
+docs/SIGNAL_OPTIMIZATION_TASKS.md
