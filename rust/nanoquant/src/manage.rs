@@ -27,6 +27,10 @@ pub enum ManageAction {
     Close {
         reason: String,
     },
+    /// NQ-Exit 模型减仓（reduce-only，固定比例在运行时已折算成 qty）。
+    ModelReduce {
+        qty: f64,
+    },
     /// 止损上移到保本价。必须连同止盈一起重挂，否则止盈单被撤掉不再补。
     MoveToBreakeven {
         new_sl: f64,

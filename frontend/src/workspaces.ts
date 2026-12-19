@@ -69,6 +69,7 @@ export const WORKSPACES: readonly Workspace[] = [
     tabs: [
       { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
       { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
+      { path: '/admin/ai/exit-model', name: 'ai-exit-model', label: '平仓模型' },
       { path: '/admin/ai/model-reasoning', name: 'ai-model-reasoning', label: '模型推理' },
       { path: '/admin/ai/model-evolution', name: 'ai-model-evolution', label: '模型进化' },
       { path: '/admin/ai/shadow', name: 'ai-shadow', label: '影子回测' },

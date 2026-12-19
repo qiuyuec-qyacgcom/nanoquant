@@ -145,6 +145,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
 
         ensure_parameter_changes(conn)?;
         ensure_signal_model(conn)?;
+        ensure_exit_model(conn)?;
         ensure_position_entry_fee(conn)?;
         ensure_ai_metadata(conn)?;
         ensure_ai_provider_models(conn)?;
@@ -282,6 +283,34 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))?;
 
     Ok(())
+}
+
+/// NQ-Exit decision audit table + indexes (doc section 9.5).
+pub(crate) fn ensure_exit_model(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS exit_model_decisions(\
+         id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL UNIQUE, ts_ms INTEGER NOT NULL, \
+         mode TEXT NOT NULL, position_id INTEGER NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, \
+         model_version TEXT NOT NULL, feature_schema_hash TEXT NOT NULL, \
+         price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, r_multiple REAL NOT NULL DEFAULT 0, \
+         p_hold REAL NOT NULL DEFAULT 0, p_reduce REAL NOT NULL DEFAULT 0, p_close REAL NOT NULL DEFAULT 0, \
+         expected_return_bps TEXT NOT NULL DEFAULT '{}', \
+         return_q10 REAL NOT NULL DEFAULT 0, return_q50 REAL NOT NULL DEFAULT 0, return_q90 REAL NOT NULL DEFAULT 0, \
+         mae_q90 REAL NOT NULL DEFAULT 0, tail_risk REAL NOT NULL DEFAULT 0, \
+         adverse_hazard_30 REAL NOT NULL DEFAULT 0, adverse_hazard_60 REAL NOT NULL DEFAULT 0, \
+         consensus REAL NOT NULL DEFAULT 0, dispersion REAL NOT NULL DEFAULT 0, \
+         expert_weights TEXT NOT NULL DEFAULT '{}', meta_confidence REAL NOT NULL DEFAULT 0, \
+         action TEXT NOT NULL, reduce_fraction REAL NOT NULL DEFAULT 0, \
+         thresholds_json TEXT NOT NULL DEFAULT '{}', inputs_hash TEXT NOT NULL DEFAULT '', \
+         inputs_json TEXT NOT NULL DEFAULT '', latency_ms REAL NOT NULL DEFAULT 0, \
+         execution_status TEXT NOT NULL DEFAULT 'recorded', order_id TEXT NOT NULL DEFAULT '', \
+         error TEXT NOT NULL DEFAULT ''); \
+         CREATE INDEX IF NOT EXISTS ix_exit_model_decisions_ts ON exit_model_decisions(ts_ms); \
+         CREATE INDEX IF NOT EXISTS ix_exit_model_decisions_symbol_ts ON exit_model_decisions(symbol, ts_ms); \
+         CREATE INDEX IF NOT EXISTS ix_exit_model_decisions_version_ts ON exit_model_decisions(model_version, ts_ms); \
+         CREATE INDEX IF NOT EXISTS ix_exit_model_decisions_action ON exit_model_decisions(action);",
+    )
+    .map_err(|e| format!("建表 exit_model_decisions 失败: {e}"))
 }
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
@@ -531,9 +560,9 @@ mod tests {
     fn migrate_on_empty_database_creates_all_tables() {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 29);
-        // 基线表 + 迁移期内部表；AI 模型表一并计数。
-        assert_eq!(table_count(&conn), 36);
+        assert_eq!(report.created_tables.len(), 30);
+        // 基线表 + 迁移期内部表；AI 模型表 + exit_model_decisions 一并计数。
+        assert_eq!(table_count(&conn), 37);
     }
 
     #[test]
@@ -544,7 +573,7 @@ mod tests {
         assert!(second.created_tables.is_empty());
         assert!(second.added_columns.is_empty());
         assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 36);
+        assert_eq!(table_count(&conn), 37);
     }
 
     #[test]

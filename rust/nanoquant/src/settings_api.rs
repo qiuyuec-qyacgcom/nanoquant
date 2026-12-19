@@ -31,7 +31,7 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 14] = [
+pub(crate) const GROUPS: [&str; 15] = [
     "engine",
     "risk",
     "strategy",
@@ -46,6 +46,7 @@ pub(crate) const GROUPS: [&str; 14] = [
     "system",
     "public",
     "loss_signature",
+    "exit_model",
 ];
 
 async fn read_all(State(db): State<Db>) -> Json<Value> {
@@ -789,6 +790,9 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
             },
             _ => return Err(format!("{key}: 必须是数字")),
         }
+    }
+    if group == "exit_model" {
+        crate::exit_model::config::validate(value)?;
     }
     if group == "strategy" {
         if let Some(items) = object

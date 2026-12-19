@@ -1,0 +1,15 @@
+[package]
+name = "nq-exit-1-0-0"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "NQ-Exit position exit model (1.0.0)"
+publish = false
+
+[lib]
+name = "nq_exit"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -56,6 +56,7 @@ mod exchange_time;
 mod exec_client;
 mod execution;
 mod exit_attribution;
+mod exit_model;
 mod exit_reason;
 mod fast_risk;
 mod funding;
@@ -365,6 +366,15 @@ async fn main() {
         ));
         // 外部行情上下文：恐惧贪婪、全局多空比、主动买卖比与基差；
         // 失败只让对应指标缺失，不阻塞交易主链路。
+        // NQ-Exit 1m K 线 + tick 评估（shadow 只写审计，model 自动 reduce-only 平仓）。
+        tokio::spawn(crate::exit_model::tick::run(
+            crate::exit_model::tick::TickDeps {
+                db: db.clone(),
+                control: state.engine_control.clone(),
+                events: state.events.clone(),
+            },
+            stop_tx.subscribe(),
+        ));
         tokio::spawn(crate::market_context::run_task(
             db.clone(),
             stop_tx.subscribe(),
@@ -600,6 +610,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         ));
         api = api.merge(shadow_backtest::routes().with_state(database.clone()));
         api = api.merge(loss_signature_api::routes().with_state(database.clone()));
+    api = api.merge(exit_model::api::routes().with_state(database.clone()));
         // 限流挂在 api 内层：外层 require_token 先跑，静态前端不经过这里。
         api = api.layer(axum::middleware::from_fn_with_state(
             database.clone(),

@@ -136,7 +136,7 @@
     "loss_hedge_ratio": 0.5,
     "loss_hedge_stop_r": 0.5,
 
-    "loss_signature": {
+  "loss_signature": {
       "enabled": true
     },
     "ensemble": {
@@ -522,6 +522,16 @@
     "hero_note": "",
     "show_engine_status": true,
     "show_performance": false
+  },
+  "exit_model": {
+    "mode": "model",
+    "version": "1.0.0",
+    "reduce_fraction": 0.5,
+    "eval_hz": 1.0,
+    "seq_len": 120,
+    "interval": "1m",
+    "warmup_bars": 120,
+    "block_new_entries_on_unavailable": true
   },
   "loss_signature": {
     "observe_enabled": true,

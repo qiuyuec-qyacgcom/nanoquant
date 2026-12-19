@@ -965,6 +965,7 @@ dependencies = [
  "libc",
  "nanoquant-model-sdk",
  "nanoquant-signals",
+ "nq-exit-1-0-0",
  "nq-qxqy-1-0-0",
  "pbkdf2",
  "rand 0.9.5",
@@ -994,6 +995,14 @@ dependencies = [
 [[package]]
 name = "nanoquant-signals"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nq-exit-1-0-0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",

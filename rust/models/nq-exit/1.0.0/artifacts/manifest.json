@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "model_type": "utility",
+  "feature_schema_hash": "ad65ee79324f9de542ea5ae8dc268f2411308ca2f656d03023a07aac75b6a828",
+  "label_spec_hash": "9a9062ecc63f58e412ea31f9384cb7711fe308e08e8d64958211b56439c51a07",
+  "seq_len": 120,
+  "channels": 36,
+  "weights_file": "weights.json",
+  "weights_sha256": "b3ff60ae4e95a506cccdb7805712e32f31432008a350660f85576f28aa4d1080",
+  "thresholds": {
+    "hold": 0.5,
+    "reduce": 0.5,
+    "reduce_fraction": 0.5
+  },
+  "calibration": {
+    "margin_mean": 22.6606502532959,
+    "margin_std": 31.250141143798828,
+    "a": 2.235980749130249,
+    "b": 1.2490671873092651
+  },
+  "approved": true,
+  "note": "NQ-Exit 1.0.0 utility-regression model trained on 16-month history dataset with enrichment channels; pending manual approval.",
+  "approved_at_utc": "2026-12-19T09:23:31.668167+00:00",
+  "approved_note": "User confirmed all gates and authorized go-live on 2026-12-19."
+}

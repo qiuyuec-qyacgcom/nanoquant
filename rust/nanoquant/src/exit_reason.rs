@@ -34,6 +34,10 @@ pub enum ExitReason {
     /// 人工平仓由外部调用方触发，保留枚举值供解析。
     #[allow(dead_code)]
     Manual,
+    /// NQ-Exit 模型全平。
+    ModelExit,
+    /// NQ-Exit 模型部分减仓。
+    ModelReduce,
 }
 
 impl ExitReason {
@@ -57,6 +61,8 @@ impl ExitReason {
             ExitReason::ProfitHedge => "profit_hedge",
             ExitReason::HedgeParentClosed => "hedge_parent_closed",
             ExitReason::Manual => "manual",
+            ExitReason::ModelExit => "model_exit",
+            ExitReason::ModelReduce => "model_reduce",
         }
     }
 
@@ -83,6 +89,8 @@ impl ExitReason {
             "profit_hedge" => ExitReason::ProfitHedge,
             "hedge_parent_closed" => ExitReason::HedgeParentClosed,
             "manual" => ExitReason::Manual,
+            "model_exit" => ExitReason::ModelExit,
+            "model_reduce" => ExitReason::ModelReduce,
             _ => return None,
         })
     }
@@ -109,6 +117,8 @@ impl ExitReason {
             ExitReason::ProfitHedge,
             ExitReason::HedgeParentClosed,
             ExitReason::Manual,
+            ExitReason::ModelExit,
+            ExitReason::ModelReduce,
         ]
     }
 }
@@ -141,6 +151,8 @@ mod tests {
                 "liquidation",
                 "liquidation_reduce",
                 "manual",
+                "model_exit",
+                "model_reduce",
                 "partial_take_profit",
                 "profit_hedge",
                 "roi_target",

@@ -622,3 +622,30 @@ ExitOutput {
 - **DAgger**：用当前策略回放生成状态并补标签的迭代训练方法。
 - **OOF**：out-of-fold，交叉拟合产生的样本外预测。
 - **Regime MoE**：按市场状态门控多个专家模型的混合结构。
+
+## 16. 实现进度（2026-12-18）
+
+- Phase 0：`rust/models/nq-exit/1.0.0/{feature_schema.json,label_spec.json}` 冻结，`data/backtest/exit/phase0_coverage_report.json` 数据审计完成；本地仅有 2026-09-14..18 5 天 1m 数据，12–24 个月历史仍缺。
+- Phase 1：`dataset_phase1_real_v2.pt`（21355 样本、77 标的、真实入场、hazard/辅助标签）与 LogReg/DLinear/GBDT 基线完成。
+- Phase 2：N-BEATS、N-HiTS、MLP-Mixer、TCN、Hazard 两 seed 独立对比，结果见 `phase2_standalone.json`；smoke 数据上均未超过 always-close 净效用基线。
+- Phase 3：unified 证据门控多头、Regime MoE、3 折 OOF meta-logreg/meta-GBDT 完成，见 `phase3_fusion.json`；当前最佳 meta-GBDT 净效用 -0.00076，仍弱于 -0.00060 基线。
+- Rust 推理与 parity：`nq-exit` crate 实现 Unified、TCNUni、MLP-Mixer、RegimeMoE、N-BEATS、N-HiTS、LogReg、DLinear、GBDT、HazardNet 前向，Python/Rust 输出 parity ≤ 1e-5；Phase 1 特征构建器 parity 同过；`cargo test` 13 项通过。
+- 在线接入：新增 `rust/nanoquant/src/exit_model/`（config/registry/features/policy/audit/health/monitor/replay/runner/tick），`exit_model_decisions` 审计表、`ExitReason::ModelExit/ModelReduce`、`exit_model` 配置组；runtime 支持 rules/shadow/model 模式、model 模式禁用规则出场与保护单、撤销遗留保护单；`market_stream` 在 shadow/model 下自动订阅 `exit_model.interval`（默认 1m）K 线，独立 `exit_model::tick` 任务每 250ms 检查、按 `eval_hz` 节流，用 WS 已收盘 1m bars + 新鲜 mark tick 构造未收盘 bar 逐仓推理，写审计并通过 `EngineControl::close_position` / 新增 `reduce_position` reduce-only 执行，非 HOLD 动作 60s 冷却避免重复减仓；模型不可用且 `block_new_entries_on_unavailable=true` 时阻断本轮新开仓。smoke 模型制品导出到 `data/models/nq-exit/1.0.0/`（仅用于联调，不是验收产物）。
+- Phase 4：`run_phase4_acceptance.py` 生成 `phase4_acceptance.json`，`train_phase4_walkforward.py` 生成 `phase4_walkforward_stress.json`（两折 smoke + 2× 成本/资金费压力）；数据覆盖、规则链基线与压力测试门禁因缺少 12–24 个月 1m 数据未通过，未提升 production。
+- 数据扩展：`extend_1m_history.py` 通过 Binance Vision 补齐 30 个主流标的 2025-06..2026-05 月度 1m 归档（359 个新增 zip，0 失败），本地 1m 历史覆盖 2025-06..2026-09 共 16 个月（满足文档 12–24 个月默认范围），另含 2026-09-14..18 656 个标的。16 个月历史数据集 `dataset_phase1_history16m.pt`（27700 样本、30 标的、合成动量入场轨迹）已构建，`phase0_coverage_report.json` 更新为 `sufficient_for_full_training=true`。
+- 规则链基线：`rule_baseline_replay.py` 从真实 NQ-QXQY 回测成交（1388 笔，含费用）重放规则链，输出 `phase4_rule_baseline.json`：单笔均值 -0.229%、CVaR95 -5.05%、最大回撤 3.325；2× 成本压力下 CVaR95 -5.15%、最大回撤 4.611。
+- CVaR/尾风险与 ECE 门禁：utility 模型在 `dataset_phase1_history16m.pt` 上 5 折 walk-forward（`phase4_utility_walkforward.json`）全部折 base/stress 净效用均优于 always-close 与规则链基线；worst candidate CVaR95 -0.00597 vs 规则链 -0.0505，worst max drawdown 1.57 vs 规则链 3.325；验证集拟合的 margin 分箱置信度校准后各折 test ECE 0.016–0.040（≤0.05）。`phase4_acceptance.json` 中全部离线门禁（data/net_utility/drawdown/CVaR/ECE/per-fold/stress/parity）为 true，`offline_gates_passed=true`。
+- 压力测试：`run_stress_suite.py` 检查 2× 成本/资金费、seed 稳健性、五折稳健性、缺失 warmup 与模型异常保持；输出 `phase4_stress_suite.json`，7 项全部通过（1s 延迟以 1m bar 粒度用 2× 成本代理并记录说明）。
+- 上线阶梯：`deployment_ladder.py` 生成 `deployment_ladder.json`，离线回放阶段已通过，当前 `current_stage=offline_replay`；生产激活（`production_promoted=false`）仍需按阶梯完成 demo shadow（≥2 周 / ≥200 次决策）、demo 自动平仓、testnet、实盘小仓观察与人工审批，脚本不伪造这些证据。
+- P0/P1 加固：`market_stream` 订阅 symbol 并集加入 open positions，并保存 WS 未收盘 bar（真实 OHLCV）供 tick 使用；`exit_model::tick` 使用 `cached_candles_with_live`、按 `eval_hz` 节流、持仓平仓/减仓异步并发执行（不阻塞其他持仓）、写 `exit_model.health` 心跳与延迟；Utility 模型改为直接输出 argmax 动作 + manifest 校准置信度（`calibration.margin_mean/std/a/b`），`prefered_action` 绕过阈值；`model` 模式要求 manifest `approved=true` 才允许执行（当前 1.0.0 仍为 false 待人工审批）；`settings` 增加 seq_len/interval/warmup_bars/eval_hz/block 校验；新增 `execution::reduce_position` 部分平仓单测。
+- 线上平仓数据：通过线上 API 拉取 200 笔 live 平仓（2026-11-30..12-18，103 标的）并下载 1854 个 Binance Vision 日级 1m 包，生成 `real_entries_online.json`、`dataset_phase1_real_online.pt`（3274 样本）与线上规则链基线 `phase4_rule_baseline_online.json`（均值 -0.327%、CVaR95 -7.46%、最大回撤 0.762）。线上数据仅 19 天/200 笔，五折样本不足以通过 ECE/净效用门禁（fold_A 全 close 且 ECE 0.072），需持续积累；当前离线验收仍基于 16 个月历史数据集。
+- 线上数据合并验证：`dataset_phase1_history_online.pt`（30974 样本 = 16 个月历史 27700 + 线上 live 3274）5 折 walk-forward（GPU）结果 `phase4_utility_walkforward_onlinecomb.json`：fold_A..D 净效用 -0.000479/-0.000423/-0.000428/-0.000478（均优于 close -0.000600），ECE 0.019–0.051，CVaR95 优于规则链；fold_E 仅 298 测试样本 ECE 0.192。运行时 enrichment 通道改为读取市场当前 basis（`market_context`）、盘口失衡（`book_stream`）与 OI 变化（`market_stream`）并投影到序列（训练为逐小时/5m 历史值，仍有近似残差）。
+- 管理后台：新增 `frontend/src/views/ExitModelView.vue` 与路由 `/admin/ai/exit-model`（AI 工作区页签“平仓模型”），展示 `/exit_model/health` 与最近 100 条 `/exit_model/decisions`；runtime enrichment 改为从 `market_metrics` 读取每 bar 历史 OI 变化并叠加当前 basis/盘口失衡；`schema_baseline.json` 已同步 `exit_model_decisions`（36 列/5 索引）且 schema 测试通过。
+- 仍未完成（需真实部署与长期运行）：Rust `backtest`/`shadow_backtest` 原生 exit-model replay 模式；16 个月早期月份真实 NQ-QXQY 入场轨迹（当前仅 2026-11-30..12-18 线上 200 笔为真实 live 入场）；demo shadow（≥2 周/≥200 决策）、demo 自动平仓、testnet、实盘小仓与人工审批（manifest `approved=true`）——线上服务器当前仍运行旧版本且未部署本分支 exit_model API。
+- Phase 2/v3：五类模型两 seed 重跑，`phase2_standalone.json` 更新；净效用仍弱于 always-close。
+- Phase 3/v3：unified、MoE、TCN、Mixer 与 OOF meta 重跑；meta-GBDT test acc 0.660、净效用 -0.000616（基线 -0.000600）。
+- Phase 4/v3：`train_phase4_walkforward.py` 改为 5 折滚动 walk-forward + 2× 成本/资金费压力，生成 `phase4_walkforward_stress.json`；fold_A/B/D/E 净效用等于基线 -0.00060（全 close），fold_C -0.000626 略弱基线，尚未超过基线。`phase4_acceptance.json` 仍 `production_promoted=false`。
+- 特征增强：`build_phase1_real.py` 接入本地 `metrics_hourly`（OI 变化）、`spot_hourly`（basis）与 `lob_features`（盘口失衡），生成 `dataset_phase1_real_v4.pt`（48036 样本）；Rust 特征构建器同步支持 enrichment 并通过 Python/Rust parity（≤1e-5）。
+- 新候选模型：UtilityNet（TCN + 直接预测三分支效用），`phase4_utility_regression.json` test 净效用 -0.000486（baseline close -0.000600）；5 折 walk-forward `phase4_utility_walkforward.json` 中 fold_A..D OOS 净效用为 -0.000412/-0.000420/-0.000304/-0.000324 均优于基线，fold_E（450 样本）略弱且 CVaR95 未达标。
+- 运行时制品：`data/models/nq-exit/1.0.0/`（manifest `model_type=utility`，含权重/normalizer/schema/metrics）已导出，Rust `nq-exit::UtilityExit` parity 通过，runtime runner 支持按 `model_type` 加载 Unified 或 Utility；候选未激活，需人工审批与 tail-risk gate 通过。
+- 治理与接口：新增 `exit_model/governance.rs`（重训触发条件、出场专用 gate 指标、人工审批/回滚状态，单测覆盖）与 `exit_model/api.rs`（`GET /api/v1/exit_model/health`、`GET /api/v1/exit_model/decisions`）；`train_phase3_dagger.py` 输出 `phase3_dagger.json`（离线 DAgger-lite smoke，需真实回放模拟器后替换）。

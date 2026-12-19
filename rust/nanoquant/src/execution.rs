@@ -231,6 +231,7 @@ fn exit_cause_for_reason(reason: &str) -> String {
         "take_profit" | "global_take_profit" | "roi_target" | "tp" => "momentum_tp".to_string(),
         "trailing" | "trailing_stop" | "trailing_stop_lock_profit" => "trailing_stop".to_string(),
         "invalidation" => "ai_close".to_string(),
+        "model_exit" | "model_reduce" => "model_exit".to_string(),
         "partial" | "scale_out" => "scale_out".to_string(),
         "time" | "time_stop" => "time_stop".to_string(),
         "breakeven" => "breakeven".to_string(),
@@ -1138,6 +1139,103 @@ pub(crate) fn close_position(
     tx.commit().map_err(|error| error.to_string())
 }
 
+/// Partial close for NQ-Exit REDUCE (reduce-only). Mirrors `close_position` with a qty slice.
+pub(crate) fn reduce_position(
+    db: &crate::db::Db,
+    position_id: i64,
+    close_qty: f64,
+    exit_price: f64,
+    reason: &str,
+    live: bool,
+) -> Result<(), String> {
+    if !exit_price.is_finite() || exit_price <= 0.0 || !close_qty.is_finite() || close_qty <= 0.0 {
+        return Err("减仓价或数量无效".into());
+    }
+    let mut conn = db.conn.lock().map_err(|_| "数据库忙".to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let position = tx
+        .query_row(
+            "SELECT mode, symbol, side, qty, entry_price, opened_at, \
+             COALESCE(peak_price,0), COALESCE(trough_price,0) FROM positions \
+             WHERE id=?1 AND status='open'",
+            [position_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, f64>(7)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((mode, symbol, side, qty, entry, opened_at, peak, trough)) = position else {
+        return Err("仓位不存在或已关闭".into());
+    };
+    if (mode == "live") != live || !matches!(side.as_str(), "long" | "short") {
+        return Err("仓位环境或方向无效".into());
+    }
+    if !qty.is_finite() || qty <= 0.0 || !entry.is_finite() || entry <= 0.0 {
+        return Err("仓位数量或开仓价无效".into());
+    }
+    let qty_closed = close_qty.min(qty);
+    let direction = if side == "long" { 1.0 } else { -1.0 };
+    let pnl = (exit_price - entry) * qty_closed * direction;
+    let risk = crate::settings_api::group_value_public(&tx, "risk");
+    let fee_rate = risk["fee_rate_taker"]
+        .as_f64()
+        .filter(|rate| rate.is_finite() && (0.0..=0.01).contains(rate))
+        .unwrap_or(0.0005);
+    let fee = exit_price * qty_closed * fee_rate;
+    let entry_fee_total = position_entry_fee(&tx, position_id);
+    let entry_fee = entry_fee_total * (qty_closed / qty).clamp(0.0, 1.0);
+    if !pnl.is_finite() || !fee.is_finite() || !entry_fee.is_finite() {
+        return Err("减仓盈亏或手续费无效".into());
+    }
+    let features = exit_evidence_features(
+        &side,
+        entry,
+        peak,
+        trough,
+        position_features(&tx, position_id).as_deref(),
+        reason,
+    );
+    let _ = record_trade(
+        &tx,
+        &mode,
+        &symbol,
+        &side,
+        entry,
+        opened_at,
+        qty_closed,
+        exit_price,
+        pnl,
+        crate::now(),
+        reason,
+        features.as_deref(),
+        fee,
+        entry_fee,
+    )?;
+    write_close(
+        &tx,
+        position_id,
+        qty,
+        qty_closed,
+        exit_price,
+        crate::now(),
+        reason,
+        pnl,
+        fee,
+        entry_fee,
+    )?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub(crate) fn close_venue_position_tx(
     tx: &Transaction<'_>,
     mode: &str,
@@ -1266,6 +1364,13 @@ pub(crate) fn demo_fill_for_manage(
             *qty,
             "liquidation-reduce",
             crate::exit_reason::ExitReason::LiquidationReduce
+                .as_str()
+                .to_string(),
+        ),
+        ManageAction::ModelReduce { qty } => (
+            *qty,
+            "partial-tp",
+            crate::exit_reason::ExitReason::ModelReduce
                 .as_str()
                 .to_string(),
         ),

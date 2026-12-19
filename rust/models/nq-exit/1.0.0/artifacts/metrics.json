@@ -1,0 +1,24 @@
+{
+  "dataset": "F:/nanoquant/data/backtest/exit/dataset_phase1_history16m.pt",
+  "seed": 1,
+  "train": 19902,
+  "val": 4255,
+  "test": 3533,
+  "val_mse": 2268.026611328125,
+  "val_utility": -0.00047099351650103927,
+  "test_utility": -0.00042686646338552237,
+  "baseline_close_test": -0.0006000000284984708,
+  "test_acc": 0.6388338804244995,
+  "pred_dist": [
+    2511,
+    603,
+    419
+  ],
+  "calibration": {
+    "margin_mean": 22.6606502532959,
+    "margin_std": 31.250141143798828,
+    "a": 2.235980749130249,
+    "b": 1.2490671873092651
+  },
+  "trained_at_utc": "2026-12-19T07:07:49.465084+00:00"
+}

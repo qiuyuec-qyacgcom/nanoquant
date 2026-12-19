@@ -70,6 +70,7 @@ export const routes: RouteRecordRaw[] = [
           { path: 'runtime', redirect: legacy('/admin/ai/models') },
 
           { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
+          { path: 'exit-model', name: 'ai-exit-model', component: () => import('../views/ExitModelView.vue') },
           { path: 'model-reasoning', name: 'ai-model-reasoning', component: () => import('../views/ModelReasoningView.vue') },
           { path: 'model-evolution', name: 'ai-model-evolution', component: () => import('../views/ModelEvolutionView.vue') },
           { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },

@@ -14,6 +14,7 @@ path = "src/main.rs"
 nanoquant-model-sdk = { path = "../nanoquant-model-sdk" }
 nanoquant-signals = { path = "../nanoquant-signals" }
 nq-qxqy-1-0-0 = { path = "../models/nq-qxqy/1.0.0" }
+nq-exit-1-0-0 = { path = "../models/nq-exit/1.0.0" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "io-util", "sync", "process"] }
 axum = { version = "0.8", features = ["json", "ws"] }

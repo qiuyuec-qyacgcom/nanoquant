@@ -951,3 +951,26 @@ fn live_settlement_advances_the_reserved_order_and_clamps_overfill() {
     );
     assert!(realized < 0.0);
 }
+
+#[test]
+fn model_reduce_position_partial_close_keeps_remaining_qty() {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::schema::migrate(&conn).unwrap();
+    seed_quality_position(&conn, "long", 100.0, 110.0, 95.0);
+    let db = crate::db::Db {
+        path: String::new(),
+        conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+    };
+    reduce_position(&db, 1, 0.4, 105.0, "model_reduce", false).unwrap();
+    let guard = db.conn.lock().unwrap();
+    let (qty, status): (f64, String) = guard
+        .query_row("SELECT qty,status FROM positions WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!((qty - 0.6).abs() < 1e-9);
+    assert_eq!(status, "open");
+    let (trade_qty, reason): (f64, String) = guard
+        .query_row("SELECT qty,exit_reason FROM trades ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!((trade_qty - 0.4).abs() < 1e-9);
+    assert_eq!(reason, "model_reduce");
+}

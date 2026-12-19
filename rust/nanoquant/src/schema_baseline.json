@@ -15,8 +15,8 @@
     ],
     "schema_version": null
   },
-  "table_count": 29,
-  "model_table_count": 28,
+  "table_count": 30,
+  "model_table_count": 29,
   "missing_in_db": [],
   "extra_in_db": [],
   "model_tables": [
@@ -47,7 +47,8 @@
     "loss_signatures",
     "loss_signature_hits",
     "loss_signature_observations",
-    "loss_signature_candidates"
+    "loss_signature_candidates",
+    "exit_model_decisions"
   ],
   "tables": [
     {
@@ -4192,6 +4193,379 @@
               "seqno": 2,
               "cid": 3,
               "name": "as_of_ms"
+            }
+          ]
+        }
+      ],
+      "foreign_keys": []
+    },
+    {
+      "name": "exit_model_decisions",
+      "sql": "CREATE TABLE exit_model_decisions(\n         id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL UNIQUE, ts_ms INTEGER NOT NULL,\n         mode TEXT NOT NULL, position_id INTEGER NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,\n         model_version TEXT NOT NULL, feature_schema_hash TEXT NOT NULL,\n         price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, r_multiple REAL NOT NULL DEFAULT 0,\n         p_hold REAL NOT NULL DEFAULT 0, p_reduce REAL NOT NULL DEFAULT 0, p_close REAL NOT NULL DEFAULT 0,\n         expected_return_bps TEXT NOT NULL DEFAULT '{}',\n         return_q10 REAL NOT NULL DEFAULT 0, return_q50 REAL NOT NULL DEFAULT 0, return_q90 REAL NOT NULL DEFAULT 0,\n         mae_q90 REAL NOT NULL DEFAULT 0, tail_risk REAL NOT NULL DEFAULT 0,\n         adverse_hazard_30 REAL NOT NULL DEFAULT 0, adverse_hazard_60 REAL NOT NULL DEFAULT 0,\n         consensus REAL NOT NULL DEFAULT 0, dispersion REAL NOT NULL DEFAULT 0,\n         expert_weights TEXT NOT NULL DEFAULT '{}', meta_confidence REAL NOT NULL DEFAULT 0,\n         action TEXT NOT NULL, reduce_fraction REAL NOT NULL DEFAULT 0,\n         thresholds_json TEXT NOT NULL DEFAULT '{}', inputs_hash TEXT NOT NULL DEFAULT '',\n         inputs_json TEXT NOT NULL DEFAULT '', latency_ms REAL NOT NULL DEFAULT 0,\n         execution_status TEXT NOT NULL DEFAULT 'recorded', order_id TEXT NOT NULL DEFAULT '',\n         error TEXT NOT NULL DEFAULT '')",
+      "row_count": 0,
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "default": null,
+          "pk": true
+        },
+        {
+          "cid": 1,
+          "name": "decision_id",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 2,
+          "name": "ts_ms",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 3,
+          "name": "mode",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 4,
+          "name": "position_id",
+          "type": "INTEGER",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 5,
+          "name": "symbol",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 6,
+          "name": "side",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 7,
+          "name": "model_version",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 8,
+          "name": "feature_schema_hash",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 9,
+          "name": "price",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 10,
+          "name": "qty",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 11,
+          "name": "r_multiple",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 12,
+          "name": "p_hold",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 13,
+          "name": "p_reduce",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 14,
+          "name": "p_close",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 15,
+          "name": "expected_return_bps",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        },
+        {
+          "cid": 16,
+          "name": "return_q10",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 17,
+          "name": "return_q50",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 18,
+          "name": "return_q90",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 19,
+          "name": "mae_q90",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 20,
+          "name": "tail_risk",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 21,
+          "name": "adverse_hazard_30",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 22,
+          "name": "adverse_hazard_60",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 23,
+          "name": "consensus",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 24,
+          "name": "dispersion",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 25,
+          "name": "expert_weights",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        },
+        {
+          "cid": 26,
+          "name": "meta_confidence",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 27,
+          "name": "action",
+          "type": "TEXT",
+          "notnull": true,
+          "default": null,
+          "pk": false
+        },
+        {
+          "cid": 28,
+          "name": "reduce_fraction",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 29,
+          "name": "thresholds_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": false
+        },
+        {
+          "cid": 30,
+          "name": "inputs_hash",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 31,
+          "name": "inputs_json",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 32,
+          "name": "latency_ms",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 33,
+          "name": "execution_status",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "'recorded'",
+          "pk": false
+        },
+        {
+          "cid": 34,
+          "name": "order_id",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 35,
+          "name": "error",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_exit_model_decisions_action",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 27,
+              "name": "action"
+            }
+          ]
+        },
+        {
+          "name": "ix_exit_model_decisions_version_ts",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 7,
+              "name": "model_version"
+            },
+            {
+              "seqno": 1,
+              "cid": 2,
+              "name": "ts_ms"
+            }
+          ]
+        },
+        {
+          "name": "ix_exit_model_decisions_symbol_ts",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 5,
+              "name": "symbol"
+            },
+            {
+              "seqno": 1,
+              "cid": 2,
+              "name": "ts_ms"
+            }
+          ]
+        },
+        {
+          "name": "ix_exit_model_decisions_ts",
+          "unique": false,
+          "origin": "c",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 2,
+              "name": "ts_ms"
+            }
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_exit_model_decisions_1",
+          "unique": true,
+          "origin": "u",
+          "partial": false,
+          "columns": [
+            {
+              "seqno": 0,
+              "cid": 1,
+              "name": "decision_id"
             }
           ]
         }

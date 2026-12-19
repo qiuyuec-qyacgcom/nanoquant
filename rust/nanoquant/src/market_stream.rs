@@ -50,6 +50,7 @@ pub struct TickerState {
 #[derive(Debug, Clone)]
 struct KlineSeries {
     bars: Vec<CandleSnapshot>,
+    live: Option<CandleSnapshot>,
     updated_ms: i64,
 }
 
@@ -102,13 +103,10 @@ fn read_data(db: &Db) -> Value {
 
 
 fn configured_intervals(db: &Db) -> Vec<String> {
-    // 与引擎/模型同口径读合并后的策略组：旧库里的 1m/3m/5m 会被迁移成 15m，
-    // 订阅周期若读原始值会和实际取数周期错位，导致缓存永远命不中而回退 REST。
     let timeframe = db
-        .conn
-        .lock()
+        .setting("strategy")
         .ok()
-        .map(|conn| crate::settings_api::group_value_public(&conn, "strategy"))
+        .flatten()
         .and_then(|value| {
             value
                 .get("timeframe")
@@ -116,15 +114,22 @@ fn configured_intervals(db: &Db) -> Vec<String> {
                 .map(String::from)
         })
         .unwrap_or_else(|| "4h".to_string());
-    // 引擎只订阅策略主周期；模型主周期统一走 candles_1h 槽位。
-    // 15m/30m/1h/4h/1d 切换后不再保留旧的 1h/4h/1d 组合订阅。
-    if crate::history::interval_ms(&timeframe).is_some() {
+    let mut intervals = if crate::history::interval_ms(&timeframe).is_some() {
         vec![timeframe]
     } else {
         vec!["1h".to_string()]
+    };
+    if let Ok(Some(value)) = db.setting("exit_model") {
+        let cfg = crate::exit_model::ExitModelConfig::from_value(&value);
+        if cfg.mode != crate::exit_model::ExitMode::Rules
+            && crate::history::interval_ms(&cfg.interval).is_some()
+            && !intervals.contains(&cfg.interval)
+        {
+            intervals.push(cfg.interval);
+        }
     }
+    intervals
 }
-
 fn base_url(db: &Db, mode: &str) -> String {
     let data = read_data(db);
     let key = if normalize_env(mode) == "live" {
@@ -236,6 +241,44 @@ pub fn cached_candles(symbol: &str, interval: &str, limit: usize) -> Option<Vec<
     Some(series.bars[start..].to_vec())
 }
 
+/// Cached closed bars with the current unclosed WS bar (real OHLCV) appended when newer.
+pub fn cached_candles_with_live(
+    symbol: &str,
+    interval: &str,
+    limit: usize,
+) -> Option<Vec<CandleSnapshot>> {
+    let mut bars = cached_candles(symbol, interval, limit)?;
+    let map = kline_map().read().ok()?;
+    let series = map.get(&(symbol.to_uppercase(), interval.to_string()))?;
+    if let Some(live) = &series.live {
+        if bars.last().is_none_or(|last| live.close_time > last.close_time) {
+            bars.push(live.clone());
+            if bars.len() > limit {
+                bars.remove(0);
+            }
+        }
+    }
+    Some(bars)
+}
+
+fn stream_symbols(db: &Db) -> Vec<String> {
+    let mut symbols = enabled_symbols(db);
+    if let Ok(conn) = db.conn.lock() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT symbol FROM positions WHERE status='open' AND qty>0",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for symbol in rows.filter_map(Result::ok) {
+                    if !symbols.iter().any(|existing| existing.eq_ignore_ascii_case(&symbol)) {
+                        symbols.push(symbol);
+                    }
+                }
+            }
+        }
+    }
+    symbols
+}
+
 fn store_mark(state: &MarkState, symbol: &str) {
     if let Ok(mut map) = mark_map().write() {
         map.insert(symbol.to_uppercase(), state.clone());
@@ -249,9 +292,6 @@ fn store_ticker(symbol: &str, state: TickerState) {
 }
 
 fn store_kline(bar: &crate::kline_stream::KlineBar) {
-    if !bar.closed {
-        return;
-    }
     let candle = CandleSnapshot {
         close_time: bar.next_close_at.saturating_sub(1),
         open: bar.o,
@@ -273,14 +313,33 @@ fn store_kline(bar: &crate::kline_stream::KlineBar) {
     if let Ok(mut map) = kline_map().write() {
         let series = map.entry(key).or_insert_with(|| KlineSeries {
             bars: Vec::new(),
+            live: None,
             updated_ms: 0,
         });
+        if !bar.closed {
+            let newer_than_closed = series
+                .bars
+                .last()
+                .is_none_or(|last| candle.close_time > last.close_time);
+            if newer_than_closed {
+                series.live = Some(candle);
+                series.updated_ms = crate::now_millis();
+            }
+            return;
+        }
         if series
             .bars
             .last()
             .is_none_or(|last| last.close_time < candle.close_time)
         {
-            series.bars.push(candle);
+            series.bars.push(candle.clone());
+        }
+        if series
+            .live
+            .as_ref()
+            .is_some_and(|live| live.close_time <= candle.close_time)
+        {
+            series.live = None;
         }
         if series.bars.len() > KLINE_LIMIT {
             let drain = series.bars.len() - KLINE_LIMIT;
@@ -289,7 +348,6 @@ fn store_kline(bar: &crate::kline_stream::KlineBar) {
         series.updated_ms = crate::now_millis();
     }
 }
-
 /// 解析 markPrice 推送，兼容原始流与组合流。
 pub fn parse_mark_price(raw: &str) -> Option<(String, MarkState)> {
     let message: Value = serde_json::from_str(raw).ok()?;
@@ -468,6 +526,7 @@ async fn seed_klines(db: &Db, symbols: &[String], intervals: &[String]) {
                             (symbol.to_uppercase(), interval.clone()),
                             KlineSeries {
                                 bars: candles,
+                                live: None,
                                 updated_ms: crate::now_millis(),
                             },
                         );
@@ -491,7 +550,7 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
             break;
         }
         let mode = current_mode(&db);
-        let symbols = enabled_symbols(&db);
+        let symbols = stream_symbols(&db);
         let intervals = configured_intervals(&db);
         if !matches!(mode.as_str(), "live" | "demo") || symbols.is_empty() {
             if wait_backoff(&mut stop, IDLE_CHECK).await {
@@ -557,7 +616,7 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
                 },
                 _ = check.tick() => {
                     let next_mode = current_mode(&db);
-                    let next_symbols: HashSet<String> = enabled_symbols(&db)
+                    let next_symbols: HashSet<String> = stream_symbols(&db)
                         .iter()
                         .map(|s| s.to_uppercase())
                         .collect();

@@ -1,0 +1,50 @@
+{
+  "label_spec_version": "nq-exit-label-v1",
+  "horizons_minutes": [
+    5,
+    15,
+    30,
+    60
+  ],
+  "actions": [
+    "HOLD",
+    "REDUCE",
+    "CLOSE"
+  ],
+  "weights": [
+    0.0,
+    0.5,
+    1.0
+  ],
+  "reduce_fraction": 0.5,
+  "cost_model": {
+    "taker_bps": 5.0,
+    "slippage_bps": 1.0,
+    "funding_bps_per_8h": 1.0,
+    "execution_delay_sec": 1.0
+  },
+  "utility": {
+    "formula": "w*r_hold(H) - exit_cost(w) - lambda_var*w^2*Var_path - lambda_tail*w*TailLoss - lambda_giveback*w*Giveback",
+    "lambda_var": 2000.0,
+    "lambda_tail": 0.5,
+    "lambda_giveback": 0.25,
+    "tail_quantile": 0.05,
+    "min_utility_gap": 0.0002
+  },
+  "hazard": {
+    "horizon_bars": 60,
+    "bar_interval": "1m",
+    "adverse_atr_mult": 1.0,
+    "favorable_atr_mult": 1.0,
+    "competition_risk": "DeepHit_discrete"
+  },
+  "walk_forward": {
+    "purge_bars": 60,
+    "embargo_bars": 60,
+    "val_months": 2,
+    "test_months": 2,
+    "step_months": 4
+  },
+  "strict_no_lookahead": true,
+  "label_spec_hash": "31cbbcb8fff1aab4b50c065838f68585c79e16f8f1e8591956e5d0099c58c5b0"
+}

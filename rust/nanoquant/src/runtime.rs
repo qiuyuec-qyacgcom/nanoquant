@@ -1466,6 +1466,125 @@ impl EngineControl {
         }))
     }
 
+    pub(crate) async fn reduce_position(
+        &self,
+        position_id: i64,
+        qty: f64,
+        reason: &str,
+    ) -> Result<Value, CloseError> {
+        if !qty.is_finite() || qty <= 0.0 {
+            return Err(CloseError::Rejected("减仓数量无效".into()));
+        }
+        let position: Option<(String, String, String, f64, f64)> = {
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| CloseError::Exchange("数据库锁不可用".to_string()))?;
+            conn.query_row(
+                "SELECT mode, symbol, side, qty, mark_price FROM positions WHERE id=?1 AND status='open'",
+                [position_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, f64>(3)?,
+                        row.get::<_, f64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| CloseError::Exchange(format!("读取仓位失败: {error}")))?
+        };
+        let Some((mode, symbol, side, qty_total, mark_price)) = position else {
+            return Err(CloseError::NotFound);
+        };
+        if !qty_total.is_finite() || qty_total <= 0.0 {
+            return Err(CloseError::Rejected("仓位数量无效".into()));
+        }
+        let qty_closed = qty.min(qty_total);
+        if mode == "demo" {
+            crate::execution::reduce_position(&self.db, position_id, qty_closed, mark_price, reason, false)
+                .map_err(CloseError::Exchange)?;
+            self.clear_review_cache_symbol(&symbol);
+            return Ok(json!({
+                "ok": true,
+                "id": position_id,
+                "symbol": symbol,
+                "mode": mode,
+                "qty": qty_closed,
+                "reduce": true,
+            }));
+        }
+        let creds = self
+            .credentials_for_mode(&mode)
+            .map_err(CloseError::Credentials)?;
+        let dual = self
+            .query_dual_side(&creds)
+            .await
+            .map_err(CloseError::Exchange)?;
+        let filter = self.symbol_filter(&symbol);
+        let close_side = if side == "long" { "SELL" } else { "BUY" };
+        let mut params = vec![
+            ("symbol".to_string(), symbol.clone()),
+            ("side".to_string(), close_side.to_string()),
+            ("type".to_string(), "MARKET".to_string()),
+            ("quantity".to_string(), filter.format_qty(qty_closed)),
+            (
+                "newClientOrderId".to_string(),
+                crate::live::client_order_id("nx", "reduce", position_id as usize),
+            ),
+        ];
+        if dual {
+            params.push((
+                "positionSide".to_string(),
+                if side == "long" { "LONG" } else { "SHORT" }.to_string(),
+            ));
+        } else {
+            params.push(("reduceOnly".to_string(), "true".to_string()));
+        }
+        params.push(("recvWindow".to_string(), creds.recv_window_ms.to_string()));
+        let (status, body) = self
+            .exchange_request(&creds, "POST", crate::live::ORDER_PATH, &params)
+            .await
+            .map_err(CloseError::Exchange)?;
+        if !(200..300).contains(&status) {
+            if (400..500).contains(&status) {
+                return Err(CloseError::Rejected(format!(
+                    "减仓拒单 HTTP {status}: {}",
+                    truncate_body(&body)
+                )));
+            }
+            return Err(CloseError::Unknown(format!(
+                "减仓结果未知 HTTP {status}: {}",
+                truncate_body(&body)
+            )));
+        }
+        let avg = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| {
+                value["avgPrice"]
+                    .as_str()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .or_else(|| value["avgPrice"].as_f64())
+            })
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(mark_price);
+        crate::execution::reduce_position(&self.db, position_id, qty_closed, avg, reason, true)
+            .map_err(CloseError::Exchange)?;
+        self.clear_review_cache_symbol(&symbol);
+        Ok(json!({
+            "ok": true,
+            "id": position_id,
+            "symbol": symbol,
+            "mode": mode,
+            "qty": qty_closed,
+            "exit_price": avg,
+            "reduce": true,
+        }))
+    }
+
     pub(crate) async fn flatten(&self, stop_engine: bool) -> Result<Value, String> {
         let mode = self.mode();
         let rows: Vec<(i64, String, f64)> = {
@@ -1664,6 +1783,19 @@ impl EngineControl {
         let Some((symbol, side, mode, sl_price, tp_price)) = position else {
             return Err(ProtectError::NotFound);
         };
+        let exit_cfg = self
+            .db
+            .conn
+            .lock()
+            .ok()
+            .map(|conn| crate::exit_model::ExitModelConfig::load(&conn))
+            .unwrap_or_default();
+        if exit_cfg.is_model() {
+            return Err(ProtectError::Failed(json!({
+                "ok": false,
+                "reason": "exit_model.mode=model 下禁止交易所保护单，出场由模型接管",
+            })));
+        }
         let creds = self
             .credentials_for_mode(&mode)
             .map_err(ProtectError::Credentials)?;
@@ -3331,6 +3463,12 @@ impl EngineRuntime {
             .filter_map(|((symbol, position), action)| {
                 let (qty, purpose) = match action {
                     crate::manage::ManageAction::Close { reason } => (position.qty, reason.clone()),
+                    crate::manage::ManageAction::ModelReduce { qty } => (
+                        *qty,
+                        crate::exit_reason::ExitReason::ModelReduce
+                            .as_str()
+                            .to_string(),
+                    ),
                     crate::manage::ManageAction::PartialTakeProfit { qty } => (
                         *qty,
                         crate::exit_reason::ExitReason::PartialTakeProfit
@@ -4463,49 +4601,67 @@ impl EngineRuntime {
         });
         // S5：清算级联风控开关——级联期间暂停该标的新开仓（apply_entries 检查），
         // 并对级联同向持仓主动降仓；与 X4 ADL 防护按不同风险来源各自生效。
-        let liquidation_cfg = crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg);
-        if liquidation_cfg.enabled && liquidation_cfg.reduce_ratio > 0.0 {
-            let filters = crate::live::load_filters(tx, &symbols);
-            enforce_liquidation_cascade(
-                tx,
-                mode,
-                snapshot,
-                &symbols,
-                &positions,
-                &position_ids,
-                &mut report.manage,
-                &liquidation_cfg,
-                &filters,
-                now,
-                now_ms,
-            )?;
+        let exit_cfg = crate::exit_model::ExitModelConfig::load(tx);
+        if exit_cfg.is_model() {
+            for action in report.manage.iter_mut() {
+                *action = crate::manage::ManageAction::Hold;
+            }
         }
-        // X4：ADL 防护的每仓位冷却与实盘告警；命中后仍保留减仓动作。
-        let adl_threshold = risk_cfg["adl_reduce_score_pct"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .max(0.0);
-        if adl_threshold > 0.0 {
-            let cooldown_minutes = risk_cfg["adl_reduce_cooldown_minutes"]
+        if !exit_cfg.is_model() {
+            let liquidation_cfg = crate::liquidation_risk::LiquidationRiskCfg::from_risk(&risk_cfg);
+            if liquidation_cfg.enabled && liquidation_cfg.reduce_ratio > 0.0 {
+                let filters = crate::live::load_filters(tx, &symbols);
+                enforce_liquidation_cascade(
+                    tx,
+                    mode,
+                    snapshot,
+                    &symbols,
+                    &positions,
+                    &position_ids,
+                    &mut report.manage,
+                    &liquidation_cfg,
+                    &filters,
+                    now,
+                    now_ms,
+                )?;
+            }
+            // X4：ADL 防护的每仓位冷却与实盘告警；命中后仍保留减仓动作。
+            let adl_threshold = risk_cfg["adl_reduce_score_pct"]
                 .as_f64()
-                .unwrap_or(60.0);
-            let reduce_ratio = risk_cfg["adl_reduce_ratio"]
-                .as_f64()
-                .unwrap_or(0.25)
-                .clamp(0.0, 1.0);
-            enforce_adl_guard(
-                tx,
-                mode,
-                &symbols,
-                &positions,
-                &position_ids,
-                &mut report.manage,
-                cooldown_minutes,
-                adl_threshold,
-                reduce_ratio,
-                now,
-            )?;
+                .unwrap_or(0.0)
+                .max(0.0);
+            if adl_threshold > 0.0 {
+                let cooldown_minutes = risk_cfg["adl_reduce_cooldown_minutes"]
+                    .as_f64()
+                    .unwrap_or(60.0);
+                let reduce_ratio = risk_cfg["adl_reduce_ratio"]
+                    .as_f64()
+                    .unwrap_or(0.25)
+                    .clamp(0.0, 1.0);
+                enforce_adl_guard(
+                    tx,
+                    mode,
+                    &symbols,
+                    &positions,
+                    &position_ids,
+                    &mut report.manage,
+                    cooldown_minutes,
+                    adl_threshold,
+                    reduce_ratio,
+                    now,
+                )?;
+            }
         }
+        let model_unavailable_block = if exit_cfg.mode != crate::exit_model::ExitMode::Rules
+            && exit_cfg.block_new_entries_on_unavailable
+        {
+            let root = crate::exit_model::runner::default_model_root();
+            crate::exit_model::ExitRegistry::new(root)
+                .verify(&exit_cfg.version)
+                .is_err()
+        } else {
+            false
+        };
         // 对账报告事件化：只记数量对不上或有裸仓的，避免每轮刷屏。
         for status in crate::reconcile::position_status_reports(&venue, &local) {
             if status.reconciled && !status.naked {
@@ -4534,8 +4690,8 @@ impl EngineRuntime {
             report.ai_symbols.clear();
         }
         // close_on_halt 只认风控熔断（日亏/回撤/连亏/止损），手动熔断与普通 skipped 不算。
-        let risk_halt =
-            engine_enabled && (sl_guard_active || (risk_gate.risk_halt && !risk_gate.ok));
+        let risk_halt = engine_enabled
+            && (sl_guard_active || (risk_gate.risk_halt && !risk_gate.ok) || model_unavailable_block);
         let rejected: std::collections::BTreeMap<_, _> = candidates
             .iter()
             .filter_map(|candidate| {
@@ -8515,12 +8671,97 @@ impl EngineRuntime {
             .map_err(|error| error.to_string())
     }
 
+    async fn cancel_legacy_protection_orders(
+        &self,
+        creds: &LiveCreds,
+    ) -> Result<Vec<String>, String> {
+        let symbols: Vec<String> = {
+            let conn = self
+                .db
+                .conn
+                .lock()
+                .map_err(|_| "数据库锁不可用".to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT symbol FROM positions WHERE mode='live' AND status='open' \
+                     AND qty > 0 AND (sl_price > 0 OR tp_price > 0)",
+                )
+                .map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+        };
+        let mut failures = Vec::new();
+        let control = EngineControl::new(self.db.clone(), self.master_key.clone());
+        for symbol in symbols {
+            let params = vec![("symbol".to_string(), symbol.clone())];
+            match control
+                .exchange_request(creds, "GET", "/fapi/v1/openAlgoOrders", &params)
+                .await
+            {
+                Ok((status, body)) if (200..300).contains(&status) => {
+                    let rows = serde_json::from_str::<Value>(&body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .as_array()
+                                .cloned()
+                                .or_else(|| value["orders"].as_array().cloned())
+                                .or_else(|| value["data"].as_array().cloned())
+                        })
+                        .unwrap_or_default();
+                    for row in rows {
+                        let Some(algo_id) = row["algoId"]
+                            .as_i64()
+                            .map(|value| value.to_string())
+                            .or_else(|| row["algoId"].as_str().map(str::to_string))
+                        else {
+                            continue;
+                        };
+                        let params = vec![("algoId".to_string(), algo_id.clone())];
+                        match control
+                            .exchange_request(creds, "DELETE", "/fapi/v1/algoOrder", &params)
+                            .await
+                        {
+                            Ok((status, _)) if (200..300).contains(&status) => {}
+                            Ok((status, body)) => failures.push(format!(
+                                "{symbol} 撤遗留保护单 {algo_id} 失败 HTTP {status}: {}",
+                                truncate_body(&body)
+                            )),
+                            Err(error) => failures.push(format!(
+                                "{symbol} 撤遗留保护单 {algo_id} 失败: {error}"
+                            )),
+                        }
+                    }
+                }
+                Ok((status, body)) => failures.push(format!(
+                    "{symbol} 读取遗留保护单失败 HTTP {status}: {}",
+                    truncate_body(&body)
+                )),
+                Err(error) => failures.push(format!("{symbol} 读取遗留保护单失败: {error}")),
+            }
+        }
+        Ok(failures)
+    }
+
     async fn ensure_protection(
         &self,
         creds: &LiveCreds,
         gateway: &dyn crate::live::Gateway,
         dual_side: bool,
     ) -> Result<Vec<String>, String> {
+        let exit_cfg = self
+            .db
+            .conn
+            .lock()
+            .ok()
+            .map(|conn| crate::exit_model::ExitModelConfig::load(&conn))
+            .unwrap_or_default();
+        if exit_cfg.is_model() {
+            return self.cancel_legacy_protection_orders(creds).await;
+        }
         let targets = self.protection_targets()?;
         if targets.is_empty() {
             return Ok(Vec::new());

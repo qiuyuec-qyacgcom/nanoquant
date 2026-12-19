@@ -711,6 +711,24 @@ build_signal_model() {
   log OK "信号模型已安装: $dest/nq-signal-model"
 }
 
+# 安装 NQ-Exit 平仓模型 1.0.0 制品（纯 Rust 库编译进主服务，只需复制 manifest/weights/normalizer）。
+install_exit_model() {
+  local src="$ROOT/rust/models/nq-exit/1.0.0/artifacts"
+  local dest="$ROOT/data/models/nq-exit/1.0.0"
+  if [ ! -f "$src/manifest.json" ]; then
+    log WARN "未找到 NQ-Exit 模型制品: $src/manifest.json；exit_model 将不可用"
+    return
+  fi
+  mkdir -p "$dest"
+  for f in manifest.json weights.json normalizer.json feature_schema.json label_spec.json metrics.json; do
+    [ -f "$src/$f" ] && cp "$src/$f" "$dest/$f"
+  done
+  if [ -n "$RUN_USER" ]; then
+    chown -R "$RUN_USER:$RUN_GROUP" "$dest" 2>/dev/null || true
+  fi
+  log OK "NQ-Exit 平仓模型 1.0.0 已安装: $dest"
+}
+
 build_frontend() {
   if [ "$NO_FRONTEND" -eq 1 ]; then
     [ -f "$FRONTEND_INDEX" ] || die "--no-frontend 但 frontend/dist/index.html 不存在"
@@ -1282,6 +1300,7 @@ main() {
   fi
   build_backend
   build_signal_model
+  install_exit_model
   build_frontend
   if [ "$SYSTEMD" -eq 1 ]; then
     create_service_user

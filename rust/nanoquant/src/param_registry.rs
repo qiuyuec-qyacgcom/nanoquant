@@ -237,6 +237,10 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
         1.0,
     ),
     ("loss_signature", "observe_cooldown_hours", 0.0, 720.0, 1.0),
+    ("exit_model", "reduce_fraction", 0.05, 0.95, 0.05),
+    ("exit_model", "eval_hz", 0.1, 10.0, 0.1),
+    ("exit_model", "seq_len", 120.0, 120.0, 1.0),
+    ("exit_model", "warmup_bars", 120.0, 480.0, 1.0),
 ];
 
 static DEFAULTS: OnceLock<Value> = OnceLock::new();
