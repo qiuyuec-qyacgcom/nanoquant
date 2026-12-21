@@ -109,6 +109,26 @@ pub fn installed_version(model_dir: &Path) -> String {
         .unwrap_or_else(|| MODEL_VERSION.to_string())
 }
 
+/// 当前启用但尚未完成真实历史数据验证的策略代码（带 unvalidated/category 标签）。
+pub fn unvalidated_strategies() -> Vec<String> {
+    let Some(root) = strategy_root() else {
+        return Vec::new();
+    };
+    let Ok(registry) = nq_godkiller::StrategyRegistry::load(&root) else {
+        return Vec::new();
+    };
+    registry
+        .enabled()
+        .filter(|strategy| {
+            strategy
+                .tags
+                .iter()
+                .any(|tag| tag == "unvalidated" || tag == "category")
+        })
+        .map(|strategy| strategy.code.clone())
+        .collect()
+}
+
 /// 策略加载与核心资产自检；失败原因可直接用于准入检查与状态展示。
 pub fn probe_install() -> Result<String, String> {
     let dir = model_dir().ok_or_else(|| {
@@ -127,6 +147,7 @@ pub fn probe_install() -> Result<String, String> {
     if registry.enabled().next().is_none() {
         return Err("NQ-Godkiller 没有启用中的策略".to_string());
     }
+    let unvalidated = unvalidated_strategies();
     let version = installed_version(&dir);
     let neural = neural_model_path(&dir);
     let neural_desc = if neural.is_file() {
@@ -137,12 +158,18 @@ pub fn probe_install() -> Result<String, String> {
     } else {
         "，未安装神经模型（仅使用策略模型）".to_string()
     };
+    let validation_desc = if unvalidated.is_empty() {
+        String::new()
+    } else {
+        format!("；待真实数据验证策略: {}", unvalidated.join(","))
+    };
     Ok(format!(
-        "已激活 {} {}，启用策略 {} 条{}",
+        "已激活 {} {}，启用策略 {} 条{}{}",
         MODEL_NAME,
         version,
         registry.enabled().count(),
-        neural_desc
+        neural_desc,
+        validation_desc
     ))
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use nanoquant_model_sdk::{Bar, FeatureFrame, MarketContext, SymbolFeatures};
 use nq_godkiller::engine::EngineConfig;
 use nq_godkiller::expr::MarketExtras;
-use nq_godkiller::feedback::StateStore;
+use nq_godkiller::feedback::{ReviewFeedback, StateStore};
 use nq_godkiller::news::NewsSnapshot;
 use nq_godkiller::review::{AiReviewResponse, AlwaysAgreeReviewer, ReviewGate};
 use nq_godkiller::strategy::StrategyRegistry;
@@ -86,7 +86,15 @@ fn root() -> std::path::PathBuf {
 fn registry_loads_catalog() {
     let registry = StrategyRegistry::load(root()).unwrap();
     assert_eq!(registry.len(), 8);
-    assert_eq!(registry.enabled().count(), 8);
+    assert_eq!(registry.enabled().count(), 4);
+    let disabled: Vec<&str> = registry
+        .iter()
+        .filter(|strategy| !strategy.enabled)
+        .map(|strategy| strategy.code.as_str())
+        .collect();
+    for code in ["LQ", "NM", "OI24", "PZ"] {
+        assert!(disabled.contains(&code), "未验证策略 {code} 应默认禁用");
+    }
 }
 
 #[test]
@@ -380,7 +388,6 @@ fn thirteen_symbols_all_receive_full_strategy_analysis() {
         .all(|signal| signal.factor_scores.len() == total));
 }
 
-
 fn neural_bars() -> Vec<Bar> {
     (0..120)
         .map(|i| {
@@ -419,7 +426,9 @@ fn neural_model_outputs_signal_or_fails_closed_without_15m_30m() {
         neural_config(0.50, &["short"]),
     );
     engine.neural = Some(neural);
-    let missing = engine.evaluate(&frame(), &MarketExtras::default(), &NewsSnapshot::default()).unwrap();
+    let missing = engine
+        .evaluate(&frame(), &MarketExtras::default(), &NewsSnapshot::default())
+        .unwrap();
     assert!(missing.decisions[0].neural_probs.is_empty());
     let neural_bars = neural_bars();
     let mut full = frame();
@@ -427,7 +436,9 @@ fn neural_model_outputs_signal_or_fails_closed_without_15m_30m() {
     full.symbols[0].candles_4h = neural_bars[..40].to_vec();
     full.symbols[0].candles_15m = neural_bars.clone();
     full.symbols[0].candles_30m = neural_bars;
-    let round = engine.evaluate(&full, &MarketExtras::default(), &NewsSnapshot::default()).unwrap();
+    let round = engine
+        .evaluate(&full, &MarketExtras::default(), &NewsSnapshot::default())
+        .unwrap();
     let d = &round.decisions[0];
     assert_eq!(d.neural_probs.len(), 2);
     assert!(d.neural_direction.is_some());
@@ -439,7 +450,11 @@ fn neural_model_outputs_signal_or_fails_closed_without_15m_30m() {
         bar.taker_buy_quote_volume = 0.0;
     }
     let degraded = engine
-        .evaluate(&no_volume, &MarketExtras::default(), &NewsSnapshot::default())
+        .evaluate(
+            &no_volume,
+            &MarketExtras::default(),
+            &NewsSnapshot::default(),
+        )
         .unwrap();
     assert!(degraded.decisions[0].neural_probs.is_empty());
 }
@@ -478,10 +493,8 @@ fn neural_default_gate_blocks_low_confidence_and_disallowed_direction() {
     assert!(round.intents.is_empty());
 
     // Lower threshold + whitelist short still fails closed for a long-labelled model.
-    let mut artifact = serde_json::from_str::<serde_json::Value>(
-        &fs::read_to_string(&path).unwrap(),
-    )
-    .unwrap();
+    let mut artifact =
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap()).unwrap();
     artifact["labels"] = serde_json::json!(["long", "short"]);
     let model_dir = dir.join("models");
     fs::create_dir_all(&model_dir).unwrap();
@@ -499,7 +512,11 @@ fn neural_default_gate_blocks_low_confidence_and_disallowed_direction() {
     let ld = &long_round.decisions[0];
     assert_eq!(ld.neural_direction, Some(Direction::Long));
     assert!(ld.neural_confidence >= 0.50);
-    assert_eq!(ld.direction, Direction::Flat, "long 方向不在白名单内不得覆盖");
+    assert_eq!(
+        ld.direction,
+        Direction::Flat,
+        "long 方向不在白名单内不得覆盖"
+    );
     assert!(long_round.intents.is_empty());
 
     // Whitelisted short with lowered threshold produces a short intent.
@@ -521,10 +538,8 @@ fn neural_attach_resets_feedback_when_artifact_changes() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
     let text = fs::read_to_string(&path).unwrap();
     let neural = nq_godkiller::NeuralModel::from_json(&text).unwrap();
-    let dir = std::env::temp_dir().join(format!(
-        "nq-godkiller-neural-attach-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("nq-godkiller-neural-attach-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let state_path = dir.join("state.json");
@@ -565,7 +580,10 @@ fn neural_attach_resets_feedback_when_artifact_changes() {
         Box::new(AlwaysAgreeReviewer),
     )
     .unwrap();
-    assert_eq!(reloaded.state.neural_model_fingerprint, changed.fingerprint());
+    assert_eq!(
+        reloaded.state.neural_model_fingerprint,
+        changed.fingerprint()
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -677,13 +695,19 @@ fn neural_feedback_adjusts_scale_persists_and_pauses_after_losses() {
         model.state.neural_paused_until,
         f.as_of + 5_000 + nq_godkiller::NEURAL_PAUSE_MS
     );
-    assert_eq!(model.engine.neural_paused_until, model.state.neural_paused_until);
+    assert_eq!(
+        model.engine.neural_paused_until,
+        model.state.neural_paused_until
+    );
     assert!(model.state.neural_scale < 1.0);
 
     // Reload restores scale and pause; during pause the neural override is blocked.
     let mut reloaded = build_model(&state_path);
     assert!((reloaded.engine.neural_scale - model.state.neural_scale).abs() < 1e-12);
-    assert_eq!(reloaded.engine.neural_paused_until, model.state.neural_paused_until);
+    assert_eq!(
+        reloaded.engine.neural_paused_until,
+        model.state.neural_paused_until
+    );
     let paused_round = reloaded
         .process(&f, &MarketExtras::default(), &NewsSnapshot::default())
         .unwrap();
@@ -744,13 +768,22 @@ fn neural_direction_flows_into_review_packet_and_gate() {
         decision.direction, neural_direction,
         "高置信神经方向应覆盖策略方向"
     );
-    let intent = result.intents.first().expect("neural direction should create intent");
+    let intent = result
+        .intents
+        .first()
+        .expect("neural direction should create intent");
     assert_eq!(intent.direction, neural_direction);
     let packet = model.review_packet(decision, intent, &news);
     let json = packet.to_ai_json();
     assert_eq!(json["quant"]["direction"], neural_direction.as_str());
-    assert_eq!(json["quant"]["neural"]["direction"], neural_direction.as_str());
-    assert_eq!(json["quant"]["neural"]["probs"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        json["quant"]["neural"]["direction"],
+        neural_direction.as_str()
+    );
+    assert_eq!(
+        json["quant"]["neural"]["probs"].as_array().unwrap().len(),
+        2
+    );
     let review = model
         .accept_ai_review(
             intent,
@@ -767,4 +800,100 @@ fn neural_direction_flows_into_review_packet_and_gate() {
         .unwrap();
     assert!(review.allowed);
     let _ = fs::remove_file(&state);
+}
+
+#[test]
+fn feedback_cursor_applies_only_new_lines_even_after_dedupe_window_eviction() {
+    let registry = || StrategyRegistry::load(root()).unwrap();
+    let state_path = std::env::temp_dir().join(format!(
+        "nq-godkiller-feedback-cursor-state-{}.json",
+        std::process::id()
+    ));
+    let feedback_path = std::env::temp_dir().join(format!(
+        "nq-godkiller-feedback-cursor-{}.jsonl",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&state_path);
+    let _ = fs::remove_file(&feedback_path);
+    let mut model = GodkillerModel::new(
+        registry(),
+        EngineConfig::default(),
+        StateStore::new(&state_path),
+        Box::new(MemorySink::default()),
+        Box::new(AlwaysAgreeReviewer),
+    )
+    .unwrap();
+    let feedback = |id: &str| ReviewFeedback {
+        ts: 1_800_000_000_000,
+        signal_id: id.into(),
+        symbol: "BTCUSDT".into(),
+        strategy_direction: Direction::Long,
+        ai_direction: Direction::Short,
+        worth_trading: false,
+        ai_worth_trading: false,
+        confidence: 0.9,
+        summary: "test".into(),
+        reason: "test".into(),
+        contributors: vec!["short_overbought_reversion".into()],
+        packet: serde_json::json!({}),
+        response: AiReviewResponse {
+            summary: "test".into(),
+            direction: Some(Direction::Short),
+            worth_trading: false,
+            confidence: 0.9,
+            reason: "test".into(),
+            invalidation: None,
+        },
+    };
+    let line = |item: &ReviewFeedback| serde_json::to_string(item).unwrap() + "\n";
+    fs::write(&feedback_path, line(&feedback("gk-fb-1"))).unwrap();
+    assert_eq!(model.ingest_feedback(&feedback_path).unwrap(), 1);
+    assert_eq!(model.ingest_feedback(&feedback_path).unwrap(), 0);
+    // 模拟去重窗口淘汰旧记录：游标仍保证不会重放文件里已消费的历史反馈。
+    model.state.review_feedback.clear();
+    model.save_state().unwrap();
+    assert_eq!(model.ingest_feedback(&feedback_path).unwrap(), 0);
+    // 追加新反馈后只应用新增这一条。
+    fs::write(
+        &feedback_path,
+        line(&feedback("gk-fb-1")) + &line(&feedback("gk-fb-2")),
+    )
+    .unwrap();
+    assert_eq!(model.ingest_feedback(&feedback_path).unwrap(), 1);
+    // 重启后游标随状态恢复，仍不会重复消费。
+    let reloaded = GodkillerModel::new(
+        registry(),
+        EngineConfig::default(),
+        StateStore::new(&state_path),
+        Box::new(MemorySink::default()),
+        Box::new(AlwaysAgreeReviewer),
+    )
+    .unwrap();
+    let mut reloaded = reloaded;
+    assert_eq!(reloaded.ingest_feedback(&feedback_path).unwrap(), 0);
+    // 半行（未以换行结束）暂不消费，补全后再应用。
+    let third = feedback("gk-fb-3");
+    let third_line = line(&third);
+    let third_bytes = third_line.as_bytes();
+    let split = third_bytes.len() / 2;
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&feedback_path)
+            .unwrap();
+        f.write_all(&third_bytes[..split]).unwrap();
+    }
+    assert_eq!(reloaded.ingest_feedback(&feedback_path).unwrap(), 0);
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&feedback_path)
+            .unwrap();
+        f.write_all(&third_bytes[split..]).unwrap();
+    }
+    assert_eq!(reloaded.ingest_feedback(&feedback_path).unwrap(), 1);
+    let _ = fs::remove_file(&feedback_path);
+    let _ = fs::remove_file(&state_path);
 }

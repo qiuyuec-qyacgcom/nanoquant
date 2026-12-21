@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,8 +47,7 @@ impl ModelState {
     pub fn neural_retrain_suggested(&self) -> bool {
         let stat = &self.neural_stat;
         stat.pauses >= 2
-            || (stat.trades >= 20
-                && (stat.losses >= stat.wins || stat.pnl_bps_sum <= 0.0))
+            || (stat.trades >= 20 && (stat.losses >= stat.wins || stat.pnl_bps_sum <= 0.0))
     }
 }
 
@@ -66,6 +69,20 @@ pub fn neural_driven(trade: &ClosedTrade) -> bool {
             .unwrap_or(false)
 }
 
+/// Append-only JSONL 消费游标：记录已处理到的字节偏移与文件头指纹。
+///
+/// 反馈文件由宿主追加写入；保存游标后每次只读取新增行，避免超过
+/// 内存去重窗口后重复应用旧反馈。文件被替换或截断时从头读取。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamCursor {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub head_hash: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelState {
     pub schema: String,
@@ -78,6 +95,10 @@ pub struct ModelState {
     pub review_feedback: Vec<ReviewFeedback>,
     #[serde(default)]
     pub applied_closes: Vec<String>,
+    #[serde(default)]
+    pub feedback_cursor: StreamCursor,
+    #[serde(default)]
+    pub closes_cursor: StreamCursor,
     #[serde(default = "default_inference_scale")]
     pub inference_scale: f64,
     #[serde(default)]
@@ -127,6 +148,8 @@ impl Default for ModelState {
             cumulative_pnl_bps: 0.0,
             review_feedback: Vec::new(),
             applied_closes: Vec::new(),
+            feedback_cursor: StreamCursor::default(),
+            closes_cursor: StreamCursor::default(),
             inference_scale: 1.0,
             inference_scale_by_regime: BTreeMap::new(),
             inference_scale_by_family: BTreeMap::new(),
@@ -351,10 +374,7 @@ impl Evolver {
             from_scale,
             state.neural_scale,
             if state.neural_paused_until != from_pause {
-                format!(
-                    "，连续亏损暂停覆盖至 {}",
-                    state.neural_paused_until
-                )
+                format!("，连续亏损暂停覆盖至 {}", state.neural_paused_until)
             } else {
                 String::new()
             }
@@ -604,6 +624,128 @@ impl Evolver {
         }
         out
     }
+}
+
+fn head_hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn file_head_hash(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut head = [0u8; 64];
+    let n = file.read(&mut head)?;
+    Ok(head_hash(&head[..n]))
+}
+
+fn read_stream_chunk(path: &Path, cursor: &StreamCursor) -> Result<(String, StreamCursor)> {
+    let path_text = path.to_string_lossy().into_owned();
+    if !path.exists() {
+        return Ok((
+            String::new(),
+            StreamCursor {
+                path: path_text,
+                offset: 0,
+                head_hash: String::new(),
+            },
+        ));
+    }
+    let file_len = fs::metadata(path)?.len();
+    let mut start = 0u64;
+    if cursor.path == path_text && cursor.offset > 0 && cursor.offset <= file_len {
+        let mut reusable = true;
+        if cursor.offset >= 64 {
+            reusable = file_head_hash(path)? == cursor.head_hash;
+        }
+        if reusable {
+            start = cursor.offset;
+        }
+    }
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    // 只消费到最后一个完整行，半行留给下一次读取，避免并发追加时丢数据。
+    let complete_len = if text.ends_with('\n') {
+        text.len()
+    } else {
+        text.rfind('\n').map(|index| index + 1).unwrap_or(0)
+    };
+    let consumed = text[..complete_len].to_string();
+    let offset = start + complete_len as u64;
+    let head_hash = if offset >= 64 {
+        file_head_hash(path)?
+    } else {
+        String::new()
+    };
+    let next = StreamCursor {
+        path: path_text,
+        offset,
+        head_hash,
+    };
+    Ok((consumed, next))
+}
+
+/// 把游标放到文件末尾（用于旧状态迁移，避免升级后重放全部历史反馈）。
+pub fn cursor_at_end(path: impl AsRef<Path>) -> Result<StreamCursor> {
+    let path = path.as_ref();
+    let path_text = path.to_string_lossy().into_owned();
+    if !path.exists() {
+        return Ok(StreamCursor {
+            path: path_text,
+            offset: 0,
+            head_hash: String::new(),
+        });
+    }
+    let offset = fs::metadata(path)?.len();
+    let head_hash = if offset >= 64 {
+        file_head_hash(path)?
+    } else {
+        String::new()
+    };
+    Ok(StreamCursor {
+        path: path_text,
+        offset,
+        head_hash,
+    })
+}
+
+/// 从游标位置读取新增的 AI 复核反馈行。
+pub fn load_feedback_since(
+    path: impl AsRef<Path>,
+    cursor: &StreamCursor,
+) -> Result<(Vec<ReviewFeedback>, StreamCursor)> {
+    let path = path.as_ref();
+    let (text, next) = read_stream_chunk(path, cursor)?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(item) = serde_json::from_str::<ReviewFeedback>(line) {
+            out.push(item);
+        }
+    }
+    Ok((out, next))
+}
+
+/// 从游标位置读取新增的平仓反馈行。
+pub fn load_closed_trades_since(
+    path: impl AsRef<Path>,
+    cursor: &StreamCursor,
+) -> Result<(Vec<crate::types::ClosedTrade>, StreamCursor)> {
+    let path = path.as_ref();
+    let (text, next) = read_stream_chunk(path, cursor)?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(item) = serde_json::from_str::<crate::types::ClosedTrade>(line) {
+            out.push(item);
+        }
+    }
+    Ok((out, next))
 }
 
 pub fn load_feedback(path: impl AsRef<Path>) -> Result<Vec<ReviewFeedback>> {

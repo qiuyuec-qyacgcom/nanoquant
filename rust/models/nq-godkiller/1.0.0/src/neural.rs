@@ -163,14 +163,8 @@ impl NeuralModel {
         }
         if let Some(filter) = &self.filter {
             let thresholds = [filter.rsi_min, filter.ret8_min, filter.ema_gap_min];
-            if thresholds
-                .iter()
-                .flatten()
-                .any(|value| !value.is_finite())
-            {
-                return Err(Error::Validation(
-                    "neural filter thresholds invalid".into(),
-                ));
+            if thresholds.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(Error::Validation("neural filter thresholds invalid".into()));
             }
             for (enabled, name) in [
                 (filter.rsi_min.is_some(), "1h_rsi"),
@@ -213,9 +207,7 @@ impl NeuralModel {
                     || layer.norm_weight.len() != layer.weight.len()
                     || layer.norm_bias.len() != layer.weight.len()
                 {
-                    return Err(Error::Validation(
-                        "neural layer norm shape mismatch".into(),
-                    ));
+                    return Err(Error::Validation("neural layer norm shape mismatch".into()));
                 }
             }
             width = layer.weight.len();
@@ -305,11 +297,8 @@ impl NeuralModel {
             }
             if !layer.norm_weight.is_empty() {
                 let mean = next.iter().sum::<f64>() / next.len() as f64;
-                let var = next
-                    .iter()
-                    .map(|v| (v - mean) * (v - mean))
-                    .sum::<f64>()
-                    / next.len() as f64;
+                let var =
+                    next.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / next.len() as f64;
                 let eps = layer.norm_eps.filter(|eps| *eps > 0.0).unwrap_or(1e-5);
                 let inv = 1.0 / (var + eps).sqrt();
                 for (i, v) in next.iter_mut().enumerate() {
@@ -389,11 +378,8 @@ fn rolling_std(values: &[f64], period: usize) -> Vec<f64> {
     for i in (period - 1)..values.len() {
         let window = &values[i + 1 - period..=i];
         let mean = window.iter().sum::<f64>() / period as f64;
-        let var = window
-            .iter()
-            .map(|v| (v - mean) * (v - mean))
-            .sum::<f64>()
-            / (period as f64 - 1.0);
+        let var =
+            window.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (period as f64 - 1.0);
         out[i] = var.max(0.0).sqrt();
     }
     out
@@ -428,7 +414,13 @@ fn tf_features(bars: &[Bar], prefix: &str, out: &mut Vec<f64>) -> Result<()> {
     }
     for bar in bars {
         let finite = [
-            bar.open, bar.high, bar.low, bar.close, bar.volume, bar.quote_volume, bar.taker_buy_quote_volume,
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+            bar.volume,
+            bar.quote_volume,
+            bar.taker_buy_quote_volume,
         ]
         .iter()
         .all(|value| value.is_finite());
@@ -621,10 +613,7 @@ mod tests {
     fn missing_quote_volume_fails_closed_instead_of_using_half() {
         let mut s = symbol();
         s.candles_1h.last_mut().unwrap().quote_volume = 0.0;
-        assert!(matches!(
-            build_features(&s),
-            Err(Error::Validation(_))
-        ));
+        assert!(matches!(build_features(&s), Err(Error::Validation(_))));
     }
 
     #[test]
@@ -648,7 +637,8 @@ mod tests {
 
     #[test]
     fn model_forward_outputs_label_dimensions() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
         let probs = predict(&symbol(), &model).unwrap();
         assert_eq!(probs.len(), model.labels.len());
@@ -693,7 +683,8 @@ mod tests {
 
     #[test]
     fn forward_matches_pytorch_reference_with_layernorm() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
         let probs = predict(&symbol(), &model).unwrap();
         let expected = [0.515_070_048_908_844_4, 0.484_929_951_091_155_55];
@@ -707,7 +698,8 @@ mod tests {
 
     #[test]
     fn model_rejects_setup_outside_training_filter() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
         let mut outside = symbol();
         let slow = slow_bars(100);
@@ -716,29 +708,42 @@ mod tests {
         outside.candles_30m = slow.clone();
         outside.candles_4h = slow;
         assert!(build_features(&outside).is_ok());
-        assert!(matches!(predict(&outside, &model), Err(Error::Validation(_))));
+        assert!(matches!(
+            predict(&outside, &model),
+            Err(Error::Validation(_))
+        ));
     }
 
     #[test]
     fn model_rejects_wrong_version() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
-        let mut value: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let mut value: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         value["version"] = serde_json::json!("2.0.0");
         assert!(NeuralModel::from_json(&value.to_string()).is_err());
-        let mut value: Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json")).unwrap()).unwrap();
+        let mut value: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("model/nq_godkiller_sor.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         value["temperature"] = serde_json::json!(0.0);
         assert!(NeuralModel::from_json(&value.to_string()).is_err());
     }
 
     #[test]
     fn missing_or_invalid_model_and_insufficient_features_fail_closed() {
-        let missing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("model/does-not-exist.json");
+        let missing =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/does-not-exist.json");
         assert!(NeuralModel::from_file(&missing).is_err());
         assert!(NeuralModel::from_json("not-json").is_err());
         assert!(NeuralModel::from_json("{}").is_err());
 
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
         let mut short = symbol();
         short.candles_1h.truncate(39);
@@ -754,8 +759,10 @@ mod tests {
 
     #[test]
     fn model_rejects_malformed_architecture() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
-        let mut value: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
+        let mut value: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         value["layers"][0]["norm_weight"] = serde_json::json!([1.0, 2.0]);
         assert!(NeuralModel::from_json(&value.to_string()).is_err());
     }

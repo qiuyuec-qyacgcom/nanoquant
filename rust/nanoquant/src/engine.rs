@@ -26,6 +26,7 @@ pub fn routes() -> Router<Db> {
         .route("/engine/execution", get(execution))
         .route("/engine/reset-anchors", post(reset_anchors))
         .route("/engine/admission", get(admission))
+        .route("/engine/model-status", get(model_status))
 }
 
 #[derive(Deserialize)]
@@ -1283,6 +1284,65 @@ fn current_mode(db: &Db) -> String {
 
 async fn admission(State(db): State<Db>) -> Json<Value> {
     Json(evaluate_admission(&db))
+}
+
+/// NQ-Godkiller 最近一轮评估状态（不包含完整信号与复核包，供系统诊断页轮询）。
+async fn model_status(State(db): State<Db>) -> Json<Value> {
+    let mode = current_mode(&db);
+    let empty = |reason: &str| {
+        json!({
+            "available": false,
+            "mode": mode,
+            "model_version": "",
+            "reason": reason,
+            "signal_count": 0,
+            "review_packet_count": 0,
+            "elapsed_ms": 0,
+            "state_bytes": 0,
+            "neural_scale": 1.0,
+            "neural_paused_until": 0,
+            "neural_retrain_suggested": false,
+            "model_dir": crate::signal_model::model_dir().map(|path| path.display().to_string()),
+            "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
+        })
+    };
+    let Ok(conn) = db.read() else {
+        return Json(empty("数据库不可用"));
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM engine_state WHERE key=?1",
+            [format!("model_signals.{mode}")],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(raw) = raw else {
+        return Json(empty("模型尚未运行评估"));
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Json(empty("模型状态 JSON 损坏"));
+    };
+    let signal_count = value["signals"].as_array().map(Vec::len).unwrap_or(0);
+    let review_packet_count = value["review_packets"]
+        .as_object()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    Json(json!({
+        "available": value["available"].as_bool().unwrap_or(false),
+        "mode": mode,
+        "model_version": value["model_version"].as_str().unwrap_or(""),
+        "as_of": value["as_of"],
+        "reason": value["reason"].as_str().unwrap_or(""),
+        "signal_count": signal_count,
+        "review_packet_count": review_packet_count,
+        "elapsed_ms": value["elapsed_ms"].as_u64().unwrap_or(0),
+        "state_bytes": value["state_bytes"].as_u64().unwrap_or(0),
+        "neural_scale": value["neural_scale"].as_f64().unwrap_or(1.0),
+        "neural_paused_until": value["neural_paused_until"].as_i64().unwrap_or(0),
+        "neural_retrain_suggested": value["neural_retrain_suggested"].as_bool().unwrap_or(false),
+        "model_dir": crate::signal_model::model_dir().map(|path| path.display().to_string()),
+        "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
+    }))
 }
 
 fn evaluate_admission(db: &Db) -> Value {

@@ -19,6 +19,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("backup-drill", "创建 → 校验 → 还原 → 失败回滚演练"),
     ("archive-replay", "回放归档 JSONL 到临时库"),
     ("cleanup-history", "清理历史事件/信号（默认 dry-run）"),
+    (
+        "model-status",
+        "查看 NQ-Godkiller 在线状态文件与权重/神经缩放",
+    ),
     ("verify-partial-tp", "部分止盈链路固定输入复核"),
     ("p99-bench", "本地签名与落库 p99 基准"),
     ("rtt-probe", "交易所 RTT 探针"),
@@ -202,6 +206,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "backup-drill" => backup_drill(&options),
         "archive-replay" => archive_replay(&options),
         "cleanup-history" => cleanup_history(&options),
+        "model-status" => model_status(&options),
         "verify-partial-tp" => verify_partial_tp(&options),
         "p99-bench" => p99_bench(&options),
         "rtt-probe" => rtt_probe_command(&options),
@@ -587,6 +592,50 @@ fn reset_password(options: &Options) -> Result<(i32, Value), (i32, String)> {
         }),
     ))
 }
+fn model_status(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let path = options.file.clone().unwrap_or_else(|| {
+        std::env::var("NQ_GODKILLER_STATE")
+            .unwrap_or_else(|_| "data/nq-godkiller-state.json".into())
+    });
+    let path_ref = Path::new(&path);
+    if !path_ref.is_file() {
+        return Ok((
+            0,
+            json!({
+                "ok": true,
+                "exists": false,
+                "path": path,
+                "detail": "尚未生成 NQ-Godkiller 状态文件",
+            }),
+        ));
+    }
+    let state = nq_godkiller::feedback::StateStore::new(path_ref)
+        .load()
+        .map_err(|error| (1, format!("读取 NQ-Godkiller 状态失败: {error}")))?;
+    Ok((
+        0,
+        json!({
+            "ok": true,
+            "exists": true,
+            "path": path,
+            "schema": state.schema,
+            "updated_at": state.updated_at,
+            "closed_trades": state.closed_trades,
+            "cumulative_pnl_bps": state.cumulative_pnl_bps,
+            "dynamic_weights": state.dynamic_weights,
+            "strategy_stats": state.stats,
+            "neural_stat": state.neural_stat,
+            "neural_scale": state.neural_scale,
+            "neural_paused_until": state.neural_paused_until,
+            "neural_retrain_suggested": state.neural_retrain_suggested(),
+            "review_feedback_count": state.review_feedback.len(),
+            "applied_closes_count": state.applied_closes.len(),
+            "feedback_offset": state.feedback_cursor.offset,
+            "closes_offset": state.closes_cursor.offset,
+        }),
+    ))
+}
+
 fn cleanup_history(options: &Options) -> Result<(i32, Value), (i32, String)> {
     let db = open_db(&options.db_path)?;
     let system = db.setting("system").ok().flatten().unwrap_or(Value::Null);
@@ -1182,6 +1231,7 @@ mod tests {
             "backup-drill",
             "archive-replay",
             "cleanup-history",
+            "model-status",
             "verify-partial-tp",
             "p99-bench",
             "rtt-probe",

@@ -223,19 +223,7 @@ fn wait_for_lock<T>(
 fn append_nq_feedback(feedback: &nq_godkiller::ReviewFeedback) {
     let path = std::env::var("NQ_GODKILLER_FEEDBACK_FILE")
         .unwrap_or_else(|_| "data/research/nq-godkiller-feedback.jsonl".into());
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        use std::io::Write;
-        if let Ok(line) = serde_json::to_string(feedback) {
-            let _ = writeln!(file, "{line}");
-        }
-    }
+    let _ = crate::execution::append_feedback_json(&path, feedback);
 }
 
 #[cfg(any())]

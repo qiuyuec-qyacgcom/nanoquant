@@ -5,7 +5,7 @@
   "code": "PZ",
   "family": "stat_arb",
   "version": 1,
-  "enabled": true,
+  "enabled": false,
   "weight": 1.104,
   "regimes": [
     "all"
@@ -24,8 +24,8 @@
     "quote_volume > 3000000"
   ],
   "risk": {
-    "stop_atr": 2.0,
-    "take_profit_atr": 3.0,
+    "stop_atr": 2,
+    "take_profit_atr": 3,
     "max_hold_hours": 24,
     "min_rr": 1.2
   },
@@ -39,10 +39,11 @@
     "url": "https://www.investopedia.com/terms/s/statisticalarbitrage.asp",
     "kind": "public_research"
   },
-  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy)",
+  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy) | 待真实 spread_bps 历史数据验证，上线前默认禁用",
   "compact": "PZ:g1",
   "tags": [
     "stat_arb",
-    "zscore"
+    "zscore",
+    "unvalidated"
   ]
 }

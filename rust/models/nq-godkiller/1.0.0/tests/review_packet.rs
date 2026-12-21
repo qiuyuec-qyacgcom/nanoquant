@@ -42,7 +42,10 @@ fn ai_packet_only_contains_proposed_direction() {
     };
     let json = packet.to_ai_json();
     assert_eq!(json["quant"]["neural"]["direction"], "long");
-    assert_eq!(json["quant"]["neural"]["probs"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        json["quant"]["neural"]["probs"].as_array().unwrap().len(),
+        2
+    );
     let votes = json["quant"]["supporting_votes"].as_array().unwrap();
     assert_eq!(votes.len(), 1);
     assert_eq!(votes[0]["code"], "UP");

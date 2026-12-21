@@ -61,18 +61,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '开仓保护',
-      hint: '高位追多、OI 暴增、大户持仓比与极端涨跌的温度计；命中后降杠杆或直接拒单',
-      fields: ['entry_position_guard_enabled', 'entry_position_guard_pct', 'entry_position_guard_max_leverage', 'entry_extreme_move_pct', 'entry_chase_guard_enabled', 'entry_chase_range_pos', 'entry_chase_trend_pct', 'range_entry_edge', 'oi_surge_guard_enabled', 'oi_surge_4h_pct', 'top_ratio_guard_enabled', 'top_ratio_short_low_pct', 'top_ratio_short_high_pct', 'top_ratio_long_high_pct'],
-    },
-    {
-      title: '方向集中度',
-      hint: '不再使用 24h 涨跌或 regime 做方向门禁；已有同向持仓时，新同向候选按系数降分',
-      fields: ['same_side_score_penalty'],
-    },
-    {
-      title: '多策略独立评估',
-      hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；可用 JSON 启停单条策略、调整阈值或冻结族（disabled_families）',
-      fields: ['ensemble'],
+      hint: '高位追多与区间位置保护参数；命中后降杠杆或直接拒单',
+      fields: ['entry_position_guard_pct', 'range_entry_edge'],
     },
     {
       title: '败率特征门禁',
@@ -82,35 +72,16 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '出场与保护',
       hint: '止盈与止损同源：TP 价差 = take_profit_atr_mult × ATR%，SL 价差 = risk.stop_distance_atr_mult × ATR%；时间阶梯止盈按保证金收益率随持仓时间递减；反转信号平仓也在本段',
-      fields: [
-        'take_profit_atr_mult',
-        'trailing_pct',
-        'trailing_arm_r',
-        'stale_exit_hours',
-        'max_hold_hours',
-        'partial_tp_at_r',
-        'partial_tp_ratio',
-        'roi_table',
-        'roi_min_r',
-        'exit_threshold',
-      ],
+      fields: ['take_profit_atr_mult', 'trailing_pct', 'trailing_arm_r', 'stale_exit_hours', 'max_hold_hours', 'partial_tp_at_r', 'partial_tp_ratio', 'roi_table', 'roi_min_r', 'exit_threshold'],
     },
     {
       title: '对冲双腿',
       hint: '盈利接近止盈时开反向对冲腿锁盈；亏损接近止损时按方案 B 开反向对冲腿，止盈放主仓止损价。双向模式独立持仓，单向模式改为 reduce-only 减仓',
-      fields: [
-        'profit_hedge_enabled',
-        'profit_hedge_trigger_ratio',
-        'profit_hedge_ratio',
-        'loss_hedge_enabled',
-        'loss_hedge_trigger_ratio',
-        'loss_hedge_ratio',
-        'loss_hedge_stop_r',
-      ],
+      fields: ['profit_hedge_enabled', 'profit_hedge_trigger_ratio', 'profit_hedge_ratio', 'loss_hedge_enabled', 'loss_hedge_trigger_ratio', 'loss_hedge_ratio', 'loss_hedge_stop_r'],
     },
     {
       title: '信号模型',
-      hint: '统一信号层由独立模型进程输出方向、评分、交易计划与推理轨迹，作为候选与审计输入；模型版本在「AI 相关 → 信号模型」上传、构建、激活与回滚。',
+      hint: '统一信号层由 NQ-Godkiller 按策略 JSON 与神经权重输出方向、评分、交易计划与推理轨迹，作为候选与审计输入；模型资产位于 rust/models/nq-godkiller/1.0.0（安装后 data/models/nq-godkiller/1.0.0），运行状态见「总览 → 系统诊断」。',
       fields: [],
     },
   ],
@@ -141,12 +112,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: 'TP 速度门槛',
       hint: '按真实 TP/SL 几何回放最近 K 线，优先选择中位止盈耗时更短的标的；达标候选不足时按速度补位',
-      fields: [
-        'min_resolved_samples',
-        'min_tp_hits',
-        'min_tp_hit_rate',
-        'max_timeout_rate',
-      ],
+      fields: ['min_resolved_samples', 'min_tp_hits', 'min_tp_hit_rate', 'max_timeout_rate'],
     },
     { title: '快照保留', fields: ['universe_retention_days'] },
   ],
@@ -154,29 +120,12 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '仓位与杠杆',
       hint: '单仓保证金 = 权益 × margin_pct% × 杠杆；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
-      fields: [
-        'margin_pct',
-        'trend_max_leverage',
-        'trend_global_stop_mult',
-        'min_leverage',
-        'max_leverage',
-        'local_leverage_base',
-        'local_leverage_score_weight',
-        'atr_leverage_enabled',
-        'atr_leverage_buffer_pct',
-        'atr_leverage_min',
-        'atr_leverage_max',
-      ],
+      fields: ['margin_pct', 'trend_global_stop_mult', 'min_leverage', 'max_leverage', 'local_leverage_base', 'local_leverage_score_weight', 'atr_leverage_enabled', 'atr_leverage_buffer_pct', 'atr_leverage_min', 'atr_leverage_max'],
     },
     {
       title: '仓位与频率约束',
       hint: '单笔/组合风险按止损距离压缩名义额；每日开仓上限按自然日限制新开仓笔数，三项 0 均为关闭',
       fields: ['max_trade_risk_pct', 'max_portfolio_risk_pct', 'max_daily_entries'],
-    },
-    {
-      title: '净边际门禁',
-      hint: '预期净边际 = 预期方向边际 − 往返手续费/滑点/点差 − 跨槽资金费；低于门槛的新开仓被拒绝并写入信号审计，0=关闭',
-      fields: ['min_expected_net_edge_bps', 'estimated_slippage_bps'],
     },
     {
       title: '止损与盈亏比',
@@ -196,22 +145,12 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '清算风控开关',
       hint: '原 LiquidationReversal 已降级：清算级联期间暂停开仓、滑点 ×倍数并对同向持仓主动降仓；无强平流时回测用 OI+价格代理模拟级联日',
-      fields: [
-        'liquidation_risk_enabled',
-        'liquidation_cascade_min_usd',
-        'liquidation_cascade_volume_ratio',
-        'liquidation_cascade_ratio',
-        'liquidation_cascade_slippage_mult',
-        'liquidation_cascade_reduce_ratio',
-        'liquidation_cascade_cooldown_minutes',
-        'liquidation_cascade_oi_drop_pct',
-        'liquidation_cascade_price_move_pct',
-      ],
+      fields: ['liquidation_risk_enabled', 'liquidation_cascade_min_usd', 'liquidation_cascade_volume_ratio', 'liquidation_cascade_ratio', 'liquidation_cascade_slippage_mult', 'liquidation_cascade_reduce_ratio', 'liquidation_cascade_cooldown_minutes', 'liquidation_cascade_oi_drop_pct', 'liquidation_cascade_price_move_pct'],
     },
     {
       title: '结算窗口',
       hint: '资金费结算前后盘口深度收缩时回避开仓，并把额外滑点计入成本',
-      fields: ['settlement_avoid_minutes', 'settlement_extra_slippage_bps'],
+      fields: ['settlement_avoid_minutes'],
     },
     {
 
@@ -227,11 +166,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '高级风控',
       hint: '默认关闭或保持保守值；这些参数会实际参与仓位与保护判定',
-      fields: [
-        'min_equity_usdt',
-        'tradfi_entry_enabled',
-        'auto_protect_external',
-      ],
+      fields: ['min_equity_usdt', 'tradfi_entry_enabled', 'auto_protect_external'],
     },
     {
       title: '执行成本',
@@ -268,19 +203,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '告警',
       hint: '引擎停摆、账户异常与连续止损等事件推送到 Webhook 或 Telegram',
-      fields: [
-        'alert_enabled',
-        'alert_min_level',
-        'alert_webhook_url',
-        'alert_error_webhook_url',
-        'alert_telegram_token',
-        'alert_telegram_chat_id',
-        'alert_cooldown_sec',
-        'alert_quiet_hours',
-        'alert_template',
-        'alert_digest_enabled',
-        'alert_digest_minutes',
-      ],
+      fields: ['alert_enabled', 'alert_min_level', 'alert_webhook_url', 'alert_error_webhook_url', 'alert_telegram_token', 'alert_telegram_chat_id', 'alert_cooldown_sec', 'alert_quiet_hours', 'alert_template', 'alert_digest_enabled', 'alert_digest_minutes'],
     },
     {
       title: '安全与观测',

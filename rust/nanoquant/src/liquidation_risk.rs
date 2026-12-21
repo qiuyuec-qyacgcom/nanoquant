@@ -174,7 +174,6 @@ pub fn two_bar_change_pct(candles: &[crate::providers::CandleSnapshot]) -> Optio
 }
 
 /// 回测级联检测：`as_of` 时点的 4h OI 变化 + 2 根 K 线价格变化（无未来数据）。
-
 #[cfg(test)]
 mod tests {
     use super::*;

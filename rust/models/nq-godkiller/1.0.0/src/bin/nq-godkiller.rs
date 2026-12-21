@@ -461,6 +461,8 @@ fn run(args: &[String]) -> nq_godkiller::Result<()> {
                 "neural_retrain_suggested": state.neural_retrain_suggested(),
                 "review_feedback_count": state.review_feedback.len(),
                 "applied_closes_count": state.applied_closes.len(),
+                "feedback_offset": state.feedback_cursor.offset,
+                "closes_offset": state.closes_cursor.offset,
             });
             println!("{}", serde_json::to_string_pretty(&report)?);
         }

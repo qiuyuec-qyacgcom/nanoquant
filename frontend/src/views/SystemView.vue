@@ -39,6 +39,8 @@ const checking = ref(false)
 const core = ref<any>(null)
 /** 运行时探针：主循环阻塞与延迟分布，用于判断引擎是否被拖慢。 */
 const runtime = ref<any>(null)
+/** NQ-Godkiller 最近一轮评估状态（/engine/model-status）。 */
+const model = ref<any>(null)
 /** 引擎最近一轮的错误：诊断项全绿时，这一行才是真正的故障信号。 */
 const engineError = computed(() => {
   const raw = info.value?.engine?.last_error || ''
@@ -89,7 +91,7 @@ async function runDiagnostics() {
 }
 
 async function load() {
-  const [i, e, l, a, ar, sc, k, rt] = await Promise.allSettled([
+  const [i, e, l, a, ar, sc, k, rt, ms] = await Promise.allSettled([
     http.get('/system/info'),
     http.get('/system/events?limit=120'),
     http.get(`/system/logs?lines=300${keyword.value ? '&keyword=' + encodeURIComponent(keyword.value) : ''}`),
@@ -98,6 +100,7 @@ async function load() {
     http.get('/system/exec-core'),
     http.get('/kline/status'),
     http.get('/system/runtime'),
+    http.get('/engine/model-status'),
   ])
   if (i.status === 'fulfilled') info.value = i.value
   if (e.status === 'fulfilled') events.value = e.value.items
@@ -107,6 +110,7 @@ async function load() {
   if (sc.status === 'fulfilled') core.value = sc.value
   if (k.status === 'fulfilled') klines.value = k.value
   if (rt.status === 'fulfilled') runtime.value = rt.value
+  if (ms.status === 'fulfilled') model.value = ms.value
 }
 
 async function selfTestCore() {
@@ -187,6 +191,54 @@ useSilentRefresh(load, 15000)
           </div>
           <div v-if="!diag" class="empty">诊断中…</div>
         </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">NQ-Godkiller 信号模型</span>
+        <div class="right">
+          <span v-if="model" class="tag" :class="model.available ? 'tag-long' : 'tag-short'">{{ model.available ? '可用' : '不可用' }}</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div v-if="!model" class="empty">读取中…</div>
+        <table v-else class="table">
+          <tbody>
+            <tr>
+              <td class="muted">版本 / 目录</td>
+              <td class="mono" style="white-space: normal">{{ model.model_version || '—' }}<span v-if="model.model_dir" class="muted"> · {{ model.model_dir }}</span></td>
+            </tr>
+            <tr>
+              <td class="muted">最近结果</td>
+              <td class="mono" style="white-space: normal">{{ model.reason || '—' }}</td>
+            </tr>
+            <tr>
+              <td class="muted">信号 / 复核包</td>
+              <td class="mono">{{ model.signal_count ?? 0 }} / {{ model.review_packet_count ?? 0 }}</td>
+            </tr>
+            <tr>
+              <td class="muted">耗时 / 状态文件</td>
+              <td class="mono">{{ model.elapsed_ms ?? 0 }}ms / {{ model.state_bytes ?? 0 }} B</td>
+            </tr>
+            <tr>
+              <td class="muted">神经缩放</td>
+              <td class="mono">{{ Number(model.neural_scale ?? 1).toFixed(3) }}</td>
+            </tr>
+            <tr>
+              <td class="muted">神经暂停至</td>
+              <td class="mono">{{ model.neural_paused_until > 0 ? timeStr(Math.floor(model.neural_paused_until / 1000)) : '—' }}</td>
+            </tr>
+            <tr>
+              <td class="muted">再训练建议</td>
+              <td class="mono">{{ model.neural_retrain_suggested ? '建议离线重新校准/训练' : '否' }}</td>
+            </tr>
+            <tr v-if="(model.unvalidated_strategies || []).length">
+              <td class="muted">待真实数据验证</td>
+              <td class="mono" style="white-space: normal; color: var(--warn)">{{ model.unvalidated_strategies.join(' / ') }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 

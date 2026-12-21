@@ -289,7 +289,7 @@ fn exit_evidence_features(
     )
 }
 
-/// 决策时写入的 features（含心法与经验注入 ID）。旧库/测试库可能没有该列。
+/// 决策时写入的持仓 features。旧库/测试库可能没有该列。
 fn position_features(tx: &Transaction<'_>, position_id: i64) -> Option<String> {
     tx.query_row(
         "SELECT features FROM positions WHERE id=?1",
@@ -458,6 +458,32 @@ fn position_context(
     .ok()
     .flatten()
     .unwrap_or_default()
+}
+
+/// NQ-Godkiller 反馈 JSONL 追加写入；单文件超过 16MB 后轮转为 `.1`，避免无限增长。
+pub(crate) fn append_feedback_json<T: serde::Serialize>(
+    path: &str,
+    value: &T,
+) -> std::io::Result<()> {
+    const MAX_FEEDBACK_FILE_BYTES: u64 = 16 * 1024 * 1024;
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() >= MAX_FEEDBACK_FILE_BYTES {
+            let rotated = format!("{path}.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(path, &rotated);
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    use std::io::Write;
+    let line = serde_json::to_string(value)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    writeln!(file, "{line}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -855,19 +881,7 @@ fn record_nq_close_feedback(
     };
     let path = std::env::var("NQ_GODKILLER_CLOSE_FEEDBACK_FILE")
         .unwrap_or_else(|_| "data/research/nq-godkiller-closes.jsonl".into());
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        use std::io::Write;
-        if let Ok(line) = serde_json::to_string(&trade) {
-            let _ = writeln!(file, "{line}");
-        }
-    }
+    let _ = append_feedback_json(&path, &trade);
 }
 
 fn register_symbol_cooldown(

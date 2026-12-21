@@ -216,7 +216,10 @@ fn main() {
                         }
                         let ok = (a.direction == Direction::Long && *ret > 0.0)
                             || (a.direction == Direction::Short && *ret < 0.0);
-                        for target in [stats.entry(a.code.clone()).or_default(), regime_map.entry(a.code.clone()).or_default()] {
+                        for target in [
+                            stats.entry(a.code.clone()).or_default(),
+                            regime_map.entry(a.code.clone()).or_default(),
+                        ] {
                             target.1 += 1;
                             if ok {
                                 target.0 += 1;

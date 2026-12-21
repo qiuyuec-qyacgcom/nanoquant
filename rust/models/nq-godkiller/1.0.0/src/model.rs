@@ -170,7 +170,19 @@ impl GodkillerModel {
     }
 
     pub fn ingest_closes(&mut self, path: impl AsRef<std::path::Path>) -> Result<usize> {
-        let trades = crate::feedback::load_closed_trades(path)?;
+        let path = path.as_ref();
+        let previous_cursor = self.state.closes_cursor.clone();
+        if self.state.closes_cursor.path.is_empty()
+            && self.state.closes_cursor.offset == 0
+            && !self.state.applied_closes.is_empty()
+        {
+            // 旧版本状态没有游标：把游标初始化到当前文件末尾，避免升级后重放历史平仓。
+            self.state.closes_cursor = crate::feedback::cursor_at_end(path)?;
+        }
+        let (trades, cursor) =
+            crate::feedback::load_closed_trades_since(path, &self.state.closes_cursor)?;
+        let cursor_changed = cursor != previous_cursor;
+        self.state.closes_cursor = cursor;
         let mut applied = 0;
         for trade in trades {
             if self
@@ -181,7 +193,7 @@ impl GodkillerModel {
             {
                 continue;
             }
-            self.close_trade(&trade)?;
+            self.apply_close(&trade)?;
             self.state.applied_closes.push(trade.signal_id.clone());
             applied += 1;
         }
@@ -189,23 +201,28 @@ impl GodkillerModel {
             let drain = self.state.applied_closes.len() - 2000;
             self.state.applied_closes.drain(0..drain);
         }
-        if applied > 0 {
+        if applied > 0 || cursor_changed {
             self.state_store.save(&self.state)?;
         }
         Ok(applied)
     }
 
-    pub fn close_trade(&mut self, trade: &ClosedTrade) -> Result<Reflection> {
+    fn apply_close(&mut self, trade: &ClosedTrade) -> Result<Reflection> {
         let reflection = self
             .evolver
             .on_close(&mut self.engine, &mut self.state, trade);
-        self.state_store.save(&self.state)?;
         self.sink.emit(&DecisionEvent::Close {
             trade: trade.clone(),
         })?;
         self.sink.emit(&DecisionEvent::Reflection {
             reflection: reflection.clone(),
         })?;
+        Ok(reflection)
+    }
+
+    pub fn close_trade(&mut self, trade: &ClosedTrade) -> Result<Reflection> {
+        let reflection = self.apply_close(trade)?;
+        self.state_store.save(&self.state)?;
         Ok(reflection)
     }
 
@@ -317,7 +334,19 @@ impl GodkillerModel {
     }
 
     pub fn ingest_feedback(&mut self, path: impl AsRef<std::path::Path>) -> Result<usize> {
-        let items = crate::feedback::load_feedback(path)?;
+        let path = path.as_ref();
+        let previous_cursor = self.state.feedback_cursor.clone();
+        if self.state.feedback_cursor.path.is_empty()
+            && self.state.feedback_cursor.offset == 0
+            && !self.state.review_feedback.is_empty()
+        {
+            // 旧版本状态没有游标：把游标初始化到当前文件末尾，避免升级后重放历史复核反馈。
+            self.state.feedback_cursor = crate::feedback::cursor_at_end(path)?;
+        }
+        let (items, cursor) =
+            crate::feedback::load_feedback_since(path, &self.state.feedback_cursor)?;
+        let cursor_changed = cursor != previous_cursor;
+        self.state.feedback_cursor = cursor;
         let mut applied = 0;
         for feedback in items {
             if self
@@ -334,7 +363,7 @@ impl GodkillerModel {
             self.sink.emit(&DecisionEvent::Reflection { reflection })?;
             applied += 1;
         }
-        if applied > 0 {
+        if applied > 0 || cursor_changed {
             self.state_store.save(&self.state)?;
         }
         Ok(applied)

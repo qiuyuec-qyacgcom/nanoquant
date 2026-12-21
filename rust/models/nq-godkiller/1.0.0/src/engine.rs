@@ -432,9 +432,14 @@ impl GodkillerEngine {
         if let Some(model) = &self.neural {
             if let Ok(probs) = crate::neural::predict(symbol, model) {
                 neural_probs = probs.clone();
-                if let Some((idx, prob)) = probs.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) {
+                if let Some((idx, prob)) =
+                    probs.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+                {
                     neural_confidence = *prob;
-                    neural_direction = model.labels.get(idx).and_then(|label| Direction::parse(label));
+                    neural_direction = model
+                        .labels
+                        .get(idx)
+                        .and_then(|label| Direction::parse(label));
                     let neural_paused =
                         self.neural_paused_until > 0 && as_of < self.neural_paused_until;
                     let effective_confidence =

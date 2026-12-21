@@ -28,9 +28,9 @@
       "name": "Liquidation Cascade Fade",
       "family": "flow",
       "version": 1,
-      "enabled": true,
+      "enabled": false,
       "weight": 0.8,
-      "hash": "aeb6f40d4a2227e7a2111850ee60a9c94e798a76cb5768e4048984bf78c4134b"
+      "hash": "57d73d7482faae1211b5a878273cde3184bf3beb4663ba39c9d2ba51f0f48e19"
     },
     {
       "id": "liquidity_sweep",
@@ -48,9 +48,9 @@
       "name": "News Sentiment Momentum",
       "family": "news",
       "version": 1,
-      "enabled": true,
+      "enabled": false,
       "weight": 0.8,
-      "hash": "829fcd2ce8833babc48b0e7bea78060b1809e9add338ece2b0b57bf8b11a6575"
+      "hash": "10d1b6ef38d7230d1ec9244a3b28f7c4b41919e981f183bc57fa9907815b45cd"
     },
     {
       "id": "oi_surge",
@@ -58,9 +58,9 @@
       "name": "Open Interest Surge",
       "family": "flow",
       "version": 1,
-      "enabled": true,
+      "enabled": false,
       "weight": 0.8,
-      "hash": "de33143c1fbf785bb34b018a7671898d5b4e10ec69cf32cf4203e493e6391470"
+      "hash": "13ddf2b61289c4d37607355c05c482420d1964bb4471514c8404f30f367e805e"
     },
     {
       "id": "pairs_zscore",
@@ -68,9 +68,9 @@
       "name": "Statistical Pairs Z-Score",
       "family": "stat_arb",
       "version": 1,
-      "enabled": true,
+      "enabled": false,
       "weight": 1.104,
-      "hash": "55dff093f3587c09ef297e6d9cbc199a626a798aa5f268cd2b57e1c8d45eb733"
+      "hash": "cddcb3c77f2c6db245c1e5a5138d206d41d45088590b2a7bc15ac937e98a6054"
     },
     {
       "id": "short_overbought_reversion",

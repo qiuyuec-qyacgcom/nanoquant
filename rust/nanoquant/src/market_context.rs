@@ -637,7 +637,6 @@ pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
 }
 
 /// 全池截面上下文：24h 收益、排名、z-score、BTC 收益、广度与市场 regime。
-
 pub(crate) fn range_and_trend(
     candles: &[CandleSnapshot],
     lookback: usize,

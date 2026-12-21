@@ -184,11 +184,11 @@ P4 已完成 legacy 后端与虚拟环境退役，迁移期回滚开关不再存
 
 - 每轮由 `runtime` 调用 NQ-Godkiller：加载 `strategies/*.json`，按基础权重 × 动态权重聚合投票，输出方向、置信度与 `expected_edge_bps`；开仓标的生成 `ReviewPacket` 交给项目内 AI Provider 复核。
 - 神经模型默认从模型目录 `model/nq_godkiller_sor.json` 加载；当前只启用校准置信度 ≥0.58 的 short 方向覆盖，long 已禁用；特征不足或成交额缺失时该标的不给神经方向。
-- 在线反馈：`data/nq-godkiller-state.json` 持久化动态权重、策略统计、`neural_scale` 与暂停时间；平仓反馈写入 `data/research/nq-godkiller-closes.jsonl`，AI 复核反馈写入 `data/research/nq-godkiller-feedback.jsonl`。可用 `NQ_GODKILLER_STATE`、`NQ_GODKILLER_FEEDBACK_FILE`、`NQ_GODKILLER_CLOSE_FEEDBACK_FILE` 覆盖路径。
+- 在线反馈：`data/nq-godkiller-state.json` 持久化动态权重、策略统计、`neural_scale`、暂停时间与 JSONL 消费游标；平仓反馈写入 `data/research/nq-godkiller-closes.jsonl`，AI 复核反馈写入 `data/research/nq-godkiller-feedback.jsonl`；单文件达到 16MB 后自动轮转为 `.1`，模型游标会从新文件重新消费。可用 `NQ_GODKILLER_STATE`、`NQ_GODKILLER_FEEDBACK_FILE`、`NQ_GODKILLER_CLOSE_FEEDBACK_FILE` 覆盖路径；设置 `NQ_GODKILLER_DECISION_STREAM` 时把决策事件流追加写入该 JSONL 文件（未设置时使用内存 sink）。
 - 反馈规则：盈利平仓升权、亏损降权；神经驱动交易连续亏损或在 AI 否决中受罚时降低 `neural_scale`，连续亏损会暂停神经覆盖 24 小时；状态文件超过 4MB 或 `neural_retrain_suggested=true` 时会写告警，提示离线重新校准/训练神经模型。
 - 神经模型重新导出后替换 `model/nq_godkiller_sor.json`（或 `data/models/nq-godkiller/1.0.0/model/` 同名文件）；模型指纹变化后在线反馈状态会自动重置。
 - 模型目录缺失、策略加载失败、特征不足或策略全部不投票时：模型输出 `available=false`，引擎按 fail-closed 不新开仓，已有仓位继续由独立风控管理；引擎准入检查也会显示模型状态。
-- 状态排查：`nq-godkiller status --file data/nq-godkiller-state.json` 可查看权重、神经缩放、暂停时间与再训练建议；`scripts/install.sh` 安装后会在 `data/models/nq-godkiller/1.0.0/` 保留最新策略与权重。
+- 状态排查：`nanoquant ops model-status --file data/nq-godkiller-state.json` 可查看动态权重、神经缩放、暂停时间、已消费反馈偏移与再训练建议（也可直接读 `data/models/nq-godkiller/1.0.0/` 资产与 `scripts/status.sh`）；`scripts/install.sh` 安装后会在 `data/models/nq-godkiller/1.0.0/` 保留最新策略与权重。
 
 **平仓复盘**：每次自动复盘固定取最新最多 10 条待复盘平仓记录，上限写死为 10（原 `batch_review_size` 配置已移除，`limit` 只能下调）；手动指定不在最新 10 条内的单笔时只复盘该笔。样本少于 `min_lesson_sample`（默认 2）时仅标记已读、不调用模型生成复盘。
 

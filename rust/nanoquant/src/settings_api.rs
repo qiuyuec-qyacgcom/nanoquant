@@ -799,21 +799,6 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     if group == "exit_model" {
         crate::exit_model::config::validate(value)?;
     }
-    if group == "strategy" {
-        if let Some(items) = object
-            .get("ensemble")
-            .and_then(|ensemble| ensemble.get("disabled_families"))
-        {
-            let items = items
-                .as_array()
-                .ok_or_else(|| "ensemble.disabled_families: 类型应为 array".to_string())?;
-            for item in items {
-                let _name = item
-                    .as_str()
-                    .ok_or_else(|| "ensemble.disabled_families: 元素必须是字符串".to_string())?;
-            }
-        }
-    }
     Ok(())
 }
 

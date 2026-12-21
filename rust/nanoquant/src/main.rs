@@ -45,8 +45,6 @@ mod engine;
 mod engine_actions;
 mod events;
 
-mod evolution_api;
-
 mod evolution_review;
 mod exchange_time;
 mod exec_client;
@@ -403,7 +401,7 @@ async fn main() {
 
     // 独立调参任务已由 NQ-Godkiller 模型版本迭代替代，不再定时改 strategy。
     if let Some(ai) = ai_state.clone() {
-        // 可选定时复盘：默认关闭，开启后按间隔自动跑批量复盘；手动 /evolution/run 不受影响。
+        // 可选定时复盘：默认关闭，开启后按间隔自动跑批量复盘；平仓事务提交后仍会触发单笔复盘。
         tokio::spawn(crate::evolution_review::spawn_scheduler(
             ai,
             stop_tx.subscribe(),
@@ -569,12 +567,10 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
 
         api = api.merge(engine_actions::routes().with_state(state.clone()));
         api = api.merge(protection_api::routes().with_state(state.clone()));
-        api = api.merge(evolution_api::routes().with_state(database.clone()));
         api = api.merge(reasoning::routes());
         api = api.merge(ai::routes().with_state(database.clone()));
         api = api.merge(ai_providers::routes().with_state(ai_state.clone()));
         api = api.merge(ai_analysis::routes().with_state(ai_state.clone()));
-        api = api.merge(evolution_review::routes().with_state(ai_state));
 
         let system_state = system::SystemState::new(database.clone(), state.started_at)
             .with_auth(state.auth.clone());

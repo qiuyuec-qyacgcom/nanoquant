@@ -51,11 +51,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     widget: 'json',
     hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
   },
-  ensemble: {
-    label: '多策略独立评估',
-    widget: 'json',
-    hint: '每条策略独立判断每个标的，同族去重后最高分胜出并进入风控与 AI 复核；分数只用于同轮排序，不再作为开仓门槛；可分别启停与调阈值；JSON 中可配置 disabled_families 数组冻结族（momentum / breakout / mean_reversion / relative_value / carry / flow）',
-  },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',
@@ -130,20 +125,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 200,
     hint: '每个自然日（按引擎时区）最多新开的仓位数，独立于 max_positions 的持仓槽位；失败/撤单不计，0 = 关闭',
   },
-  min_expected_net_edge_bps: {
-    label: '净边际门槛',
-    unit: 'bps',
-    min: 0,
-    max: 100,
-    hint: '预期方向边际扣除往返手续费、滑点、点差与跨槽资金费后的净边际低于该值时不开仓；0 = 关闭',
-  },
-  estimated_slippage_bps: {
-    label: '预估单边滑点',
-    unit: 'bps',
-    min: 0,
-    max: 100,
-    hint: '实盘净边际估算使用的单边滑点假设，只影响门槛审计，不改变实际下单价格',
-  },
   liquidation_risk_enabled: {
     label: '清算级联风控',
     hint: '清算级联期间暂停该标的新开仓、滑点按倍数惩罚并对同向持仓主动降仓',
@@ -204,13 +185,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 50,
     hint: '无真实强平流的回测/代理模式：2 根 K 线价格涨跌达到该值才视为级联；0=关闭代理',
   },
-  trend_max_leverage: {
-    label: '趋势/突破杠杆上限',
-    unit: 'x',
-    min: 1,
-    max: 20,
-    hint: '趋势与突破类策略的杠杆上限；压低后 ATR 止损才会先于 15% 资金止损生效',
-  },
   trend_global_stop_mult: {
     label: '趋势/突破资金止损倍数',
     unit: '×',
@@ -246,11 +220,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '结算窗口回避',
     unit: '分钟',
     hint: '资金费结算前后该窗口内不开新仓，等下一轮扫描重新评估；0=关闭',
-  },
-  settlement_extra_slippage_bps: {
-    label: '结算窗口额外滑点',
-    unit: 'bps',
-    hint: '结算窗口内市价单深度收缩多付的滑点，回测与成本预估使用；0=不计',
   },
   adl_reduce_score_pct: {
     label: 'ADL 减仓阈值',
@@ -296,76 +265,15 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: 'ATR 动态上限的最高值；低波动时杠杆不会高于该值',
   },
-  entry_position_guard_enabled: {
-    label: '高位追多保护',
-    hint: '多头价格位于前 24h 区间高位时自动压低杠杆，不直接禁单',
-  },
   entry_position_guard_pct: {
     label: '高位阈值',
     unit: '%',
     hint: '价格位于前 24h 区间上方的比例；75 表示进入区间最高 25% 时触发保护',
   },
-  entry_position_guard_max_leverage: {
-    label: '高位杠杆上限',
-    unit: 'x',
-    hint: '触发高位追多保护后允许的最大杠杆；建议 8–10',
-  },
-  entry_extreme_move_pct: {
-    label: '极端涨跌阈值',
-    unit: '%',
-    hint: '前 24h 涨跌幅绝对值达到该值就暂停开仓，避免在极端行情末端追单；0=关闭',
-  },
-  entry_chase_guard_enabled: {
-    label: '高位追多硬拒单',
-    hint: '开启后，多头在前 24h 区间高位且已有涨幅时直接拒单，不再只降杠杆',
-  },
-  entry_chase_range_pos: {
-    label: '追多区间位置阈值',
-    unit: '比例',
-    hint: '价格位于前 24h 区间上沿的比例；0.75 表示进入最高 25% 区间',
-  },
-  entry_chase_trend_pct: {
-    label: '追多涨幅阈值',
-    unit: '%',
-    hint: '前 24h 涨幅达到该值且处于区间高位时，多头直接拒单',
-  },
-  same_side_score_penalty: {
-    label: '同向持仓降分系数',
-    unit: '×',
-    hint: '已有同向持仓时，新的同向候选评分乘以该系数，降低同涨同跌暴露；1=关闭',
-  },
   range_entry_edge: {
     label: '震荡市边缘阈值',
     unit: '比例',
     hint: '震荡市只在区间边缘开仓：多单要求 range_pos ≤ 该值，空单要求 ≥ 1-该值；0.30 表示只在最低/最高 30% 区间开仓',
-  },
-  oi_surge_guard_enabled: {
-    label: 'OI 暴增门禁',
-    hint: '开启后，持仓量在 4 小时内快速堆积时拒绝新开仓，规避拥挤交易',
-  },
-  oi_surge_4h_pct: {
-    label: 'OI 4h 暴增阈值',
-    unit: '%',
-    hint: '4 小时持仓量变化达到该值即拒单；数据缺失时自动放行',
-  },
-  top_ratio_guard_enabled: {
-    label: '大户持仓比门禁',
-    hint: '开启后，按大户多空持仓比的历史分位识别极端拥挤仓位',
-  },
-  top_ratio_short_low_pct: {
-    label: '空头低位分位阈值',
-    unit: '比例',
-    hint: '大户持仓比处于历史极低分位时拒绝做空；0.10 表示最低 10% 分位',
-  },
-  top_ratio_short_high_pct: {
-    label: '空头高位分位阈值',
-    unit: '比例',
-    hint: '大户持仓比处于历史极高分位时拒绝做空；0.85 表示最高 15% 分位',
-  },
-  top_ratio_long_high_pct: {
-    label: '多头高位分位阈值',
-    unit: '比例',
-    hint: '大户持仓比处于历史极高分位时拒绝做多；0.90 表示最高 10% 分位',
   },
   stale_exit_hours: {
     label: '时间止损小时',

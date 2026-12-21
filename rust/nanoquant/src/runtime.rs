@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
@@ -486,45 +486,6 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     Value::Object(out)
 }
 
-/// 主周期 K 线对齐：模型帧与主进程快照取「最后一根收盘更晚」的一份，避免同一轮两套 K 线。
-///
-/// 只在快照不短于已拉取序列时才替换，避免把模型的序列窗口截短。
-#[allow(dead_code)]
-fn prefer_freshest_candles(
-    fetched: std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
-    markets: &[crate::providers::MarketSnapshot],
-) -> std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>> {
-    let mut out = fetched;
-    for market in markets {
-        let Some(snapshot_last) = market.candles.last().map(|candle| candle.close_time) else {
-            continue;
-        };
-        let fetched_len = out.get(&market.symbol).map(|bars| bars.len()).unwrap_or(0);
-        let fetched_last = out
-            .get(&market.symbol)
-            .and_then(|bars| bars.last())
-            .map(|candle| candle.close_time)
-            .unwrap_or(0);
-        if snapshot_last > fetched_last && market.candles.len() >= fetched_len {
-            out.insert(market.symbol.clone(), market.candles.clone());
-        }
-    }
-    out
-}
-
-#[allow(dead_code)]
-fn verify_model_weights(path: &std::path::Path, expected: &str) -> Result<(), String> {
-    use sha2::Digest;
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
-    let actual = hex::encode(sha2::Sha256::digest(&bytes));
-    if actual.eq_ignore_ascii_case(expected) {
-        Ok(())
-    } else {
-        Err(format!("SHA256 不匹配：期望 {expected}，实际 {actual}"))
-    }
-}
-
 struct EntryDraft {
     symbol: String,
     side: String,
@@ -974,17 +935,6 @@ pub(crate) struct EngineRuntime {
     /// 跨策略分数校准状态；随运行时复用，重启后重新热身。
     /// 七段延迟样本的异步上报通道；None = 执行内核未连接。
     exec_client: Option<Arc<crate::exec_client::ExecClient>>,
-    /// NQ-Godkiller 模型子进程；active 版本变化时重启。
-    #[allow(dead_code)]
-    /// 模型连续请求失败计数；达到 3 次触发自动回滚。
-    #[allow(dead_code)]
-    model_failures: AtomicU32,
-    /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
-    funding_percentile_cache: std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
-    /// 资金费时段槽画像缓存：symbol → (缓存时间, UTC 24 小时均值)；与分位共用 30 分钟 TTL。
-    funding_slot_profile_cache: std::sync::Mutex<
-        std::collections::HashMap<String, (i64, crate::funding::FundingSlotProfile)>,
-    >,
     /// 4h K 线缓存：每轮独立刷新并整体覆盖，拉取失败即清空，绝不沿用上一轮旧数据。
     candles_4h_cache:
         std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
@@ -2540,10 +2490,6 @@ impl EngineRuntime {
             cycle_phases: Arc::new(std::sync::Mutex::new(Vec::new())),
             cycle_mode: Arc::new(std::sync::Mutex::new("demo".to_string())),
             exec_client: None,
-            #[allow(dead_code)]
-            model_failures: AtomicU32::new(0),
-            funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
-            funding_slot_profile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             candles_4h_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -2815,29 +2761,6 @@ impl EngineRuntime {
             .lock()
             .map(|cache| cache.clone())
             .unwrap_or_default();
-        let funding_percentiles: std::collections::HashMap<String, f64> = self
-            .funding_percentile_cache
-            .lock()
-            .map(|cache| {
-                cache
-                    .iter()
-                    .map(|(symbol, (_, percentile))| (symbol.clone(), *percentile))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let funding_slot_profiles: std::collections::HashMap<
-            String,
-            crate::funding::FundingSlotProfile,
-        > = self
-            .funding_slot_profile_cache
-            .lock()
-            .map(|cache| {
-                cache
-                    .iter()
-                    .map(|(symbol, (_, profile))| (symbol.clone(), *profile))
-                    .collect()
-            })
-            .unwrap_or_default();
         // 因子先算一次，同时供实际交易的综合因子候选与逐轮诊断使用。
         let _timeframe = strategy["timeframe"].as_str().unwrap_or("15m");
         let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
@@ -2849,8 +2772,6 @@ impl EngineRuntime {
                 &metrics,
                 &strategy_symbols,
                 &candles_4h,
-                &funding_percentiles,
-                &funding_slot_profiles,
             )?
         } else {
             Vec::new()
@@ -4614,11 +4535,6 @@ impl EngineRuntime {
         _metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
         scanned: &[String],
         _candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
-        _funding_percentiles: &std::collections::HashMap<String, f64>,
-        _funding_slot_profiles: &std::collections::HashMap<
-            String,
-            crate::funding::FundingSlotProfile,
-        >,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
             let pending: bool = tx.query_row(
@@ -4639,12 +4555,11 @@ impl EngineRuntime {
             }
         }
         let _cfg = Self::risk_settings(tx)?;
-        // 入场读合并后的策略组：新默认键（如 ensemble）对存量库立即可见。
+        // 入场读取合并后的策略组配置。
         let strategy = crate::settings_api::group_value_public(tx, "strategy");
         // 策略级奖罚：冷却中的策略不进入竞争；表现权重只调整竞争排序，
         // 胜出后仍会还原原始分，仓位、AI 复核与审计口径不变。
         let _gates = Self::scan_gates_of(&strategy);
-        let _model_state = load_model_signal_state(tx, mode)?;
         // 开仓语境门禁依赖交易池备注识别 TradFi；备注由换池扫描定期回填。
         // 老库/精简测试库可能没有 trading_symbols，此时按“无 TradFi 标记”放行。
         let _tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
@@ -8116,7 +8031,7 @@ impl EngineRuntime {
             Ok(registry) => registry,
             Err(error) => return model_unavailable(format!("NQ-Godkiller 策略加载失败: {error}")),
         };
-        let frame = match Self::build_godkiller_frame(
+        let mut frame = match Self::build_godkiller_frame(
             mode,
             snapshot,
             candles_1h,
@@ -8127,15 +8042,30 @@ impl EngineRuntime {
             Ok(frame) => frame,
             Err(error) => return model_unavailable(format!("NQ-Godkiller 特征构建失败: {error}")),
         };
+        Self::enrich_godkiller_frame(&self.db, mode, &mut frame);
         let state_path = std::env::var("NQ_GODKILLER_STATE")
             .unwrap_or_else(|_| "data/nq-godkiller-state.json".into());
         let feedback_path = std::env::var("NQ_GODKILLER_FEEDBACK_FILE")
             .unwrap_or_else(|_| "data/research/nq-godkiller-feedback.jsonl".into());
+        let sink: Box<dyn nq_godkiller::stream::DecisionSink> = match std::env::var(
+            "NQ_GODKILLER_DECISION_STREAM",
+        ) {
+            Ok(path) if !path.trim().is_empty() => {
+                match nq_godkiller::stream::JsonlSink::open(path.trim()) {
+                    Ok(sink) => Box::new(sink),
+                    Err(error) => {
+                        tracing::warn!(%error, "NQ-Godkiller decision stream open failed; fallback to memory");
+                        Box::new(nq_godkiller::stream::MemorySink::default())
+                    }
+                }
+            }
+            _ => Box::new(nq_godkiller::stream::MemorySink::default()),
+        };
         let mut model = match nq_godkiller::GodkillerModel::new(
             registry,
             nq_godkiller::EngineConfig::default(),
             nq_godkiller::feedback::StateStore::new(&state_path),
-            Box::new(nq_godkiller::stream::MemorySink::default()),
+            sink,
             Box::new(nq_godkiller::review::AlwaysAgreeReviewer),
         ) {
             Ok(model) => model,
@@ -8295,6 +8225,103 @@ impl EngineRuntime {
             snapshot.market_sentiment = (total / count).clamp(-1.0, 1.0);
         }
         snapshot
+    }
+
+    /// 用最近一轮 universe 快照补齐上市天数与 ±1% 深度，并按 1h 24 根收益计算截面排名/z-score。
+    fn enrich_godkiller_frame(
+        db: &crate::db::Db,
+        mode: &str,
+        frame: &mut nanoquant_model_sdk::FeatureFrame,
+    ) {
+        let Ok(conn) = db.conn.lock() else {
+            return;
+        };
+        let latest: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1 AND as_of<=?2",
+                rusqlite::params![mode, crate::now()],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        if let Some(as_of) = latest {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
+                 WHERE mode=?1 AND as_of=?2",
+            ) {
+                let rows: std::collections::HashMap<String, (i64, Option<f64>)> = stmt
+                    .query_map(rusqlite::params![mode, as_of], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            (row.get::<_, i64>(1)?, row.get::<_, Option<f64>>(2)?),
+                        ))
+                    })
+                    .ok()
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+                    .unwrap_or_default();
+                for symbol in &mut frame.symbols {
+                    if let Some((age, depth)) = rows.get(&symbol.symbol) {
+                        if *age >= 0 {
+                            symbol.listing_age_days = Some(*age);
+                        }
+                        symbol.depth_usd = *depth;
+                    }
+                }
+            }
+        }
+        let mut returns: Vec<(String, f64)> = frame
+            .symbols
+            .iter()
+            .filter_map(|symbol| {
+                let bars = &symbol.candles_1h;
+                if bars.len() <= 24 {
+                    return None;
+                }
+                let current = bars.last()?.close;
+                let previous = bars[bars.len() - 25].close;
+                if previous.is_finite() && previous > 0.0 && current.is_finite() {
+                    Some((symbol.symbol.clone(), current / previous - 1.0))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if returns.len() >= 2 {
+            returns.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let n = returns.len();
+            let mean = returns.iter().map(|(_, v)| *v).sum::<f64>() / n as f64;
+            let std = (returns
+                .iter()
+                .map(|(_, v)| (*v - mean).powi(2))
+                .sum::<f64>()
+                / n as f64)
+                .sqrt();
+            let ranks: std::collections::HashMap<String, (f64, Option<f64>)> = returns
+                .into_iter()
+                .enumerate()
+                .map(|(index, (symbol, value))| {
+                    let rank = if n <= 1 {
+                        0.5
+                    } else {
+                        index as f64 / (n - 1) as f64
+                    };
+                    let z = if std > 1e-12 {
+                        Some((value - mean) / std)
+                    } else {
+                        None
+                    };
+                    (symbol, (rank, z))
+                })
+                .collect();
+            for symbol in &mut frame.symbols {
+                if let Some((rank, z)) = ranks.get(&symbol.symbol) {
+                    symbol.cross_section_rank = Some(*rank);
+                    symbol.cross_section_zscore = *z;
+                }
+            }
+        }
     }
 
     fn build_godkiller_frame(
@@ -8474,8 +8501,7 @@ impl EngineRuntime {
         map
     }
 
-    /// 从最近一轮 universe 快照补上市天数与 ±1% 深度，并补齐资金费历史分位。
-    #[allow(dead_code)]
+    /// 持久化本轮模型输出供同轮开仓与状态接口读取。
     fn store_model_signals(&self, mode: &str, state: &ModelSignalState) -> Result<(), String> {
         let conn = self
             .db
@@ -8485,8 +8511,7 @@ impl EngineRuntime {
         let payload = serde_json::to_string(state).map_err(|error| error.to_string())?;
         upsert_state(&conn, &format!("model_signals.{mode}"), &payload)?;
         if state.available {
-            // 评估成功：连续失败与连续不可用计数清零。
-            let _ = upsert_state(&conn, &format!("model_failures.{mode}"), "0");
+            // 评估成功：连续不可用计数清零。
             let _ = upsert_state(&conn, &format!("model_unavailable_streak.{mode}"), "0");
             return Ok(());
         }
@@ -8518,8 +8543,6 @@ impl EngineRuntime {
         Ok(())
     }
 
-    /// 连续 3 次失败自动回滚到上一版本；没有上一版本时只记录事件。
-    #[allow(dead_code)]
     async fn sync_exchange(&self) -> Result<(String, Vec<LivePlan>), String> {
         let engine = self
             .db
@@ -8800,7 +8823,6 @@ impl EngineRuntime {
                             }
                         }
                     }
-                    if outcome.is_ok() {}
                     outcome
                 }
                 Err(error) => Err(error),
@@ -9079,80 +9101,6 @@ fn truncate_body(body: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-/// 从本地 `funding_history` 取最近 30 天（外加 8h 边际用于推断窗口首期结算周期），
-/// 统一折算到 8h 后计算当前费率在固定时间窗内的分位；表缺失或不足 30 期返回 None。
-/// `current` 由调用方传入；`MarketSnapshot.funding_rate` 已折算到 8h。
-#[allow(dead_code)]
-fn funding_percentile_from_history(
-    conn: &rusqlite::Connection,
-    symbol: &str,
-    current: f64,
-    as_of_ms: i64,
-) -> Option<f64> {
-    let start_ms = as_of_ms
-        .saturating_sub(crate::funding::FUNDING_WINDOW_MS)
-        .saturating_sub(crate::funding::EIGHT_HOUR_MS);
-    let mut stmt = conn
-        .prepare(
-            "SELECT ts, rate FROM funding_history \
-             WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts ASC",
-        )
-        .ok()?;
-    let points: Vec<crate::funding::FundingPoint> = stmt
-        .query_map((symbol, start_ms, as_of_ms), |row| {
-            Ok(crate::funding::FundingPoint {
-                ts: row.get(0)?,
-                rate: row.get(1)?,
-            })
-        })
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|point| point.rate.is_finite())
-        .collect();
-    if points.is_empty() {
-        return None;
-    }
-    let current = if current.is_finite() {
-        current
-    } else {
-        crate::funding::rate_8h_at(&points, points.len() - 1)
-    };
-    crate::funding::percentile_30d(&points, as_of_ms, Some(current))
-}
-
-/// 从本地 `funding_history` 取最近 30 天，按 UTC 小时聚合每期结算费率画像。
-/// 表缺失或窗口内无数据时返回 None。
-#[allow(dead_code)]
-fn funding_slot_profile_from_history(
-    conn: &rusqlite::Connection,
-    symbol: &str,
-    as_of_ms: i64,
-) -> Option<crate::funding::FundingSlotProfile> {
-    let start_ms = as_of_ms.saturating_sub(crate::funding::FUNDING_WINDOW_MS);
-    let mut stmt = conn
-        .prepare(
-            "SELECT ts, rate FROM funding_history \
-             WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts ASC",
-        )
-        .ok()?;
-    let points: Vec<crate::funding::FundingPoint> = stmt
-        .query_map((symbol, start_ms, as_of_ms), |row| {
-            Ok(crate::funding::FundingPoint {
-                ts: row.get(0)?,
-                rate: row.get(1)?,
-            })
-        })
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|point| point.rate.is_finite())
-        .collect();
-    if points.is_empty() {
-        return None;
-    }
-    let profile = crate::funding::slot_profile(&points, as_of_ms);
-    (!profile.is_empty()).then_some(profile)
 }
 
 /// 只读记录每个标的与整体市场的 regime，键按交易环境隔离（`symbol_regime.{mode}` / `market_regime.{mode}`）。

@@ -269,6 +269,9 @@ nanoquant ops preflight --yes
 # 契约与签名检查
 nanoquant ops verify-exec-core
 nanoquant ops reconcile --self-test
+
+# 查看 NQ-Godkiller 在线状态（权重、神经缩放、反馈游标、再训练建议）
+nanoquant ops model-status --file data/nq-godkiller-state.json
 ```
 
 - **诊断**：数据库、写队列、交易所通道、引擎心跳、AI、存储、执行内核一键体检。

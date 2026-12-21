@@ -292,6 +292,9 @@ jobs:
             rust/models/nq-godkiller/1.0.0
             rust/nanoquant-model-sdk
 
+      - name: Format check
+        run: cargo fmt --all --check
+
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 

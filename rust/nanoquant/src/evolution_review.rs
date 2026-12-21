@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use axum::Router;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
@@ -12,11 +11,6 @@ use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain_for_model, AiState};
 
 pub(crate) const BATCH_REVIEW_LIMIT: i64 = 10;
-
-/// 复盘路由已并入 evolution_api，保留空路由以兼容主进程挂载。
-pub fn routes() -> Router<AiState> {
-    Router::new()
-}
 
 /// 可选定时复盘：每 60 秒把未复盘交易逐条复盘，失败只记 debug 日志。
 pub async fn spawn_scheduler(state: AiState, mut stop: tokio::sync::watch::Receiver<bool>) {

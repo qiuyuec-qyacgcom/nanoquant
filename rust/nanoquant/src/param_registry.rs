@@ -42,17 +42,13 @@ const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
     ("strategy", "max_data_gaps"),
     ("strategy", "data_stale_mult"),
     // 方向集中度由人工维护，AI 不得放宽或关闭以避免自我豁免。
-    ("strategy", "same_side_score_penalty"),
 ];
 
 /// 软参数：只有配置默认值/审计展示语义，不参与特征或信号计算。
 ///
 /// 注册表里的整数策略参数都必须在「生效证据」里出现；软参数在此显式登记豁免，
 /// 避免「注册了却不被计算」的装饰参数被静默放过。
-pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[
-    ("strategy", "entry_position_guard_max_leverage"),
-    ("strategy", "stale_exit_hours"),
-];
+pub(crate) const SOFT_PARAMS: &[(&str, &str)] = &[("strategy", "stale_exit_hours")];
 pub(crate) fn is_soft(group: &str, key: &str) -> bool {
     SOFT_PARAMS.contains(&(group, key))
 }
@@ -78,7 +74,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_leverage", 1.0, 100.0, 1.0),
     ("risk", "min_leverage", 1.0, 100.0, 1.0),
     ("risk", "margin_pct", 1.0, 100.0, 1.0),
-    ("risk", "trend_max_leverage", 1.0, 20.0, 1.0),
     ("risk", "trend_global_stop_mult", 1.0, 4.0, 0.1),
     // 全局资金止损/止盈（单仓保证金收益率%），0.5 秒扫描；0 = 关闭该侧保护。
     ("risk", "global_stop_loss_pct", 0.0, 100.0, 1.0),
@@ -136,9 +131,7 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("risk", "max_portfolio_risk_pct", 0.0, 40.0, 0.5),
     ("risk", "max_daily_entries", 0.0, 200.0, 1.0),
     // 净边际门槛：0 = 关闭；开启后低于门槛的新开仓被拒并写审计。
-    ("risk", "min_expected_net_edge_bps", 0.0, 100.0, 0.5),
     // 实盘净边际估算使用的单边滑点假设；不影响实际下单价格。
-    ("risk", "estimated_slippage_bps", 0.0, 100.0, 0.1),
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
     // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。
@@ -169,24 +162,8 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "max_data_gaps", 0.0, 20.0, 1.0),
     ("strategy", "data_stale_mult", 1.0, 20.0, 0.1),
     ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
-    (
-        "strategy",
-        "entry_position_guard_max_leverage",
-        1.0,
-        100.0,
-        1.0,
-    ),
-    // |24h 涨跌| 达到该值暂停追单；0=关闭。
-    ("strategy", "entry_extreme_move_pct", 0.0, 100.0, 0.5),
-    // 高位追多：区间位置 ≥ 阈值且 24h 涨幅 ≥ 阈值时拒单。
-    ("strategy", "entry_chase_range_pos", 0.5, 1.0, 0.01),
     ("strategy", "range_entry_edge", 0.05, 0.5, 0.01),
-    ("strategy", "entry_chase_trend_pct", 0.0, 100.0, 0.5),
     // OI 4h 暴增阈值与大户持仓比分位门禁；分位取 0-1。
-    ("strategy", "oi_surge_4h_pct", 0.0, 100.0, 0.5),
-    ("strategy", "top_ratio_short_low_pct", 0.0, 1.0, 0.01),
-    ("strategy", "top_ratio_short_high_pct", 0.0, 1.0, 0.01),
-    ("strategy", "top_ratio_long_high_pct", 0.0, 1.0, 0.01),
     // 最长持仓小时数；0=关闭。
     ("strategy", "max_hold_hours", 0.0, 168.0, 0.5),
     // 止盈价差 = 该倍数 × ATR%，与杠杆无关。
@@ -199,7 +176,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // 时间阶梯止盈的 R 门槛；0 表示不设门槛。
     ("strategy", "roi_min_r", 0.0, 20.0, 0.1),
     // 已有同向持仓时新同向候选的降分系数；1=关闭。
-    ("strategy", "same_side_score_penalty", 0.5, 1.0, 0.01),
     // RL 执行层：只影响下单方式与限价偏移，默认关闭。
     ("rl_exec", "epsilon", 0.0, 0.5, 0.01),
     ("rl_exec", "max_wait_ms", 0.0, 10000.0, 500.0),
@@ -453,7 +429,7 @@ mod tests {
         for (group, key) in SOFT_PARAMS {
             assert!(find(group, key).is_some(), "{group}.{key} 必须注册");
         }
-        assert!(is_soft("strategy", "entry_position_guard_max_leverage"));
+        assert!(is_soft("strategy", "stale_exit_hours"));
         assert!(!is_soft("strategy", "atr_period"));
         assert!(find("strategy", "valid_bars").is_some());
         assert!(find("strategy", "atr_period").is_some());
@@ -471,7 +447,6 @@ mod tests {
         ] {
             assert!(listed.contains(&key), "参数必须重新注册: {key}");
         }
-        assert!(listed.contains(&"entry_position_guard_max_leverage"));
     }
 
     #[test]
@@ -554,9 +529,7 @@ mod tests {
     #[test]
     fn ai_writable_covers_hidden_and_core_groups_only() {
         assert!(
-            find("strategy", "entry_position_guard_max_leverage")
-                .unwrap()
-                .ai_writable,
+            find("strategy", "range_entry_edge").unwrap().ai_writable,
             "隐藏参数可写"
         );
         assert!(

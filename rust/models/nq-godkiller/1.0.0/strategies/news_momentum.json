@@ -1,7 +1,7 @@
 {
   "schema": "nq-godkiller.strategy/v1",
   "version": 1,
-  "enabled": true,
+  "enabled": false,
   "weight": 0.8,
   "regimes": [
     "all"
@@ -14,8 +14,8 @@
   "edge_bps": null,
   "filters": [],
   "risk": {
-    "stop_atr": 2.0,
-    "take_profit_atr": 3.0,
+    "stop_atr": 2,
+    "take_profit_atr": 3,
     "max_hold_hours": 24,
     "min_rr": 1.2
   },
