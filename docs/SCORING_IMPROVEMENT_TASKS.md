@@ -201,3 +201,9 @@
 - 实际改动：`manifest.json` 新增 `ai_veto_penalty_min_confidence: 0.18`；`EngineConfig` 新增同名字段（`#[serde(default)]`，默认 0.0 保持旧行为，`from_manifest_file` 读取并 clamp 到 0–1）；`feedback.rs` 的 `on_review_rejection` 从 `packet.strategy_confidence` 读取候选置信度，低于阈值时只把 `ReviewFeedback` 写入 `state.review_feedback` 留痕并返回带说明的 `Reflection`，不调整 `dynamic_weights`、`inference_scale`、`neural_scale` 与策略统计；调用链（`ingest_feedback` / `accept_ai_review`）通过 `engine.config` 取得阈值，无需改签名；`docs/STRATEGY.md` 反馈段落补充说明（同时修正其中残留的 `min_edge_bps`/`expected_edge_bps` 旧描述）。
 - 测试结果：`engine_config_reads_manifest_parameters` 覆盖新参数读取、缺失默认 0.0、越界 clamp；新增高置信否决（权重与 inference scale 下降）与低置信否决（留痕但权重/scale/统计不变）两分支测试；原有神经反馈测试在默认阈值 0.0 下保持通过。
 - 与计划的偏差：无。生产 manifest 阈值 0.18 生效后，低置信（<0.18）AI 否决不再惩罚，高置信否决行为不变。
+
+### 后续审查修正
+
+- 修正 `score_calibration::calibration_for` 最后一个分桶的右端闭合：`signal_score == 1.0` 现在与 `bucket_index`/`aggregate` 一样归入 `[0.35, 1.0]`，并补充对应单测。
+- 清理 `manifest.json` 中没有任何代码读取的 `review_same_direction_only` / `review_summary_chars` 遗留键。
+- 同步 `docs/RUNBOOK.md`、`rust/models/nq-godkiller/1.0.0/README.md`、`docs/NQ_GODKILLER_TASK_LIST.md` 中残留的 `expected_edge_bps`、旧策略数量与旧测试计数描述。

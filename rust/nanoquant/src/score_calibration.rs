@@ -233,24 +233,26 @@ pub fn calibration_for(
             "note": "confidence 越界，无对应历史分桶",
         }));
     };
+    // 最后一个分桶右端闭合（[0.35, 1.0]），与 bucket_index/aggregate 的口径一致；
+    // 其余分桶保持左闭右开。
+    let upper_cmp = if high >= 1.0 { "<=" } else { "<" };
+    let sql = format!(
+        "SELECT COUNT(*), \
+                SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END), \
+                AVG(pnl) \
+         FROM trades \
+         WHERE mode = ?1 AND LOWER(side) = LOWER(?2) \
+           AND signal_score IS NOT NULL AND pnl IS NOT NULL \
+           AND signal_score >= ?3 AND signal_score {upper_cmp} ?4"
+    );
     let (n, wins, avg_pnl) = conn
-        .query_row(
-            "SELECT COUNT(*), \
-                    SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END), \
-                    AVG(pnl) \
-             FROM trades \
-             WHERE mode = ?1 AND LOWER(side) = LOWER(?2) \
-               AND signal_score IS NOT NULL AND pnl IS NOT NULL \
-               AND signal_score >= ?3 AND signal_score < ?4",
-            rusqlite::params![mode, side, low, high],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, Option<f64>>(2)?,
-                ))
-            },
-        )
+        .query_row(&sql, rusqlite::params![mode, side, low, high], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+            ))
+        })
         .map_err(|error| format!("执行校准分桶查询失败: {error}"))?;
     let n = n.max(0) as u64;
     let wins = wins.unwrap_or(0).max(0) as u64;
@@ -380,5 +382,22 @@ mod tests {
         let value = calibration_for(&conn, "live", "long", 3.0).unwrap();
         assert_eq!(value["n"], json!(0));
         assert_eq!(value["sufficient"], json!(false));
+    }
+
+    #[test]
+    fn calibration_for_includes_score_one_in_closed_last_bucket() {
+        let conn = conn_with(&[
+            ("long", "live", 1.0, 5.0),
+            ("long", "live", 0.40, -2.0),
+            ("long", "live", 0.34, 9.0),
+        ]);
+        // 1.0 属于最后一个闭区间 [0.35, 1.0]，与 aggregate/bucket_index 口径一致。
+        let value = calibration_for(&conn, "live", "long", 1.0).unwrap();
+        assert_eq!(value["bucket_low"], json!(0.35));
+        assert_eq!(value["bucket_high"], json!(1.0));
+        assert_eq!(value["n"], json!(2));
+        assert_eq!(value["wins"], json!(1));
+        assert_eq!(value["win_rate"], json!(0.5));
+        assert_eq!(value["avg_pnl"], json!(1.5));
     }
 }

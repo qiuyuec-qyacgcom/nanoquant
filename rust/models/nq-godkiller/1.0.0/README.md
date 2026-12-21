@@ -122,6 +122,7 @@ cargo run --offline --features http -- serve --news-live --stream ../../../../da
 - `market_context`：全市场 regime、long/short/flat breadth、每个标的的信号方向与置信度。
 - `market`：当前标的价格、波动率、订单流等指标。
 - `votes`：只含信号模型提出方向的策略投票，不含反向策略投票。
+- `calibration`：宿主注入的历史同 confidence 分段的实盘胜率参考（`bucket_low`/`bucket_high`/`n`/`wins`/`win_rate`/`avg_pnl`/`sufficient`）；模型自身默认填 `null`，提示词会说明这是分桶参考数据而非概率校准。
 
 `ReviewPacket::prompt()` 明确要求：
 
@@ -129,7 +130,7 @@ cargo run --offline --features http -- serve --news-live --stream ../../../../da
 2. **只复核 `quant.direction` 这一个方向的数据**，不需要重新选方向。
 3. 判断这个方向当前是否值得开仓；`worth_trading=true` 表示同意开仓。
 4. AI 可以返回 `flat` 或反方向表达否决；只有 `direction` 等于 `quant.direction` 且 `worth_trading=true` 才允许开仓。
-5. 反向或不值得开仓的 AI 结果写入 `review_feedback`，生成反思并轻微降权；反向 ≥2 次或不值得 ≥3 次时生成降权/标签 patch，由 `auto_evolve()` 应用。
+5. 反向或不值得开仓的 AI 结果写入 `review_feedback`；仅当候选策略共识置信度不低于 `ai_veto_penalty_min_confidence`（`EngineConfig` 默认 0.0，生产 manifest 为 0.18）时才轻微降权并累计否决统计，低于阈值只留痕不惩罚；反向 ≥2 次或不值得 ≥3 次时生成降权/标签 patch，由 `auto_evolve()` 应用。
 6. 输出 JSON：`summary, direction, worth_trading, confidence, reason, invalidation`。
 
 `ReviewGate` 再执行硬门禁：
@@ -244,7 +245,7 @@ batch.validate(round_result.as_of, "nq-godkiller-1.0.0")?;
 ## 反馈学习与再训练闭环
 
 - 神经驱动识别：复核包带 `neural_override`；宿主下单后把 `model_signal.neural.driven/direction/confidence/probs` 写入持仓特征，平仓 JSONL 反馈携带该字段。
-- 在线反馈：`Evolver::on_close` 对神经驱动交易更新 `neural_stat` 与 `neural_scale`（盈利升、亏损降），AI 反向/不值得开仓否决同步惩罚 `neural_scale`；连续 3 笔神经驱动亏损触发 24 小时神经覆盖暂停（`neural_paused_until`）。`neural_scale` 作为覆盖置信度的乘数参与 `neural_min_confidence` 门槛判断。
+- 在线反馈：`Evolver::on_close` 对神经驱动交易更新 `neural_stat` 与 `neural_scale`（盈利升、亏损降）；AI 反向/不值得开仓否决仅在候选策略共识置信度达到 `ai_veto_penalty_min_confidence` 时同步惩罚 `neural_scale`，低置信否决只留痕不惩罚；连续 3 笔神经驱动亏损触发 24 小时神经覆盖暂停（`neural_paused_until`）。`neural_scale` 作为覆盖置信度的乘数参与 `neural_min_confidence` 门槛判断。
 - 持久化与重载：`neural_scale`、`neural_paused_until`、`neural_stat`、`neural_model_fingerprint` 随 `state.json` 保存，重启恢复。
 - 再训练闭环：`ModelState::neural_retrain_suggested()` 在暂停 ≥2 次或 ≥20 笔且亏损/净收益不合格时返回 true（运行时告警）；模型 JSON 重新训练/校准后 `NeuralModel::fingerprint()` 变化，`attach_neural_model` 会自动清零旧在线反馈状态并持久化。
 - 运维检查：`nq-godkiller status --file <state.json>` 输出权重、`inference_scale`、`neural_scale`、暂停时间、神经统计、状态文件字节数、`retrain_suggested`。
@@ -254,4 +255,4 @@ batch.validate(round_result.as_of, "nq-godkiller-1.0.0")?;
 
 - 当前是独立可编译 crate，默认与 `--features http` 均通过测试。
 - 主服务 `nanoquant` 已接入 NQ-Godkiller，旧策略/旧模型 crate 已删除。
-- 启用 39 条合约策略；15 条归档；资金费策略与股票/组合因子已移除。
+- 当前启用 8 条策略（BBRSI/XSR/LS/SOR/LQ/NM/OI24/PZ，以 `strategies/_index.json` 为准）；15 条归档；资金费策略与股票/组合因子已移除。
