@@ -687,7 +687,8 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
         let probs = predict(&symbol(), &model).unwrap();
-        let expected = [0.515_070_048_908_844_4, 0.484_929_951_091_155_55];
+        // Reference updated for the 2026-12-22 retrained artifact (label smoothing + early stop).
+        let expected = [0.490_122_155_983_411_3, 0.509_877_844_016_588_7];
         for (actual, expected) in probs.iter().zip(expected) {
             assert!(
                 (actual - expected).abs() < 1e-6,

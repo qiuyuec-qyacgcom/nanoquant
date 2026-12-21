@@ -1,90 +1,240 @@
 {
   "device": "NVIDIA GeForce RTX 4060",
   "torch": "2.6.0+cu124",
-  "best_epoch": 1,
+  "protocol": {
+    "train": "2023-01-01..2024-12-31 SOR-filtered (train.npz)",
+    "early_stop_and_calibration": "2025-01-01..2025-12-31 (val_sor.npz)",
+    "holdout": "2026-01-01..2026-11-30 (val_sor.npz, never used for selection/calibration)",
+    "selection_metric": "calibrated short avg net bps at confidence>=0.58 on 2025 validation",
+    "features": 59,
+    "hidden": 192,
+    "dropout": 0.1,
+    "weight_decay": 0.0001,
+    "lr": 0.001,
+    "label_smoothing": 0.1
+  },
+  "best_epoch": 4,
+  "temperature": 2.808006210816541,
   "best_val": {
-    "rows": 543310,
-    "accuracy": 0.5389630229519059,
-    "confusion": [
-      [
-        244034,
-        56274
-      ],
-      [
-        194212,
-        48790
-      ]
-    ],
-    "short_precision": 0.5568425039817819,
-    "short_recall": 0.8126123846184584,
-    "long_precision": 0.4643836137973045
+    "trades": 3574,
+    "accuracy": 0.663682148852826,
+    "win_rate_net": 0.6578063794068271,
+    "avg_gross_bps": 57.992427248493144,
+    "avg_net_bps": 45.992427248493144,
+    "profit_factor": 1.6359605177474883,
+    "total_net_bps": 164376.9349861145,
+    "coverage": 0.006577603389287746
+  },
+  "holdout_2026": {
+    "trades": 1751,
+    "accuracy": 0.5939463163906339,
+    "win_rate_net": 0.5905197030268418,
+    "avg_gross_bps": 39.2520708550323,
+    "avg_net_bps": 27.2520708550323,
+    "profit_factor": 1.2803754765131972,
+    "total_net_bps": 47718.37606716156,
+    "coverage": 0.0032225471557478574
   },
   "history": [
     {
       "epoch": 1,
-      "train_loss": 0.6910803980437452,
-      "val": {
-        "rows": 543310,
-        "accuracy": 0.5389630229519059,
-        "confusion": [
-          [
-            244034,
-            56274
-          ],
-          [
-            194212,
-            48790
-          ]
-        ],
-        "short_precision": 0.5568425039817819,
-        "short_recall": 0.8126123846184584,
-        "long_precision": 0.4643836137973045
+      "train_loss": 0.6920674634566831,
+      "seconds": 3.8297674655914307,
+      "val_2025": {
+        "trades": 13244,
+        "accuracy": 0.6124282694050136,
+        "win_rate_net": 0.6105406221685291,
+        "avg_gross_bps": 38.98292313569696,
+        "avg_net_bps": 26.98292313569696,
+        "profit_factor": 1.0922675649890186,
+        "total_net_bps": 357361.83400917053,
+        "coverage": 0.024374308698300755
       },
-      "seconds": 11.369620084762573
+      "holdout_2026": {
+        "trades": 15687,
+        "accuracy": 0.587875310766877,
+        "win_rate_net": 0.5859628992159113,
+        "avg_gross_bps": 15.994672022214194,
+        "avg_net_bps": 3.994672022214194,
+        "profit_factor": 1.012789697590328,
+        "total_net_bps": 62664.42001247406,
+        "coverage": 0.028870415323938685
+      }
     },
     {
       "epoch": 2,
-      "train_loss": 0.6814789673920815,
-      "val": {
-        "rows": 543310,
-        "accuracy": 0.535478824243986,
-        "confusion": [
-          [
-            226491,
-            73817
-          ],
-          [
-            178562,
-            64440
-          ]
-        ],
-        "short_precision": 0.5591638625068818,
-        "short_recall": 0.7541956924224463,
-        "long_precision": 0.46608851631382137
+      "train_loss": 0.6844029078257915,
+      "seconds": 3.936290979385376,
+      "val_2025": {
+        "trades": 11658,
+        "accuracy": 0.6259221135700807,
+        "win_rate_net": 0.6224909933093155,
+        "avg_gross_bps": 39.88492251350532,
+        "avg_net_bps": 27.884922513505323,
+        "profit_factor": 1.1821777157664992,
+        "total_net_bps": 325082.42666244507,
+        "coverage": 0.021455428179159634
       },
-      "seconds": 10.49751901626587
+      "holdout_2026": {
+        "trades": 9809,
+        "accuracy": 0.5584667142420227,
+        "win_rate_net": 0.5552044041186666,
+        "avg_gross_bps": 12.272130203655413,
+        "avg_net_bps": 0.27213020365541285,
+        "profit_factor": 1.0013432289739723,
+        "total_net_bps": 2669.325167655945,
+        "coverage": 0.018052521445305957
+      }
     },
     {
       "epoch": 3,
-      "train_loss": 0.6733583196963923,
-      "val": {
-        "rows": 543310,
-        "accuracy": 0.5311332388507481,
-        "confusion": [
-          [
-            212825,
-            87483
-          ],
-          [
-            167257,
-            75745
-          ]
-        ],
-        "short_precision": 0.5599449592456365,
-        "short_recall": 0.708689079212009,
-        "long_precision": 0.4640441590903521
+      "train_loss": 0.6777772387474408,
+      "seconds": 3.9576122760772705,
+      "val_2025": {
+        "trades": 24334,
+        "accuracy": 0.5984219610421633,
+        "win_rate_net": 0.5932851154762884,
+        "avg_gross_bps": 33.33081049388874,
+        "avg_net_bps": 21.330810493888738,
+        "profit_factor": 1.2624744497418579,
+        "total_net_bps": 519063.9425582886,
+        "coverage": 0.044784387485989924
       },
-      "seconds": 10.566182613372803
+      "holdout_2026": {
+        "trades": 17833,
+        "accuracy": 0.5476364044187741,
+        "win_rate_net": 0.5428138843716706,
+        "avg_gross_bps": 1.683887147718943,
+        "avg_net_bps": -10.316112852281057,
+        "profit_factor": 0.9082518906418832,
+        "total_net_bps": -183967.2404947281,
+        "coverage": 0.03281992200368449
+      }
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.6732639094155367,
+      "seconds": 4.052962779998779,
+      "val_2025": {
+        "trades": 3574,
+        "accuracy": 0.663682148852826,
+        "win_rate_net": 0.6578063794068271,
+        "avg_gross_bps": 57.992427248493144,
+        "avg_net_bps": 45.992427248493144,
+        "profit_factor": 1.6359605177474883,
+        "total_net_bps": 164376.9349861145,
+        "coverage": 0.006577603389287746
+      },
+      "holdout_2026": {
+        "trades": 1751,
+        "accuracy": 0.5939463163906339,
+        "win_rate_net": 0.5905197030268418,
+        "avg_gross_bps": 39.2520708550323,
+        "avg_net_bps": 27.2520708550323,
+        "profit_factor": 1.2803754765131972,
+        "total_net_bps": 47718.37606716156,
+        "coverage": 0.0032225471557478574
+      }
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.669143780883051,
+      "seconds": 4.158884763717651,
+      "val_2025": {
+        "trades": 8274,
+        "accuracy": 0.6411650954798163,
+        "win_rate_net": 0.6363306744017404,
+        "avg_gross_bps": 54.92951221802628,
+        "avg_net_bps": 42.92951221802628,
+        "profit_factor": 1.578545813604863,
+        "total_net_bps": 355198.78409194946,
+        "coverage": 0.015227501522934193
+      },
+      "holdout_2026": {
+        "trades": 4632,
+        "accuracy": 0.5418825561312608,
+        "win_rate_net": 0.5356217616580311,
+        "avg_gross_bps": 14.999754353096654,
+        "avg_net_bps": 2.999754353096654,
+        "profit_factor": 1.0270319801959173,
+        "total_net_bps": 13894.862163543701,
+        "coverage": 0.008524750671287308
+      }
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.6659576874219911,
+      "seconds": 4.137332439422607,
+      "val_2025": {
+        "trades": 8480,
+        "accuracy": 0.6423349056603773,
+        "win_rate_net": 0.6380896226415095,
+        "avg_gross_bps": 50.6496975921235,
+        "avg_net_bps": 38.6496975921235,
+        "profit_factor": 1.496614660249591,
+        "total_net_bps": 327749.4355812073,
+        "coverage": 0.015606624717728059
+      },
+      "holdout_2026": {
+        "trades": 5348,
+        "accuracy": 0.5388930441286462,
+        "win_rate_net": 0.5340314136125655,
+        "avg_gross_bps": 5.305973753433399,
+        "avg_net_bps": -6.694026246566601,
+        "profit_factor": 0.9426253739298767,
+        "total_net_bps": -35799.65236663818,
+        "coverage": 0.009842479833774724
+      }
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.6630009373927667,
+      "seconds": 3.885129451751709,
+      "val_2025": {
+        "trades": 19922,
+        "accuracy": 0.6299066358799318,
+        "win_rate_net": 0.6259411705652043,
+        "avg_gross_bps": 47.50565872071749,
+        "avg_net_bps": 35.50565872071749,
+        "profit_factor": 1.4513173454789363,
+        "total_net_bps": 707343.7330341339,
+        "coverage": 0.0366645256635116
+      },
+      "holdout_2026": {
+        "trades": 11992,
+        "accuracy": 0.5215143428952635,
+        "win_rate_net": 0.5157605070046698,
+        "avg_gross_bps": -5.497926941468288,
+        "avg_net_bps": -17.497926941468286,
+        "profit_factor": 0.8498481584751344,
+        "total_net_bps": -209835.1398820877,
+        "coverage": 0.022070123067806
+      }
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.66090838788366,
+      "seconds": 3.967190742492676,
+      "val_2025": {
+        "trades": 6601,
+        "accuracy": 0.6445993031358885,
+        "win_rate_net": 0.6399030449931828,
+        "avg_gross_bps": 57.52180479064419,
+        "avg_net_bps": 45.52180479064419,
+        "profit_factor": 1.59764142934906,
+        "total_net_bps": 300489.4334230423,
+        "coverage": 0.012148505868127702
+      },
+      "holdout_2026": {
+        "trades": 4115,
+        "accuracy": 0.5411907654921021,
+        "win_rate_net": 0.5356014580801944,
+        "avg_gross_bps": 2.8226904689468997,
+        "avg_net_bps": -9.177309531053101,
+        "profit_factor": 0.9239790569660172,
+        "total_net_bps": -37764.62872028351,
+        "coverage": 0.007573261876586198
+      }
     }
   ]
 }

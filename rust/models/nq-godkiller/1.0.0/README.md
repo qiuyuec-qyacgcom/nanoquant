@@ -233,14 +233,14 @@ batch.validate(round_result.as_of, "nq-godkiller-1.0.0")?;
 
 ## 神经推理层
 
-- 模型文件：`model/nq_godkiller_sor.json`（由 GPU 训练脚本 `train_gpu_sor.py` 导出，权重来源 `model/nq_godkiller_sor.pt`）。
+- 模型文件：`model/nq_godkiller_sor.json`（由 GPU 训练脚本 `train_gpu_sor.py` 导出，权重来源 `model/nq_godkiller_sor.pt`；2026-12-22 重训加入 label smoothing 0.1 与 2025 验证早停，`best_epoch=4`）。
 - 59 维特征顺序：`1h`、`15m`、`30m`、`4h` 各 14 维（`ret1/2/4/8/16/32`、`vol8/vol32`、`ema_gap`、`rsi`、`vol_ratio`、`range_pos`、`atr`、`taker_buy`）+ `basis_bps`、`premium_bps`、`funding_rate`。
 - 特征口径与 `D:\nanoquant-training\build_dataset.py::tf_features` 对齐：滚动窗口包含当前 bar、`vol8/vol32` 为样本标准差（ddof=1）、`taker_buy` 先取 `taker_buy_quote_volume / quote_volume` 的 4 根滚动均值再 clip 到 `[0,1]`。
 - 前向包含训练时的 `Linear → LayerNorm → exact GELU` 与末层 `softmax`；旧版仅线性层的 artifact 会被 `NeuralModel::validate` 拒绝。
 - fail-closed：特征不足 40 根、`quote_volume <= 0`（不再用 `0.5` 近似）、RSI 无下跌样本、价格区间为 0、模型文件缺失或结构异常时，该标的本轮不给神经方向，也不会生成神经覆盖后的开仓意图。
 - 宿主数据链路：`nanoquant` 从 REST/WS K 线解析逐根 `quote_volume` 与 `taker_buy_quote_volume`，并把 `market_context.basis_pct × 100` 转为 `basis_bps` / `premium_bps`（bp）。
 - 入场过滤：artifact 的 `filter`（`1h_rsi_min=55`、`1h_ret8_min=0.025`、`1h_ema_gap_min=0.01`）在 `predict` 中强制校验，模型只在训练时的 SOR 过滤分布内给出方向。
-- 校准与阈值（2025-2026 验证集，543,359 条 SOR 过滤样本，4h 前瞻，12bp 双边费用）：温度缩放 `temperature=1.408`，ECE 从 0.0092 降至 0.0063；`long` 方向在各阈值下扣费后净收益均为负，已从默认白名单移除；`short` 方向校准置信度 ≥ 0.58（约 3.5% 覆盖）精度 60.2%、扣费后平均净收益 +19.3bp，≥ 0.56（12.5% 覆盖）净收益约 +3.1bp。默认 `EngineConfig.neural_min_confidence=0.58`、`neural_allowed_directions=["short"]`；完整报告见 `reports/neural_validation.json`。
+- 校准与阈值（训练 2023-01-01..2024-12-31，266,916 条 SOR 过滤样本；2025 全年用于早停与温度校准；2026-01-01..2026-11-30 为从未参与选择的 holdout，280,393 条 SOR 过滤样本；4h 前瞻，12bp 双边费用）：`temperature=2.808`；2025 验证 short ≥0.58 精度 66.4%、扣费后平均净收益 +46.0bp；2026 holdout short ≥0.58 精度 59.4%、扣费后平均净收益 +27.3bp、profit factor 1.28、覆盖 0.62%；`long` 方向仍禁用。默认 `EngineConfig.neural_min_confidence=0.58`、`neural_allowed_directions=["short"]`；完整报告见 `reports/neural_validation.json`（含 2025/2026 分阈值扫描与校准分桶）。
 
 ## 反馈学习与再训练闭环
 
