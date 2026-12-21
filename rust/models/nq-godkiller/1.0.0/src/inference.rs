@@ -22,7 +22,9 @@ pub struct InferenceResult {
     pub total_strategies: usize,
     #[serde(default)]
     pub status_counts: BTreeMap<String, usize>,
-    pub edge_bps: f64,
+    /// 共识线性缩放值（confidence×50）：只是把共识占比放大到便于阅读的刻度，
+    /// **不是期望边际**（不含手续费/滑点/波动），仅作诊断输出。
+    pub consensus_confidence_x50: f64,
     pub blocked_reason: Option<String>,
     #[serde(default)]
     pub summary: String,
@@ -45,7 +47,6 @@ pub fn status_weight(status: &str) -> f64 {
 pub fn infer(
     analyses: &[StrategyAnalysis],
     min_confidence: f64,
-    min_edge_bps: f64,
     min_analysis_coverage: f64,
     confidence_scale: f64,
     news_veto_penalty: f64,
@@ -120,11 +121,8 @@ pub fn infer(
             confidence, min_confidence
         ));
     }
-    let edge_bps = confidence * 50.0;
-    if direction.is_directional() && edge_bps < min_edge_bps {
-        blocked_reason = Some(format!("edge {:.1}bps < {:.1}", edge_bps, min_edge_bps));
-        direction = Direction::Flat;
-    }
+    // 共识线性缩放值：只用于诊断展示，不是期望边际，也不参与任何门槛判定。
+    let consensus_confidence_x50 = confidence * 50.0;
     let long_share = if total_weight > 0.0 {
         long_score / total_weight
     } else {
@@ -136,13 +134,13 @@ pub fn infer(
         0.0
     };
     let summary = format!(
-        "{} conf={:.3} cov={:.3} voted={}/{} edge={:.1}bps{}",
+        "{} conf={:.3} cov={:.3} voted={}/{} consensus_x50={:.1}{}",
         direction.as_str(),
         confidence,
         coverage,
         voted_strategies,
         analyses.len(),
-        edge_bps,
+        consensus_confidence_x50,
         blocked_reason
             .as_ref()
             .map(|reason| format!(" blocked={reason}"))
@@ -157,7 +155,7 @@ pub fn infer(
         voted_strategies,
         total_strategies: analyses.len(),
         status_counts,
-        edge_bps,
+        consensus_confidence_x50,
         blocked_reason,
         summary,
     }
@@ -195,8 +193,8 @@ mod tests {
             item("no_signal", Direction::Flat, 0.0, 1.0),
         ];
         let scales = empty_scales();
-        let a = infer(&all_voted, 0.18, 8.0, 0.0, 1.0, 0.5, &scales);
-        let b = infer(&one_voted, 0.18, 8.0, 0.0, 1.0, 0.5, &scales);
+        let a = infer(&all_voted, 0.18, 0.0, 1.0, 0.5, &scales);
+        let b = infer(&one_voted, 0.18, 0.0, 1.0, 0.5, &scales);
         assert!(a.confidence > b.confidence);
         assert!(a.coverage > b.coverage);
         assert_eq!(b.voted_strategies, 1);
@@ -210,7 +208,7 @@ mod tests {
             item("no_signal", Direction::Flat, 0.0, 19.0),
         ];
         let scales = empty_scales();
-        let result = infer(&items, 0.1, 1.0, 0.1, 1.0, 0.5, &scales);
+        let result = infer(&items, 0.1, 0.1, 1.0, 0.5, &scales);
         assert_eq!(result.direction, Direction::Flat);
         assert!(result.blocked_reason.unwrap().contains("coverage"));
         assert!(result.summary.contains("blocked=coverage"));
@@ -224,8 +222,8 @@ mod tests {
             item("news_veto", Direction::Long, 0.8, 1.0),
         ];
         let scales = empty_scales();
-        let a = infer(&clean, 0.0, 0.0, 0.0, 1.0, 0.5, &scales);
-        let b = infer(&vetoed, 0.0, 0.0, 0.0, 1.0, 0.5, &scales);
+        let a = infer(&clean, 0.0, 0.0, 1.0, 0.5, &scales);
+        let b = infer(&vetoed, 0.0, 0.0, 1.0, 0.5, &scales);
         assert!(b.long_share < a.long_share);
     }
 
@@ -233,8 +231,8 @@ mod tests {
     fn confidence_scale_is_applied() {
         let items = vec![item("voted", Direction::Long, 0.6, 1.0)];
         let scales = empty_scales();
-        let base = infer(&items, 0.1, 1.0, 0.0, 1.0, 0.5, &scales);
-        let scaled = infer(&items, 0.1, 1.0, 0.0, 1.25, 0.5, &scales);
+        let base = infer(&items, 0.1, 0.0, 1.0, 0.5, &scales);
+        let scaled = infer(&items, 0.1, 0.0, 1.25, 0.5, &scales);
         assert!(scaled.confidence > base.confidence);
         assert!(scaled.confidence <= 1.0);
     }
@@ -246,8 +244,8 @@ mod tests {
         let items = vec![item("voted", Direction::Long, 0.6, 1.0), short];
         let mut scales = BTreeMap::new();
         scales.insert("trend".to_string(), 1.25);
-        let base = infer(&items, 0.0, 0.0, 0.0, 1.0, 0.5, &empty_scales());
-        let scaled = infer(&items, 0.0, 0.0, 0.0, 1.0, 0.5, &scales);
+        let base = infer(&items, 0.0, 0.0, 1.0, 0.5, &empty_scales());
+        let scaled = infer(&items, 0.0, 0.0, 1.0, 0.5, &scales);
         assert_eq!(base.direction, Direction::Flat);
         assert_eq!(scaled.direction, Direction::Long);
     }
@@ -256,5 +254,21 @@ mod tests {
     fn status_weights_penalize_blocked_strategies() {
         assert!(status_weight("regime_blocked") > status_weight("no_signal"));
         assert!(status_weight("filter_failed") > status_weight("no_signal"));
+    }
+
+    #[test]
+    fn consensus_scaling_is_diagnostic_only() {
+        // 共识线性缩放值只是 confidence×50 的读数刻度：不参与门槛，也不能反过来把
+        // 已过 confidence/覆盖率闸门的方向打回 flat（旧的 min_edge_bps 门槛已删除）。
+        let items = vec![
+            item("voted", Direction::Long, 0.9, 1.0),
+            item("voted", Direction::Long, 0.9, 1.0),
+        ];
+        let scales = empty_scales();
+        let result = infer(&items, 0.12, 0.0, 1.0, 0.5, &scales);
+        assert_eq!(result.direction, Direction::Long);
+        assert!((result.consensus_confidence_x50 - result.confidence * 50.0).abs() < 1e-9);
+        assert!(result.summary.contains("consensus_x50="));
+        assert!(!result.summary.contains("edge="));
     }
 }

@@ -27,7 +27,7 @@
 | `long_when` | string | 至少一个 | 做多条件 DSL |
 | `short_when` | string | 至少一个 | 做空条件 DSL |
 | `score` | string | 否 | 0-1 分数 DSL；缺省 0.5 |
-| `edge_bps` | string | 否 | 保留字段；当前用置信度估算 edge |
+| `edge_bps` | string | 否 | 保留字段（策略文件里恒为 null）；共识线性缩放值不是期望边际，不据此设门槛 |
 | `filters` | string[] | 否 | 全部为 true 才允许投票；例如点差、成交额 |
 | `risk` | object | 否 | 止损/止盈/最长持仓 |
 | `news` | object | 否 | 新闻敏感、逆风否决阈值、同向加成 |

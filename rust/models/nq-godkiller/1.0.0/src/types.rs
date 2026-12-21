@@ -105,6 +105,8 @@ pub struct TradeIntent {
     pub as_of: i64,
     pub direction: Direction,
     pub confidence: f64,
+    /// 共识线性缩放值（confidence×50），**不是期望边际**（不含手续费/滑点/波动）。
+    /// 字段保留仅为协议兼容，主服务不得据此做门槛或决策判断。
     pub expected_edge_bps: f64,
     pub stop_atr: f64,
     pub take_profit_atr: f64,

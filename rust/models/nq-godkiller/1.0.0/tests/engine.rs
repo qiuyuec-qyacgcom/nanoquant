@@ -104,28 +104,26 @@ fn engine_config_reads_manifest_parameters() {
     let manifest = dir.join("manifest.json");
     fs::write(
         &manifest,
-        r#"{"model_name":"nq-godkiller","parameters":{"min_confidence":0.12,"min_edge_bps":5.0,"min_analysis_coverage":0.05}}"#,
+        r#"{"model_name":"nq-godkiller","parameters":{"min_confidence":0.12,"min_analysis_coverage":0.05}}"#,
     )
     .unwrap();
     let config = EngineConfig::from_manifest_file(&manifest);
     assert!((config.min_confidence - 0.12).abs() < 1e-9);
-    assert!((config.min_edge_bps - 5.0).abs() < 1e-9);
     assert!((config.min_analysis_coverage - 0.05).abs() < 1e-9);
 
     // 文件缺失回退内置默认
     let fallback = EngineConfig::from_manifest_file(&dir.join("missing.json"));
     assert!((fallback.min_confidence - 0.18).abs() < 1e-9);
-    assert!((fallback.min_edge_bps - 8.0).abs() < 1e-9);
 
     // 越界值收敛到合法区间
     fs::write(
         &manifest,
-        r#"{"parameters":{"min_confidence":3,"min_edge_bps":-1}}"#,
+        r#"{"parameters":{"min_confidence":3,"min_analysis_coverage":-1}}"#,
     )
     .unwrap();
     let clamped = EngineConfig::from_manifest_file(&manifest);
     assert_eq!(clamped.min_confidence, 1.0);
-    assert_eq!(clamped.min_edge_bps, 0.0);
+    assert_eq!(clamped.min_analysis_coverage, 0.0);
 
     // JSON 损坏回退内置默认
     fs::write(&manifest, "not-json").unwrap();
@@ -258,7 +256,6 @@ fn opposite_ai_review_fails_closed_and_feeds_model() {
         registry,
         EngineConfig {
             min_confidence: 0.0,
-            min_edge_bps: 0.0,
             ..EngineConfig::default()
         },
         StateStore::new(std::env::temp_dir().join(format!(

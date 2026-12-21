@@ -14,7 +14,6 @@ use crate::types::{Direction, StrategyAnalysis, StrategyVote, SymbolDecision, Tr
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub min_confidence: f64,
-    pub min_edge_bps: f64,
     pub min_analysis_coverage: f64,
     pub news_veto_default: f64,
     #[serde(default = "default_news_veto_penalty")]
@@ -40,7 +39,6 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             min_confidence: 0.18,
-            min_edge_bps: 8.0,
             min_analysis_coverage: 0.10,
             news_veto_default: 0.7,
             news_veto_penalty: 0.5,
@@ -64,9 +62,6 @@ impl EngineConfig {
         let params = &value["parameters"];
         if let Some(v) = params["min_confidence"].as_f64() {
             config.min_confidence = v.clamp(0.0, 1.0);
-        }
-        if let Some(v) = params["min_edge_bps"].as_f64() {
-            config.min_edge_bps = v.clamp(0.0, 50.0);
         }
         if let Some(v) = params["min_analysis_coverage"].as_f64() {
             config.min_analysis_coverage = v.clamp(0.0, 1.0);
@@ -439,7 +434,6 @@ impl GodkillerEngine {
         let inference = crate::inference::infer(
             &analyses,
             self.config.min_confidence,
-            self.config.min_edge_bps,
             self.config.min_analysis_coverage,
             self.inference_scale_for(regime),
             self.config.news_veto_penalty,
@@ -547,6 +541,7 @@ impl GodkillerEngine {
             as_of: decision.as_of,
             direction: decision.direction,
             confidence: decision.confidence,
+            // 协议字段保留：值是共识线性缩放（confidence×50），不是期望边际。
             expected_edge_bps: decision.confidence * 50.0,
             stop_atr: 2.0,
             take_profit_atr: 3.0,

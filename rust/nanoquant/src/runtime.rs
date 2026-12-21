@@ -360,8 +360,9 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
         "model_direction_strength".into(),
         json!(signal.direction_strength),
     );
+    // 协议字段的宿主侧镜像：共识线性缩放值，不是期望边际。
     out.insert(
-        "model_expected_edge_bps".into(),
+        "model_consensus_confidence_x50".into(),
         json!(signal.expected_edge_bps),
     );
     out.insert("model_horizon_bars".into(), json!(signal.horizon_bars));
@@ -564,7 +565,8 @@ impl EntryDraft {
             row.p_up = number("model_p_up");
             row.p_down = number("model_p_down");
             row.p_flat = number("model_p_flat");
-            row.expected_return = number("model_expected_edge_bps") / 10_000.0;
+            // 不再用共识线性缩放值伪造「预期收益」：模型没有真实期望收益估计，
+            // expected_return 保持 0（无估计），收益分位同样来自模型自身分布。
             row.return_q10 = number("model_return_q10");
             row.return_q50 = number("model_return_q50");
             row.return_q90 = number("model_return_q90");

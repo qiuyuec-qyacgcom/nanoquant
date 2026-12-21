@@ -226,9 +226,9 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         preview_score: Some(score),
         quant_passed: true,
         reason: Some(format!(
-            "nq_godkiller:{version}:score={score:.3}:edge_bps={edge:.1}",
+            "nq_godkiller:{version}:score={score:.3}:consensus_x50={consensus:.1}",
             version = input.model_version,
-            edge = input.signal.expected_edge_bps
+            consensus = input.signal.expected_edge_bps
         )),
         leverage,
         margin_pct,
@@ -239,7 +239,9 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
             "model_version": input.model_version,
             "model_score": score,
             "factor_scores": votes,
-            "expected_edge_bps": input.signal.expected_edge_bps,
+            // 共识线性缩放值（confidence×50）：特征袋用这个中性名字，
+            // 避免把它当成「期望边际」参与败率学习或喂给 AI。
+            "consensus_confidence_x50": input.signal.expected_edge_bps,
             "horizon_bars": input.signal.horizon_bars,
             "max_hold_minutes": input.signal.max_hold_minutes,
             "suggested_stop_atr_band": input.signal.stop_atr_band,

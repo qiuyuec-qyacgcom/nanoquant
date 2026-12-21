@@ -4,6 +4,19 @@ use axum::http::Request;
 use tower::ServiceExt;
 
 #[test]
+fn model_status_thresholds_expose_only_confidence_and_coverage() {
+    let thresholds = thresholds_json();
+    let object = thresholds.as_object().expect("thresholds 必须是对象");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["min_analysis_coverage", "min_confidence"],
+        "伪边际门槛 min_edge_bps 必须从生效阈值里消失: {thresholds}"
+    );
+}
+
+#[test]
 fn cached_value_reuses_within_ttl_and_recomputes_for_zero_ttl() {
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let key = format!("nq-test-cache:{}", std::process::id());

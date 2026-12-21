@@ -1352,7 +1352,6 @@ fn thresholds_json() -> Value {
     let config = crate::signal_model::engine_config();
     json!({
         "min_confidence": config.min_confidence,
-        "min_edge_bps": config.min_edge_bps,
         "min_analysis_coverage": config.min_analysis_coverage,
     })
 }

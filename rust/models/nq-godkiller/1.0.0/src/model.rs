@@ -453,6 +453,7 @@ pub fn to_signal_batch(result: &RoundResult) -> SignalBatch {
                 symbol: d.symbol.clone(),
                 action,
                 score: d.score.clamp(0.0, 1.0),
+                // 协议字段保留：值是共识线性缩放（confidence×50），不是期望边际。
                 expected_edge_bps: d.confidence * 50.0,
                 horizon_bars: 24,
                 max_hold_minutes: 1440,
@@ -517,6 +518,7 @@ pub fn intent_json(intent: &TradeIntent) -> serde_json::Value {
         "as_of": intent.as_of,
         "direction": intent.direction.as_str(),
         "confidence": intent.confidence,
+        // 协议字段的直传镜像：共识线性缩放值，不是期望边际。
         "expected_edge_bps": intent.expected_edge_bps,
         "stop_atr": intent.stop_atr,
         "take_profit_atr": intent.take_profit_atr,

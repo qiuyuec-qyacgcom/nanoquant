@@ -521,7 +521,7 @@ mod tests {
             mark_price: 100.0,
             loss_values: std::collections::BTreeMap::from([
                 ("atr_pct".to_string(), 2.0),
-                ("expected_edge_bps".to_string(), 20.0),
+                ("consensus_confidence_x50".to_string(), 20.0),
                 ("chase_distance_pct".to_string(), 0.2),
                 ("trend_consistency".to_string(), 0.2),
                 ("spread_bps".to_string(), 10.0),

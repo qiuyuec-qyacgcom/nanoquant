@@ -3,7 +3,7 @@ use super::*;
 fn values() -> BTreeMap<String, f64> {
     BTreeMap::from([
         ("atr_pct".to_string(), 2.0),
-        ("expected_edge_bps".to_string(), 88.2),
+        ("consensus_confidence_x50".to_string(), 88.2),
         ("chase_distance_pct".to_string(), 5.0),
         ("trend_consistency".to_string(), 0.8),
         ("spread_bps".to_string(), 2.0),
@@ -341,7 +341,7 @@ fn all_seeded_rules_fire_with_extreme_values() {
         .collect();
     let extreme = BTreeMap::from([
         ("atr_pct".to_string(), 0.5),
-        ("expected_edge_bps".to_string(), 30.0),
+        ("consensus_confidence_x50".to_string(), 30.0),
         ("chase_distance_pct".to_string(), 0.3),
         ("trend_consistency".to_string(), 0.1),
         ("spread_bps".to_string(), 20.0),
@@ -350,7 +350,7 @@ fn all_seeded_rules_fire_with_extreme_values() {
     ]);
     let hits = evaluate_library_values(&signatures, &LossSignatureOverride::default(), &extreme);
     let codes: HashSet<String> = hits.iter().map(|hit| hit.code.clone()).collect();
-    for code in ["S1", "S2", "S3", "S4", "S5", "S6"] {
+    for code in ["S1", "S3", "S4", "S5", "S6"] {
         assert!(codes.contains(code), "种子 {code} 应被命中");
     }
 }
@@ -360,7 +360,7 @@ fn seed_rows_match_forensics_and_are_pending() {
     let conn = Connection::open_in_memory().unwrap();
     ensure_tables(&conn).unwrap();
     let all = load_all(&conn).unwrap();
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 5);
     assert!(
         all.iter()
             .all(|row| row.status == "pending" && !row.enabled),
@@ -377,7 +377,6 @@ fn seed_rows_match_forensics_and_are_pending() {
     assert_eq!(s5.feature_key, "spread_bps");
     assert_eq!(s5.operator, OPERATOR_GT, "点差高才应命中");
     for (code, operator) in [
-        ("S2", OPERATOR_LT),
         ("S3", OPERATOR_LT),
         ("S4", OPERATOR_LT),
         ("S6", OPERATOR_LT),
@@ -391,6 +390,10 @@ fn seed_rows_match_forensics_and_are_pending() {
     assert!(
         !all.iter().any(|row| row.code == "S7"),
         "vol_ratio 在该总体无有效信号，S7 种子必须移除"
+    );
+    assert!(
+        !all.iter().any(|row| row.code == "S2"),
+        "伪边际阈值高于模型取值上界，S2 种子必须移除"
     );
 }
 
@@ -410,7 +413,7 @@ fn historical_opened_medians_are_not_blocked_by_corrected_rules() {
         .collect();
     let opened_medians = BTreeMap::from([
         ("atr_pct".to_string(), 2.32),
-        ("expected_edge_bps".to_string(), 88.2),
+        ("consensus_confidence_x50".to_string(), 88.2),
         ("chase_distance_pct".to_string(), 5.0),
         ("trend_consistency".to_string(), 0.8),
         ("spread_bps".to_string(), 2.37),
@@ -567,7 +570,7 @@ fn leaky_feature_keys_are_rejected() {
     }
     for key in [
         "atr_pct",
-        "expected_edge_bps",
+        "consensus_confidence_x50",
         "trend_consistency",
         "chase_distance_pct",
         "spread_bps",
@@ -631,7 +634,7 @@ fn known_feature_loss_directions_are_forced() {
         OPERATOR_LT
     );
     assert_eq!(
-        loss_operator_for("expected_edge_bps", OPERATOR_GT),
+        loss_operator_for("consensus_confidence_x50", OPERATOR_GT),
         OPERATOR_LT
     );
     assert_eq!(loss_operator_for("spread_bps", OPERATOR_LT), OPERATOR_GT);
@@ -708,6 +711,65 @@ fn gate_hits_are_written_with_phase_and_values() {
     assert_eq!(phase, "gate");
     assert_eq!(value, 1.0);
     assert_eq!(threshold, 1.47);
+}
+
+#[test]
+fn pseudo_edge_feature_key_is_migrated_and_blacklisted() {
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_tables(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
+         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
+         VALUES('L1','人工条目','custom','expected_edge_bps','lt',30,'','手动','{}','active',1,1,'',1,1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,operator,threshold,\
+         source_observation_ids,sample_n,loss_rate,status,note,created_at) \
+         VALUES(1,'L2','人工候选','expected_edge_bps','lt',30,'[1]',20,80.0,'watching','',1)",
+        [],
+    )
+    .unwrap();
+    // 迁移只在首次执行；清掉标记后重跑，验证库条目与候选都会改键。
+    conn.execute(
+        "DELETE FROM engine_state WHERE key='migration.loss_signature_pseudo_edge_key_v4'",
+        [],
+    )
+    .unwrap();
+    migrate_pseudo_edge_key_v4(&conn).unwrap();
+    let rule_key: String = conn
+        .query_row(
+            "SELECT rule_kind FROM loss_signatures WHERE code='L1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rule_key, CONSENSUS_FEATURE_KEY);
+    let candidate_key: String = conn
+        .query_row(
+            "SELECT rule_kind FROM loss_signature_candidates WHERE code='L2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(candidate_key, CONSENSUS_FEATURE_KEY);
+    // 旧键不再允许作为入场判据进入候选；中性键名允许。
+    assert!(!entry_feature_allowed("expected_edge_bps"));
+    assert!(entry_feature_allowed("consensus_confidence_x50"));
+}
+
+#[test]
+fn legacy_pseudo_edge_key_in_features_reads_as_consensus_key() {
+    let features = json!({
+        "journal_snapshot": { "expected_edge_bps": 15.4 }
+    });
+    let values = parse_entry_features(&features);
+    assert_eq!(values.get(CONSENSUS_FEATURE_KEY), Some(&15.4));
+    assert!(
+        !values.contains_key("expected_edge_bps"),
+        "特征袋不得再暴露伪边际键名"
+    );
 }
 
 #[test]

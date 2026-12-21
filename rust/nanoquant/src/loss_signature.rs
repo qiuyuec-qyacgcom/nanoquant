@@ -13,6 +13,15 @@ use crate::ai_providers::{provider_chain_for_model, AiState};
 
 pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
+/// 共识强度线性缩放值（confidence×50）在特征袋里的键名。
+///
+/// 历史键名 expected_edge_bps 会被误读成「期望边际」——它其实只是共识占比的
+/// 读数刻度，不含手续费/滑点/波动。统一改用这个中性键名，并保留旧键的读取别名，
+/// 让历史特征与历史库条目继续可用。
+pub(crate) const CONSENSUS_FEATURE_KEY: &str = "consensus_confidence_x50";
+/// 伪边际历史键名：读取时映射到新键名，不再参与新写入。
+const LEGACY_PSEUDO_EDGE_KEY: &str = "expected_edge_bps";
+
 /// 判据只有两种比较方向；具体特征键、阈值完全由库数据决定。
 pub(crate) const OPERATOR_GT: &str = "gt";
 pub(crate) const OPERATOR_LT: &str = "lt";
@@ -76,6 +85,8 @@ const ENTRY_FEATURE_BLACKLIST: &[&str] = &[
     "direction_long",
     "mae_pct",
     "mfe_pct",
+    // 伪边际历史键：共识线性缩放值不得再以「期望边际」之名进入判据。
+    LEGACY_PSEUDO_EDGE_KEY,
 ];
 
 /// 只允许入场时可得、且不直接暴露结果的字段进入候选/门禁。
@@ -109,9 +120,10 @@ pub(crate) fn entry_feature_allowed(key: &str) -> bool {
 /// 该值越大表示离 24h 不利端越远（入场位置越好），亏损侧必须用 `<`。
 fn loss_operator_for(feature_key: &str, proposed: &str) -> String {
     match feature_key.trim().to_ascii_lowercase().as_str() {
-        "chase_distance_pct" | "trend_consistency" | "expected_edge_bps" | "volume_impact" => {
-            OPERATOR_LT.to_string()
-        }
+        "chase_distance_pct"
+        | "trend_consistency"
+        | "consensus_confidence_x50"
+        | "volume_impact" => OPERATOR_LT.to_string(),
         "spread_bps" => OPERATOR_GT.to_string(),
         _ => proposed.to_string(),
     }
@@ -120,9 +132,10 @@ fn loss_operator_for(feature_key: &str, proposed: &str) -> String {
 /// 候选方向是否与已知特征的亏损语义一致；未知特征不限制。
 fn loss_direction_is_valid(feature_key: &str, operator: &str) -> bool {
     match feature_key.trim().to_ascii_lowercase().as_str() {
-        "chase_distance_pct" | "trend_consistency" | "expected_edge_bps" | "volume_impact" => {
-            operator == OPERATOR_LT
-        }
+        "chase_distance_pct"
+        | "trend_consistency"
+        | "consensus_confidence_x50"
+        | "volume_impact" => operator == OPERATOR_LT,
         "spread_bps" => operator == OPERATOR_GT,
         _ => true,
     }
@@ -235,7 +248,7 @@ fn ensure_column(
 fn migrate_legacy_feature_keys(conn: &Connection) -> Result<(), String> {
     for (old, feature_key, operator) in [
         ("atr_pct_min", "atr_pct", OPERATOR_LT),
-        ("edge_bps_min", "expected_edge_bps", OPERATOR_GT),
+        ("edge_bps_min", CONSENSUS_FEATURE_KEY, OPERATOR_GT),
         ("chase_distance_min", "chase_distance_pct", OPERATOR_GT),
         ("trend_agreement_min", "trend_consistency", OPERATOR_GT),
         ("spread_bps_max", "spread_bps", OPERATOR_LT),
@@ -356,12 +369,83 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
          ON loss_signature_hits(decision_id, code, phase) WHERE decision_id != '';",
     )
     .map_err(|error| format!("建败率命中去重索引失败: {error}"))?;
+    // 迁移标记写在 engine_state：先建表，再跑任何一次性迁移。
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);")
+        .map_err(|error| format!("准备败率迁移状态表失败: {error}"))?;
     migrate_legacy_feature_keys(conn)?;
     seed(conn)?;
     migrate_seed_rows_v2(conn)?;
+    migrate_pseudo_edge_key_v4(conn)?;
     remove_seed_s7_v3(conn)?;
+    remove_seed_s2_v4(conn)?;
     cleanup_leaky_candidates_v1(conn)?;
     cleanup_invalid_candidates_v2(conn)
+}
+
+/// v4：把伪边际特征键 expected_edge_bps 迁移为 consensus_confidence_x50。
+///
+/// 数值口径完全不变（仍是 confidence×50），只是不再以「期望边际」命名：
+/// - 库条目与候选的 rule_kind 改键，判据方向、阈值、名称与分类一律不动，
+///   因此不改变开仓判定；
+/// - 旧特征文本里残留的旧键在 parse_entry_features 里按别名读取；
+/// - 迁移放在候选清理之前：先改键，再让「黑名单清理」按新键判泄漏。
+fn migrate_pseudo_edge_key_v4(conn: &Connection) -> Result<(), String> {
+    const KEY: &str = "migration.loss_signature_pseudo_edge_key_v4";
+    let done = conn
+        .query_row("SELECT 1 FROM engine_state WHERE key=?1", [KEY], |_| Ok(()))
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    let now = crate::now();
+    conn.execute(
+        "UPDATE loss_signatures SET rule_kind=?1, updated_at=?2 WHERE rule_kind=?3",
+        params![CONSENSUS_FEATURE_KEY, now, LEGACY_PSEUDO_EDGE_KEY],
+    )
+    .map_err(|error| format!("迁移败率库伪边际特征键失败: {error}"))?;
+    conn.execute(
+        "UPDATE loss_signature_candidates SET rule_kind=?1 WHERE rule_kind=?2",
+        params![CONSENSUS_FEATURE_KEY, LEGACY_PSEUDO_EDGE_KEY],
+    )
+    .map_err(|error| format!("迁移败率候选伪边际特征键失败: {error}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'done',?2)",
+        params![KEY, now],
+    )
+    .map_err(|error| format!("写入败率伪边际迁移标记失败: {error}"))?;
+    Ok(())
+}
+
+/// S2（expected_edge_bps）整条种子永久移除。
+///
+/// 它建立在一个已经失效的前提上：expected_edge_bps 曾被当作「期望边际」，
+/// 实际只是共识占比的读数刻度。当前模型 consensus≤1.0，缩放值上界 50，
+/// 而 S2 的阈值是 56（小于即命中）——一旦启用会命中**所有**候选。
+/// S2 从未以 active 状态上线（种子一律 pending/禁用），因此移除它不改变
+/// 任何开仓判定；人工新增的同名条目不受影响。
+fn remove_seed_s2_v4(conn: &Connection) -> Result<(), String> {
+    const KEY: &str = "migration.loss_signature_remove_s2_v4";
+    let done = conn
+        .query_row("SELECT 1 FROM engine_state WHERE key=?1", [KEY], |_| Ok(()))
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM loss_signatures WHERE code='S2' AND source=?1",
+        [SEED_SOURCE],
+    )
+    .map_err(|error| format!("删除 S2 种子失败: {error}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'done',?2)",
+        params![KEY, crate::now()],
+    )
+    .map_err(|error| format!("写入 S2 删除标记失败: {error}"))?;
+    Ok(())
 }
 
 /// 种子只是初始库数据，后续新增/删除特征不需要改代码。
@@ -377,7 +461,7 @@ fn seed_rows() -> [(
     f64,
     i64,
     &'static str,
-); 6] {
+); 5] {
     [
         (
             "S1",
@@ -391,19 +475,6 @@ fn seed_rows() -> [(
             38.8,
             72,
             "ATR 低于 1.47% 的低波动样本历史亏损率 83.3%；阈值需按当前 ATR 周期重标",
-        ),
-        (
-            "S2",
-            "信号边际过薄",
-            "expected_edge_bps",
-            OPERATOR_LT,
-            "edge",
-            "bps",
-            56.0,
-            67.4,
-            22.9,
-            86,
-            "expected_edge_bps 不高于 56 的样本亏损率 67.4%",
         ),
         (
             "S3",
@@ -992,7 +1063,7 @@ pub(crate) fn parse_entry_features(features: &Value) -> BTreeMap<String, f64> {
                 out.insert(key.clone(), number);
             }
         }
-        // 模型评分/边际等字段在 journal_snapshot 里，也必须能作为可回测特征。
+        // 模型评分等字段在 journal_snapshot 里，也必须能作为可回测特征。
         if let Some(snapshot) = object.get("journal_snapshot").and_then(Value::as_object) {
             for (key, value) in snapshot {
                 if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
@@ -1000,6 +1071,11 @@ pub(crate) fn parse_entry_features(features: &Value) -> BTreeMap<String, f64> {
                 }
             }
         }
+    }
+    // 历史特征文本里存的是伪边际键：按别名映射到中性键名，
+    // 历史样本与历史库条目因此仍可比较，但不会再以「期望边际」之名出现。
+    if let Some(legacy) = out.remove(LEGACY_PSEUDO_EDGE_KEY) {
+        out.insert(CONSENSUS_FEATURE_KEY.to_string(), legacy);
     }
     out
 }

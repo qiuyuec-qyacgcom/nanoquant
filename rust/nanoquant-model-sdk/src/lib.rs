@@ -478,7 +478,8 @@ pub struct Signal {
     pub action: Action,
     /// 信号评分，`[0,1]`。
     pub score: f64,
-    /// 预期边际（未扣实际成交成本），bp。
+    /// 共识线性缩放值（confidence×50），**不是期望边际**（不含手续费/滑点/波动）。
+    /// 字段保留仅为协议兼容：宿主不得据此做门槛、仓位或 AI 语义判断。
     pub expected_edge_bps: f64,
     /// 预期持有周期数，以输入主周期 bar 计；1h 周期下即 1h bar。
     pub horizon_bars: i64,

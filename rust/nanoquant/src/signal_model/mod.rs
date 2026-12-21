@@ -67,7 +67,7 @@ pub fn model_dir_candidates() -> Vec<PathBuf> {
 }
 
 /// NQ-Godkiller 运行时量化闸门：从激活模型目录的 manifest.json `parameters` 读取
-/// （min_confidence / min_edge_bps / min_analysis_coverage），策略即数据的一部分；
+/// （min_confidence / min_analysis_coverage），策略即数据的一部分；
 /// 目录缺失或 manifest 损坏时回退模型 crate 内置默认。
 pub fn engine_config() -> nq_godkiller::EngineConfig {
     model_dir()
