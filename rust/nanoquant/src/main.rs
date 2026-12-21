@@ -88,6 +88,7 @@ mod rl_exec;
 mod runtime;
 mod scan;
 mod schema;
+mod score_calibration;
 mod secret;
 mod settings_api;
 mod sign;

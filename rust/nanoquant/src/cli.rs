@@ -23,6 +23,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "model-status",
         "查看 NQ-Godkiller 在线状态文件与权重/神经缩放",
     ),
+    (
+        "score-report",
+        "按 confidence 分桶统计历史实盘胜率（--mode live）",
+    ),
     ("verify-partial-tp", "部分止盈链路固定输入复核"),
     ("p99-bench", "本地签名与落库 p99 基准"),
     ("rtt-probe", "交易所 RTT 探针"),
@@ -207,6 +211,7 @@ pub fn run(argv: &[String], config: &Config) -> i32 {
         "archive-replay" => archive_replay(&options),
         "cleanup-history" => cleanup_history(&options),
         "model-status" => model_status(&options),
+        "score-report" => score_report(&options),
         "verify-partial-tp" => verify_partial_tp(&options),
         "p99-bench" => p99_bench(&options),
         "rtt-probe" => rtt_probe_command(&options),
@@ -255,10 +260,79 @@ fn print_help() {
     println!("通用选项: --format json  --db <path>  --help");
 }
 
+/// score-report 的人类可读输出：一张总表 + 每个方向一张表。
+fn print_score_report(value: &Value) {
+    let mode = value["mode"].as_str().unwrap_or("");
+    let total = value["sample_total"].as_u64().unwrap_or(0);
+    let out_of_range = value["out_of_range_samples"].as_u64().unwrap_or(0);
+    let threshold = value["min_bucket_samples"].as_u64().unwrap_or(20);
+    println!("mode={mode}  样本={total}  分桶宽度=0.05  统计效力门槛 n>={threshold}");
+    if out_of_range > 0 {
+        println!("提示：{out_of_range} 条样本的 signal_score 越界（不在 [0,1]），已剔除");
+    }
+    let monotonic = match value["monotonic_sufficient_buckets"].as_bool() {
+        Some(true) => "样本足够的分桶胜率单调不降",
+        Some(false) => "样本足够的分桶胜率非单调",
+        None => "样本足够的分桶不足两个，无法判断单调性",
+    };
+    println!("单调性：{monotonic}");
+    print_bucket_table(
+        "全部方向",
+        value["buckets"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+    );
+    if let Some(by_side) = value["by_side"].as_object() {
+        for (side, buckets) in by_side {
+            print_bucket_table(
+                &format!("方向 {side}"),
+                buckets.as_array().map(Vec::as_slice).unwrap_or(&[]),
+            );
+        }
+    }
+}
+
+fn print_bucket_table(title: &str, buckets: &[Value]) {
+    println!();
+    println!("— {title} —");
+    println!(
+        "{:<16}{:>7}{:>9}{:>12}{:>13}  备注",
+        "分桶", "n", "胜率", "平均pnl", "累计pnl"
+    );
+    for bucket in buckets {
+        let low = bucket["bucket_low"].as_f64().unwrap_or(0.0);
+        let high = bucket["bucket_high"].as_f64().unwrap_or(0.0);
+        let n = bucket["n"].as_u64().unwrap_or(0);
+        let win_rate = bucket["win_rate"]
+            .as_f64()
+            .map(|value| format!("{:.1}%", value * 100.0))
+            .unwrap_or_else(|| "-".to_string());
+        let avg_pnl = bucket["avg_pnl"]
+            .as_f64()
+            .map(|value| format!("{value:.4}"))
+            .unwrap_or_else(|| "-".to_string());
+        let total_pnl = bucket["total_pnl"]
+            .as_f64()
+            .map(|value| format!("{value:.4}"))
+            .unwrap_or_else(|| "-".to_string());
+        let note = if bucket["sufficient"] == true {
+            ""
+        } else {
+            "样本不足"
+        };
+        println!("[{low:.2},{high:.2}){n:>7}{win_rate:>9}{avg_pnl:>12}{total_pnl:>13}  {note}");
+    }
+}
+
 fn print_human(value: &Value) {
     // 密钥类命令要的是「纯文本一行」，脚本直接捕获就能用。
     if let Some(secret) = value.get("raw_secret").and_then(Value::as_str) {
         println!("{secret}");
+        return;
+    }
+    if value["command"] == "score-report" {
+        print_score_report(value);
         return;
     }
     if let Some(checks) = value["checks"].as_array() {
@@ -634,6 +708,42 @@ fn model_status(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "closes_offset": state.closes_cursor.offset,
         }),
     ))
+}
+
+/// confidence 分桶胜率统计（只读）。
+///
+/// `--mode` 未指定时用库里的当前引擎模式（engine_state.mode）。
+fn score_report(options: &Options) -> Result<(i32, Value), (i32, String)> {
+    let db = open_db(&options.db_path)?;
+    let mode = match options.mode.clone() {
+        Some(mode) if !mode.trim().is_empty() => mode.trim().to_string(),
+        _ => current_engine_mode(&db),
+    };
+    let conn = db
+        .read()
+        .map_err(|error| (1, format!("读取数据库失败: {error}")))?;
+    let mut value = crate::ops_tools::score_report(&conn, &mode).map_err(|error| (1, error))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("db_path".into(), json!(options.db_path));
+        object.insert("generated_at_ms".into(), json!(crate::now_millis()));
+    }
+    Ok((0, value))
+}
+
+/// 库里的当前引擎模式；读取失败时回退 demo。
+fn current_engine_mode(db: &Db) -> String {
+    db.read()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM engine_state WHERE key='mode'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .filter(|mode| mode == "live" || mode == "demo")
+        .unwrap_or_else(|| "demo".to_string())
 }
 
 fn cleanup_history(options: &Options) -> Result<(i32, Value), (i32, String)> {

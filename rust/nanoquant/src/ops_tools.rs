@@ -969,6 +969,29 @@ pub async fn p99_real(
     }))
 }
 
+// ---------------------------------------------------------------- score-report
+
+/// confidence 分桶胜率统计（只读）。
+///
+/// 把 trades 里带 signal_score 的历史平仓按固定宽度分桶，输出每桶样本数、
+/// 胜率、平均盈亏与累计盈亏，并按方向再拆一张表；样本量不足的桶显式标注。
+pub fn score_report(conn: &rusqlite::Connection, mode: &str) -> Result<Value, String> {
+    let report = crate::score_calibration::aggregate(conn, mode)?;
+    let mut value = report.to_json();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("ok".into(), json!(true));
+        object.insert("command".into(), json!("score-report"));
+        object.insert(
+            "monotonic_sufficient_buckets".into(),
+            match report.is_monotonic() {
+                Some(monotonic) => json!(monotonic),
+                None => json!(null),
+            },
+        );
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
