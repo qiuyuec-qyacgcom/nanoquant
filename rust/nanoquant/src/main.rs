@@ -1016,6 +1016,7 @@ mod tests {
             ("DELETE", "/api/v1/engine/protection/1"),
             ("GET", "/api/v1/engine/trades"),
             ("GET", "/api/v1/engine/signals"),
+            ("GET", "/api/v1/engine/strategies"),
             ("GET", "/api/v1/engine/equity"),
             ("GET", "/api/v1/engine/stats"),
         ];

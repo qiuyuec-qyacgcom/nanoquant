@@ -9,8 +9,19 @@ export interface SignalDisplayRow {
 
 const DIRECTION_LABELS: Record<string, string> = { long: '多', short: '空', flat: '—' }
 
+function stageOf(row: SignalDisplayRow): string {
+  const direct = row.features?.stage
+  if (typeof direct === 'string') return direct
+  const trace = row.features?.filter_trace
+  if (trace && typeof trace === 'object') {
+    const stage = (trace as Record<string, unknown>).stage
+    if (typeof stage === 'string') return stage
+  }
+  return ''
+}
+
 function isPreview(row: SignalDisplayRow): boolean {
-  const stage = row.features?.stage
+  const stage = stageOf(row)
   return stage === 'gate' || stage === 'evaluate'
 }
 
@@ -31,7 +42,7 @@ export function displayScore(row: SignalDisplayRow): { text: string; cls: string
   if (row.score) {
     return { text: row.score.toFixed(2), cls: numClass(row.score) }
   }
-  if (row.features?.stage === 'gate') {
+  if (stageOf(row) === 'gate') {
     return { text: '—', cls: 'flat' }
   }
   return { text: '0.00', cls: 'flat' }

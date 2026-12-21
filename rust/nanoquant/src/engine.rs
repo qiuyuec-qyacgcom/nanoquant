@@ -27,6 +27,7 @@ pub fn routes() -> Router<Db> {
         .route("/engine/reset-anchors", post(reset_anchors))
         .route("/engine/admission", get(admission))
         .route("/engine/model-status", get(model_status))
+        .route("/engine/strategies", get(strategies))
 }
 
 #[derive(Deserialize)]
@@ -1345,6 +1346,158 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
         "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
         "thresholds": thresholds_json(),
     }))
+}
+
+/// 当前 NQ-Godkiller 策略与因子目录（只读）：策略 JSON、动态权重、模型阈值、
+/// 神经模型特征名与在线状态。供「策略与因子」页面展示，不参与任何交易决策。
+async fn strategies(State(db): State<Db>) -> Json<Value> {
+    let mode = current_mode(&db);
+    let root = crate::signal_model::strategy_root();
+    let model_dir = crate::signal_model::model_dir();
+    let state = godkiller_state_value();
+    let mut items = Vec::new();
+    let mut error: Option<String> = None;
+    if let Some(root) = root.as_ref() {
+        match nq_godkiller::StrategyRegistry::load(root) {
+            Ok(registry) => {
+                let dynamic = state.get("dynamic_weights").and_then(Value::as_object);
+                let stats = state.get("stats").and_then(Value::as_object);
+                for strategy in registry.iter() {
+                    let dynamic_weight = dynamic
+                        .and_then(|map| map.get(&strategy.id))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0);
+                    let mut value = serde_json::to_value(strategy).unwrap_or(Value::Null);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("dynamic_weight".into(), json!(dynamic_weight));
+                        object.insert(
+                            "effective_weight".into(),
+                            json!(round_to(strategy.weight * dynamic_weight, 4)),
+                        );
+                        if let Some(stat) = stats.and_then(|map| map.get(&strategy.id)) {
+                            object.insert("stats".into(), stat.clone());
+                        }
+                    }
+                    items.push(value);
+                }
+            }
+            Err(err) => error = Some(format!("策略加载失败: {err}")),
+        }
+    } else {
+        error = Some("未找到 NQ-Godkiller 策略目录".into());
+    }
+    let archived: Vec<Value> = root
+        .as_ref()
+        .map(|root| archived_strategies(root))
+        .unwrap_or_default();
+    let config = crate::signal_model::engine_config();
+    let neural = model_dir
+        .as_ref()
+        .map(|dir| crate::signal_model::neural_model_path(dir));
+    let neural_json = match neural.as_ref() {
+        Some(path) if path.is_file() => match nq_godkiller::NeuralModel::from_file(path) {
+            Ok(model) => json!({
+                "available": true,
+                "path": path.display().to_string(),
+                "name": model.name,
+                "version": model.version,
+                "feature_count": model.features.len(),
+                "features": model.features,
+                "labels": model.labels,
+                "min_confidence": config.neural_min_confidence,
+                "allowed_directions": config.neural_allowed_directions,
+            }),
+            Err(error) => json!({
+                "available": false,
+                "path": path.display().to_string(),
+                "error": format!("神经模型加载失败: {error}"),
+                "min_confidence": config.neural_min_confidence,
+                "allowed_directions": config.neural_allowed_directions,
+            }),
+        },
+        Some(path) => json!({
+            "available": false,
+            "path": path.display().to_string(),
+            "error": "神经模型文件不存在",
+            "min_confidence": config.neural_min_confidence,
+            "allowed_directions": config.neural_allowed_directions,
+        }),
+        None => json!({
+            "available": false,
+            "error": "未找到模型目录",
+            "min_confidence": config.neural_min_confidence,
+            "allowed_directions": config.neural_allowed_directions,
+        }),
+    };
+    let enabled = items
+        .iter()
+        .filter(|item| item["enabled"].as_bool().unwrap_or(false))
+        .count();
+    Json(json!({
+        "available": error.is_none(),
+        "error": error,
+        "mode": mode,
+        "model_version": model_dir
+            .as_ref()
+            .map(|dir| crate::signal_model::installed_version(dir))
+            .unwrap_or_else(|| crate::signal_model::MODEL_VERSION.to_string()),
+        "model_dir": model_dir.as_ref().map(|path| path.display().to_string()),
+        "strategy_root": root.as_ref().map(|path| path.display().to_string()),
+        "counts": {
+            "total": items.len(),
+            "enabled": enabled,
+            "archived": archived.len(),
+        },
+        "thresholds": {
+            "min_confidence": config.min_confidence,
+            "min_analysis_coverage": config.min_analysis_coverage,
+            "ai_veto_penalty_min_confidence": config.ai_veto_penalty_min_confidence,
+            "neural_min_confidence": config.neural_min_confidence,
+            "neural_allowed_directions": config.neural_allowed_directions,
+        },
+        "unvalidated": crate::signal_model::unvalidated_strategies(),
+        "neural": neural_json,
+        "state": {
+            "inference_scale": state["inference_scale"].as_f64().unwrap_or(1.0),
+            "neural_scale": state["neural_scale"].as_f64().unwrap_or(1.0),
+            "neural_paused_until": state["neural_paused_until"].as_i64().unwrap_or(0),
+            "dynamic_weights": state.get("dynamic_weights").cloned().unwrap_or_else(|| json!({})),
+            "stats": state.get("stats").cloned().unwrap_or_else(|| json!({})),
+        },
+        "strategies": items,
+        "archived": archived,
+    }))
+}
+
+/// 读取 NQ-Godkiller 在线状态文件（动态权重/统计）；缺失或损坏时返回空对象。
+fn godkiller_state_value() -> Value {
+    let path = std::env::var("NQ_GODKILLER_STATE")
+        .unwrap_or_else(|_| "data/nq-godkiller-state.json".into());
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+/// 归档策略只做只读展示，不进入运行中的 StrategyRegistry。
+fn archived_strategies(root: &std::path::Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(root.join("archive")) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let strategy: nq_godkiller::Strategy = serde_json::from_str(&text).ok()?;
+            serde_json::to_value(strategy).ok()
+        })
+        .collect()
 }
 
 /// 当前生效的量化闸门（来自模型 manifest），用于诊断面板核对复核包数量。

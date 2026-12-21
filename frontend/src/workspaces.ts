@@ -40,20 +40,22 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'trading',
     label: '交易',
-    hint: '标的池管理与准入过滤',
+    hint: '实时决策流与标的池管理',
     ico: '▥',
     root: '/admin/trading',
     tabs: [
+      { path: '/admin/trading/decision-stream', name: 'trading-decision-stream', label: '实时决策流' },
       { path: '/admin/trading/symbols', name: 'trading-symbols', label: '标的池' },
     ],
   },
   {
     id: 'research',
     label: '模型与分析',
-    hint: 'NQ-Godkiller 信号与 1ms.news 资讯情绪',
+    hint: 'NQ-Godkiller 策略因子与 1ms.news 资讯情绪',
     ico: '◇',
     root: '/admin/research',
     tabs: [
+      { path: '/admin/research/strategy-factors', name: 'research-strategy-factors', label: '策略与因子' },
       { path: '/admin/research/news', name: 'research-news', label: '资讯情绪' },
     ],
   },
