@@ -212,43 +212,6 @@ export interface AiProvider {
   models: AiModel[]
 }
 
-export interface Trade {
-  id: number
-  symbol: string
-  side: string
-  qty: number
-  entry_price: number
-  exit_price: number
-  leverage: number
-  notional: number
-  pnl: number
-  pnl_pct: number
-  roi_pct: number
-  fees: number
-  opened_at: number
-  closed_at: number
-  hold_seconds: number
-  exit_reason: string
-
-  ai_reason: string
-  signal_score: number
-  mode: string
-  reviewed: boolean
-  review_note: string
-
-  ai_action: string
-  ai_scale: number
-  ai_reviewed: boolean
-  ai_provider: string
-  ai_model: string
-  ai_prompt_profile: string
-  ai_latency_ms: number
-  regime: string
-  sub_regime: string
-  strategy_type: string
-  regime_metrics: Record<string, any>
-}
-
 export interface EventItem {
   id: number
   ts: number

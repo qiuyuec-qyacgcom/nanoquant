@@ -135,6 +135,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_exit_artifacts_match_manifest_hashes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/nq-exit/1.0.0/artifacts");
+        let manifest: ExitManifest =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        let lf_hash = |name: &str| {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            sha256_bytes(text.replace("\r\n", "\n").as_bytes())
+        };
+        assert_eq!(lf_hash("feature_schema.json"), manifest.feature_schema_hash);
+        assert_eq!(lf_hash("label_spec.json"), manifest.label_spec_hash);
+        assert_eq!(
+            sha256_file(&dir.join("weights.json")).unwrap(),
+            manifest.weights_sha256
+        );
+    }
+
+    #[test]
     fn registry_verifies_hashes_and_rejects_mismatch() {
         let base = std::env::temp_dir().join(format!("nq-exit-reg-{}", std::process::id()));
         let dir = base.join("1.0.0");

@@ -24,11 +24,11 @@ export interface EditableTimeRange {
 const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const END_CLOCK_RE = /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/
 
-export function isValidClock(value: string): boolean {
+function isValidClock(value: string): boolean {
   return CLOCK_RE.test(value.trim())
 }
 
-export function isValidEndClock(value: string): boolean {
+function isValidEndClock(value: string): boolean {
   return END_CLOCK_RE.test(value.trim())
 }
 
@@ -49,7 +49,7 @@ export function minutesClock(minutes: number): string {
 }
 
 /** 解析 "HH:MM-HH:MM"；格式不合法返回 null */
-export function parseClockWindow(value: unknown): EditableTimeRange | null {
+function parseClockWindow(value: unknown): EditableTimeRange | null {
   if (typeof value !== 'string') return null
   const [start, end, extra] = value.split('-')
   if (extra !== undefined) return null
@@ -110,12 +110,6 @@ export function serializeQuietHours(range: EditableTimeRange | null): string {
 /** 静默时段是否跨夜（如 23:00-07:00） */
 export function isOvernightRange(range: EditableTimeRange | null): boolean {
   return Boolean(range && clockMinutes(range.start)! > clockMinutes(range.end)!)
-}
-
-/** 判断静默时段是否已配置且有效 */
-export function quietHoursConfigured(value: unknown): boolean {
-  const range = parseQuietHours(value)
-  return Boolean(range && range.start !== range.end)
 }
 
 /** 字段值的简短展示，用于「默认值」与搜索预览 */
