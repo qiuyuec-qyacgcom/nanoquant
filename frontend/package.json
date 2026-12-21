@@ -17,12 +17,12 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@fontsource/inter": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "echarts": "^6.1.0",
     "klinecharts": "^9.8.11",
     "pinia": "^2.2.4",
-    "vue": "^3.5.12",
+    "vue": "^3.5.48",
     "vue-router": "^4.4.5"
   },
   "devDependencies": {
