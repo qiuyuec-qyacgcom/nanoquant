@@ -1,0 +1,28 @@
+{
+  "period": "2024-01-01..2026-01-01",
+  "train": "2024",
+  "test": "2025",
+  "symbols": 904,
+  "timeframes": [
+    "15m",
+    "30m",
+    "1h",
+    "4h"
+  ],
+  "horizons": [
+    1,
+    3,
+    5,
+    10,
+    20
+  ],
+  "fee_bps": 12.0,
+  "pattern_count": 197,
+  "seq_categories": [
+    "A",
+    "B",
+    "D",
+    "U",
+    "V"
+  ]
+}
