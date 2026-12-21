@@ -868,10 +868,9 @@ fn parse_closed_candles_reads_quote_and_taker_volume() {
     let now = 1_800_000_000_000_i64;
     let close_time = now - 1_000;
     let open_time = close_time - 3_600_000;
-    let row = serde_json::json!([
-        [open_time, "100", "110", "95", "105", "8", close_time,
-         "840.0", 100, "42.0", "470.0", "0"]
-    ]);
+    let row = serde_json::json!([[
+        open_time, "100", "110", "95", "105", "8", close_time, "840.0", 100, "42.0", "470.0", "0"
+    ]]);
     let candles = parse_closed_candles(&row, now).unwrap();
     assert_eq!(candles.len(), 1);
     assert_eq!(candles[0].quote_volume, 840.0);
@@ -882,10 +881,9 @@ fn parse_closed_candles_reads_quote_and_taker_volume() {
     assert_eq!(candles[0].quote_volume, 0.0);
     assert_eq!(candles[0].taker_buy_quote_volume, 0.0);
 
-    let negative = serde_json::json!([
-        [open_time, "100", "110", "95", "105", "8", close_time,
-         "-1", 100, "42.0", "470.0", "0"]
-    ]);
+    let negative = serde_json::json!([[
+        open_time, "100", "110", "95", "105", "8", close_time, "-1", 100, "42.0", "470.0", "0"
+    ]]);
     assert!(matches!(
         parse_closed_candles(&negative, now),
         Err(ProviderError::InvalidData(_))

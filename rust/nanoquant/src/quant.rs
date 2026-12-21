@@ -351,7 +351,7 @@ mod tests {
             risk: &risk(),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert_eq!(entry.side, "long");
         assert_eq!(entry.quant_side.as_deref(), Some("long"));
@@ -361,7 +361,10 @@ mod tests {
             "SL 价差应等于 1.8 × ATR%，不再采用模型建议止损"
         );
         assert!((2.0..=20.0).contains(&entry.leverage));
-        assert_eq!(entry.journal_snapshot["model_version"], "nq-qxqy-1.0.0");
+        assert_eq!(
+            entry.journal_snapshot["model_version"],
+            "nq-godkiller-1.0.0"
+        );
         assert_eq!(entry.journal_snapshot["factor_scores"][0][0], "trend");
     }
 
@@ -375,7 +378,7 @@ mod tests {
             risk: &risk(),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert!(
             (entry.take_profit - 103.0).abs() < 1e-9,
@@ -400,7 +403,7 @@ mod tests {
             }),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         let high = evaluate_model_entry(&ModelEntryInput {
             signal: &signal,
@@ -415,7 +418,7 @@ mod tests {
             }),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert_eq!(
             low.take_profit, high.take_profit,
@@ -440,7 +443,7 @@ mod tests {
             }),
             strategy: &json!({"take_profit_atr_mult": 1.8}),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert!((entry.stop_price - 98.0).abs() < 1e-9);
         assert!(
@@ -467,7 +470,7 @@ mod tests {
             }),
             strategy: &json!({"take_profit_atr_mult": 4.0}),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert!((entry.take_profit - 104.0).abs() < 1e-9);
     }
@@ -483,7 +486,7 @@ mod tests {
             risk: &risk(),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert_eq!(entry.side, "short");
         assert!((entry.score + 0.8).abs() < 1e-9, "空头信号分必须为负");
@@ -501,7 +504,7 @@ mod tests {
             risk: &risk(),
             strategy: &strategy(),
             exchange_max_leverage: Some(4),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         assert!(
             (2.0..=4.0).contains(&entry.leverage),
@@ -606,7 +609,7 @@ mod tests {
             risk: &risk(),
             strategy: &strategy(),
             exchange_max_leverage: Some(20),
-            model_version: "nq-qxqy-1.0.0",
+            model_version: "nq-godkiller-1.0.0",
         });
         let features = entry_features(EntryFeatureInput {
             mode: "demo",

@@ -12,7 +12,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('../layouts/SiteLayout.vue'),
     children: [
-{ path: '', name: 'home', component: () => import('../views/site/HomeView.vue') },
+      { path: '', name: 'home', component: () => import('../views/site/HomeView.vue') },
       { path: 'charts', name: 'site-charts', component: () => import('../views/site/ChartsView.vue') },
       { path: 'insights', name: 'site-insights', component: () => import('../views/site/InsightsView.vue') },
       { path: 'about', name: 'site-about', component: () => import('../views/site/AboutView.vue') },
@@ -50,8 +50,8 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('../layouts/WorkspaceLayout.vue'),
         meta: { workspace: 'research' },
         children: [
-          // 旧「全局策略」地址兼容到新的策略与因子页。
-              { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
+          { path: '', redirect: '/admin/research/news' },
+          { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
         ],
       },
       {
@@ -61,11 +61,8 @@ export const routes: RouteRecordRaw[] = [
         children: [
           { path: '', redirect: '/admin/ai/models' },
           { path: 'models', name: 'ai-models', component: () => import('../views/AiView.vue') },
-          // 运行模型页已移除；旧书签回到 AI 供应商，保留 query/hash。
           { path: 'runtime', redirect: legacy('/admin/ai/models') },
-
           { path: 'exit-model', name: 'ai-exit-model', component: () => import('../views/ExitModelView.vue') },
-          { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },
           { path: 'loss-signatures', name: 'ai-loss-signatures', component: () => import('../views/LossSignatureView.vue') },
         ],
       },
@@ -81,16 +78,22 @@ export const routes: RouteRecordRaw[] = [
         ],
       },
 
-      // 旧地址兼容：历史书签、前端旧链接与命令面板缓存继续可用。
+      // 旧地址兼容：历史书签、前端旧链接与命令面板缓存继续可用，保留 query/hash。
       { path: 'dashboard', redirect: legacy('/admin/overview/dashboard') },
       { path: 'system', redirect: legacy('/admin/overview/system') },
       { path: 'onboarding', redirect: legacy('/admin/overview/onboarding') },
       { path: 'symbols', redirect: legacy('/admin/trading/symbols') },
-
+      { path: 'signals', redirect: legacy('/admin/overview/dashboard') },
       { path: 'news', redirect: legacy('/admin/research/news') },
-
-
+      { path: 'ai/shadow', redirect: legacy('/admin/ai/models') },
+      { path: 'ai/signal-model', redirect: legacy('/admin/ai/exit-model') },
+      { path: 'ai/model-reasoning', redirect: legacy('/admin/ai/models') },
+      { path: 'ai/model-evolution', redirect: legacy('/admin/ai/exit-model') },
+      { path: 'research/backtest', redirect: legacy('/admin/overview/dashboard') },
+      { path: 'research/strategy-factors', redirect: legacy('/admin/settings/params') },
       { path: 'strategy', redirect: legacy('/admin/settings/params') },
+      { path: 'strategies', redirect: legacy('/admin/settings/params') },
+      { path: 'backtest', redirect: legacy('/admin/overview/dashboard') },
       { path: 'backup', redirect: legacy('/admin/settings/backup') },
       { path: 'dead-letters', redirect: legacy('/admin/settings/dead-letters') },
     ],

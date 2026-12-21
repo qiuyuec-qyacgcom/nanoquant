@@ -9,7 +9,6 @@ import {
   timeStr,
   usdt,
   EXIT_LABELS,
-  CATEGORY_LABELS,
   exitLabel,
 } from './format'
 
@@ -135,12 +134,6 @@ describe('标签映射', () => {
   it('平仓原因都有中文名，新增枚举别漏', () => {
     for (const key of ['stop_loss', 'take_profit', 'roi', 'partial_tp', 'trailing_stop', 'trailing_stop_lock_profit', 'timeout', 'signal_flip', 'manual', 'venue_sync']) {
       expect(EXIT_LABELS[key], `缺少 ${key} 的中文标签`).toBeTruthy()
-    }
-  })
-
-  it('心法分类都有中文名', () => {
-    for (const key of ['entry', 'exit', 'risk', 'timing', 'position', 'market']) {
-      expect(CATEGORY_LABELS[key], `缺少 ${key} 的中文标签`).toBeTruthy()
     }
   })
 

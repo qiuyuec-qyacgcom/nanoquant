@@ -399,7 +399,7 @@ onMounted(loadAll)
               <span class="label">提示词档位</span>
               <select v-model="aiCfg.prompt_profile" class="select">
                 <option value="full">完整上下文</option>
-                <option value="slim">瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）</option>
+                <option value="slim">瘦身（8 根 K 线 / 4 条资讯）</option>
               </select>
             </div>
             <div class="field">

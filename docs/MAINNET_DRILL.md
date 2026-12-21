@@ -70,7 +70,7 @@ nanoquant ops preflight --yes
 
 - 若持仓跨过 UTC 00:00/08:00/16:00，记录 `income` 接口里的 `FUNDING_FEE`；
 - 与回测的 `funding_bps_8h` 假设（默认 1bp/8h）对比，偏差大就把实测值写进回测参数；
-- 运行 `nanoquant ops reconcile --mode live`（需 ≥10 笔成交），按输出的 `suggested_slippage_bps` 调整回测滑点。
+- 统计至少 10 笔成交的实际滑点，与 `risk.estimated_slippage_bps` 对比；偏差大时按实测值调整参数。
 
 ## 6. 成本与停止条件
 

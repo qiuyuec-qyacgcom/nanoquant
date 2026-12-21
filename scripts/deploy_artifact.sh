@@ -52,6 +52,19 @@ fi
 install -m 755 "$STAGE/nanoquant" "$BIN"
 rm -rf "$FRONTEND_DIST"
 cp -a "$STAGE/frontend-dist" "$FRONTEND_DIST"
+if [ -d "$STAGE/godkiller-model/strategies" ] && [ -f "$STAGE/godkiller-model/manifest.json" ]; then
+  MODEL_DIR="$ROOT/data/models/nq-godkiller/1.0.0"
+  mkdir -p "$MODEL_DIR"
+  rm -rf "$MODEL_DIR/strategies" "$MODEL_DIR/model"
+  cp -a "$STAGE/godkiller-model/strategies" "$MODEL_DIR/strategies"
+  if [ -d "$STAGE/godkiller-model/model" ]; then
+    cp -a "$STAGE/godkiller-model/model" "$MODEL_DIR/model"
+  fi
+  cp -a "$STAGE/godkiller-model/manifest.json" "$MODEL_DIR/manifest.json"
+  echo "[INFO] 已更新 NQ-Godkiller 模型资产: $MODEL_DIR"
+else
+  echo "[WARN] 制品不含 godkiller-model，保留现有 data/models/nq-godkiller" >&2
+fi
 echo "[INFO] 已替换二进制与前端 dist"
 
 bash "$ROOT/scripts/install.sh" --skip-build --no-frontend --skip-deps --profile release "$@"

@@ -115,7 +115,11 @@ pub fn parse_kline(raw: &str) -> Option<KlineBar> {
     }
     let k = data.get("k")?.as_object()?;
     let number = |key: &str| k.get(key).and_then(Value::as_f64);
-    let non_negative = |key: &str| number(key).filter(|value| value.is_finite() && *value >= 0.0).unwrap_or(0.0);
+    let non_negative = |key: &str| {
+        number(key)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    };
     Some(KlineBar {
         symbol: k.get("s")?.as_str()?.to_uppercase(),
         interval: k.get("i")?.as_str()?.to_string(),

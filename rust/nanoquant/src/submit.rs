@@ -243,7 +243,18 @@ pub struct Transport {
     client: reqwest::Client,
 }
 
+impl Default for Transport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Transport {
+    /// 独立连接池实例：供压测/探针使用，不与生产共享连接池。
+    pub fn new() -> Self {
+        Self::build(false)
+    }
+
     /// 进程内共享客户端：复用 TCP/TLS 与连接池，避免每轮周期重新握手。
     pub fn shared() -> Self {
         static SHARED: std::sync::OnceLock<Transport> = std::sync::OnceLock::new();

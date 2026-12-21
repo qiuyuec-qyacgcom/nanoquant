@@ -952,8 +952,7 @@ onUnmounted(() => {
 
         <div v-if="current === 'strategy'" class="note">
           这里是<b>机器真正执行的策略参数</b>：周期、准入闸门、止损止盈，改完直接影响下单。
-          想查看每轮各策略与因子的评估结果，去
-          <router-link to="/admin/research/strategy-factors">策略与因子</router-link>。
+          NQ-Godkiller 模型策略与权重由模型目录维护。
         </div>
 
         <!-- 风控: 日亏基准（充值/重置资金后必须对齐，否则会算出假 -99%） -->

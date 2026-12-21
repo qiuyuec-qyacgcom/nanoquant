@@ -68,5 +68,22 @@ else
 fi
 
 echo
+echo "== NQ-Godkiller =="
+MODEL_DIR="${NQ_GODKILLER_MODEL_DIR:-$ROOT/data/models/nq-godkiller/1.0.0}"
+if [[ -f "$MODEL_DIR/manifest.json" ]]; then
+  VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MODEL_DIR/manifest.json" | head -1)"
+  STRATEGY_COUNT="$(find "$MODEL_DIR/strategies" -maxdepth 1 -name '*.json' ! -name '_index.json' 2>/dev/null | wc -l | tr -d ' ')"
+  echo "模型资产: ${VERSION:-unknown} ($MODEL_DIR, 策略 $STRATEGY_COUNT 条)"
+else
+  echo "模型资产: 未安装到 data/models（将回退源码目录或 fail-closed）"
+fi
+STATE_FILE="${NQ_GODKILLER_STATE:-$ROOT/data/nq-godkiller-state.json}"
+if [[ -f "$STATE_FILE" ]]; then
+  echo "状态文件: $STATE_FILE ($(du -h "$STATE_FILE" 2>/dev/null | awk '{print $1}'))"
+else
+  echo "状态文件: 尚未生成 ($STATE_FILE)"
+fi
+
+echo
 echo "== 磁盘 =="
 du -sh "$ROOT/data" "$ROOT/logs" 2>/dev/null || true

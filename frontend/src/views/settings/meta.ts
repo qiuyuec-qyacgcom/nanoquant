@@ -640,7 +640,7 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     prompt_profile: {
       label: '提示词档位',
       widget: 'select',
-      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 4 条资讯 / 3 条经验与心法）']],
+      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 4 条资讯）']],
       hint: '瘦身只压缩注入上下文，不改 prompt 文本与输出上限；用于对比延迟与效果',
     },
     review_mode: {

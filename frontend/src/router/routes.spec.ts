@@ -48,20 +48,23 @@ describe('后台工作区路由', () => {
     })
   })
 
-  it('全部旧地址都有工作区落点', () => {
+  it('全部旧地址都有有效落点，已删除页面统一指向现存页', () => {
     const expected: Record<string, string> = {
       dashboard: '/admin/overview/dashboard',
       system: '/admin/overview/system',
       onboarding: '/admin/overview/onboarding',
-      signals: '/admin/trading/signals',
       symbols: '/admin/trading/symbols',
-      strategies: '/admin/research/strategy-factors',
-      backtest: '/admin/research/backtest',
-
-
-
-
+      signals: '/admin/overview/dashboard',
+      news: '/admin/research/news',
+      'ai/shadow': '/admin/ai/models',
+      'ai/signal-model': '/admin/ai/exit-model',
+      'ai/model-reasoning': '/admin/ai/models',
+      'ai/model-evolution': '/admin/ai/exit-model',
+      'research/backtest': '/admin/overview/dashboard',
+      'research/strategy-factors': '/admin/settings/params',
       strategy: '/admin/settings/params',
+      strategies: '/admin/settings/params',
+      backtest: '/admin/overview/dashboard',
       backup: '/admin/settings/backup',
       'dead-letters': '/admin/settings/dead-letters',
     }

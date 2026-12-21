@@ -79,12 +79,3 @@ export function exitLabel(reason: string, pnl: number): string {
   }
   return EXIT_LABELS[reason] || reason
 }
-
-export const CATEGORY_LABELS: Record<string, string> = {
-  entry: '入场',
-  exit: '出场',
-  risk: '风控',
-  timing: '时机',
-  position: '仓位',
-  market: '市场结构',
-}

@@ -1379,23 +1379,34 @@ fn evaluate_admission(db: &Db) -> Value {
     )];
     let model_step =
         match crate::signal_model::registry::active(&conn, crate::signal_model::MODEL_NAME) {
-            Ok(Some((version, _))) => step(
-                "model",
-                "信号模型",
-                true,
-                format!("已激活 {} {}", version.model_name, version.version),
-                "fail",
-                "#/admin/ai/signal-model",
-                "管理模型版本",
-            ),
+            Ok(Some((version, _))) => match crate::signal_model::probe_install() {
+                Ok(detail) => step(
+                    "model",
+                    "信号模型",
+                    true,
+                    format!("{}（registry active {}）", detail, version.version),
+                    "fail",
+                    "#/admin/overview/system",
+                    "查看系统诊断",
+                ),
+                Err(error) => step(
+                    "model",
+                    "信号模型",
+                    false,
+                    format!("模型文件不可用，引擎会 fail-closed 不开新仓: {error}"),
+                    "fail",
+                    "#/admin/overview/system",
+                    "检查模型目录",
+                ),
+            },
             Ok(None) => step(
                 "model",
                 "信号模型",
                 false,
                 "没有 active 模型版本，引擎会 fail-closed 不开新仓".into(),
                 "fail",
-                "#/admin/ai/signal-model",
-                "上传并激活模型",
+                "#/admin/overview/system",
+                "检查模型目录",
             ),
             Err(error) => step(
                 "model",
@@ -1403,7 +1414,7 @@ fn evaluate_admission(db: &Db) -> Value {
                 false,
                 format!("模型状态读取失败: {error}"),
                 "fail",
-                "#/admin/ai/signal-model",
+                "#/admin/overview/system",
                 "检查模型目录",
             ),
         };

@@ -696,6 +696,27 @@ install_exit_model() {
   log OK "NQ-Exit 平仓模型 1.0.0 已安装: $dest"
 }
 
+# 安装 NQ-Godkiller 1.0.0 信号模型资产（策略 JSON、神经权重、manifest）。
+install_godkiller_model() {
+  local src="$ROOT/rust/models/nq-godkiller/1.0.0"
+  local dest="$ROOT/data/models/nq-godkiller/1.0.0"
+  if [ ! -d "$src/strategies" ] || [ ! -f "$src/manifest.json" ]; then
+    log WARN "未找到 NQ-Godkiller 模型资产: $src；信号模型将回退源码目录或 fail-closed"
+    return
+  fi
+  mkdir -p "$dest"
+  rm -rf "$dest/strategies" "$dest/model"
+  cp -R "$src/strategies" "$dest/strategies"
+  if [ -d "$src/model" ]; then
+    cp -R "$src/model" "$dest/model"
+  fi
+  cp "$src/manifest.json" "$dest/manifest.json"
+  if [ -n "$RUN_USER" ]; then
+    chown -R "$RUN_USER:$RUN_GROUP" "$dest" 2>/dev/null || true
+  fi
+  log OK "NQ-Godkiller 1.0.0 信号模型已安装: $dest"
+}
+
 build_frontend() {
   if [ "$NO_FRONTEND" -eq 1 ]; then
     [ -f "$FRONTEND_INDEX" ] || die "--no-frontend 但 frontend/dist/index.html 不存在"
@@ -1267,6 +1288,7 @@ main() {
   fi
   build_backend
   install_exit_model
+  install_godkiller_model
   build_frontend
   if [ "$SYSTEMD" -eq 1 ]; then
     create_service_user

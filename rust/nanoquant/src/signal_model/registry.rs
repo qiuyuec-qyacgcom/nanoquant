@@ -400,11 +400,11 @@ mod tests {
     fn register(conn: &Connection, version: &str) -> i64 {
         register_candidate(
             conn,
-            "nq-qxqy",
+            "nq-godkiller",
             version,
             "sha",
-            "data/models/nq-qxqy/1.0.0/source.tar.gz",
-            "data/models/nq-qxqy/1.0.0/nq-signal-model",
+            "data/models/nq-godkiller/1.0.0/source.tar.gz",
+            "data/models/nq-godkiller/1.0.0/nq-godkiller",
             "{}",
             "manual",
         )
@@ -417,22 +417,25 @@ mod tests {
         let conn = setup();
         let first = register(&conn, "1.0.0");
         let second = register(&conn, "1.0.1");
-        let activation = activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        let activation = activate(&conn, "nq-godkiller", first, "manual").unwrap();
         assert_eq!(activation.previous_version_id, None);
-        assert_eq!(active(&conn, "nq-qxqy").unwrap().unwrap().0.id, first);
+        assert_eq!(active(&conn, "nq-godkiller").unwrap().unwrap().0.id, first);
 
-        let activation = activate(&conn, "nq-qxqy", second, "event").unwrap();
+        let activation = activate(&conn, "nq-godkiller", second, "event").unwrap();
         assert_eq!(activation.retired_version_id, Some(first));
         assert_eq!(activation.previous_version_id, Some(first));
-        let (active_version, previous) = active(&conn, "nq-qxqy").unwrap().unwrap();
+        let (active_version, previous) = active(&conn, "nq-godkiller").unwrap().unwrap();
         assert_eq!(active_version.id, second);
         assert_eq!(previous, Some(first));
         assert_eq!(get(&conn, first).unwrap().unwrap().status, STATUS_RETIRED);
 
         // 重复激活同一版本幂等，不把 previous 改坏。
-        let again = activate(&conn, "nq-qxqy", second, "manual").unwrap();
+        let again = activate(&conn, "nq-godkiller", second, "manual").unwrap();
         assert_eq!(again.retired_version_id, None);
-        assert_eq!(active(&conn, "nq-qxqy").unwrap().unwrap().1, Some(first));
+        assert_eq!(
+            active(&conn, "nq-godkiller").unwrap().unwrap().1,
+            Some(first)
+        );
     }
 
     #[test]
@@ -440,12 +443,12 @@ mod tests {
         let conn = setup();
         let first = register(&conn, "1.0.0");
         let second = register(&conn, "1.0.1");
-        activate(&conn, "nq-qxqy", first, "manual").unwrap();
-        activate(&conn, "nq-qxqy", second, "event").unwrap();
+        activate(&conn, "nq-godkiller", first, "manual").unwrap();
+        activate(&conn, "nq-godkiller", second, "event").unwrap();
 
-        let rolled = rollback(&conn, "nq-qxqy", "契约失败", "auto").unwrap();
+        let rolled = rollback(&conn, "nq-godkiller", "契约失败", "auto").unwrap();
         assert_eq!(rolled.version_id, first);
-        let (active_version, previous) = active(&conn, "nq-qxqy").unwrap().unwrap();
+        let (active_version, previous) = active(&conn, "nq-godkiller").unwrap().unwrap();
         assert_eq!(active_version.id, first);
         assert_eq!(previous, Some(second));
         let failed = get(&conn, second).unwrap().unwrap();
@@ -457,9 +460,9 @@ mod tests {
     fn rollback_without_previous_is_rejected() {
         let conn = setup();
         let first = register(&conn, "1.0.0");
-        activate(&conn, "nq-qxqy", first, "manual").unwrap();
+        activate(&conn, "nq-godkiller", first, "manual").unwrap();
         assert_eq!(
-            rollback(&conn, "nq-qxqy", "no-op", "manual").unwrap_err(),
+            rollback(&conn, "nq-godkiller", "no-op", "manual").unwrap_err(),
             "没有上一版本可回滚"
         );
     }

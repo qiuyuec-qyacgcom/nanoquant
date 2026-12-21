@@ -169,6 +169,10 @@ pub fn initialize(
     )
     .map_err(|e| format!("写入 engine_state.enabled 失败: {e}"))?;
 
+    if let Err(error) = crate::signal_model::ensure_builtin_active(&conn) {
+        tracing::warn!(%error, "NQ-Godkiller 内置模型登记失败，引擎准入检查将 fail-closed");
+    }
+
     let created_master_key = if master_key_path.is_file() {
         validate_master_key(master_key_path)?;
         false

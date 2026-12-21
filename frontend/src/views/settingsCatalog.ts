@@ -33,7 +33,7 @@ export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'rl_exec', category: 'trade', label: '执行优化', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
   { id: 'news', category: 'trade', label: '资讯与开仓否决', hint: '1ms.news 实时资讯、情绪与负面否决' },
   { id: 'data', category: 'system', label: '交易所接入', hint: '网络、代理与 API 凭证' },
-  { id: 'evolution', category: 'system', label: '自进化', hint: '平仓复盘与执行记录（心法/经验库已删除）' },
+  { id: 'evolution', category: 'system', label: '自进化', hint: '平仓复盘执行记录' },
   { id: 'loss_signature', category: 'system', label: '败率归因', hint: '平仓后 AI 特征归因观察；开仓门禁在「信号与开仓闸门」' },
   { id: 'system', category: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
   { id: 'public', category: 'system', label: '公开站点', hint: '公开前台展示开关与文案' },
@@ -260,7 +260,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 相关 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
   ],
   evolution: [
-    { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note；心法/经验库已整链删除', fields: ['enabled', 'review_on_close'] },
+    { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note', fields: ['enabled', 'review_on_close'] },
   ],
   system: [
     { title: '运行与日志', fields: ['log_level'] },

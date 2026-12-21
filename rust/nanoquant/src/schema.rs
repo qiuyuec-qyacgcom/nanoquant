@@ -736,7 +736,7 @@ mod tests {
             "CREATE TABLE model_versions(id INTEGER PRIMARY KEY, model_name TEXT NOT NULL, \
              version TEXT NOT NULL, status TEXT NOT NULL); \
              INSERT INTO model_versions(id, model_name, version, status) \
-             VALUES(1, 'nq-qxqy', '1.0.0', 'active');",
+             VALUES(1, 'nq-godkiller', '1.0.0', 'active');",
         )
         .unwrap();
         ensure_signal_model(&conn).unwrap();

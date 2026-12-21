@@ -907,7 +907,7 @@ pub struct AiConfig {
     pub review_budget_sec: i64,
     /// 供应商排序模式："config" 按配置顺序，"fastest" 按最近 24h P95 延迟升序。
     pub provider_order_mode: String,
-    /// 提示词上下文档位："full" 注入完整上下文，"slim" 精简 K 线/经验/心法。
+    /// 提示词上下文档位："full" 注入完整上下文，"slim" 精简上下文（8 根 K 线 / 4 条资讯）。
     pub prompt_profile: String,
     /// 复核模式："gate" 结论生效；"shadow" 只记录不执行；"off" 不调用 AI。
     pub review_mode: String,

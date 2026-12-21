@@ -33,8 +33,8 @@
 | 🛡 **先风控再下单** | 单仓保证金、杠杆、最大持仓数、仓位止盈止损、日亏/回撤/连亏冷却多道闸门 |
 | 🎯 **仓位止盈止损** | 风控组可设置每仓保证金收益率止盈/止损线，与 AI 给出的止损止盈价先触发者生效 |
 | 🤖 **AI 复核** | OpenAI 兼容 / Anthropic 协议，只能同意、否决、降杠杆或收窄止损，不能放宽风控 |
-| 🧬 **复盘与决策经验** | 平仓复盘沉淀心法；AI 方向判断留决策快照，回访打标后形成可检索的场景经验 |
-| 🧾 **信号审计** | 每轮扫描的评分、AI 复核与拒绝原因可追溯；相同 flat 信号合并并保留真实扫描计数 |
+| 🧬 **模型反馈闭环** | 平仓与 AI 否决反馈调整 NQ-Godkiller 策略权重与神经缩放；连续亏损自动暂停神经覆盖并提示再训练 |
+| 🧾 **信号审计** | 每轮 NQ-Godkiller 策略投票、评分、AI 复核与拒绝原因可追溯；相同 flat 信号合并并保留真实扫描计数 |
 | 📰 **1ms.news 资讯** | 60+ 来源秒级永续合约新闻，AI 标题/摘要、利好利空与交易对；支持 SSE 实时、REST 补漏、负面事件否决 |
 | 🎯 **标的池** | 支持币安真实中文合约（如 `牛来USDT`）；当前环境查不到时降级为自定义标的（仅记录、默认禁用） |
 | 🖥 **前台 + 后台** | 公开品牌站（浅色象牙白/金）与登录后的交易终端（深色黑金）；响应式布局 |
@@ -56,9 +56,9 @@
 | 前台 | `/insights` | 1ms.news 资讯流、情绪指数与事件 |
 | 前台 | `/about` | 执行链路、技术栈与风险声明 |
 | 后台 | `/admin/overview/*` | 总览（权益、持仓、事件流、引擎控制）、系统诊断、开仓检查 |
-| 后台 | `/admin/trading/*` | 信号审计（拒绝原因、扫描密度）、标的池管理 |
-| 后台 | `/admin/research/*` | 策略与因子逐轮评估、NQ-BT 回测与 1ms.news 资讯情绪 |
-| 后台 | `/admin/ai/*` | AI 模型接入与诊断、信号模型（NQ-QXQY 版本/构建/回滚）、自进化心法、决策经验 |
+| 后台 | `/admin/trading/*` | 标的池管理与准入过滤 |
+| 后台 | `/admin/research/*` | 1ms.news 资讯情绪 |
+| 后台 | `/admin/ai/*` | AI 模型接入与诊断、NQ-Exit 平仓模型、败率特征库 |
 | 后台 | `/admin/settings/*` | 参数配置、备份还原、落库补偿 |
 
 后台按 5 个工作区组织，工作区内用页签切换；旧地址（如 `/admin/dashboard`、`/admin/strategy`）会自动重定向到对应工作区并保留 `query/hash`。
@@ -207,10 +207,10 @@ nanoquant/
 ├── scripts/               # install / start / stop / update / setup_core
 ├── deploy/                # systemd unit 模板与部署说明
 ├── docs/                  # RUNBOOK / MAINNET_DRILL / EXEC_PROTOCOL / STRATEGY / 历史归档
-└── .github/workflows/     # Rust、前端、Playwright、零解释器门禁
+└── .github/workflows/     # Rust、信号模型、前端、Playwright
 ```
 
-**数据层**：SQLite（WAL），Rust `rusqlite` 访问；运行态、事件、信号、成交、心法、经验全部可追溯。
+**数据层**：SQLite（WAL），Rust `rusqlite` 访问；运行态、事件、信号、成交、模型状态与反馈全部可追溯。
 **写入模型**：单写队列串行落库，失败进入死信补偿；过期数据归档后清理。
 **前端**：Vue 3 + TypeScript + ECharts；公开站浅色、后台深色黑金，轮询在页面隐藏时暂停，恢复可见立即补刷。
 
@@ -221,14 +221,14 @@ nanoquant/
 引擎按配置周期扫描标的池，任一步不通过都不开仓，原因写入信号审计：
 
 1. **取价**：币安公共行情、K 线、资金费率、持仓量；K 线/费率/持仓量有短 TTL 缓存，前台 K 线走 WS。
-2. **信号**：趋势、动量、量能、资金费率、持仓量加权；按模式走趋势或均值回归。
+2. **信号**：NQ-Godkiller 按策略 JSON 对全池标的并行评估，基础权重 × 动态权重投票输出方向、置信度与交易计划；神经模型校准后只允许高置信 short 覆盖。
 3. **准入**：ATR、量比、24H 成交额、EMA/ADX 等过滤。
 4. **风控**：权益、日亏、回撤、连亏、冷却、最大持仓数、最小名义额。
 5. **仓位**：`min(风险预算 ÷ 止损%, 保证金上限, 可用余额)`，按步进取整。
 6. **AI 复核**：只允许收紧，不允许放宽；失败 fail-closed。
 7. **下单/管仓**：市价 + 保护单；AI 止损止盈价、仓位止盈止损率、ROI 阶梯、移动止损、保本、信号反转。
 
-平仓后可进入复盘、心法沉淀与决策经验回访。
+平仓后可进入自动复盘，并将成交结果与 AI 否决写入 NQ-Godkiller 反馈文件用于在线调权。
 
 ---
 
@@ -266,11 +266,7 @@ bash scripts/start.sh --no-systemd
 # 主网演练前只读预检
 nanoquant ops preflight --yes
 
-# 零解释器门禁（仓库 / 运行时 / 文本 / 归档）
-nanoquant ops zero-python --scope all
-
 # 契约与签名检查
-
 nanoquant ops verify-exec-core
 nanoquant ops reconcile --self-test
 ```
@@ -313,8 +309,7 @@ npm --prefix frontend run build
 npm --prefix frontend run e2e
 ```
 
-CI 覆盖 Rust 双 crate 的 fmt/clippy/test、前端 typecheck/test/build、Playwright 冒烟、
-`bash -n` 脚本检查、零解释器门禁。
+CI 覆盖 Rust 三 crate（nanoquant / exec-core / nq-godkiller）的 fmt/clippy/test、前端 typecheck/test/build、Playwright 冒烟与 `bash -n` 脚本检查。
 
 ---
 
@@ -327,7 +322,7 @@ CI 覆盖 Rust 双 crate 的 fmt/clippy/test、前端 typecheck/test/build、Pla
 - 全局止盈止损与参数收敛
 - 真实中文币安合约 + 自定义标的降级
 - 前台浅色 / 后台深色黑金、无感刷新
-- 信号审计、1ms.news 资讯情绪、心法/决策经验
+- NQ-Godkiller 信号模型、信号审计、1ms.news 资讯情绪、平仓复盘
 - 死信补偿、事件总线、指标、备份与主网预检
 
 下一步：
@@ -335,7 +330,7 @@ CI 覆盖 Rust 双 crate 的 fmt/clippy/test、前端 typecheck/test/build、Pla
 - 多账户 / 子账户隔离
 - OKX / Bybit 等更多交易所适配
 - 更长周期的样本外验证与滑点校准
-- 心法健康度时序可视化
+- NQ-Godkiller 神经模型再训练自动化与状态可视化
 
 ---
 

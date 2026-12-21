@@ -178,25 +178,19 @@ Webhook（钉钉/飞书/企业微信机器人）或 Telegram Bot，然后用「�
 P4 已完成 legacy 后端与虚拟环境退役，迁移期回滚开关不再存在。当前唯一内核为 Rust 二进制：
 `rust/nanoquant/target/release/nanoquant`。启动/停止/状态请使用 `scripts/start.sh|stop.sh|status.sh`。
 
-### 8.8 信号模型（NQ-QXQY）版本切换
+### 8.8 信号模型（NQ-Godkiller）
 
-当前基底模型 1.0.0 的源码在 `rust/models/nq-qxqy/1.0.0/`，`scripts/install.sh`（`update.sh` 会调用它）在构建主服务时自动构建并安装到 `data/models/nq-qxqy/1.0.0/`，首次安装和日常更新都不需要手动上传。
+当前信号模型 NQ-Godkiller 1.0.0 源码在 `rust/models/nq-godkiller/1.0.0/`（策略 JSON、`model/nq_godkiller_sor.json` 神经权重与 `manifest.json`）。`scripts/install.sh` 与 `scripts/deploy_artifact.sh` 会把模型资产安装到 `data/models/nq-godkiller/1.0.0/`；启动时还会按 `NQ_GODKILLER_MODEL_DIR` → `data/models/...` → 源码树顺序查找，`NQ_GODKILLER_STRATEGIES` 可直接指定策略目录。
 
-后台「AI 治理 → 信号模型」上传 `source.tar.gz` 只用于发布新版本：
+- 每轮由 `runtime` 调用 NQ-Godkiller：加载 `strategies/*.json`，按基础权重 × 动态权重聚合投票，输出方向、置信度与 `expected_edge_bps`；开仓标的生成 `ReviewPacket` 交给项目内 AI Provider 复核。
+- 神经模型默认从模型目录 `model/nq_godkiller_sor.json` 加载；当前只启用校准置信度 ≥0.58 的 short 方向覆盖，long 已禁用；特征不足或成交额缺失时该标的不给神经方向。
+- 在线反馈：`data/nq-godkiller-state.json` 持久化动态权重、策略统计、`neural_scale` 与暂停时间；平仓反馈写入 `data/research/nq-godkiller-closes.jsonl`，AI 复核反馈写入 `data/research/nq-godkiller-feedback.jsonl`。可用 `NQ_GODKILLER_STATE`、`NQ_GODKILLER_FEEDBACK_FILE`、`NQ_GODKILLER_CLOSE_FEEDBACK_FILE` 覆盖路径。
+- 反馈规则：盈利平仓升权、亏损降权；神经驱动交易连续亏损或在 AI 否决中受罚时降低 `neural_scale`，连续亏损会暂停神经覆盖 24 小时；状态文件超过 4MB 或 `neural_retrain_suggested=true` 时会写告警，提示离线重新校准/训练神经模型。
+- 神经模型重新导出后替换 `model/nq_godkiller_sor.json`（或 `data/models/nq-godkiller/1.0.0/model/` 同名文件）；模型指纹变化后在线反馈状态会自动重置。
+- 模型目录缺失、策略加载失败、特征不足或策略全部不投票时：模型输出 `available=false`，引擎按 fail-closed 不新开仓，已有仓位继续由独立风控管理；引擎准入检查也会显示模型状态。
+- 状态排查：`nq-godkiller status --file data/nq-godkiller-state.json` 可查看权重、神经缩放、暂停时间与再训练建议；`scripts/install.sh` 安装后会在 `data/models/nq-godkiller/1.0.0/` 保留最新策略与权重。
 
-- 隔离构建只允许 `nanoquant-model-sdk`、`serde`、`serde_json`，禁止 build.rs / git 依赖；
-- 构建成功后自动跑契约测试（正常帧 + 非法未来 bar），通过即切主；
-- 运行期连续 3 次请求失败自动回滚上一版本，也可在页面手动回滚；
-- 模型页操作列可删除 `candidate` / `failed` / `retired` 版本，删除同时清理 `data/models/<name>/<version>/` 目录且不可恢复；当前激活版本、上一回滚版本与内置基底 `1.0.0` 不可删除（基底目录含 install.sh 安装的二进制与 manifest）；
-- 模型输出 `available=false` 时引擎按 fail-closed 不新开仓，已有仓位继续由独立风控管理。
-
-基底 1.0.0 始终保留可回滚；`--skip-build` 或制品部署时，若 `data/models/nq-qxqy/1.0.0/nq-signal-model` 不存在，脚本会告警且交易引擎不会开新仓。若该目录被误删，启动时 `ensure_builtin_active` 只会跳过、不会重建：需在 VPS 重新执行 `sudo bash scripts/install.sh` 重建并安装基底（或重新上传 1.0.0 源码包后构建、激活）。`update.sh` 本身不会删除模型版本记录。
-
-**自主进化（在线学习 + 回测门禁）**：当前版本激活后满 30 笔平仓、账户回撤达 5% 或版本满 7 天时触发；系统读取最近实盘平仓的专家票与盈亏做小步权重/阈值更新（单次变化上限 5%），生成候选后必须用最近本地历史跑 NQ-BT，与当前参数同区间对比：候选交易数不少于 10 笔且不低于基线 50%、收益不比基线差超过 1 个百分点、回撤不超过基线 1.2 倍、Sharpe 不低于基线 0.05。通过才构建并自动激活；不通过登记 failed 并保留原版本；样本不足或参数无有效变化时不生成版本。模型页可查看各版本的阈值/止损参数摘要，事件页记录每次进化的变化与门禁指标。
-
-门禁依赖本地历史 K 线；`data.keep_days` 默认 30 天，若回测基线交易不足 10 笔会跳过进化。需要更完整的进化评估时，可增大保留期或先用 `ops import-klines` 导入历史。失败/跳过会每小时重试一次，不会每轮刷回测。
-
-**平仓复盘**：每次自动复盘固定取最新最多 10 条待复盘平仓记录，上限写死为 10（原 `batch_review_size` 配置已移除，`limit` 只能下调）；手动指定不在最新 10 条内的单笔时只复盘该笔。样本少于 `min_lesson_sample`（默认 2）时仅标记已读、不调用模型形成心法。
+**平仓复盘**：每次自动复盘固定取最新最多 10 条待复盘平仓记录，上限写死为 10（原 `batch_review_size` 配置已移除，`limit` 只能下调）；手动指定不在最新 10 条内的单笔时只复盘该笔。样本少于 `min_lesson_sample`（默认 2）时仅标记已读、不调用模型生成复盘。
 
 ### 8.9 1ms.news 资讯
 

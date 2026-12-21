@@ -8079,7 +8079,14 @@ impl EngineRuntime {
         }
         let t_model = Instant::now();
         let model_state = self
-            .model_signals(mode, &snapshot, &candles_1h, &candles_4h, &candles_15m, &candles_30m)
+            .model_signals(
+                mode,
+                &snapshot,
+                &candles_1h,
+                &candles_4h,
+                &candles_15m,
+                &candles_30m,
+            )
             .await;
         self.record_phase("model", elapsed_ms(t_model));
         if let Err(error) = self.store_model_signals(mode, &model_state) {
@@ -8102,14 +8109,21 @@ impl EngineRuntime {
         candles_30m: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
     ) -> ModelSignalState {
         let started = Instant::now();
-        let Some(root) = Self::godkiller_strategy_root() else {
+        let Some(root) = crate::signal_model::strategy_root() else {
             return model_unavailable("NQ-Godkiller 策略目录缺失");
         };
         let registry = match nq_godkiller::StrategyRegistry::load(&root) {
             Ok(registry) => registry,
             Err(error) => return model_unavailable(format!("NQ-Godkiller 策略加载失败: {error}")),
         };
-        let frame = match Self::build_godkiller_frame(mode, snapshot, candles_1h, candles_4h, candles_15m, candles_30m) {
+        let frame = match Self::build_godkiller_frame(
+            mode,
+            snapshot,
+            candles_1h,
+            candles_4h,
+            candles_15m,
+            candles_30m,
+        ) {
             Ok(frame) => frame,
             Err(error) => return model_unavailable(format!("NQ-Godkiller 特征构建失败: {error}")),
         };
@@ -8125,15 +8139,19 @@ impl EngineRuntime {
             Box::new(nq_godkiller::review::AlwaysAgreeReviewer),
         ) {
             Ok(model) => model,
-            Err(error) => return model_unavailable(format!("NQ-Godkiller 模型初始化失败: {error}")),
+            Err(error) => {
+                return model_unavailable(format!("NQ-Godkiller 模型初始化失败: {error}"))
+            }
         };
-        let neural_path = std::env::var("NQ_GODKILLER_NEURAL_MODEL").unwrap_or_else(|_| {
-            std::path::Path::new(&root)
-                .join("../model/nq_godkiller_sor.json")
-                .to_string_lossy()
-                .to_string()
-        });
-        if std::path::Path::new(&neural_path).exists() {
+        let model_dir = crate::signal_model::model_dir()
+            .or_else(|| {
+                std::path::Path::new(&root)
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let neural_path = crate::signal_model::neural_model_path(&model_dir);
+        if neural_path.is_file() {
             match nq_godkiller::NeuralModel::from_file(&neural_path) {
                 Ok(neural) => {
                     model.attach_neural_model(neural);
@@ -8195,7 +8213,6 @@ impl EngineRuntime {
         match model.engine.evaluate(&frame, &extras, &news) {
             Ok(round) => {
                 let batch = nq_godkiller::to_signal_batch(&round);
-                let news = nq_godkiller::NewsSnapshot::default();
                 let mut review_packets = std::collections::HashMap::new();
                 for intent in &round.intents {
                     if let Some(decision) = round
@@ -8278,22 +8295,6 @@ impl EngineRuntime {
             snapshot.market_sentiment = (total / count).clamp(-1.0, 1.0);
         }
         snapshot
-    }
-
-    fn godkiller_strategy_root() -> Option<std::path::PathBuf> {
-        if let Ok(path) = std::env::var("NQ_GODKILLER_STRATEGIES") {
-            let path = std::path::PathBuf::from(path);
-            if path.is_dir() {
-                return Some(path);
-            }
-        }
-        [
-            std::path::PathBuf::from("rust/models/nq-godkiller/1.0.0/strategies"),
-            std::path::PathBuf::from("../models/nq-godkiller/1.0.0/strategies"),
-            std::path::PathBuf::from("models/nq-godkiller/1.0.0/strategies"),
-        ]
-        .into_iter()
-        .find(|path| path.is_dir())
     }
 
     fn build_godkiller_frame(

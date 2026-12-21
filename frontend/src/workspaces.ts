@@ -40,7 +40,7 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'trading',
     label: '交易',
-    hint: '从信号审计到标的池，回答「为什么开 / 为什么没开」',
+    hint: '标的池管理与准入过滤',
     ico: '▥',
     root: '/admin/trading',
     tabs: [
@@ -50,7 +50,7 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'research',
     label: '模型与分析',
-    hint: '策略与因子逐轮评估、NQ-BT 回测与资讯情绪',
+    hint: 'NQ-Godkiller 信号与 1ms.news 资讯情绪',
     ico: '◇',
     root: '/admin/research',
     tabs: [
@@ -60,15 +60,12 @@ export const WORKSPACES: readonly Workspace[] = [
   {
     id: 'ai',
     label: 'AI 相关',
-    hint: '供应商接入、复核参数、信号模型推理与进化、影子验证',
+    hint: '供应商接入、平仓模型与败率特征库',
     ico: '◉',
     root: '/admin/ai',
     tabs: [
       { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
       { path: '/admin/ai/exit-model', name: 'ai-exit-model', label: '平仓模型' },
-      { path: '/admin/ai/model-reasoning', name: 'ai-model-reasoning', label: '模型推理' },
-      { path: '/admin/ai/model-evolution', name: 'ai-model-evolution', label: '模型进化' },
-      { path: '/admin/ai/shadow', name: 'ai-shadow', label: '影子回测' },
       { path: '/admin/ai/loss-signatures', name: 'ai-loss-signatures', label: '败率特征库' },
     ],
   },

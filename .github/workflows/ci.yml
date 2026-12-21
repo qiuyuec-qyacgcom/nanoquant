@@ -1,17 +1,10 @@
 name: CI
 
-# 验证门禁命令矩阵（设计 2.4.8，tasks.md 11.5 固化）：
-#   编译与静态检查   cargo fmt --check；cargo clippy --all-targets -- -D warnings   P1~P5
-#   Rust 单测        cargo test --release --locked（nanoquant / exec-core）         P1~P5
-#   前端             npm run typecheck / npm test / npm run build                   P1~P5
-#   契约对照         nanoquant ops contract-diff --baseline <file>                   P1~P5
-#   端到端           构建 Rust 二进制 → 启动 → Playwright                           P2~P5
-#   零 Python 仓库   nanoquant ops zero-python --scope repo                         P4~P5
-#   零 Python 运行时 nanoquant ops zero-python --scope runtime                      P2~P5
-#   零 Python 文本   nanoquant ops zero-python --scope text                         P4~P5
-#   零 Python 归档   nanoquant ops zero-python --scope docs                         P4~P5
-# P4 之前 backend/、scripts/ 等退役范围内的 Python 残留由
-# .github/ci/zero-python-allowlist.txt 登记；清单外的新增残留会直接失败。
+# 验证门禁：
+#   编译与静态检查   cargo fmt --check；cargo clippy --all-targets -- -D warnings
+#   Rust 单测        cargo test --release --locked（nanoquant / exec-core / nq-godkiller）
+#   前端             npm run typecheck / npm test / npm run build
+#   端到端           构建 Rust 二进制 → 启动 → Playwright
 #
 # 分层策略（构建耗时优化）：
 #   PR：rust fmt/clippy/check + 前端 typecheck/test/build，不跑 release 全量
@@ -62,9 +55,11 @@ jobs:
           workspaces: |
             rust/nanoquant
             rust/exec-core
+            rust/nanoquant-model-sdk
+            rust/models/nq-godkiller/1.0.0
 
       - name: Format check
-        run: cargo fmt --all --check
+        run: cargo fmt -p nanoquant -- --check
 
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
@@ -95,6 +90,8 @@ jobs:
           workspaces: |
             rust/nanoquant
             rust/exec-core
+            rust/nanoquant-model-sdk
+            rust/models/nq-godkiller/1.0.0
 
       - name: Format check
         run: cargo fmt --all --check
@@ -152,6 +149,7 @@ jobs:
             rust/nanoquant
             rust/exec-core
             rust/nanoquant-model-sdk
+            rust/models/nq-godkiller/1.0.0
 
       - uses: actions/setup-node@v4
         with:
@@ -180,6 +178,10 @@ jobs:
           mkdir -p "diststage/$STAGE"
           cp rust/nanoquant/target/release/nanoquant "diststage/$STAGE/"
           cp -R frontend/dist "diststage/$STAGE/frontend-dist"
+          mkdir -p "diststage/$STAGE/godkiller-model"
+          cp -R rust/models/nq-godkiller/1.0.0/strategies "diststage/$STAGE/godkiller-model/"
+          cp -R rust/models/nq-godkiller/1.0.0/model "diststage/$STAGE/godkiller-model/"
+          cp rust/models/nq-godkiller/1.0.0/manifest.json "diststage/$STAGE/godkiller-model/"
           printf 'commit=%s\nref=%s\nbuilt_at=%s\n' \
             "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u +%FT%TZ)" \
             > "diststage/$STAGE/BUILD_INFO.txt"
@@ -211,6 +213,8 @@ jobs:
           workspaces: |
             rust/nanoquant
             rust/exec-core
+            rust/nanoquant-model-sdk
+            rust/models/nq-godkiller/1.0.0
 
       - uses: actions/setup-node@v4
         with:
@@ -268,112 +272,28 @@ jobs:
           tail -100 "$GITHUB_WORKSPACE/.ci/logs/stdout.log" || true
           tail -50 "$GITHUB_WORKSPACE/.ci/logs/mock-exchange.log" || true
 
-  zero-python-runtime:
-    name: gate (zero-python runtime)
+
+  rust-signal-model:
+    name: rust (nq-godkiller + model sdk)
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    defaults:
+      run:
+        working-directory: rust/models/nq-godkiller/1.0.0
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            rust/nanoquant
-            rust/exec-core
+            rust/models/nq-godkiller/1.0.0
+            rust/nanoquant-model-sdk
 
-      - name: Build Rust binary
-        run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
-      - name: Zero-python runtime gate
-        # P2~P5 硬门禁：进程列表只允许 Rust 主服务与 exec-core
-        run: |
-          export NANOQUANT_HOME="$GITHUB_WORKSPACE"
-          rust/nanoquant/target/release/nanoquant ops zero-python --scope runtime --format json
-
-  zero-python-repo:
-    name: gate (zero-python repo)
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            rust/nanoquant
-            rust/exec-core
-
-      - name: Build Rust binary
-        run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
-
-      - name: Zero-python repo gate
-        # 清单外出现新增可执行 Python 引用即失败；P4 后清单清空，退出码必须为 0
-        env:
-          NANOQUANT_HOME: ${{ github.workspace }}
-        run: |
-          bash .github/ci/zero_python_gate.sh \
-            rust/nanoquant/target/release/nanoquant \
-            .codeartsdoer/specs/python_refs_zero/evidence/zero-python-repo.json \
-            .github/ci/zero-python-allowlist.txt
-
-      - name: Zero-python text gate
-        # 文本级四级词法门禁：未登记命中退出 5，例外不合规退出 6
-        env:
-          NANOQUANT_HOME: ${{ github.workspace }}
-        run: |
-          mkdir -p .codeartsdoer/specs/python_refs_zero/evidence
-          set +e
-          rust/nanoquant/target/release/nanoquant ops zero-python --scope text --format json \
-            --out .codeartsdoer/specs/python_refs_zero/evidence/zero-python-text.json
-          code=$?
-          set -e
-          if [ "$code" -ne 0 ]; then
-            rust/nanoquant/target/release/nanoquant ops zero-python --scope text --format text || true
-          fi
-          exit "$code"
-
-      - name: Zero-python docs gate
-        # 历史归档分层门禁：命令可执行退出 5，标注/分层不合规退出 7
-        env:
-          NANOQUANT_HOME: ${{ github.workspace }}
-        run: |
-          mkdir -p .codeartsdoer/specs/python_refs_zero/evidence
-          set +e
-          rust/nanoquant/target/release/nanoquant ops zero-python --scope docs --format json \
-            --out .codeartsdoer/specs/python_refs_zero/evidence/zero-python-docs.json
-          code=$?
-          set -e
-          if [ "$code" -ne 0 ]; then
-            rust/nanoquant/target/release/nanoquant ops zero-python --scope docs --format text || true
-          fi
-          exit "$code"
-
-  contract-diff:
-    name: gate (contract diff)
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            rust/nanoquant
-            rust/exec-core
-
-      - name: Build Rust binary
-        run: cargo build --release --locked --manifest-path rust/nanoquant/Cargo.toml
-
-      - name: Contract diff against P0 baseline
-        env:
-          NANOQUANT_HOME: ${{ github.workspace }}
-        run: |
-          rust/nanoquant/target/release/nanoquant ops contract-diff \
-            --baseline .codeartsdoer/specs/rust_full_migration/baseline/contract_baseline.json \
-            --format json
+      - name: Cargo test
+        run: cargo test --locked

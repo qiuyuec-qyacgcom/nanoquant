@@ -11,7 +11,7 @@ import { activeOrders, distancePct, isMakerOrder, orderPurposeLabel, positionLim
 
 import { duration, exitLabel, fmt, numClass, px, timeStr, usdt } from '../utils/format'
 import { buildPositionRows } from '../utils/positions'
-import { displayDirection, displayScore } from '../utils/signalAudit'
+import { displayDirection, displayScore } from '../utils/signalDisplay'
 
 interface EquityPoint { ts: number; wallet: number; unrealized: number; available: number; margin_used: number; positions: number }
 

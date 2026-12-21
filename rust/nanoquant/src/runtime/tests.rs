@@ -24,7 +24,9 @@ fn build_godkiller_frame_uses_1h_4h_and_regime() {
     let h4: Vec<CandleSnapshot> = (0..20)
         .map(|i| candle(i, 100.0 * 1.01_f64.powi(i as i32)))
         .collect();
-    let m15: Vec<CandleSnapshot> = (0..40).map(|i| candle(i, 100.0 + i as f64 * 0.25)).collect();
+    let m15: Vec<CandleSnapshot> = (0..40)
+        .map(|i| candle(i, 100.0 + i as f64 * 0.25))
+        .collect();
     let m30: Vec<CandleSnapshot> = (0..40).map(|i| candle(i, 100.0 + i as f64 * 0.5)).collect();
     let market = MarketSnapshot {
         symbol: "BTCUSDT".into(),
@@ -50,15 +52,9 @@ fn build_godkiller_frame_uses_1h_4h_and_regime() {
     let by_4h = HashMap::from([("BTCUSDT".to_string(), h4)]);
     let by_15m = HashMap::from([("BTCUSDT".to_string(), m15)]);
     let by_30m = HashMap::from([("BTCUSDT".to_string(), m30)]);
-    let frame = EngineRuntime::build_godkiller_frame(
-        "live",
-        &snapshot,
-        &by_1h,
-        &by_4h,
-        &by_15m,
-        &by_30m,
-    )
-    .expect("frame");
+    let frame =
+        EngineRuntime::build_godkiller_frame("live", &snapshot, &by_1h, &by_4h, &by_15m, &by_30m)
+            .expect("frame");
     assert_eq!(frame.mode, "live");
     assert_eq!(frame.symbols.len(), 1);
     assert_eq!(frame.symbols[0].candles_1h.len(), 40);
@@ -224,7 +220,8 @@ fn neural_signal_metadata_extracts_review_packet_fields() {
         "neural_probs": [0.41, 0.59],
         "neural_override": false
     });
-    let metadata = super::neural_signal_metadata(&packet).expect("metadata even when not overridden");
+    let metadata =
+        super::neural_signal_metadata(&packet).expect("metadata even when not overridden");
     assert_eq!(metadata["neural"]["driven"], false);
 
     let fallback = serde_json::json!({"model_action": "short", "model_score": 0.2});

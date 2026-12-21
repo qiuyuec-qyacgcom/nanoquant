@@ -30,9 +30,10 @@ rust/models/nq-godkiller/1.0.0/
     similarity.rs   相似策略聚类与去重
     compact.rs      NQG1 zlib+base64 压缩 token
     http.rs         信号模型联网：1ms.news、抓取、搜索
-  strategies/      39 条合约策略 JSON
-  strategies/packed 39 个紧凑 token
+  strategies/      8 条启用策略 JSON
+  strategies/packed 8 个紧凑 token
   strategies/archive 15 个归档策略（可回滚）
+  model/           神经权重与训练报告
   reports/replay_metrics.json 首轮回放指标
   docs/REPLAY_REPORT.md 回放排名与去重记录
   tests/
@@ -46,8 +47,8 @@ cargo test --offline
 cargo run --offline -- list
 cargo run --offline -- sources
 cargo run --offline -- add --file my_strategy.json
-cargo run --offline -- weight --id ts_momentum_24h --value 1.3
-cargo run --offline -- patch --id ts_momentum_24h --file patch.json
+cargo run --offline -- weight --id bb_rsi_reversion --value 1.3
+cargo run --offline -- patch --id bb_rsi_reversion --file patch.json
 cargo run --offline -- archive --ids old_a,old_b
 cargo run --offline -- replay --frames frames.jsonl --out metrics.json
 cargo run --offline -- dedup --metrics metrics.json --threshold 0.8
@@ -227,7 +228,7 @@ batch.validate(round_result.as_of, "nq-godkiller-1.0.0")?;
 3. `JsonlSink` 指向 `data/decisions/nq-godkiller.jsonl`。
 4. `AiReviewer` 适配 `ai_review::EngineAiReviewer`，prompt 使用 `ReviewPacket::prompt()`。
 5. `close_trade` 由平仓事件调用。
-6. 主程序恢复编译后加 `mod godkiller;` 和路由。
+6. 宿主 `runtime.rs` 已接入：按轮评估策略、加载神经权重、生成 `ReviewPacket` 供现有 AI 复核端点使用。
 
 ## 神经推理层
 

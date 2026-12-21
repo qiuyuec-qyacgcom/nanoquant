@@ -1,8 +1,7 @@
 //! NanoQuant 主服务入口。
 //!
-//! 这是 Rust 主进程。当前阶段只提供与前端对齐的
-//! 探活契约（`/api/v1/health`）和静态前端托管；交易、鉴权、行情等域按
-//! 交易、鉴权、行情等域按域逐步迁入。
+//! Rust 单进程承载鉴权、行情、信号（NQ-Godkiller）、风控、交易、AI 复核、
+//! 反馈/复盘与前端静态托管；运维命令通过 `nanoquant ops <command>` 提供。
 
 #![allow(
     clippy::too_many_arguments,
@@ -74,6 +73,7 @@ mod market_stream;
 
 mod news;
 mod oi_regime;
+mod ops_tools;
 mod param_registry;
 mod performance;
 mod protection_api;

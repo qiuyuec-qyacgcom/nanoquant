@@ -33,9 +33,9 @@ test('后台核心页面均有关键面板', async ({ page }) => {
   const pages: Array<[string, string]> = [
     ['/#/admin/overview/system', '一键诊断'],
     ['/#/admin/trading/symbols', '当前标的池'],
-    ['/#/admin/research/backtest', '回测（纯量化粗筛）'],
-    ['/#/admin/ai/evolution', '心法效果对照'],
-    ['/#/admin/ai/models', '决策演练'],
+    ['/#/admin/research/news', '最新资讯'],
+    ['/#/admin/ai/models', '供应商接入'],
+    ['/#/admin/settings/params', '参数配置'],
   ]
   for (const [path, text] of pages) {
     await page.goto(path)

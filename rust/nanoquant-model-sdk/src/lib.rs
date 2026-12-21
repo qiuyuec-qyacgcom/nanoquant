@@ -1,4 +1,4 @@
-//! NQ-全新全异（NQ-QXQY）信号模型 SDK。
+//! NQ-全新全异（NQ-Godkiller）信号模型 SDK。
 //!
 //! 只包含模型进程与主服务之间的数据契约和序列化类型，不依赖主服务 crate。
 //! 模型 crate 只允许依赖本 crate 与 `serde`/`serde_json`。
@@ -593,11 +593,7 @@ impl Signal {
                 ] {
                     let [low, high] = band;
                     let ordered = low.is_finite() && high.is_finite() && low <= high;
-                    let sign_ok = if positive {
-                        low > 0.0
-                    } else {
-                        high <= 0.0
-                    };
+                    let sign_ok = if positive { low > 0.0 } else { high <= 0.0 };
                     if !(ordered && sign_ok) {
                         return Err(ModelError::invalid_output(format!(
                             "{} plan.{name} 非法: {band:?}",
@@ -629,7 +625,7 @@ impl Signal {
 pub struct SignalBatch {
     /// 与请求 `FeatureFrame::as_of` 完全一致。
     pub as_of: i64,
-    /// 输出该批信号的模型版本，例如 `nq-qxqy-1.0.0`。
+    /// 输出该批信号的模型版本，例如 `nq-godkiller-1.0.0`。
     pub model_version: String,
     /// 每个标的最多一条信号；未出现的标的按 `flat` 处理。
     pub signals: Vec<Signal>,
@@ -814,7 +810,7 @@ impl ModelWeightsRef {
 /// 模型版本 manifest，存放在模型目录与 `model_versions.manifest_json`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelManifest {
-    /// 模型名，例如 `nq-qxqy`。
+    /// 模型名，例如 `nq-godkiller`。
     pub model_name: String,
     /// 模型职责；旧 manifest 缺省为信号生成。
     #[serde(default = "default_model_role")]
@@ -825,7 +821,7 @@ pub struct ModelManifest {
     pub sdk_version: String,
     /// 人类可读说明。
     pub description: String,
-    /// 可执行文件名（不含路径），例如 `nq-signal-model`。
+    /// 可执行文件名（不含路径），例如 `nq-godkiller`。
     pub entrypoint: String,
     /// 允许的依赖包名，构建器按白名单校验。
     pub dependencies: Vec<String>,
@@ -1013,16 +1009,16 @@ mod tests {
     fn batch_must_match_frame_and_version() {
         let batch = SignalBatch {
             as_of: 1,
-            model_version: "nq-qxqy-1.0.0".into(),
+            model_version: "nq-godkiller-1.0.0".into(),
             signals: vec![],
         };
-        assert!(batch.validate(1, "nq-qxqy-1.0.0").is_ok());
+        assert!(batch.validate(1, "nq-godkiller-1.0.0").is_ok());
         assert_eq!(
-            batch.validate(2, "nq-qxqy-1.0.0").unwrap_err().code,
+            batch.validate(2, "nq-godkiller-1.0.0").unwrap_err().code,
             ModelErrorCode::InvalidOutput
         );
         assert_eq!(
-            batch.validate(1, "nq-qxqy-1.0.1").unwrap_err().code,
+            batch.validate(1, "nq-godkiller-1.0.1").unwrap_err().code,
             ModelErrorCode::InvalidOutput
         );
     }
@@ -1030,7 +1026,7 @@ mod tests {
     #[test]
     fn manifest_rejects_path_in_entrypoint() {
         let manifest = ModelManifest {
-            model_name: "nq-qxqy".into(),
+            model_name: "nq-godkiller".into(),
             role: "signal_generation".into(),
             version: "1.0.0".into(),
             sdk_version: SDK_VERSION.into(),
@@ -1049,12 +1045,12 @@ mod tests {
     #[test]
     fn manifest_requires_exact_sdk_version() {
         let mut manifest = ModelManifest {
-            model_name: "nq-qxqy".into(),
+            model_name: "nq-godkiller".into(),
             role: "signal_generation".into(),
             version: "1.0.0".into(),
             sdk_version: SDK_VERSION.into(),
             description: "test".into(),
-            entrypoint: "nq-signal-model".into(),
+            entrypoint: "nq-godkiller".into(),
             dependencies: vec!["serde".into()],
             parameters: BTreeMap::new(),
             weights: None,
@@ -1081,12 +1077,12 @@ mod tests {
     #[test]
     fn manifest_weights_are_optional_and_validated() {
         let mut manifest = ModelManifest {
-            model_name: "nq-qxqy".into(),
+            model_name: "nq-godkiller".into(),
             role: "signal_generation".into(),
             version: "1.0.0".into(),
             sdk_version: SDK_VERSION.into(),
             description: "test".into(),
-            entrypoint: "nq-signal-model".into(),
+            entrypoint: "nq-godkiller".into(),
             dependencies: vec!["serde".into()],
             parameters: BTreeMap::new(),
             weights: None,
@@ -1166,7 +1162,8 @@ mod tests {
     fn valid_plan_passes_and_roundtrips() {
         let signal = long_signal_with_plan(Some(valid_plan()));
         assert!(signal.validate().is_ok());
-        let decoded: Signal = serde_json::from_str(&serde_json::to_string(&signal).unwrap()).unwrap();
+        let decoded: Signal =
+            serde_json::from_str(&serde_json::to_string(&signal).unwrap()).unwrap();
         assert_eq!(decoded, signal);
     }
 
@@ -1230,7 +1227,11 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&frame).unwrap()).unwrap();
         assert_eq!(decoded, frame);
 
-        frame.extras.get_mut("BTCUSDT").unwrap().insert("vpin".into(), f64::INFINITY);
+        frame
+            .extras
+            .get_mut("BTCUSDT")
+            .unwrap()
+            .insert("vpin".into(), f64::INFINITY);
         assert_eq!(
             frame.validate().unwrap_err().code,
             ModelErrorCode::InvalidFrame
@@ -1266,7 +1267,10 @@ mod tests {
             };
             mutate(&mut level);
             bad.footprints.insert("BTCUSDT".into(), vec![level]);
-            assert_eq!(bad.validate().unwrap_err().code, ModelErrorCode::InvalidFrame);
+            assert_eq!(
+                bad.validate().unwrap_err().code,
+                ModelErrorCode::InvalidFrame
+            );
         }
 
         let mut many = frame(1_800_000_000_000);

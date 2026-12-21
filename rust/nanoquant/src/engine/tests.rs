@@ -795,8 +795,8 @@ fn control_db(name: &str) -> Db {
              metrics_json TEXT NOT NULL DEFAULT '{}', UNIQUE(model_name, version)); \
              CREATE TABLE model_active(model_name TEXT PRIMARY KEY, version_id INTEGER NOT NULL, \
              previous_version_id INTEGER, updated_at INTEGER NOT NULL); \
-             INSERT INTO model_versions VALUES(1,'nq-qxqy','1.0.0','test','source','binary','{}','active',0,0,NULL,NULL,'','builtin','{}'); \
-             INSERT INTO model_active VALUES('nq-qxqy',1,NULL,0); \
+             INSERT INTO model_versions VALUES(1,'nq-godkiller','1.0.0','test','source','binary','{}','active',0,0,NULL,NULL,'','builtin','{}'); \
+             INSERT INTO model_active VALUES('nq-godkiller',1,NULL,0); \
              INSERT INTO engine_state VALUES('enabled','true',0),('mode','demo',0); \
              INSERT INTO app_settings VALUES('engine','{\"enabled\":true,\"mode\":\"demo\",\"trading_windows\":[\"00:00-24:00\"],\"timezone_offset\":8}',0); \
              INSERT INTO app_settings VALUES('risk','{\"margin_pct\":50,\"min_leverage\":10,\"max_leverage\":20,\"min_equity_usdt\":0.5,\"min_notional_buffer\":1.05,\"consecutive_loss_limit\":4}',0); \
