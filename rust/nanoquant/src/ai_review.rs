@@ -126,12 +126,20 @@ async fn review_entry_godkiller(
         neural_confidence: 0.0,
         neural_probs: vec![],
         neural_override: false,
+        calibration: None,
     };
-    let packet = proposal
+    let mut packet = proposal
         .model_signal
         .as_ref()
         .and_then(|value| serde_json::from_value::<nq_godkiller::ReviewPacket>(value.clone()).ok())
         .unwrap_or(fallback_packet);
+    // 注入历史同 confidence 分段的实盘胜率参考数据：让 AI 拿到一个有语义锚的数字，
+    // 而不是把裸 confidence 当概率读。只读查询，查不到就不注入。
+    packet.calibration = calibration_reference(
+        &state.db,
+        packet.strategy_direction.as_str(),
+        packet.strategy_confidence,
+    );
     let messages = vec![
         ChatMessage::new(
             "system",
@@ -194,6 +202,16 @@ async fn review_entry_godkiller(
         wall_ms: None,
     };
     Ok(decision)
+}
+
+/// 历史同 confidence 分段的实盘胜率参考（只读）。
+///
+/// 这是**分桶参考数据**，不是概率校准：分桶粒度 0.05，样本不足时统计效力不足，
+/// 可信度由 AI 自行判断。数据库不可用或查询失败时返回 None（不注入）。
+fn calibration_reference(db: &crate::db::Db, side: &str, confidence: f64) -> Option<Value> {
+    let mode = crate::db::current_mode(db);
+    let conn = db.read().ok()?;
+    crate::score_calibration::calibration_for(&conn, &mode, side, confidence).ok()
 }
 
 /// 等待数据库连接锁释放，避免后台任务短暂持锁被误判为事务内调用。
@@ -1137,6 +1155,133 @@ mod nq_review_tests {
             .review(&proposal("long"))
             .unwrap();
         assert_eq!(reviewed.action, ReviewAction::Agree);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn calibration_reference_reports_historical_bucket_stats() {
+        let path = std::env::temp_dir().join("nq-review-calibration-ref.db");
+        let db = temp_db(&path, AI_SCHEMA);
+        db.lock()
+            .execute_batch(
+                "CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, pnl REAL, \
+                 signal_score REAL, mode TEXT, closed_at INTEGER); \
+                 INSERT INTO trades(symbol,side,pnl,signal_score,mode,closed_at) VALUES \
+                 ('BTCUSDT','long',5,0.12,'live',1), \
+                 ('BTCUSDT','long',-2,0.13,'live',2), \
+                 ('BTCUSDT','long',3,0.14,'live',3), \
+                 ('BTCUSDT','short',9,0.12,'live',4); \
+                 INSERT INTO engine_state VALUES('mode','live',0);",
+            )
+            .unwrap();
+        // 只看同方向、同 confidence 分段：long 的 [0.10,0.15) 段有 3 笔、2 盈 1 亏。
+        let reference = calibration_reference(&db, "long", 0.12).expect("应注入分桶参考");
+        assert_eq!(reference["bucket_low"], json!(0.10));
+        assert_eq!(reference["bucket_high"], json!(0.15));
+        assert_eq!(reference["n"], json!(3));
+        assert_eq!(reference["wins"], json!(2));
+        assert_eq!(reference["win_rate"], json!(0.6667));
+        assert_eq!(reference["avg_pnl"], json!(2.0));
+        assert_eq!(reference["sufficient"], json!(false), "n<20 统计效力不足");
+        // 方向不同则不串样本。
+        let short_reference = calibration_reference(&db, "short", 0.12).expect("应注入分桶参考");
+        assert_eq!(short_reference["n"], json!(1));
+        assert_eq!(short_reference["win_rate"], json!(1.0));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nq_reviewer_request_includes_calibration_block() {
+        struct Capture {
+            bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        }
+        impl AiTransport for Capture {
+            fn post_json<'a>(
+                &'a self,
+                _url: &'a str,
+                _headers: &'a [(String, String)],
+                body: &'a Value,
+                _timeout_secs: u64,
+            ) -> BoxFuture<'a, Result<HttpReply, String>> {
+                let bodies = self.bodies.clone();
+                let body = body.clone();
+                Box::pin(async move {
+                    bodies.lock().unwrap().push(body);
+                    let content = "{\"summary\":\"same direction\",\"direction\":\"long\",\"worth_trading\":true,\"confidence\":0.8,\"reason\":\"test\"}";
+                    let reply = format!(
+                        "{{\"choices\":[{{\"message\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5}}}}",
+                        serde_json::to_string(content).unwrap()
+                    );
+                    Ok(HttpReply {
+                        status: 200,
+                        body: reply,
+                    })
+                })
+            }
+
+            fn get_json<'a>(
+                &'a self,
+                _url: &'a str,
+                _headers: &'a [(String, String)],
+                _timeout_secs: u64,
+            ) -> BoxFuture<'a, Result<HttpReply, String>> {
+                Box::pin(async move { Err("unused".to_string()) })
+            }
+        }
+
+        let path = std::env::temp_dir().join("nq-review-calibration-request.db");
+        let db = temp_db(&path, AI_SCHEMA);
+        db.lock()
+            .execute_batch(
+                r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5}',0);
+                   INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1','','deepseek-v4',0.2,1024,'auto',5,1,1,10,'primary','{}',1,1);
+                   INSERT INTO engine_state VALUES('mode','live',0);
+                   CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, pnl REAL, signal_score REAL, mode TEXT, closed_at INTEGER);
+                   INSERT INTO trades(symbol,side,pnl,signal_score,mode,closed_at) VALUES
+                     ('BTCUSDT','long',5,0.12,'live',1),
+                     ('BTCUSDT','long',-2,0.13,'live',2),
+                     ('BTCUSDT','long',3,0.14,'live',3);"#,
+            )
+            .unwrap();
+        let cipher = crate::secret::encrypt_secret(MASTER_KEY, "sk-test").unwrap();
+        db.lock()
+            .execute("UPDATE ai_providers SET api_key_enc=?1", [&cipher])
+            .unwrap();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = AiState::with_transport(
+            db.clone(),
+            MASTER_KEY.as_bytes().to_vec(),
+            std::sync::Arc::new(Capture {
+                bodies: bodies.clone(),
+            }),
+        );
+        let mut input = proposal("long");
+        input.quant_score = Some(0.12);
+        let reviewed = EngineAiReviewer::new(state, None).review(&input).unwrap();
+        assert_eq!(reviewed.action, ReviewAction::Agree);
+
+        // 发给 AI 的真实请求体（user 消息里的复核包 JSON）必须带 calibration 与语义说明。
+        let request = bodies.lock().unwrap().pop().expect("已捕获复核请求");
+        let user = request["messages"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["role"] == "user"))
+            .expect("复核请求缺少 user 消息");
+        let content = user["content"].as_str().expect("user content 不是字符串");
+        assert!(content.contains("\"calibration\""), "{content}");
+        assert!(content.contains("\"bucket_low\": 0.1"), "{content}");
+        assert!(content.contains("\"n\": 3"), "{content}");
+        assert!(content.contains("\"sufficient\": false"), "{content}");
+        assert!(content.contains("分桶参考数据"), "{content}");
+        // 复核调用照常写入 ai_call_logs（/ai/logs 的数据源）。
+        let logs: i64 = db
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM ai_call_logs WHERE purpose='godkiller_review'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logs, 1);
         let _ = std::fs::remove_file(path);
     }
 

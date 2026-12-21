@@ -407,6 +407,7 @@ impl GodkillerModel {
             neural_confidence: decision.neural_confidence,
             neural_probs: decision.neural_probs.clone(),
             neural_override: decision.neural_override,
+            calibration: None,
         }
     }
 }

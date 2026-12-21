@@ -36,6 +36,7 @@ fn file_bridge_waits_for_project_ai_response() {
         neural_confidence: 0.0,
         neural_probs: vec![],
         neural_override: false,
+        calibration: None,
     };
     let response = bridge.review(&packet).unwrap();
     assert_eq!(response.direction, Some(Direction::Long));

@@ -423,6 +423,7 @@ fn run(args: &[String]) -> nq_godkiller::Result<()> {
                             neural_confidence: decision.neural_confidence,
                             neural_probs: decision.neural_probs.clone(),
                             neural_override: decision.neural_override,
+                            calibration: None,
                         };
                         if let Some(sink) = &sink {
                             sink.emit(&DecisionEvent::ReviewRequest {

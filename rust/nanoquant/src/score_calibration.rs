@@ -84,7 +84,6 @@ pub fn bucket_index(score: f64) -> Option<usize> {
 }
 
 /// 返回 score 所属分桶的 [low, high) 区间；越界返回 None。
-#[allow(dead_code)] // AI 复核校准注入（任务 C）入口，尚未接线。
 pub fn bucket_range(score: f64) -> Option<(f64, f64)> {
     let index = bucket_index(score)?;
     Some((BUCKET_EDGES[index], BUCKET_EDGES[index + 1]))
@@ -216,7 +215,6 @@ pub fn aggregate(conn: &Connection, mode: &str) -> Result<Calibration, String> {
 /// 用于 AI 复核包注入：`bucket_low`/`bucket_high` 是分桶区间，`n` 是样本量，
 /// `win_rate` 是实盘胜率，`sufficient` 表示样本量是否达到统计效力门槛。
 /// 分桶区间取左闭右开，与 `aggregate` 的分桶口径完全一致。
-#[allow(dead_code)] // AI 复核校准注入（任务 C）入口，尚未接线。
 pub fn calibration_for(
     conn: &Connection,
     mode: &str,

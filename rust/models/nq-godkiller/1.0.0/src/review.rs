@@ -49,6 +49,12 @@ pub struct ReviewPacket {
     pub neural_probs: Vec<f64>,
     #[serde(default)]
     pub neural_override: bool,
+    /// 历史同 confidence 分段的实盘胜率参考数据（由宿主注入）。
+    ///
+    /// 这是**分桶参考数据**，不是概率校准：样本量不足时统计效力不足，
+    /// 可信度由 AI 自行判断。宿主不注入时为 None。
+    #[serde(default)]
+    pub calibration: Option<Value>,
 }
 
 fn default_scale() -> f64 {
@@ -122,6 +128,7 @@ impl ReviewPacket {
                 "total_strategies": self.total_strategies,
                 "inference_scale": round4(self.inference_scale),
                 "analysis_status_counts": self.analysis_status_counts,
+                "calibration": self.calibration,
                 "neural": {
                     "direction": self.neural_direction.map(|d| d.as_str()),
                     "confidence": round4(self.neural_confidence),
@@ -158,6 +165,7 @@ impl ReviewPacket {
              3) 判断这个方向当前是否值得开仓；worth_trading=true 表示同意开仓。\n\
              4) direction 必须回填 quant.direction；返回 flat 或其他方向视为拒绝。\n\
              5) 只输出一个 JSON 对象，字段: summary, direction, worth_trading, confidence, reason, invalidation。\n\
+             语义说明：quant.confidence 是策略共识净占比，不是概率；quant.calibration 是历史同 confidence 分段的实盘胜率与样本数（分桶参考数据，非概率校准），n 不足 20 时统计效力不足，仅供参考。\n\
              输入:\n{}",
             serde_json::to_string_pretty(&self.to_ai_json()).unwrap_or_else(|_| "{}".into())
         )
