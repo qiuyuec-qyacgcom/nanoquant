@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nanoquant.local/schemas/nq-godkiller.strategy.v1.json",
+  "title": "NQ-Godkiller Strategy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "name", "code", "family", "long_when", "short_when", "compact"],
+  "properties": {
+    "schema": {"const": "nq-godkiller.strategy/v1"},
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{2,63}$"},
+    "name": {"type": "string", "minLength": 2, "maxLength": 120},
+    "code": {"type": "string", "pattern": "^[A-Z0-9]{2,8}$"},
+    "family": {"enum": ["momentum", "mean_reversion", "breakout", "trend", "carry", "flow", "factor", "cross_section", "news", "stat_arb"]},
+    "version": {"type": "integer", "minimum": 1},
+    "enabled": {"type": "boolean"},
+    "weight": {"type": "number", "minimum": 0.05, "maximum": 3.0},
+    "regimes": {"type": "array", "items": {"enum": ["trend_up", "trend_down", "range", "chaos", "unknown", "all"]}},
+    "timeframes": {"type": "array", "items": {"type": "string"}},
+    "direction": {"enum": ["both", "long_only", "short_only", "flat_only"]},
+    "long_when": {"type": "string"},
+    "short_when": {"type": "string"},
+    "score": {"type": ["string", "null"]},
+    "edge_bps": {"type": ["string", "null"]},
+    "filters": {"type": "array", "items": {"type": "string"}},
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stop_atr": {"type": "number", "exclusiveMinimum": 0},
+        "take_profit_atr": {"type": "number", "exclusiveMinimum": 0},
+        "max_hold_hours": {"type": "integer", "minimum": 1},
+        "min_rr": {"type": "number", "minimum": 0}
+      }
+    },
+    "news": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sensitive": {"type": "boolean"},
+        "veto_abs": {"type": "number", "minimum": 0, "maximum": 1},
+        "boost": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string"},
+        "url": {"type": "string", "pattern": "^https?://"},
+        "kind": {"type": "string"}
+      }
+    },
+    "notes": {"type": "string"},
+    "compact": {"type": "string", "minLength": 2, "maxLength": 160},
+    "tags": {"type": "array", "items": {"type": "string"}}
+  }
+}

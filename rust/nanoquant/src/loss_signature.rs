@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 
 use crate::ai_client::{self, ChatCall, ChatMessage};
 use crate::ai_providers::{provider_chain_for_model, AiState};
-use crate::quant::round2;
 
 pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
@@ -1466,119 +1465,10 @@ pub(crate) fn shadow_signature_stats(conn: &Connection, code: &str) -> (i64, i64
            AND gate_hits LIKE ?1",
         cte = canonical_shadow_cte()
     );
-    conn.query_row(
-        &sql,
-        params![pattern, crate::shadow_backtest::SHADOW_METHOD_VERSION],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
+    conn.query_row(&sql, params![pattern, 2], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
     .unwrap_or((0, 0))
-}
-
-/// 影子回测每日刷新：用 `shadow_records.gate_hits` 计算命中组与未命中组的
-/// 样本外亏损率差；写 evidence_json。只有证据有效且 lift 不足的 active 规则
-/// 会自动降级为 stale，不自动改阈值。
-pub(crate) fn refresh_evidence_from_shadow(conn: &Connection) -> Result<(), String> {
-    // 暂停/待审条目也要刷新证据，否则无法重新评估是否值得启用；
-    // 只排除已删除的 retired。
-    let signatures = load_where(conn, "status != 'retired'")?;
-    for signature in signatures {
-        let (hit_n, hit_losses) = shadow_signature_stats(conn, &signature.code);
-        let pattern = format!("%\"code\":\"{}\"%", signature.code);
-        let control_sql = format!(
-            "{cte}SELECT COUNT(*), COALESCE(SUM(outcome='loss'),0) FROM canonical \
-             WHERE rn=1 AND source IN ('candidate','ai_rejected') \
-               AND outcome IN ('win','loss') AND gate_hits NOT LIKE ?1",
-            cte = canonical_shadow_cte()
-        );
-        let (other_n, other_losses): (i64, i64) = conn
-            .query_row(
-                &control_sql,
-                params![&pattern, crate::shadow_backtest::SHADOW_METHOD_VERSION],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap_or((0, 0));
-        if hit_n == 0 {
-            continue;
-        }
-        let hit_rate = hit_losses as f64 / hit_n as f64 * 100.0;
-        let other_rate = if other_n > 0 {
-            other_losses as f64 / other_n as f64 * 100.0
-        } else {
-            0.0
-        };
-        let lift = hit_rate - other_rate;
-        // 影子证据必须非退化：命中/对照组样本足够，且对照组不是几乎全亏/全赢。
-        // 退化数据不据此判断 lift；但 active 规则若已积累足够样本仍退化，会自动停用。
-        let valid = hit_n >= 20 && other_n >= 50 && (5.0..=95.0).contains(&other_rate);
-        let degenerate = hit_n >= 20 && other_n >= 50 && !(5.0..=95.0).contains(&other_rate);
-        let stale = valid && other_n >= 20 && lift < 3.0;
-        let mut evidence = signature.evidence.clone();
-        if let Some(object) = evidence.as_object_mut() {
-            object.insert(
-                "shadow".to_string(),
-                json!({
-                    "n": hit_n,
-                    "loss_rate": round2(hit_rate),
-                    "control_n": other_n,
-                    "control_loss_rate": round2(other_rate),
-                    "lift_pp": round2(lift),
-                    "valid": valid,
-                    "degenerate": degenerate,
-                    "stale": stale,
-                    "updated_at": crate::now(),
-                }),
-            );
-            object.insert("stale".to_string(), json!(stale));
-        }
-        let auto_stale = signature.status == "active" && ((valid && stale) || degenerate);
-        conn.execute(
-            "UPDATE loss_signatures SET evidence_json=?1, updated_at=?2, \
-             status=CASE WHEN ?3 THEN 'stale' ELSE status END, \
-             enabled=CASE WHEN ?3 THEN 0 ELSE enabled END WHERE id=?4",
-            params![evidence.to_string(), crate::now(), auto_stale, signature.id],
-        )
-        .map_err(|error| format!("刷新败率签名证据失败: {error}"))?;
-        if auto_stale {
-            let message = if degenerate {
-                "败率特征影子证据退化（对照组接近全亏/全赢），已自动降级为 stale"
-            } else {
-                "败率特征影子证据失效（lift 不足），已自动降级为 stale"
-            };
-            let _ = conn.execute(
-                "INSERT INTO engine_events(ts,level,category,message,payload) \
-                 VALUES(?1,'warn','evolution',?2,?3)",
-                params![
-                    crate::now(),
-                    message,
-                    json!({
-                        "code": signature.code,
-                        "n": hit_n,
-                        "loss_rate": round2(hit_rate),
-                        "control_n": other_n,
-                        "control_loss_rate": round2(other_rate),
-                        "lift_pp": round2(lift),
-                    })
-                    .to_string()
-                ],
-            );
-        } else if !valid && signature.status == "active" {
-            let _ = conn.execute(
-                "INSERT INTO engine_events(ts,level,category,message,payload) \
-                 VALUES(?1,'warn','evolution','败率特征影子样本不足，暂不参与有效性判断',?2)",
-                params![
-                    crate::now(),
-                    json!({
-                        "code": signature.code,
-                        "n": hit_n,
-                        "control_n": other_n,
-                        "control_loss_rate": round2(other_rate),
-                    })
-                    .to_string()
-                ],
-            );
-        }
-    }
-    Ok(())
 }
 
 /// 候选假设在近 30 天全部交易上的命中组/对照组亏损率。

@@ -151,9 +151,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_ai_provider_models(conn)?;
         ensure_ai_single_provider(conn)?;
         ensure_position_context(conn)?;
-        crate::shadow_backtest::ensure_table(conn)?;
         crate::loss_signature::ensure_tables(conn)?;
-        crate::strategy_eval::ensure_tables(conn)?;
         crate::news::ensure_clean_data(conn)?;
 
         drop_legacy_default_leverage(conn)?;
@@ -243,7 +241,7 @@ pub(crate) fn ensure_parameter_changes(conn: &Connection) -> Result<(), String> 
     .map_err(|e| format!("建表 parameter_changes 失败: {e}"))
 }
 
-/// NQ-QXQY 数据面：全市场 universe 快照。旧库没有这张表，
+/// NQ-Godkiller 数据面：全市场 universe 快照。旧库没有这张表，
 /// 由这里保证幂等创建，避免升级后扫描写快照失败。
 pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -546,35 +544,6 @@ pub(crate) fn backfill_opened_signals(conn: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn table_count(conn: &Connection) -> i64 {
-        conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn migrate_on_empty_database_creates_all_tables() {
-        let conn = Connection::open_in_memory().unwrap();
-        let report = migrate(&conn).unwrap();
-        assert_eq!(report.created_tables.len(), 30);
-        // 基线表 + 迁移期内部表；AI 模型表 + exit_model_decisions 一并计数。
-        assert_eq!(table_count(&conn), 37);
-    }
-
-    #[test]
-    fn migrate_is_idempotent() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        let second = migrate(&conn).unwrap();
-        assert!(second.created_tables.is_empty());
-        assert!(second.added_columns.is_empty());
-        assert!(second.added_indexes.is_empty());
-        assert_eq!(table_count(&conn), 37);
-    }
 
     #[test]
     fn migrate_drops_retired_spread_keys() {

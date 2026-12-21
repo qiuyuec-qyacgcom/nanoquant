@@ -2261,22 +2261,20 @@ async fn info(State(state): State<SystemState>) -> impl IntoResponse {
                 .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
         })
         .unwrap_or_default();
-    Json(
-        json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "build_time": env!("BUILD_TIME"),
-            "started_at": state.started_at,
-            "uptime_sec": crate::now().saturating_sub(state.started_at).max(0),
-            "platform": format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
-            "kernel": "rust",
-            "paths": {
-                "data": state.data_dir.to_string_lossy(),
-                "logs": state.logs_dir.to_string_lossy(),
-            },
-            "engine": engine,
-            "settings_groups": settings_groups,
-        }),
-    )
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "build_time": env!("BUILD_TIME"),
+        "started_at": state.started_at,
+        "uptime_sec": crate::now().saturating_sub(state.started_at).max(0),
+        "platform": format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+        "kernel": "rust",
+        "paths": {
+            "data": state.data_dir.to_string_lossy(),
+            "logs": state.logs_dir.to_string_lossy(),
+        },
+        "engine": engine,
+        "settings_groups": settings_groups,
+    }))
     .into_response()
 }
 
@@ -2491,8 +2489,7 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
     let rate_30d = health_30d["failure_rate_pct"].as_f64().unwrap_or(0.0);
     let p95_ms = health_30d["latency_ms"]["p95_ms"].as_i64().unwrap_or(0);
     let max_ms = health_30d["latency_ms"]["max_ms"].as_i64().unwrap_or(0);
-    let failure_problem =
-        (calls_30d >= 20 && rate_30d > 2.0) || failures_24h >= 3;
+    let failure_problem = (calls_30d >= 20 && rate_30d > 2.0) || failures_24h >= 3;
     let latency_problem = p95_ms > 20_000;
     let calls_ok = !ai_enabled || calls_30d == 0 || (!failure_problem && !latency_problem);
     let calls_detail = if !ai_enabled {

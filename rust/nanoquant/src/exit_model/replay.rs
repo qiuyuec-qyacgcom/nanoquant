@@ -31,7 +31,10 @@ pub struct ReplaySummary {
 }
 
 pub fn replay(decisions: &[ReplayDecision], thresholds: &ExitThresholds) -> ReplaySummary {
-    let mut summary = ReplaySummary { samples: decisions.len(), ..Default::default() };
+    let mut summary = ReplaySummary {
+        samples: decisions.len(),
+        ..Default::default()
+    };
     for d in decisions {
         let action = decide(d.p_hold, d.p_reduce, d.p_close, thresholds, d.qty).action;
         let selected = match action {
@@ -64,12 +67,26 @@ mod tests {
     fn replay_counts_and_utility() {
         let d = vec![
             ReplayDecision {
-                timestamp_ms: 1, symbol: "A".into(), p_hold: 0.8, p_reduce: 0.1, p_close: 0.1,
-                qty: 1.0, utility_hold: 0.01, utility_reduce: 0.0, utility_close: -0.001,
+                timestamp_ms: 1,
+                symbol: "A".into(),
+                p_hold: 0.8,
+                p_reduce: 0.1,
+                p_close: 0.1,
+                qty: 1.0,
+                utility_hold: 0.01,
+                utility_reduce: 0.0,
+                utility_close: -0.001,
             },
             ReplayDecision {
-                timestamp_ms: 2, symbol: "B".into(), p_hold: 0.1, p_reduce: 0.1, p_close: 0.8,
-                qty: 1.0, utility_hold: -0.02, utility_reduce: 0.0, utility_close: -0.001,
+                timestamp_ms: 2,
+                symbol: "B".into(),
+                p_hold: 0.1,
+                p_reduce: 0.1,
+                p_close: 0.8,
+                qty: 1.0,
+                utility_hold: -0.02,
+                utility_reduce: 0.0,
+                utility_close: -0.001,
             },
         ];
         let s = replay(&d, &ExitThresholds::default());

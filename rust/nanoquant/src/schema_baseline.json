@@ -1715,7 +1715,7 @@
     },
     {
       "name": "signals",
-      "sql": "CREATE TABLE signals (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tdirection VARCHAR(8) NOT NULL, \n\tscore FLOAT NOT NULL, \n\tfeatures JSON, \n\tai_action VARCHAR(16) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tdecision VARCHAR(16) NOT NULL, \n\treject_reason VARCHAR(255) NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\trepeats INTEGER NOT NULL, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_side TEXT NOT NULL DEFAULT '', \n\tgate_hits JSON, \n\tsource_ts INTEGER, \n\treceived_at INTEGER, \n\tavailable_at INTEGER, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE signals (\n\tid INTEGER NOT NULL, \n\tts INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tdirection VARCHAR(8) NOT NULL, \n\tscore FLOAT NOT NULL, \n\tfeatures JSON, \n\tai_action VARCHAR(16) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tdecision VARCHAR(16) NOT NULL, \n\treject_reason VARCHAR(255) NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\trepeats INTEGER NOT NULL, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_side TEXT NOT NULL DEFAULT '', \n\tgate_hits JSON, \n\tsource_ts INTEGER, \n\treceived_at INTEGER, \n\tavailable_at INTEGER, \n\t\tp_up REAL NOT NULL DEFAULT 0, \n\tp_down REAL NOT NULL DEFAULT 0, \n\tp_flat REAL NOT NULL DEFAULT 0, \n\texpected_return REAL NOT NULL DEFAULT 0, \n\treturn_q10 REAL NOT NULL DEFAULT 0, \n\treturn_q50 REAL NOT NULL DEFAULT 0, \n\treturn_q90 REAL NOT NULL DEFAULT 0, \n\tprediction_path TEXT NOT NULL DEFAULT '', \n\tinputs_hash TEXT NOT NULL DEFAULT '', \nPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -1884,6 +1884,78 @@
           "type": "INTEGER",
           "notnull": false,
           "default": null,
+          "pk": false
+        },
+        {
+          "cid": 21,
+          "name": "p_up",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 22,
+          "name": "p_down",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 23,
+          "name": "p_flat",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 24,
+          "name": "expected_return",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 25,
+          "name": "return_q10",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 26,
+          "name": "return_q50",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 27,
+          "name": "return_q90",
+          "type": "REAL",
+          "notnull": true,
+          "default": "0",
+          "pk": false
+        },
+        {
+          "cid": 28,
+          "name": "prediction_path",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
+          "pk": false
+        },
+        {
+          "cid": 29,
+          "name": "inputs_hash",
+          "type": "TEXT",
+          "notnull": true,
+          "default": "''",
           "pk": false
         }
       ],

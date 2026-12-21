@@ -82,4 +82,6 @@ docs/ADMIN_UI_FIXES.md
 docs/AI_HANDOFF.md
 docs/SIGNAL_MODEL_TASKS.md
 docs/SIGNAL_OPTIMIZATION_TASKS.md
+docs/NQ_GODKILLER_TASK_LIST.md
 research/*.md
+__pycache__/

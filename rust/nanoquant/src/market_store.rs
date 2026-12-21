@@ -3,8 +3,7 @@
 //! 本模块只做存取，不含任何业务判断；取数频率由调用方决定。
 use rusqlite::{params, Connection};
 
-use crate::history::FundingPoint;
-use crate::providers::{CandleSnapshot, MarketSnapshot};
+use crate::providers::MarketSnapshot;
 
 pub(crate) const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_candles(\
     symbol TEXT NOT NULL,\
@@ -15,19 +14,6 @@ pub(crate) const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_candles
     low FLOAT NOT NULL,\
     close FLOAT NOT NULL,\
     volume FLOAT NOT NULL,\
-    source_ts INTEGER,\
-    received_at INTEGER,\
-    available_at INTEGER,\
-    PRIMARY KEY(symbol, interval, close_time)\
-)";
-
-/// 主动买卖量：来自 Binance K 线归档的 taker_buy_volume 列，供回测计算 flow 因子。
-pub(crate) const CREATE_FLOW_TABLE: &str = "CREATE TABLE IF NOT EXISTS market_flow(\
-    symbol TEXT NOT NULL,\
-    interval TEXT NOT NULL,\
-    close_time INTEGER NOT NULL,\
-    taker_buy_volume FLOAT NOT NULL,\
-    taker_sell_volume FLOAT NOT NULL,\
     source_ts INTEGER,\
     received_at INTEGER,\
     available_at INTEGER,\
@@ -96,43 +82,6 @@ pub(crate) fn ensure_table(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 主动买卖量表：旧库不存在时按需创建，不影响实时行情写入。
-pub(crate) fn ensure_flow_table(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(CREATE_FLOW_TABLE)
-        .map_err(|e| format!("建表 market_flow 失败: {e}"))?;
-    ensure_time_columns(conn)?;
-    Ok(())
-}
-
-/// 读回某个标的的主动买卖量，按 close_time 升序；表缺失时返回空。
-pub(crate) fn load_flow(
-    conn: &Connection,
-    symbol: &str,
-    interval: &str,
-    start_ms: i64,
-    end_ms: i64,
-) -> Vec<(i64, f64, f64)> {
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT close_time, taker_buy_volume, taker_sell_volume FROM market_flow \
-         WHERE symbol=?1 AND interval=?2 AND close_time>=?3 AND close_time<=?4 \
-         ORDER BY close_time ASC",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map(params![symbol, interval, start_ms, end_ms], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, f64>(1)?,
-            row.get::<_, f64>(2)?,
-        ))
-    }) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok)
-        .filter(|(_, buy, sell)| buy.is_finite() && sell.is_finite() && *buy >= 0.0 && *sell >= 0.0)
-        .collect()
-}
-
 pub(crate) fn ensure_metrics_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(CREATE_METRICS_TABLE)
         .map_err(|e| format!("建表 market_metrics 失败: {e}"))?;
@@ -181,34 +130,6 @@ pub(crate) fn upsert_metrics(
         .map_err(|e| format!("写入 {} 资金费快照失败: {e}", market.symbol))?;
     }
     Ok(markets.len())
-}
-
-/// 读回资金费率快照，转成回测引擎使用的结算点（按 ts 升序）。
-///
-/// 旧库没有该表时返回空，不影响回测；调用方会回退静态资金费率。
-pub(crate) fn load_funding_points(
-    conn: &Connection,
-    symbol: &str,
-    start_ms: i64,
-    end_ms: i64,
-) -> Vec<FundingPoint> {
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT ts, funding_rate FROM market_metrics \
-         WHERE symbol=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts ASC",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map(params![symbol, start_ms, end_ms], |row| {
-        Ok(FundingPoint {
-            ts: row.get(0)?,
-            rate: row.get(1)?,
-        })
-    }) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok)
-        .filter(|point| point.rate.is_finite())
-        .collect()
 }
 
 /// 写入一轮快照里的新 K 线，返回新增行数。
@@ -267,111 +188,6 @@ pub(crate) fn upsert_candles(
         }
     }
     Ok(written)
-}
-
-/// 读回某个标的某个周期的 K 线，按 close_time 升序，最多 `limit` 根。
-pub(crate) fn load_candles(
-    conn: &Connection,
-    symbol: &str,
-    interval: &str,
-    limit: usize,
-) -> Result<Vec<CandleSnapshot>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT close_time, open, high, low, close, volume FROM market_candles \
-             WHERE symbol=?1 AND interval=?2 ORDER BY close_time DESC LIMIT ?3",
-        )
-        .map_err(|e| format!("准备读取行情失败: {e}"))?;
-    let rows = stmt
-        .query_map(params![symbol, interval, limit as i64], |r| {
-            Ok(CandleSnapshot {
-                close_time: r.get(0)?,
-                open: r.get(1)?,
-                high: r.get(2)?,
-                low: r.get(3)?,
-                close: r.get(4)?,
-                volume: r.get(5)?,
-            })
-        })
-        .map_err(|e| format!("读取行情失败: {e}"))?;
-    let mut out: Vec<CandleSnapshot> = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("解析行情失败: {e}"))?;
-    out.reverse();
-    Ok(out)
-}
-
-/// 读回某个标的在指定区间内的 K 线，按 close_time 升序，最多 `limit` 根。
-///
-/// 与 `load_candles` 的区别：不是「最近 N 根」，而是严格按区间取，
-/// 5m 这类高频周期跨 45 天会超过 20000 根，必须用区间查询。
-pub(crate) fn load_candles_between(
-    conn: &Connection,
-    symbol: &str,
-    interval: &str,
-    start_ts: i64,
-    end_ts: i64,
-    limit: usize,
-) -> Result<Vec<CandleSnapshot>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT close_time, open, high, low, close, volume FROM market_candles \
-             WHERE symbol=?1 AND interval=?2 AND close_time>=?3 AND close_time<=?4 \
-             ORDER BY close_time ASC LIMIT ?5",
-        )
-        .map_err(|e| format!("准备读取行情失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            params![symbol, interval, start_ts, end_ts, limit as i64],
-            |r| {
-                Ok(CandleSnapshot {
-                    close_time: r.get(0)?,
-                    open: r.get(1)?,
-                    high: r.get(2)?,
-                    low: r.get(3)?,
-                    close: r.get(4)?,
-                    volume: r.get(5)?,
-                })
-            },
-        )
-        .map_err(|e| format!("读取行情失败: {e}"))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("解析行情失败: {e}"))
-}
-
-/// 读回某个标的后于指定收盘时间的 K 线，按 close_time 升序，最多 `limit` 根。
-/// 影子回测必须从信号之后的第一根开始，不能只取“最新 N 根”，否则窗口会错位。
-pub(crate) fn load_candles_after(
-    conn: &Connection,
-    symbol: &str,
-    interval: &str,
-    after_close_time: i64,
-    limit: usize,
-) -> Result<Vec<CandleSnapshot>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT close_time, open, high, low, close, volume FROM market_candles \
-             WHERE symbol=?1 AND interval=?2 AND close_time>?3 \
-             ORDER BY close_time ASC LIMIT ?4",
-        )
-        .map_err(|e| format!("准备读取后续行情失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            params![symbol, interval, after_close_time, limit as i64],
-            |r| {
-                Ok(CandleSnapshot {
-                    close_time: r.get(0)?,
-                    open: r.get(1)?,
-                    high: r.get(2)?,
-                    low: r.get(3)?,
-                    close: r.get(4)?,
-                    volume: r.get(5)?,
-                })
-            },
-        )
-        .map_err(|e| format!("读取后续行情失败: {e}"))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("解析后续行情失败: {e}"))
 }
 
 /// 删除早于 `cutoff_ms` 的行，返回删除行数（K 线与资金费快照合计）。
@@ -460,6 +276,8 @@ mod tests {
             low: close - 1.0,
             close,
             volume: 10.0,
+            quote_volume: 0.0,
+            taker_buy_quote_volume: 0.0,
         }
     }
 
@@ -520,38 +338,6 @@ mod tests {
     }
 
     #[test]
-    fn load_candles_returns_ascending_close_time() {
-        let conn = conn();
-        let bars = vec![
-            candle(1_700_000_059_999, 101.0),
-            candle(1_700_000_119_999, 100.0),
-        ];
-        upsert_candles(&conn, "15m", std::slice::from_ref(&market("ETHUSDT", bars))).unwrap();
-        let loaded = load_candles(&conn, "ETHUSDT", "15m", 10).unwrap();
-        assert_eq!(loaded.len(), 2);
-        assert!(
-            loaded[0].close_time < loaded[1].close_time,
-            "必须按时间升序"
-        );
-    }
-
-    #[test]
-    fn load_candles_after_starts_at_first_bar_after_timestamp() {
-        let conn = conn();
-        let bars = vec![
-            candle(1_000, 100.0),
-            candle(2_000, 101.0),
-            candle(3_000, 102.0),
-            candle(4_000, 103.0),
-        ];
-        upsert_candles(&conn, "1h", std::slice::from_ref(&market("BTCUSDT", bars))).unwrap();
-        let loaded = load_candles_after(&conn, "BTCUSDT", "1h", 1_500, 2).unwrap();
-        assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0].close_time, 2_000, "必须从信号后的第一根开始");
-        assert_eq!(loaded[1].close_time, 3_000);
-    }
-
-    #[test]
     fn purge_before_removes_only_expired_rows() {
         let conn = conn();
         let old = market("BTCUSDT", vec![candle(1_000, 100.0)]);
@@ -596,43 +382,6 @@ mod tests {
             1,
             "超期数据必须被清掉"
         );
-    }
-
-    #[test]
-    fn upsert_metrics_is_idempotent_by_timestamp() {
-        let conn = conn();
-        let mut market = market("BTCUSDT", Vec::new());
-        market.funding_rate = 0.0002;
-        market.open_interest = 123_456.0;
-        market.spread_bps = 1.5;
-        upsert_metrics(&conn, std::slice::from_ref(&market), 1_700_000_000_000).unwrap();
-        upsert_metrics(&conn, std::slice::from_ref(&market), 1_700_000_000_000).unwrap();
-
-        let rows: i64 = conn
-            .query_row("SELECT COUNT(*) FROM market_metrics", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rows, 1, "同一时点重复写入必须幂等");
-        let points = load_funding_points(&conn, "BTCUSDT", 0, i64::MAX);
-        assert_eq!(points.len(), 1);
-        assert!((points[0].rate - 0.0002).abs() < 1e-12);
-    }
-
-    #[test]
-    fn load_funding_points_filters_window_and_orders_ascending() {
-        let conn = conn();
-        let mut market = market("ETHUSDT", Vec::new());
-        for (ts, rate) in [(3_000_i64, 0.0003), (1_000, 0.0001), (2_000, 0.0002)] {
-            market.funding_rate = rate;
-            upsert_metrics(&conn, std::slice::from_ref(&market), ts).unwrap();
-        }
-
-        let points = load_funding_points(&conn, "ETHUSDT", 1_000, 2_000);
-        assert_eq!(
-            points.iter().map(|point| point.ts).collect::<Vec<_>>(),
-            vec![1_000, 2_000],
-            "必须按时间升序且只保留窗口内"
-        );
-        assert!((points[1].rate - 0.0002).abs() < 1e-12);
     }
 
     #[test]

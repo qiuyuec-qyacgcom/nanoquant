@@ -1,0 +1,143 @@
+{
+  "regimes": {
+    "range": {
+      "samples": 164,
+      "strategies": [
+        {
+          "accuracy": 0.5650415764893496,
+          "code": "BBRSI",
+          "correct": 9921,
+          "signals": 17558
+        },
+        {
+          "accuracy": 0.5703430808197099,
+          "code": "XSR",
+          "correct": 2477,
+          "signals": 4343
+        },
+        {
+          "accuracy": 0.533151904997526,
+          "code": "LS",
+          "correct": 2155,
+          "signals": 4042
+        },
+        {
+          "accuracy": 0.623454727697962,
+          "code": "SOR",
+          "correct": 1866,
+          "signals": 2993
+        },
+        {
+          "accuracy": 0.5172727272727272,
+          "code": "PZ",
+          "correct": 569,
+          "signals": 1100
+        }
+      ]
+    },
+    "trend_down": {
+      "samples": 90,
+      "strategies": [
+        {
+          "accuracy": 0.5677013287428049,
+          "code": "BBRSI",
+          "correct": 10553,
+          "signals": 18589
+        },
+        {
+          "accuracy": 0.594059405940594,
+          "code": "LS",
+          "correct": 2100,
+          "signals": 3535
+        },
+        {
+          "accuracy": 0.5558739255014327,
+          "code": "XSR",
+          "correct": 1746,
+          "signals": 3141
+        },
+        {
+          "accuracy": 0.5343422584400466,
+          "code": "PZ",
+          "correct": 459,
+          "signals": 859
+        },
+        {
+          "accuracy": 0.5833333333333334,
+          "code": "SOR",
+          "correct": 476,
+          "signals": 816
+        }
+      ]
+    },
+    "trend_up": {
+      "samples": 96,
+      "strategies": [
+        {
+          "accuracy": 0.5147321724160763,
+          "code": "BBRSI",
+          "correct": 7774,
+          "signals": 15103
+        },
+        {
+          "accuracy": 0.5258330785692449,
+          "code": "SOR",
+          "correct": 1720,
+          "signals": 3271
+        },
+        {
+          "accuracy": 0.5637156270959088,
+          "code": "XSR",
+          "correct": 1681,
+          "signals": 2982
+        },
+        {
+          "accuracy": 0.5359139784946236,
+          "code": "LS",
+          "correct": 1246,
+          "signals": 2325
+        },
+        {
+          "accuracy": 0.5178316690442225,
+          "code": "PZ",
+          "correct": 363,
+          "signals": 701
+        }
+      ]
+    }
+  },
+  "samples": 350,
+  "step_hours": 48,
+  "strategies": [
+    {
+      "accuracy": 0.551180487804878,
+      "code": "BBRSI",
+      "correct": 28248,
+      "signals": 51250
+    },
+    {
+      "accuracy": 0.5641123638448309,
+      "code": "XSR",
+      "correct": 5904,
+      "signals": 10466
+    },
+    {
+      "accuracy": 0.5555443344778832,
+      "code": "LS",
+      "correct": 5501,
+      "signals": 9902
+    },
+    {
+      "accuracy": 0.573728813559322,
+      "code": "SOR",
+      "correct": 4062,
+      "signals": 7080
+    },
+    {
+      "accuracy": 0.5229323308270677,
+      "code": "PZ",
+      "correct": 1391,
+      "signals": 2660
+    }
+  ]
+}

@@ -316,15 +316,12 @@ pub(crate) fn current_mode(db: &Db) -> String {
         })
         .filter(|mode| !mode.is_empty())
         .or_else(|| {
-            db.setting("engine")
-                .ok()
-                .flatten()
-                .and_then(|value| {
-                    value
-                        .get("mode")
-                        .and_then(serde_json::Value::as_str)
-                        .map(String::from)
-                })
+            db.setting("engine").ok().flatten().and_then(|value| {
+                value
+                    .get("mode")
+                    .and_then(serde_json::Value::as_str)
+                    .map(String::from)
+            })
         })
         .unwrap_or_else(|| "demo".to_string())
 }

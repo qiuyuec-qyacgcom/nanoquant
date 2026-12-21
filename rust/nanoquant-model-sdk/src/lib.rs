@@ -57,6 +57,12 @@ pub struct Bar {
     pub close: f64,
     /// 基础资产成交量（例如 BTC 数量）。
     pub volume: f64,
+    /// 计价资产成交额（USDT）；`0.0` 表示逐 K 线成交额缺失。
+    #[serde(default)]
+    pub quote_volume: f64,
+    /// 主动买入的计价资产成交额（USDT）；`0.0` 表示缺失。
+    #[serde(default)]
+    pub taker_buy_quote_volume: f64,
 }
 
 impl Bar {
@@ -133,6 +139,10 @@ pub struct SymbolFeatures {
     pub candles_1h: Vec<Bar>,
     /// 4 小时已收盘 K 线，按时间升序。
     pub candles_4h: Vec<Bar>,
+    #[serde(default)]
+    pub candles_15m: Vec<Bar>,
+    #[serde(default)]
+    pub candles_30m: Vec<Bar>,
     /// 1 天已收盘 K 线，按时间升序。
     pub candles_1d: Vec<Bar>,
     /// 最近一次资金费结算费率，小数；`0.0001` = 1 bp。
@@ -161,6 +171,12 @@ pub struct SymbolFeatures {
     pub cross_section_rank: Option<f64>,
     /// 全市场截面 24h 收益 z-score；样本不足或标准差近零时为 None。
     pub cross_section_zscore: Option<f64>,
+    /// 标记价相对指数价的基差，bp（例如 `5.0` = 5 bp）。
+    #[serde(default)]
+    pub basis_bps: Option<f64>,
+    /// 溢价指数，bp（例如 `5.0` = 5 bp）；缺失为 None。
+    #[serde(default)]
+    pub premium_bps: Option<f64>,
 }
 
 impl SymbolFeatures {
@@ -878,6 +894,8 @@ mod tests {
             low: close - 1.0,
             close,
             volume: 10.0,
+            quote_volume: 0.0,
+            taker_buy_quote_volume: 0.0,
         }
     }
 
@@ -1053,7 +1071,7 @@ mod tests {
     #[test]
     fn bundled_model_manifest_matches_sdk_version() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../models/nq-qxqy/1.0.0/manifest.json");
+            .join("../models/nq-godkiller/1.0.0/manifest.json");
         let text = std::fs::read_to_string(&path).unwrap();
         let manifest: ModelManifest = serde_json::from_str(&text).unwrap();
         assert_eq!(manifest.sdk_version, SDK_VERSION);

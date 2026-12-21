@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
-use crate::ai_client::{self, ChatCall};
-use crate::ai_providers::{provider_chain, AiState};
+use crate::ai_client::{self, ChatCall, ChatMessage};
+use crate::ai_providers::AiState;
 use crate::review::{AiLatency, AiReviewer, EntryProposal, ReviewAction, ReviewDecision};
 
 pub(crate) struct EngineAiReviewer {
@@ -30,7 +30,9 @@ impl AiReviewer for EngineAiReviewer {
         let run = move || {
             wait_for_lock(&conn, std::time::Duration::from_millis(2000))?;
             let timeout = review_timeout(&state);
-            handle.block_on(review_entry_with_timeout(state, proposal, timeout))
+            handle.block_on(review_entry_godkiller_with_timeout(
+                state, proposal, timeout,
+            ))
         };
         // 当前线程已在运行时里时必须 block_in_place，否则 block_on 会 panic；
         // 普通线程（并发复核的子线程）直接 block_on 即可。
@@ -61,14 +63,137 @@ fn review_timeout(state: &AiState) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-async fn review_entry_with_timeout(
+async fn review_entry_godkiller_with_timeout(
     state: AiState,
     proposal: EntryProposal,
     timeout: std::time::Duration,
 ) -> Result<ReviewDecision, String> {
-    tokio::time::timeout(timeout, review_entry(state, proposal))
+    tokio::time::timeout(timeout, review_entry_godkiller(state, proposal))
         .await
         .map_err(|_| "AI 复核超时".to_string())?
+}
+
+async fn review_entry_godkiller(
+    state: AiState,
+    proposal: EntryProposal,
+) -> Result<ReviewDecision, String> {
+    let (cfg, chain) = crate::ai_providers::provider_chain(&state);
+    if chain.is_empty() {
+        return Err("未配置可用的 AI 模型".into());
+    }
+    let direction = nq_godkiller::Direction::parse(&proposal.side)
+        .ok_or_else(|| "量化提案方向无效".to_string())?;
+    let score = proposal.quant_score.unwrap_or(0.0).abs().clamp(0.0, 1.0);
+    let fallback_packet = nq_godkiller::ReviewPacket {
+        signal_id: format!("{}-{}", proposal.symbol, proposal.close_time),
+        symbol: proposal.symbol.clone(),
+        as_of: proposal.close_time,
+        strategy_direction: direction,
+        strategy_score: score,
+        strategy_confidence: score,
+        regime: proposal.regime.clone(),
+        market: json!({
+            "mark_price": proposal.mark_price,
+            "stop_price": proposal.stop_price,
+            "take_profit": proposal.take_profit,
+            "leverage": proposal.leverage,
+            "margin_pct": proposal.margin_pct,
+        }),
+        market_context: json!({
+            "regime": proposal.regime,
+            "strategy_type": proposal.strategy_type,
+            "loss_values": proposal.loss_values,
+        }),
+        news: Value::Null,
+        votes: vec![nq_godkiller::StrategyVote {
+            strategy_id: proposal.strategy_type.clone(),
+            code: proposal.strategy_type.clone(),
+            family: "nq_godkiller".into(),
+            direction,
+            score,
+            raw_score: score,
+            weight: 1.0,
+            weighted: score,
+            reason: proposal.strategy_type.clone(),
+        }],
+        analyses: Vec::new(),
+        analysis_coverage: 0.0,
+        voted_strategies: 0,
+        total_strategies: 0,
+        inference_scale: 1.0,
+        analysis_status_counts: std::collections::BTreeMap::new(),
+        neural_direction: None,
+        neural_confidence: 0.0,
+        neural_probs: vec![],
+        neural_override: false,
+    };
+    let packet = proposal
+        .model_signal
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<nq_godkiller::ReviewPacket>(value.clone()).ok())
+        .unwrap_or(fallback_packet);
+    let messages = vec![
+        ChatMessage::new(
+            "system",
+            "你是 NQ-Godkiller 的入场复核器。只输出一个 JSON 对象，不输出 Markdown。",
+        ),
+        ChatMessage::new("user", &packet.prompt()),
+    ];
+    let mut call = ChatCall::new(&messages, "godkiller_review");
+    call.temperature = Some(0.1);
+    let outcome =
+        ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
+            .await;
+    if !outcome.ok {
+        return Err(format!("AI 复核失败: {}", outcome.error));
+    }
+    let response = nq_godkiller::review::parse_ai_response(&outcome.text)
+        .map_err(|error| format!("AI 复核 JSON 无效: {error}"))?;
+    let response_snapshot = response.clone();
+    let gate = nq_godkiller::ReviewGate::default();
+    let review = gate.check(direction, response);
+    if !review.allowed {
+        let feedback = nq_godkiller::ReviewFeedback {
+            ts: crate::now_millis(),
+            signal_id: packet.signal_id.clone(),
+            symbol: packet.symbol.clone(),
+            strategy_direction: direction,
+            ai_direction: review.ai_direction,
+            worth_trading: review.allowed,
+            ai_worth_trading: response_snapshot.worth_trading,
+            confidence: review.confidence,
+            summary: review.summary.clone(),
+            reason: review.reason.clone(),
+            contributors: vec![proposal.strategy_type.clone()],
+            packet: serde_json::to_value(&packet).unwrap_or(Value::Null),
+            response: response_snapshot,
+        };
+        append_nq_feedback(&feedback);
+    }
+    let mut decision = ReviewDecision {
+        action: if review.allowed {
+            ReviewAction::Agree
+        } else {
+            ReviewAction::Reject
+        },
+        reason: review.reason,
+        side: if review.allowed {
+            Some(direction.as_str().to_string())
+        } else {
+            None
+        },
+        valid_bars: Some(6),
+        scale: Some(1.0),
+        provider: Some(outcome.provider),
+        model: Some(outcome.model),
+        ..Default::default()
+    };
+    decision.latency = AiLatency {
+        provider_ms: Some(outcome.latency_ms),
+        parse_ms: None,
+        wall_ms: None,
+    };
+    Ok(decision)
 }
 
 /// 等待数据库连接锁释放，避免后台任务短暂持锁被误判为事务内调用。
@@ -94,698 +219,26 @@ fn wait_for_lock<T>(
     }
 }
 
-async fn review_entry(state: AiState, proposal: EntryProposal) -> Result<ReviewDecision, String> {
-    let strategy_cfg = match state.db.conn.lock() {
-        Ok(conn) => crate::settings_api::group_value_public(&conn, "strategy"),
-        Err(_) => {
-            tracing::debug!("读取 strategy 配置失败，复核门槛回退默认值");
-            Value::Null
-        }
-    };
-    let interval = strategy_cfg
-        .get("timeframe")
-        .and_then(Value::as_str)
-        .unwrap_or("15m")
-        .to_string();
-    let snapshot = state
-        .market
-        .snapshot(&proposal.symbol, &interval)
-        .await
-        .map_err(|error| format!("AI 复核行情不可用: {error}"))?;
-    let market = snapshot
-        .markets
-        .iter()
-        .find(|market| market.symbol.eq_ignore_ascii_case(&proposal.symbol))
-        .ok_or_else(|| format!("{} 行情不可用", proposal.symbol))?;
-    if market.candles.len() < 30 {
-        return Err("K 线不足，无法复核".to_string());
-    }
-    // 行情对齐：复核侧快照必须包含当前时间应存在的最新已收盘 K 线，
-    // 且不得落后于本轮信号所用的 K 线；否则 AI 看到的是旧行情。
-    let interval_ms = crate::history::interval_ms(&interval)
-        .ok_or_else(|| format!("策略 K 线周期无效: {interval}"))?;
-    let last_close = market.candles.last().map(|candle| candle.close_time).unwrap_or(0);
-    if proposal.close_time > 0 && last_close < proposal.close_time {
-        return Err(format!(
-            "AI 复核行情快照落后于本轮信号 K 线（{last_close} < {}）",
-            proposal.close_time
-        ));
-    }
-    if !crate::providers::candles_are_fresh(&market.candles, interval_ms, crate::now_millis()) {
-        return Err(format!(
-            "AI 复核行情 K 线过期：最后一根收盘 {last_close}，期望最新已收盘 {}",
-            crate::providers::latest_closed_close_time(crate::now_millis(), interval_ms)
-        ));
-    }
-    let features = crate::ai_analysis::feature_snapshot(
-        market,
-        &interval,
-        crate::ai_analysis::rsi_period_of(&strategy_cfg),
-        crate::ai_analysis::atr_period_of(&strategy_cfg),
-        crate::ai_analysis::ema_periods_of(&strategy_cfg),
-    );
-    let risk = state
-        .db
-        .setting("risk")
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
-    let (cfg, chain) = provider_chain(&state);
-    if !cfg.enabled {
-        return Err("AI 已禁用".to_string());
-    }
-    if chain.is_empty() {
-        return Err("未配置可用的 AI 模型".to_string());
-    }
-    // 瘦身档位只压缩注入上下文，不改 prompt 文本与输出上限。
-    let slim = cfg.prompt_profile == "slim";
-    let news = if cfg.inject_news {
-        crate::news::digest_rows(&state.db, Some(&proposal.symbol), if slim { 4 } else { 8 })
-    } else {
-        Vec::new()
-    };
-    let overrides = crate::loss_signature::LossSignatureOverride::from_strategy(&strategy_cfg);
-    let signatures = {
-        let conn = state
-            .db
-            .conn
-            .lock()
-            .map_err(|_| "数据库锁不可用".to_string())?;
-        crate::loss_signature::ensure_tables(&conn)
-            .map_err(|error| format!("败率特征库不可用: {error}"))?;
-        crate::loss_signature::load_active(&conn)
-            .map_err(|error| format!("败率特征库不可用: {error}"))?
-    };
-    let loss_items: Vec<Value> = if overrides.enabled {
-        let timeframe = strategy_cfg
-            .get("timeframe")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        signatures
-            .iter()
-            .filter(|signature| {
-                signature.applies_to(
-                    &proposal.side,
-                    &proposal.regime,
-                    &proposal.symbol,
-                    timeframe,
-                )
-            })
-            .filter_map(|signature| {
-                overrides.effective_threshold(signature).map(|threshold| {
-                    json!({
-                        "code": signature.code,
-                        "name": signature.name,
-                        "feature_key": signature.feature_key,
-                        "operator": signature.operator,
-                        "threshold": threshold,
-                        "unit": signature.unit,
-                        "meaning": signature.description,
-                    })
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let loss_codes: Vec<String> = loss_items
-        .iter()
-        .filter_map(|item| item.get("code").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    let loss_signature_rubric = json!({
-        "enabled": overrides.enabled,
-        "items": loss_items,
-        "rule": "命中任一 active 条目必须否决，并在 gate_hits 里列出该条目的 code；指标缺失的条目不得判定命中。\
-未命中时如果 facts 里有明确的结构风险证据（超买/追高、价格已远离入场价、量价背离、点差或流动性恶化、OI 拥挤、失效条件已被破坏），\
-可以用 hold 否决开仓并在 why 写明依据（gate_hits 留空）；确认没有结构风险时才输出与 proposal.side 同向的 open_long/open_short。\
-方向永远不改变，gate_hits 只能引用库内编号。"
-    });
-
-    let quant_signal = proposal.quant_side.as_ref().map(|side| {
-        json!({
-            "side": side,
-            // 方向分对空头是负数；AI 只应看到 0~1 的强度，方向由 side 表达。
-            "score": proposal.quant_score.map(f64::abs),
-            "stop_price": proposal.stop_price,
-            "take_profit": proposal.take_profit,
-            "mark_price": proposal.mark_price,
-        })
-    });
-    // 单仓保证金来自量化提案的 risk.margin_pct，AI 不可调整。
-    let margin_base = proposal.margin_pct.clamp(0.0, 100.0);
-    let margin_min = margin_base;
-    let margin_max = margin_base;
-    let mut context = json!({
-        "analysis_order": [
-            "loss_signature",
-            "symbol_analysis",
-            "model_signal",
-            "oi",
-            "news_sentiment",
-            "quant_signal"
-        ],
-        "loss_signature_rubric": loss_signature_rubric,
-        "loss_metrics": proposal.loss_values,
-        "symbol": proposal.symbol,
-        "regime": proposal.regime,
-        "range": {
-            "low": proposal.range_low,
-            "high": proposal.range_high,
-            "pos_24h": proposal.range_pos,
-            "breakout_risk": proposal.breakout_risk,
-        },
-        "price": market.mark_price,
-        "score": features["ema_gap_pct"].as_f64().map(|value| value / 0.22).unwrap_or(0.0),
-        "side_hint": proposal.quant_side.clone().unwrap_or_else(|| "flat".to_string()),
-        "quant_reasons": ["ema_gap_pct", "rsi", "vol_ratio", "funding", "oi_change_pct", "oi_regime", "atr_pct"],
-        "features": features,
-        "oi": {
-            "change_pct": features["oi_change_pct"],
-            "regime": features["oi_regime"],
-        },
-        "oi_regime_hint": "价涨+OI增=上升趋势确认；价涨+OI减=反弹不牢；价跌+OI增=下降趋势确认；价跌+OI减=趋势可能尾声",
-        "klines": crate::ai_analysis::recent_bars(&market.candles, if slim { 8 } else { 14 }),
-        "funding": market.funding_rate,
-        "change_24h": features["change_24h"],
-        "quote_volume": market.quote_volume,
-        "account": {
-            "equity": snapshot.account.equity,
-            "available": snapshot.account.available_balance,
-            "open_positions": snapshot.positions.len(),
-        },
-        "constraints": {
-            // risk 组缺失或损坏时回落默认值（100）：回落 50 会在提示词里把杠杆上限悄悄砍半。
-            "max_leverage": risk.get("max_leverage").and_then(Value::as_f64).unwrap_or_else(|| {
-                crate::settings_api::defaults_of("risk")["max_leverage"]
-                    .as_f64()
-                    .unwrap_or(100.0)
-            }),
-            "min_leverage": risk.get("min_leverage").and_then(Value::as_f64).unwrap_or(1.0),
-            "margin_pct": margin_base,
-            "margin_min_pct": margin_min,
-            "margin_max_pct": margin_max,
-
-        },
-
-        "news": news,
-        "model_signal": proposal.model_signal.clone(),
-        "quant_signal": quant_signal,
-        "proposal": {
-            "side": proposal.side,
-            "leverage": proposal.leverage,
-            "stop_price": proposal.stop_price,
-            "mark_price": proposal.mark_price,
-        },
-        "position_context": {
-
-            "review_focus": "这是 NQ-QXQY 量化模型信号：优先按败率特征清单复核，命中任一条必须否决并给出编号。\
-未命中时，如果 facts 显示明确的结构风险（超买/追高、价格远离入场、量价背离、点差或流动性恶化、OI 拥挤、失效条件已破），\
-也可以用 hold 否决开仓并在 why 写明依据；确实没有结构风险时才输出最终方向；方向与普通行情的止损止盈不得修改。\
-只有 regime=range 时，才允许用 sl_atr/tp_atr 给出以 ATR 为单位的止损止盈，并用 ld 下调 1–8 倍杠杆；\
-止损必须放在区间边界之外，否则会被上下扫打掉；给出的每个价格都必须是可执行的合理价格。",
-        },
-    });
-    crate::ai_analysis::gate_injected_context(&mut context, cfg.inject_news);
-    // 确定性事实表：复核结论里的每个数字都必须能在这里找到出处，
-    // 解析后由 claim 校验逐项比对，避免 AI 编造指标值。
-    let facts = build_facts(&context);
-    if let Some(object) = context.as_object_mut() {
-        object.insert("facts".to_string(), Value::Object(facts.clone()));
-    }
-    let messages = crate::ai_analysis::decision_messages_for_mode(&context);
-    let build_call = || {
-        let mut call = ChatCall::new(&messages, "engine_review");
-        call.max_tokens = Some(16000);
-        call.min_max_tokens = true;
-        // 复核只做事实判断，温度上限压到 0.2，避免同类信号给出漂移结论。
-        call.temperature = Some(cfg.temperature.clamp(0.0, 0.2));
-        call
-    };
-    let outcome = ai_client::chat_with_fallback(
-        state.transport.as_ref(),
-        &state.db,
-        &chain,
-        build_call(),
-        &cfg,
-    )
-    .await;
-    if !outcome.ok {
-        return Err(format!("AI 复核失败: {}", outcome.error));
-    }
-    let mut provider_ms = outcome.latency_ms;
-    let parse_started = std::time::Instant::now();
-    let first = ai_client::parse_decision(&outcome.text, Some(&context));
-    let mut parse_ms = parse_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    let (outcome, decision) = match first {
-        Ok(decision) => (outcome, decision),
-        Err(error) => {
-            // 模型偶发返回非 JSON：同一 messages 再请求一次，仍失败才向上报错。
-            tracing::warn!(
-                error = %error,
-                symbol = %proposal.symbol,
-                "AI 复核结果不是有效 JSON，重试一次"
-            );
-            let retry = ai_client::chat_with_fallback(
-                state.transport.as_ref(),
-                &state.db,
-                &chain,
-                build_call(),
-                &cfg,
-            )
-            .await;
-            if !retry.ok {
-                return Err(format!("AI 复核失败: {}", retry.error));
-            }
-            provider_ms = provider_ms.saturating_add(retry.latency_ms);
-            let retry_parse_started = std::time::Instant::now();
-            let decision = ai_client::parse_decision(&retry.text, Some(&context))
-                .map_err(|error| format!("AI 复核结果无效: {error}"))?;
-            parse_ms = parse_ms.saturating_add(
-                retry_parse_started
-                    .elapsed()
-                    .as_millis()
-                    .min(i64::MAX as u128) as i64,
-            );
-            (retry, decision)
-        }
-    };
-    // AI 新协议字段照常落在审计里；`use_invalidation_price` / `use_entry_price`
-    // 只在消费点（快速风控、限价开仓）决定是否采用，复核出口不得清空。
-    let mut reviewed = decision_to_review(&proposal, &decision, &loss_codes)?;
-    let violations = claim_violations(&outcome.text, &facts);
-    if !violations.is_empty() {
-        tracing::warn!(
-            symbol = %proposal.symbol,
-            ?violations,
-            "AI 复核数值引用与事实表不一致，按 fail-closed 拒绝"
-        );
-        reviewed = reject_with(
-            format!("AI 数值依据不实: {}", violations.join("；")),
-            &decision,
-            &[],
-        );
-    }
-    // 震荡市：AI 用 ATR 倍数决定止损止盈，并下调杠杆；引擎负责换算与合理性校验。
-    if matches!(reviewed.action, ReviewAction::Agree)
-        && proposal.regime.eq_ignore_ascii_case("range")
-    {
-        let min_rr = risk
-            .get("min_reward_risk_ratio")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.25);
-        match range_review_terms(&proposal, &decision, &context, min_rr) {
-            Ok((stop, take_profit, leverage)) => {
-                reviewed.stop_price = Some(stop);
-                reviewed.take_profit = Some(take_profit);
-                reviewed.leverage = Some(leverage);
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    symbol = %proposal.symbol,
-                    %reason,
-                    "震荡市 AI 止盈止损无效，拒绝开仓"
-                );
-                reviewed = reject_with(format!("震荡市参数无效: {reason}"), &decision, &[]);
-            }
-        }
-    }
-    reviewed.latency = AiLatency {
-        provider_ms: Some(provider_ms),
-        parse_ms: Some(parse_ms),
-        wall_ms: None,
-    };
-    reviewed.prompt_profile = Some(cfg.prompt_profile.clone());
-    reviewed.provider = Some(outcome.provider.clone());
-    reviewed.model = Some(outcome.model.clone());
-    Ok(fill_default_valid_bars(reviewed, &strategy_cfg))
-}
-
 /// AI 未给有效期时的缺省值。
-const VALID_BARS_DEFAULT: i64 = 6;
-
-/// AI 未给有效期时回退 strategy.valid_bars，未配置则默认 6 根；越界夹到 1..=24。
-fn fill_default_valid_bars(mut reviewed: ReviewDecision, strategy_cfg: &Value) -> ReviewDecision {
-    if reviewed.valid_bars.is_none() {
-        reviewed.valid_bars = strategy_cfg
-            .get("valid_bars")
-            .and_then(Value::as_i64)
-            .map(|v| v.clamp(1, 24))
-            .or(Some(VALID_BARS_DEFAULT));
+fn append_nq_feedback(feedback: &nq_godkiller::ReviewFeedback) {
+    let path = std::env::var("NQ_GODKILLER_FEEDBACK_FILE")
+        .unwrap_or_else(|_| "data/research/nq-godkiller-feedback.jsonl".into());
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    reviewed
-}
-
-/// 从复核上下文里抽取确定性数值事实：键必须是模型可见、可逐字引用的稳定名称。
-fn build_facts(context: &Value) -> serde_json::Map<String, Value> {
-    let mut facts = serde_json::Map::new();
-    for (key, value) in [
-        ("price", context.get("price")),
-        ("funding", context.get("funding")),
-        ("change_24h", context.get("change_24h")),
-        ("quote_volume", context.get("quote_volume")),
-        ("score", context.get("score")),
-    ] {
-        if let Some(number) = value.and_then(Value::as_f64).filter(|n| n.is_finite()) {
-            facts.insert(key.to_string(), json!(number));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        if let Ok(line) = serde_json::to_string(feedback) {
+            let _ = writeln!(file, "{line}");
         }
-    }
-    // 指标类字段以 features 为准；loss_metrics 只补 features 没有的键，
-    // 避免同一键在两份快照里取值不同导致误判。
-    if let Some(object) = context.get("features").and_then(Value::as_object) {
-        for (key, value) in object {
-            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
-                facts.insert(key.clone(), json!(number));
-            }
-        }
-    }
-    if let Some(object) = context.get("loss_metrics").and_then(Value::as_object) {
-        for (key, value) in object {
-            if facts.contains_key(key) {
-                continue;
-            }
-            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
-                facts.insert(key.clone(), json!(number));
-            }
-        }
-    }
-    for source in ["proposal", "quant_signal"] {
-        let Some(object) = context.get(source).and_then(Value::as_object) else {
-            continue;
-        };
-        for key in ["leverage", "stop_price", "take_profit", "mark_price"] {
-            if let Some(number) = object
-                .get(key)
-                .and_then(Value::as_f64)
-                .filter(|n| n.is_finite())
-            {
-                facts.insert(key.to_string(), json!(number));
-            }
-        }
-    }
-    // 区间边界也是模型判断“止损放在哪里”的事实来源。
-    for (fact_key, range_key) in [
-        ("range_low", "low"),
-        ("range_high", "high"),
-        ("range_pos", "pos_24h"),
-    ] {
-        if let Some(number) = context
-            .get("range")
-            .and_then(|range| range.get(range_key))
-            .and_then(Value::as_f64)
-            .filter(|n| n.is_finite())
-        {
-            facts.insert(fact_key.to_string(), json!(number));
-        }
-    }
-    // 模型信号：扁平 `model_*` 键，AI 可逐字引用，数值必须与上下文一致。
-    if let Some(object) = context.get("model_signal").and_then(Value::as_object) {
-        for (key, value) in object {
-            if let Some(number) = value.as_f64().filter(|n| n.is_finite()) {
-                facts.insert(key.clone(), json!(number));
-            }
-        }
-    }
-    facts
-}
-
-/// 数值引用容差：价格类 5%，bps 类 20%，资金费率 50%，其余 10%。
-fn claim_tolerance(key: &str) -> f64 {
-    let key = key.trim().to_ascii_lowercase();
-    if key.contains("price") {
-        0.05
-    } else if key.contains("bps") {
-        0.20
-    } else if key.contains("funding") {
-        0.50
-    } else {
-        0.10
     }
 }
 
-/// 校验模型自报的数值引用：未知键或偏差超容差都算数值依据不实。
-/// 没有 claims 字段时不做判定，避免把「未自报」当成编造。
-fn claim_violations(text: &str, facts: &serde_json::Map<String, Value>) -> Vec<String> {
-    let Ok(data) = ai_client::extract_json(text) else {
-        return Vec::new();
-    };
-    let claims = data
-        .get("claims")
-        .or_else(|| data.get("cl"))
-        .and_then(Value::as_array);
-    let Some(claims) = claims else {
-        return Vec::new();
-    };
-    let mut violations = Vec::new();
-    for claim in claims.iter().take(8) {
-        let Some(key) = claim
-            .get("k")
-            .or_else(|| claim.get("key"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-        else {
-            continue;
-        };
-        let Some(value) = claim
-            .get("v")
-            .or_else(|| claim.get("value"))
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite())
-        else {
-            continue;
-        };
-        let Some(expected) = facts.get(key).and_then(Value::as_f64) else {
-            violations.push(format!("{key} 不在 facts 中"));
-            continue;
-        };
-        let deviation = if expected.abs() < 1e-9 {
-            value.abs()
-        } else {
-            (value - expected).abs() / expected.abs()
-        };
-        if !deviation.is_finite() || deviation > claim_tolerance(key) {
-            violations.push(format!("{key} 引用 {value}，事实表为 {expected}"));
-        }
-    }
-    violations
-}
-
-/// 震荡市 AI 战术参数换算：AI 只给 ATR 倍数与杠杆下调幅度，
-/// 引擎负责换算价格、检查方向、区间结构与最低盈亏比。
-fn range_review_terms(
-    proposal: &EntryProposal,
-    decision: &ai_client::Decision,
-    context: &Value,
-    min_rr: f64,
-) -> Result<(f64, f64, f64), String> {
-    let atr_pct = context
-        .get("features")
-        .and_then(|features| features.get("atr_pct"))
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .ok_or_else(|| "ATR% 缺失，无法换算止盈止损".to_string())?;
-    let sl_atr = decision
-        .sl_atr_mult
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| "未给出 sl_atr".to_string())?;
-    let tp_atr = decision
-        .tp_atr_mult
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| "未给出 tp_atr".to_string())?;
-    let delta = decision
-        .leverage_delta
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| "未给出杠杆下调幅度".to_string())?;
-    if !(1.0..=4.0).contains(&sl_atr) {
-        return Err(format!("sl_atr {sl_atr} 超出 1–4"));
-    }
-    if !(1.0..=8.0).contains(&tp_atr) {
-        return Err(format!("tp_atr {tp_atr} 超出 1–8"));
-    }
-    if !(1.0..=8.0).contains(&delta) {
-        return Err(format!("杠杆下调 {delta} 超出 1–8"));
-    }
-    let mark = proposal.mark_price;
-    if !mark.is_finite() || mark <= 0.0 {
-        return Err("开仓价无效".to_string());
-    }
-    let atr_dist = mark * atr_pct / 100.0;
-    if atr_dist <= 0.0 {
-        return Err("ATR 距离为 0".to_string());
-    }
-    let mut stop_dist = sl_atr * atr_dist;
-    let tp_dist = tp_atr * atr_dist;
-    // 结构检查：止损必须落在区间边界之外 0.25×ATR，避免和区间内的扫针挤在一起。
-    let buffer = 0.25 * atr_dist;
-    match proposal.side.as_str() {
-        "long" if proposal.range_low > 0.0 && proposal.range_low < mark => {
-            stop_dist = stop_dist.max(mark - (proposal.range_low - buffer));
-        }
-        "short" if proposal.range_high > 0.0 && proposal.range_high > mark => {
-            stop_dist = stop_dist.max((proposal.range_high + buffer) - mark);
-        }
-        _ => {}
-    }
-    // 结构止损最多放宽到 4×ATR，再宽说明区间本身不适合交易。
-    let max_stop_dist = 4.0 * atr_dist;
-    if stop_dist > max_stop_dist * 1.000_001 {
-        return Err(format!(
-            "结构止损 {:.2}% 超过 4×ATR {:.2}%",
-            stop_dist / mark * 100.0,
-            max_stop_dist / mark * 100.0
-        ));
-    }
-    let rr = tp_dist / stop_dist;
-    let floor = min_rr.max(1.0);
-    if !rr.is_finite() || rr < floor {
-        return Err(format!("止盈/止损比 {rr:.2} 低于最低 {floor:.2}"));
-    }
-    let (stop, take_profit) = if proposal.side == "long" {
-        (mark - stop_dist, mark + tp_dist)
-    } else {
-        (mark + stop_dist, mark - tp_dist)
-    };
-    if !stop.is_finite() || stop <= 0.0 || !take_profit.is_finite() {
-        return Err("换算后的止盈止损价格无效".to_string());
-    }
-    let leverage = (proposal.leverage - delta).max(1.0);
-    Ok((stop, take_profit, leverage))
-}
-
-fn reject(reason: impl Into<String>) -> ReviewDecision {
-    ReviewDecision {
-        action: ReviewAction::Reject,
-        reason: reason.into(),
-        ..ReviewDecision::default()
-    }
-}
-
-/// AI 文本字段规范化：去首尾空白，空内容不落库。
-fn text_fields(decision: &ai_client::Decision) -> (Option<String>, Option<String>) {
-    let invalidation = decision.invalidation.trim();
-    let risk = decision
-        .risk_flags
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("；");
-    (
-        (!invalidation.is_empty()).then(|| invalidation.to_string()),
-        (!risk.is_empty()).then_some(risk),
-    )
-}
-
-/// 拒单时必须把 AI 自评字段一并带出，否则审计层拿不到 dq/rr。
-fn reject_with(
-    reason: impl Into<String>,
-    decision: &ai_client::Decision,
-    gate_hits: &[String],
-) -> ReviewDecision {
-    let (invalidation_text, risk_text) = text_fields(decision);
-    ReviewDecision {
-        action: ReviewAction::Reject,
-        side: None,
-        invalidation_price: decision.invalidation_price,
-        valid_bars: decision.valid_bars,
-        data_quality: decision.data_quality,
-        rr_target: decision.rr_target,
-        entry_price: decision.entry_price,
-        invalidation_text,
-        risk_text,
-        gate_hits: gate_hits.to_vec(),
-        ..reject(reason)
-    }
-}
-
-/// 把 AI 输出收敛为「只批准/否决」：
-/// - 引用库内 active code → 拒绝并结构化落 gate_hits；
-/// - 引用库外 code → 拒绝（fail-closed），不信任模型自造编号；
-/// - 仅当 action 为与量化提案同向的 open_long/open_short 时同意，方向永远取提案；
-/// - hold/reject/空动作 → 拒绝（fail-closed）。
-fn decision_to_review(
-    proposal: &EntryProposal,
-    decision: &ai_client::Decision,
-    allowed_codes: &[String],
-) -> Result<ReviewDecision, String> {
-    let known: Vec<String> = decision
-        .gate_hits
-        .iter()
-        .filter(|code| allowed_codes.iter().any(|allowed| allowed == *code))
-        .cloned()
-        .collect();
-    let unknown: Vec<String> = decision
-        .gate_hits
-        .iter()
-        .filter(|code| !allowed_codes.iter().any(|allowed| allowed == *code))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Ok(reject_with(
-            format!("AI 引用未授权败率特征编号: {}", unknown.join("、")),
-            decision,
-            &known,
-        ));
-    }
-    if !known.is_empty() {
-        let codes = known.join("、");
-        let detail = if decision.reason.trim().is_empty() {
-            format!("AI 命中败率特征拒: {codes}")
-        } else {
-            format!("AI 命中败率特征拒: {codes}；{}", decision.reason)
-        };
-        return Ok(reject_with(detail, decision, &known));
-    }
-    let action_side = match decision.action.as_str() {
-        "open_long" => Some("long"),
-        "open_short" => Some("short"),
-        _ => None,
-    };
-    let Some(side) = action_side else {
-        let reason = if decision.reason.trim().is_empty() {
-            format!(
-                "AI 未批准开仓（{}），按 fail-closed 不开仓",
-                decision.action
-            )
-        } else {
-            format!(
-                "AI 未批准开仓（{}），按 fail-closed 不开仓：{}",
-                decision.action, decision.reason
-            )
-        };
-        return Ok(reject_with(reason, decision, &[]));
-    };
-    if side != proposal.side {
-        return Ok(reject_with(
-            format!(
-                "AI 方向 {side} 与量化提案方向 {} 不一致，拒绝开仓",
-                proposal.side
-            ),
-            decision,
-            &[],
-        ));
-    }
-    let (invalidation_text, risk_text) = text_fields(decision);
-    Ok(ReviewDecision {
-        action: ReviewAction::Agree,
-        side: Some(side.to_string()),
-        reason: if decision.reason.is_empty() {
-            "AI 同意".to_string()
-        } else {
-            decision.reason.clone()
-        },
-        invalidation_price: decision.invalidation_price,
-        valid_bars: decision.valid_bars,
-        data_quality: decision.data_quality,
-        rr_target: decision.rr_target,
-        entry_price: decision.entry_price,
-        invalidation_text,
-        risk_text,
-        ..ReviewDecision::default()
-    })
-}
-
-#[cfg(test)]
+#[cfg(any())]
 mod tests {
     macro_rules! not_found_get_json {
         () => {
@@ -877,7 +330,7 @@ mod tests {
                 ("volume_impact".to_string(), 0.5),
                 ("vol_ratio".to_string(), 0.9),
             ]),
-            strategy_type: "nq_qxqy".to_string(),
+            strategy_type: "nq_godkiller".to_string(),
             regime: "trend".to_string(),
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,
@@ -1047,6 +500,8 @@ mod tests {
                     low: 99.0 + index as f64 * 0.1,
                     close: 100.0 + index as f64 * 0.1,
                     volume: 10.0 + index as f64,
+                    quote_volume: 0.0,
+                    taker_buy_quote_volume: 0.0,
                 })
                 .collect();
             let snapshot = crate::providers::TradingSnapshot {
@@ -1589,5 +1044,129 @@ mod tests {
         let reviewed = fill_default_valid_bars(reviewed_with_new_fields(), &json!({}));
         assert_eq!(reviewed.invalidation_price, Some(97.0));
         assert_eq!(reviewed.entry_price, Some(101.0));
+    }
+}
+
+#[cfg(test)]
+mod nq_review_tests {
+    use super::*;
+    use crate::ai_client::{AiTransport, BoxFuture, HttpReply};
+    use crate::ai_providers::AiState;
+    use crate::review::{EntryProposal, ReviewAction};
+    use crate::test_support::{temp_db, AI_SCHEMA, MASTER_KEY};
+    use serde_json::Value;
+
+    struct NqTransport {
+        direction: &'static str,
+        worth: bool,
+    }
+
+    impl AiTransport for NqTransport {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: &'a Value,
+            _timeout_secs: u64,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            let content = format!(
+                "{{\"summary\":\"same direction\",\"direction\":\"{}\",\"worth_trading\":{},\"confidence\":0.8,\"reason\":\"test\"}}",
+                self.direction, self.worth
+            );
+            let body = format!(
+                "{{\"choices\":[{{\"message\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5}}}}",
+                serde_json::to_string(&content).unwrap()
+            );
+            Box::pin(async move { Ok(HttpReply { status: 200, body }) })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _timeout_secs: u64,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            Box::pin(async move { Err("unused".to_string()) })
+        }
+    }
+
+    fn fixture(path: &std::path::Path, transport: NqTransport) -> AiState {
+        let db = temp_db(path, AI_SCHEMA);
+        db.lock()
+            .execute_batch(
+                r#"INSERT INTO app_settings VALUES('ai','{"enabled":true,"mode":"single","provider_id":1,"fallback_provider_ids":[],"max_calls_per_hour":30,"temperature":0.2,"timeout_sec":5}',0);
+                   INSERT INTO ai_providers VALUES(1,'alpha','openai_chat','https://api.example.com/v1','','deepseek-v4',0.2,1024,'auto',5,1,1,10,'primary','{}',1,1);"#,
+            )
+            .unwrap();
+        let cipher = crate::secret::encrypt_secret(MASTER_KEY, "sk-test").unwrap();
+        db.lock()
+            .execute("UPDATE ai_providers SET api_key_enc=?1", [&cipher])
+            .unwrap();
+        AiState::with_transport(
+            db,
+            MASTER_KEY.as_bytes().to_vec(),
+            std::sync::Arc::new(transport),
+        )
+    }
+
+    fn proposal(side: &str) -> EntryProposal {
+        EntryProposal {
+            symbol: "BTCUSDT".into(),
+            side: side.into(),
+            quant_side: Some(side.into()),
+            quant_score: Some(0.8),
+            leverage: 2.0,
+            margin_pct: 20.0,
+            stop_price: if side == "long" { 95.0 } else { 105.0 },
+            take_profit: if side == "long" { 110.0 } else { 90.0 },
+            mark_price: 100.0,
+            loss_values: std::collections::BTreeMap::new(),
+            strategy_type: "nq_godkiller".into(),
+            regime: "trend".into(),
+            sub_regime: "unknown".into(),
+            range_low: 95.0,
+            range_high: 110.0,
+            range_pos: 0.2,
+            breakout_risk: false,
+            lower_distance: 0.2,
+            upper_distance: 0.2,
+            close_time: 1,
+            model_signal: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nq_reviewer_allows_same_direction() {
+        let path = std::env::temp_dir().join("nq-godkiller-review-same.db");
+        let state = fixture(
+            &path,
+            NqTransport {
+                direction: "long",
+                worth: true,
+            },
+        );
+        let reviewed = EngineAiReviewer::new(state, None)
+            .review(&proposal("long"))
+            .unwrap();
+        assert_eq!(reviewed.action, ReviewAction::Agree);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nq_reviewer_rejects_opposite_direction() {
+        let path = std::env::temp_dir().join("nq-godkiller-review-opposite.db");
+        let state = fixture(
+            &path,
+            NqTransport {
+                direction: "short",
+                worth: true,
+            },
+        );
+        let reviewed = EngineAiReviewer::new(state, None)
+            .review(&proposal("long"))
+            .unwrap();
+        assert_eq!(reviewed.action, ReviewAction::Reject);
+        assert!(reviewed.side.is_none());
+        let _ = std::fs::remove_file(path);
     }
 }

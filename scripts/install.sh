@@ -678,39 +678,6 @@ build_backend() {
   log OK "Rust 二进制已构建"
 }
 
-# 构建并安装当前基底信号模型 1.0.0；制品/后台新版本不经过这里。
-build_signal_model() {
-  local src="$ROOT/rust/models/nq-qxqy/1.0.0"
-  local dest="$ROOT/data/models/nq-qxqy/1.0.0"
-  if [ "$SKIP_BUILD" -eq 1 ]; then
-    if [ -x "$dest/nq-signal-model" ]; then
-      log OK "复用已安装的信号模型 1.0.0"
-    else
-      log WARN "--skip-build 且未找到 $dest/nq-signal-model；交易引擎会 fail-closed，需由制品或后台上传补装"
-    fi
-    return
-  fi
-  [ -f "$src/Cargo.toml" ] || die "缺少信号模型源码: $src"
-  log INFO "构建 NQ-QXQY 1.0.0 信号模型"
-  mkdir -p "$dest"
-  local args=(build --release --locked --manifest-path "$src/Cargo.toml" --target-dir "$src/target")
-  if [ "$OFFLINE" -eq 1 ]; then args+=(--offline); fi
-  if ! cargo "${args[@]}"; then
-    die "信号模型构建失败；确认 cargo >= 1.88 且依赖已缓存"
-  fi
-  install -m 755 "$src/target/release/nq-signal-model" "$dest/nq-signal-model"
-  cp "$src/manifest.json" "$dest/manifest.json"
-  # 统一模型的权重与声明式插件声明随 manifest 一起安装（manifest.weights 引用同目录的 weights.json）。
-  for extra in weights.json plugins.json; do
-    if [ -f "$src/$extra" ]; then cp "$src/$extra" "$dest/$extra"; fi
-  done
-  tar -czf "$dest/source.tar.gz" -C "$src" Cargo.toml Cargo.lock manifest.json src
-  if [ -n "$RUN_USER" ]; then
-    chown -R "$RUN_USER:$RUN_GROUP" "$dest" 2>/dev/null || true
-  fi
-  log OK "信号模型已安装: $dest/nq-signal-model"
-}
-
 # 安装 NQ-Exit 平仓模型 1.0.0 制品（纯 Rust 库编译进主服务，只需复制 manifest/weights/normalizer）。
 install_exit_model() {
   local src="$ROOT/rust/models/nq-exit/1.0.0/artifacts"
@@ -1299,7 +1266,6 @@ main() {
     ensure_node
   fi
   build_backend
-  build_signal_model
   install_exit_model
   build_frontend
   if [ "$SYSTEMD" -eq 1 ]; then

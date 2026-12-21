@@ -70,10 +70,12 @@ async fn approve(State(db): State<Db>, Json(body): Json<VersionIn>) -> Json<Valu
         return Json(json!({"ok": false, "error": format!("写 manifest 失败: {error}")}));
     }
     let manifest_json = std::fs::read_to_string(&manifest_path).unwrap_or(manifest_text);
-    let metrics_json = std::fs::read_to_string(dir.join("metrics.json")).unwrap_or_else(|_| "{}".into());
+    let metrics_json =
+        std::fs::read_to_string(dir.join("metrics.json")).unwrap_or_else(|_| "{}".into());
     let conn = db.lock();
-    let source_sha = crate::exit_model::registry::sha256_file(&dir.join(&verified.manifest.weights_file))
-        .unwrap_or_default();
+    let source_sha =
+        crate::exit_model::registry::sha256_file(&dir.join(&verified.manifest.weights_file))
+            .unwrap_or_default();
     let id = match crate::exit_model::governance::register_version(
         &conn,
         &body.version,
@@ -86,7 +88,9 @@ async fn approve(State(db): State<Db>, Json(body): Json<VersionIn>) -> Json<Valu
         Err(error) => return Json(json!({"ok": false, "error": error})),
     };
     match crate::exit_model::governance::activate_version(&conn, id, "manual_approval") {
-        Ok(()) => Json(json!({"ok": true, "version": body.version, "version_id": id, "activated": true})),
+        Ok(()) => {
+            Json(json!({"ok": true, "version": body.version, "version_id": id, "activated": true}))
+        }
         Err(error) => Json(json!({"ok": false, "error": error})),
     }
 }
@@ -98,7 +102,11 @@ struct RollbackIn {
 }
 
 async fn rollback(State(db): State<Db>, Json(body): Json<RollbackIn>) -> Json<Value> {
-    let reason = if body.reason.trim().is_empty() { "manual_rollback" } else { body.reason.trim() };
+    let reason = if body.reason.trim().is_empty() {
+        "manual_rollback"
+    } else {
+        body.reason.trim()
+    };
     let conn = db.lock();
     match crate::exit_model::governance::rollback_active(&conn, reason, "manual_rollback") {
         Ok(()) => Json(json!({"ok": true, "reason": reason})),

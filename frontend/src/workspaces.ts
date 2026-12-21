@@ -44,7 +44,6 @@ export const WORKSPACES: readonly Workspace[] = [
     ico: '▥',
     root: '/admin/trading',
     tabs: [
-      { path: '/admin/trading/signals', name: 'trading-signals', label: '信号审计' },
       { path: '/admin/trading/symbols', name: 'trading-symbols', label: '标的池' },
     ],
   },
@@ -55,8 +54,6 @@ export const WORKSPACES: readonly Workspace[] = [
     ico: '◇',
     root: '/admin/research',
     tabs: [
-      { path: '/admin/research/strategy-factors', name: 'research-strategy-factors', label: '策略与因子' },
-      { path: '/admin/research/backtest', name: 'research-backtest', label: 'NQ-BT 回测' },
       { path: '/admin/research/news', name: 'research-news', label: '资讯情绪' },
     ],
   },
@@ -68,7 +65,6 @@ export const WORKSPACES: readonly Workspace[] = [
     root: '/admin/ai',
     tabs: [
       { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
-      { path: '/admin/ai/signal-model', name: 'ai-signal-model', label: '信号模型' },
       { path: '/admin/ai/exit-model', name: 'ai-exit-model', label: '平仓模型' },
       { path: '/admin/ai/model-reasoning', name: 'ai-model-reasoning', label: '模型推理' },
       { path: '/admin/ai/model-evolution', name: 'ai-model-evolution', label: '模型进化' },

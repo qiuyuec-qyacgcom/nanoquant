@@ -69,6 +69,19 @@ pub struct AuditSignal {
     pub ai_side: String,
     /// 败率共同点门禁命中项（编号 + 实际值 + 阈值）。
     pub gate_hits: Value,
+    /// 方向概率 [p_up, p_down, p_flat]（Kronos/统一信号）。
+    pub p_up: f64,
+    pub p_down: f64,
+    pub p_flat: f64,
+    /// 预期收益（比例，非 bp）。
+    pub expected_return: f64,
+    /// 收益分位（比例）。
+    pub return_q10: f64,
+    pub return_q50: f64,
+    pub return_q90: f64,
+    /// 预测路径摘要（JSON/文本）与输入哈希。
+    pub prediction_path: String,
+    pub inputs_hash: String,
 }
 
 impl AuditSignal {
@@ -104,6 +117,15 @@ impl AuditSignal {
             regime_metrics: Value::Null,
             ai_side: String::new(),
             gate_hits: Value::Null,
+            p_up: 0.0,
+            p_down: 0.0,
+            p_flat: 0.0,
+            expected_return: 0.0,
+            return_q10: 0.0,
+            return_q50: 0.0,
+            return_q90: 0.0,
+            prediction_path: String::new(),
+            inputs_hash: String::new(),
         }
     }
 
@@ -140,11 +162,6 @@ impl AuditSignal {
 
     pub fn with_stage(mut self, stage: &str) -> Self {
         self.stage = stage.to_string();
-        self
-    }
-
-    pub fn with_strategy_type(mut self, strategy_type: &str) -> Self {
-        self.strategy_type = strategy_type.to_string();
         self
     }
 
@@ -428,6 +445,8 @@ pub fn record(
     let time_columns = crate::db::column_exists(tx, "signals", "source_ts")
         && crate::db::column_exists(tx, "signals", "received_at")
         && crate::db::column_exists(tx, "signals", "available_at");
+    let prediction_columns = crate::db::column_exists(tx, "signals", "p_up")
+        && crate::db::column_exists(tx, "signals", "inputs_hash");
     let now_ms = crate::now_millis();
     let mut affected = 0usize;
     for row in rows {
@@ -574,6 +593,40 @@ pub fn record(
                 ],
             )
             .map_err(|error| format!("写入信号审计失败: {error}"))?;
+        }
+        let prediction_has_value = !row.inputs_hash.is_empty()
+            || !row.prediction_path.is_empty()
+            || row.p_up != 0.0
+            || row.p_down != 0.0
+            || row.p_flat != 0.0
+            || row.expected_return != 0.0
+            || row.return_q10 != 0.0
+            || row.return_q50 != 0.0
+            || row.return_q90 != 0.0;
+        if prediction_columns && (mergeable.is_none() || prediction_has_value) {
+            let id = if let Some((id, _)) = mergeable.as_ref() {
+                *id
+            } else {
+                tx.last_insert_rowid()
+            };
+            tx.execute(
+                "UPDATE signals SET p_up=?1,p_down=?2,p_flat=?3,expected_return=?4, \
+                 return_q10=?5,return_q50=?6,return_q90=?7,prediction_path=?8,inputs_hash=?9 \
+                 WHERE id=?10",
+                rusqlite::params![
+                    row.p_up,
+                    row.p_down,
+                    row.p_flat,
+                    row.expected_return,
+                    row.return_q10,
+                    row.return_q50,
+                    row.return_q90,
+                    row.prediction_path,
+                    row.inputs_hash,
+                    id,
+                ],
+            )
+            .map_err(|error| format!("写入信号方向审计字段失败: {error}"))?;
         }
         if time_columns {
             let id = if let Some((id, _)) = mergeable {

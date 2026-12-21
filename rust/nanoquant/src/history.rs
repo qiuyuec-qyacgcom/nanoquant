@@ -1,11 +1,5 @@
 //! 历史行情辅助：周期换算与资金费点。
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct FundingPoint {
-    pub ts: i64,
-    pub rate: f64,
-}
-
 pub fn interval_ms(interval: &str) -> Option<i64> {
     Some(match interval {
         "1m" => 60_000,

@@ -528,7 +528,7 @@ mod tests {
                 ("volume_impact".to_string(), 0.5),
                 ("vol_ratio".to_string(), 0.9),
             ]),
-            strategy_type: "nq_qxqy".to_string(),
+            strategy_type: "nq_godkiller".to_string(),
             regime: "range".to_string(),
             sub_regime: "volatile_range".to_string(),
             range_low: 95.0,

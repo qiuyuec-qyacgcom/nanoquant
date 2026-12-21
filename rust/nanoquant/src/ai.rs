@@ -102,7 +102,11 @@ fn classify_error(error: &str) -> &'static str {
         "输出截断"
     } else if lower.contains("429") || lower.contains("rate limit") || error.contains("限流") {
         "限流"
-    } else if lower.contains("json") || lower.contains("parse") || error.contains("解析") || error.contains("无效") {
+    } else if lower.contains("json")
+        || lower.contains("parse")
+        || error.contains("解析")
+        || error.contains("无效")
+    {
         "响应解析失败"
     } else if lower.contains("401")
         || lower.contains("403")
@@ -279,9 +283,7 @@ async fn usage(State(db): State<Db>) -> Json<Value> {
         }
         if !ok {
             failed_30d += 1;
-            *errors
-                .entry(classify_error(error).to_string())
-                .or_insert(0) += 1;
+            *errors.entry(classify_error(error).to_string()).or_insert(0) += 1;
             if *ts >= since_24h {
                 failed_24h += 1;
             }
@@ -486,7 +488,10 @@ mod tests {
     #[test]
     fn classify_error_maps_common_failures() {
         assert_eq!(classify_error("AI 复核超时"), "超时");
-        assert_eq!(classify_error("输出被 max_tokens=1200 截断 (finish_reason=length)"), "输出截断");
+        assert_eq!(
+            classify_error("输出被 max_tokens=1200 截断 (finish_reason=length)"),
+            "输出截断"
+        );
         assert_eq!(classify_error("HTTP 429 rate limit"), "限流");
         assert_eq!(classify_error("JSON 解析失败"), "响应解析失败");
         assert_eq!(classify_error("error sending request for url"), "网络错误");

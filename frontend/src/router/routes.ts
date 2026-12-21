@@ -41,8 +41,7 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('../layouts/WorkspaceLayout.vue'),
         meta: { workspace: 'trading' },
         children: [
-          { path: '', redirect: '/admin/trading/signals' },
-          { path: 'signals', name: 'trading-signals', component: () => import('../views/SignalAuditView.vue') },
+          { path: '', redirect: '/admin/trading/symbols' },
           { path: 'symbols', name: 'trading-symbols', component: () => import('../views/SymbolsView.vue') },
         ],
       },
@@ -51,12 +50,8 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('../layouts/WorkspaceLayout.vue'),
         meta: { workspace: 'research' },
         children: [
-          { path: '', redirect: '/admin/research/strategy-factors' },
-          { path: 'strategy-factors', name: 'research-strategy-factors', component: () => import('../views/StrategyFactorView.vue') },
           // 旧「全局策略」地址兼容到新的策略与因子页。
-          { path: 'strategies', redirect: legacy('/admin/research/strategy-factors') },
-          { path: 'backtest', name: 'research-backtest', component: () => import('../views/BacktestView.vue') },
-          { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
+              { path: 'news', name: 'research-news', component: () => import('../views/NewsView.vue') },
         ],
       },
       {
@@ -69,10 +64,7 @@ export const routes: RouteRecordRaw[] = [
           // 运行模型页已移除；旧书签回到 AI 供应商，保留 query/hash。
           { path: 'runtime', redirect: legacy('/admin/ai/models') },
 
-          { path: 'signal-model', name: 'ai-signal-model', component: () => import('../views/SignalModelView.vue') },
           { path: 'exit-model', name: 'ai-exit-model', component: () => import('../views/ExitModelView.vue') },
-          { path: 'model-reasoning', name: 'ai-model-reasoning', component: () => import('../views/ModelReasoningView.vue') },
-          { path: 'model-evolution', name: 'ai-model-evolution', component: () => import('../views/ModelEvolutionView.vue') },
           { path: 'shadow', name: 'ai-shadow', component: () => import('../views/ShadowView.vue') },
           { path: 'loss-signatures', name: 'ai-loss-signatures', component: () => import('../views/LossSignatureView.vue') },
         ],
@@ -93,10 +85,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'dashboard', redirect: legacy('/admin/overview/dashboard') },
       { path: 'system', redirect: legacy('/admin/overview/system') },
       { path: 'onboarding', redirect: legacy('/admin/overview/onboarding') },
-      { path: 'signals', redirect: legacy('/admin/trading/signals') },
       { path: 'symbols', redirect: legacy('/admin/trading/symbols') },
-      { path: 'strategies', redirect: legacy('/admin/research/strategy-factors') },
-{ path: 'backtest', redirect: legacy('/admin/research/backtest') },
 
       { path: 'news', redirect: legacy('/admin/research/news') },
 

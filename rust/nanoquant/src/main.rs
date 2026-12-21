@@ -33,7 +33,6 @@ mod api_error;
 mod app_state;
 mod archive;
 mod auth;
-mod backtest;
 
 mod backup;
 mod book_stream;
@@ -43,10 +42,8 @@ mod config;
 mod cycle;
 mod cycle_timing;
 mod db;
-mod crowding;
 mod engine;
 mod engine_actions;
-pub use nanoquant_signals::entry_strategies;
 mod events;
 
 mod evolution_api;
@@ -64,22 +61,19 @@ mod funding;
 mod history;
 mod indicators;
 mod insight;
-mod interpreter_refs;
 
 mod kline_stream;
-mod live;
 mod liquidation_risk;
+mod live;
 mod loss_signature;
 mod loss_signature_api;
 mod manage;
 mod market_context;
 mod market_store;
 mod market_stream;
-mod net_edge;
 
 mod news;
 mod oi_regime;
-mod ops_tools;
 mod param_registry;
 mod performance;
 mod protection_api;
@@ -96,19 +90,14 @@ mod rl_exec;
 mod runtime;
 mod scan;
 mod schema;
-mod score_calibration;
 mod secret;
 mod settings_api;
-mod shadow_backtest;
 mod sign;
 mod signal_audit;
 mod signal_model;
-mod signal_model_api;
 
 mod user_stream;
 
-mod strategy_eval;
-mod strategy_scoreboard;
 mod submit;
 mod symbol_scan;
 mod symbol_speed;
@@ -298,9 +287,8 @@ async fn main() {
     let cycle_signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let cycle_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let runtime_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let review_cache: runtime::ReviewCacheMap = std::sync::Arc::new(
-        std::sync::Mutex::new(std::collections::HashMap::new()),
-    );
+    let review_cache: runtime::ReviewCacheMap =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let engine_control = runtime::EngineControl::with_cycle(
         db_handle.clone().expect("runtime database is available"),
         master_key.clone(),
@@ -318,11 +306,6 @@ async fn main() {
         klines,
     };
     let database = state.db.clone();
-    if let Some(db) = database.as_ref() {
-        if let Err(error) = crate::signal_model::builtin::ensure_builtin_active(db, &data_dir) {
-            tracing::warn!(%error, "内置信号模型自动激活失败");
-        }
-    }
     let master_key = state
         .auth
         .security
@@ -418,7 +401,7 @@ async fn main() {
         ));
     }
 
-    // 独立调参任务已由 NQ-QXQY 模型版本迭代替代，不再定时改 strategy。
+    // 独立调参任务已由 NQ-Godkiller 模型版本迭代替代，不再定时改 strategy。
     if let Some(ai) = ai_state.clone() {
         // 可选定时复盘：默认关闭，开启后按间隔自动跑批量复盘；手动 /evolution/run 不受影响。
         tokio::spawn(crate::evolution_review::spawn_scheduler(
@@ -554,9 +537,7 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
     if let Some(database) = state.db.clone() {
         api = api.merge(symbols::routes().with_state(database.clone()));
 
-        api = api.merge(backtest::api::routes().with_state(database.clone()));
         api = api.merge(backup::routes().with_state(state.clone()));
-        api = api.merge(strategy_eval::routes().with_state(database.clone()));
 
         let ai_state = ai_providers::AiState::new(
             database.clone(),
@@ -605,12 +586,8 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         system::spawn_alert_task(system_state.clone());
         api = api.merge(system::routes().with_state(system_state));
         api = api.merge(settings_api::routes().with_state(database.clone()));
-        api = api.merge(signal_model_api::routes(
-            signal_model_api::SignalModelState::new(database.clone()),
-        ));
-        api = api.merge(shadow_backtest::routes().with_state(database.clone()));
         api = api.merge(loss_signature_api::routes().with_state(database.clone()));
-    api = api.merge(exit_model::api::routes().with_state(database.clone()));
+        api = api.merge(exit_model::api::routes().with_state(database.clone()));
         // 限流挂在 api 内层：外层 require_token 先跑，静态前端不经过这里。
         api = api.layer(axum::middleware::from_fn_with_state(
             database.clone(),

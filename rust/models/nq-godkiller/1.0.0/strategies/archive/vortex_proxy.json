@@ -1,0 +1,47 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "vortex_proxy",
+  "name": "Vortex Proxy",
+  "code": "VTX",
+  "family": "trend",
+  "version": 1,
+  "enabled": true,
+  "weight": 0.8,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "long_when": "ema(12) > ema(24) and atr_pct(14) > 0.01",
+  "short_when": "ema(12) < ema(24) and atr_pct(14) > 0.01",
+  "score": "clamp(abs(ema(12)-ema(24))/close*80,0,1)",
+  "edge_bps": null,
+  "filters": [
+    "spread_bps < 15",
+    "quote_volume > 3000000"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "https://www.investopedia.com/terms/m/momentum.asp",
+    "url": "https://www.investopedia.com/terms/m/momentum.asp",
+    "kind": "public_research"
+  },
+  "notes": "Second batch: public technical / flow / cross-sectional variants.",
+  "compact": "VTX:g2",
+  "tags": [
+    "vortex"
+  ]
+}

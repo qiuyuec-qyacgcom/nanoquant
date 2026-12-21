@@ -1,0 +1,47 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "trix_proxy",
+  "name": "TRIX Proxy",
+  "code": "TRIX",
+  "family": "trend",
+  "version": 1,
+  "enabled": true,
+  "weight": 0.8,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "long_when": "ema(12) > ema(24) and ema(24) > ema(48)",
+  "short_when": "ema(12) < ema(24) and ema(24) < ema(48)",
+  "score": "clamp(abs(ema(12)-ema(48))/close*80,0,1)",
+  "edge_bps": null,
+  "filters": [
+    "spread_bps < 15",
+    "quote_volume > 3000000"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "https://www.investopedia.com/terms/m/momentum.asp",
+    "url": "https://www.investopedia.com/terms/m/momentum.asp",
+    "kind": "public_research"
+  },
+  "notes": "Second batch: public technical / flow / cross-sectional variants.",
+  "compact": "TRIX:g2",
+  "tags": [
+    "trix"
+  ]
+}

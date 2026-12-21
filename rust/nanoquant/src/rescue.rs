@@ -201,7 +201,11 @@ pub(crate) fn loss_hedge_levels(
 
 /// 对冲腿方向：与主仓相反。
 fn opposite_side(side: &str) -> &'static str {
-    if side == "long" { "short" } else { "long" }
+    if side == "long" {
+        "short"
+    } else {
+        "long"
+    }
 }
 
 /// 对冲腿开仓提案：方向、数量与自身 TP/SL。

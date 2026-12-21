@@ -79,9 +79,7 @@ impl ExitModelRuntime {
     }
 
     pub fn infer(&self, seq_raw: &[f32], ctx_raw: &[f32]) -> Result<ModelOutput, String> {
-        if seq_raw.len() != features::SEQ_LEN * features::FEATURE_CHANNELS
-            || ctx_raw.len() != 36
-        {
+        if seq_raw.len() != features::SEQ_LEN * features::FEATURE_CHANNELS || ctx_raw.len() != 36 {
             return Err("exit model input shape mismatch".into());
         }
         let mut seq = seq_raw.to_vec();
@@ -176,7 +174,9 @@ pub fn bars_from_candles(candles: &[CandleSnapshot]) -> Vec<Bar> {
         .collect()
 }
 
-pub fn btc_map_from_snapshot(markets: &[MarketSnapshot]) -> std::collections::HashMap<i64, (f64, f64)> {
+pub fn btc_map_from_snapshot(
+    markets: &[MarketSnapshot],
+) -> std::collections::HashMap<i64, (f64, f64)> {
     markets
         .iter()
         .find(|m| m.symbol == "BTCUSDT")
@@ -219,7 +219,11 @@ pub fn position_features_with_enrich(
             .collect();
         features::raw_sequence_with_enrich(&bars, Some(btc), Some(&enrich_map))?
     };
-    let side_sign = if position.side == "long" { 1.0f64 } else { -1.0f64 };
+    let side_sign = if position.side == "long" {
+        1.0f64
+    } else {
+        -1.0f64
+    };
     let entry = position.entry_price.max(1e-9);
     let mark = position.mark_price.max(1e-9);
     let pnl_pct = side_sign * (mark / entry - 1.0) * 100.0;
@@ -231,7 +235,11 @@ pub fn position_features_with_enrich(
     let r_multiple = side_sign * (mark / entry - 1.0) / risk_pct.max(1e-4);
     let peak_r = side_sign * (position.peak_price / entry - 1.0) / risk_pct.max(1e-4);
     let giveback_r = (peak_r - r_multiple).max(0.0);
-    let ts = snapshot.candles.last().map(|c| c.close_time).unwrap_or(snapshot.timestamp);
+    let ts = snapshot
+        .candles
+        .last()
+        .map(|c| c.close_time)
+        .unwrap_or(snapshot.timestamp);
     let hour = ((ts / 3_600_000) % 24) as f64;
     let weekday = ((ts / 86_400_000 + 4) % 7) as f64;
     let values = ContextValues {

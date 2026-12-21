@@ -13,7 +13,11 @@ pub struct ExitThresholds {
 
 impl Default for ExitThresholds {
     fn default() -> Self {
-        Self { hold: 0.5, reduce: 0.5, reduce_fraction: 0.5 }
+        Self {
+            hold: 0.5,
+            reduce: 0.5,
+            reduce_fraction: 0.5,
+        }
     }
 }
 
@@ -93,7 +97,11 @@ impl ExitRegistry {
         }
         let weights_text = std::fs::read_to_string(&weights_path)
             .map_err(|error| format!("读取权重失败 {}: {error}", weights_path.display()))?;
-        Ok(VerifiedExitModel { manifest, weights_text, dir })
+        Ok(VerifiedExitModel {
+            manifest,
+            weights_text,
+            dir,
+        })
     }
 }
 

@@ -16,8 +16,8 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::market_context::{normalize_env, wait_backoff};
 use crate::db::{current_mode, enabled_symbols, Db};
+use crate::market_context::{normalize_env, wait_backoff};
 use crate::providers::{BinanceProvider, CandleSnapshot, ExchangeTicker};
 
 /// 币安 U 本位永续合并流地址（模拟盘=测试网，实盘=主网）。
@@ -82,7 +82,6 @@ fn kline_map() -> &'static RwLock<HashMap<(String, String), KlineSeries>> {
     MAP.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-
 fn stream_url(env: &str) -> &'static str {
     STREAM_HOSTS
         .iter()
@@ -99,8 +98,6 @@ fn next_backoff(current: Duration) -> Duration {
 fn read_data(db: &Db) -> Value {
     db.setting("data").ok().flatten().unwrap_or(Value::Null)
 }
-
-
 
 fn configured_intervals(db: &Db) -> Vec<String> {
     let timeframe = db
@@ -251,7 +248,10 @@ pub fn cached_candles_with_live(
     let map = kline_map().read().ok()?;
     let series = map.get(&(symbol.to_uppercase(), interval.to_string()))?;
     if let Some(live) = &series.live {
-        if bars.last().is_none_or(|last| live.close_time > last.close_time) {
+        if bars
+            .last()
+            .is_none_or(|last| live.close_time > last.close_time)
+        {
             bars.push(live.clone());
             if bars.len() > limit {
                 bars.remove(0);
@@ -264,12 +264,15 @@ pub fn cached_candles_with_live(
 fn stream_symbols(db: &Db) -> Vec<String> {
     let mut symbols = enabled_symbols(db);
     if let Ok(conn) = db.conn.lock() {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT symbol FROM positions WHERE status='open' AND qty>0",
-        ) {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT DISTINCT symbol FROM positions WHERE status='open' AND qty>0")
+        {
             if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
                 for symbol in rows.filter_map(Result::ok) {
-                    if !symbols.iter().any(|existing| existing.eq_ignore_ascii_case(&symbol)) {
+                    if !symbols
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&symbol))
+                    {
                         symbols.push(symbol);
                     }
                 }
@@ -299,12 +302,18 @@ fn store_kline(bar: &crate::kline_stream::KlineBar) {
         low: bar.l,
         close: bar.c,
         volume: bar.v,
+        quote_volume: bar.q,
+        taker_buy_quote_volume: bar.tbq,
     };
     if !candle.open.is_finite()
         || !candle.high.is_finite()
         || !candle.low.is_finite()
         || !candle.close.is_finite()
         || !candle.volume.is_finite()
+        || !candle.quote_volume.is_finite()
+        || !candle.taker_buy_quote_volume.is_finite()
+        || candle.quote_volume < 0.0
+        || candle.taker_buy_quote_volume < 0.0
         || candle.close <= 0.0
     {
         return;
@@ -541,7 +550,6 @@ async fn seed_klines(db: &Db, symbols: &[String], intervals: &[String]) {
     }
 }
 
-
 /// 启动引擎行情 WS：markPrice + 全市场 ticker + 多周期 K 线。
 pub async fn run_task(db: Db, mut stop: watch::Receiver<bool>) {
     let mut backoff = Duration::from_secs(1);
@@ -677,6 +685,8 @@ mod tests {
             l: 90.0,
             c: 105.0,
             v: 1.0,
+            q: 105.0,
+            tbq: 55.0,
             closed: true,
             next_close_at: close_time + 1,
             event_time: 0,
@@ -745,6 +755,8 @@ mod tests {
             l: 90.0,
             c: 105.0,
             v: 1.0,
+            q: 105.0,
+            tbq: 55.0,
             closed: true,
             next_close_at: close_time + 1,
             event_time: 0,

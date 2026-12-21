@@ -202,16 +202,8 @@ mod tests {
             [],
         )
         .unwrap();
-        let mut rec = ExitDecisionRecord::new(
-            "dec-1",
-            1000,
-            "demo",
-            1,
-            "BTCUSDT",
-            "long",
-            "1.0.0",
-            "hash",
-        );
+        let mut rec =
+            ExitDecisionRecord::new("dec-1", 1000, "demo", 1, "BTCUSDT", "long", "1.0.0", "hash");
         rec.action = "reduce".into();
         rec.reduce_fraction = 0.5;
         let id = insert_decision(&conn, &rec).unwrap();

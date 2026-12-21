@@ -33,8 +33,6 @@ const visibleAppEvents = computed(() =>
 const equity = ref<EquityPoint[]>([])
 const trades = ref<any[]>([])
 const signals = ref<any[]>([])
-const modelStatus = ref<any>(null)
-const modelStats = ref<any[]>([])
 const usage = ref<any>(null)
 const stages = ref<any>(null)
 const halfAiRaw = ref<any>(null)
@@ -346,7 +344,7 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs, ms, mstat] = await Promise.allSettled([
+  const [eq, tr, sg, us, , ex, pr, od, hs] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
@@ -356,9 +354,6 @@ async function load() {
     http.get('/engine/protection'),
     http.get('/engine/orders?limit=30'),
     http.get('/engine/stats'),
-
-    http.get('/signal-model/status'),
-    http.get('/signal-model/stats'),
   ])
   if (eq.status === 'fulfilled') equity.value = eq.value.items
   if (tr.status === 'fulfilled') trades.value = tr.value.items
@@ -369,8 +364,6 @@ async function load() {
   if (od.status === 'fulfilled') orders.value = od.value.items || []
   if (hs.status === 'fulfilled') halfAiRaw.value = hs.value
 
-  if (ms.status === 'fulfilled') modelStatus.value = ms.value
-  if (mstat.status === 'fulfilled') modelStats.value = mstat.value.versions || []
   initialLoading.value = false
 }
 
@@ -456,11 +449,6 @@ useSilentRefresh(load, 3000)
         <div class="kpi-label">AI 用量 (30 天)</div>
         <div class="kpi-value">{{ usage?.total_30d?.calls ?? 0 }} <span class="muted" style="font-size: 14px">次</span></div>
         <div class="kpi-foot">近 24h {{ usage?.total_30d?.calls_24h ?? 0 }} 次 · 只统计调用次数</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">信号模型</div>
-        <div class="kpi-value mono">{{ modelStatus?.active?.version || '未激活' }}</div>
-        <div class="kpi-foot">{{ modelStatus?.active ? 'active · ' + (modelStatus.active.model_name || 'nq-qxqy') : '等待构建/激活' }} · {{ modelStats.length }} 个版本有平仓记录</div>
       </div>
     </div>
 

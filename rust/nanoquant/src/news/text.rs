@@ -172,7 +172,10 @@ mod tests {
 
     #[test]
     fn sanitize_removes_replacement_chars_and_controls() {
-        assert_eq!(sanitize_text("铜、\u{FFFD}\u{FFFD}\u{FFFD}特币"), "铜、特币");
+        assert_eq!(
+            sanitize_text("铜、\u{FFFD}\u{FFFD}\u{FFFD}特币"),
+            "铜、特币"
+        );
         assert_eq!(sanitize_text("a\u{0000}b\u{001f}c\nok"), "abc\nok");
         assert_eq!(sanitize_text("正常文本"), "正常文本");
     }

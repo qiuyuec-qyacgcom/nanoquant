@@ -17,8 +17,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::market_context::{normalize_env, wait_backoff};
 use crate::db::{current_mode, Db};
+use crate::market_context::{normalize_env, wait_backoff};
 use crate::providers::{AccountSnapshot, OpenOrderSnapshot, PositionSnapshot};
 
 const KEEPALIVE: Duration = Duration::from_secs(30 * 60);
@@ -66,7 +66,6 @@ fn account_dirty() -> &'static AtomicBool {
     static DIRTY: OnceLock<AtomicBool> = OnceLock::new();
     DIRTY.get_or_init(|| AtomicBool::new(true))
 }
-
 
 fn ws_url(env: &str, listen_key: &str) -> String {
     let host = if env == "live" {
@@ -433,8 +432,6 @@ async fn keepalive_listen_key(base: &str, api_key: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
-
 
 /// 用户数据流后台任务：创建 listenKey → 连接 → 续期 → 断线重建。
 pub async fn run_task(db: Db, master_key: Vec<u8>, mut stop: watch::Receiver<bool>) {

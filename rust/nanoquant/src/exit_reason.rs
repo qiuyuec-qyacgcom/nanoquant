@@ -35,8 +35,10 @@ pub enum ExitReason {
     #[allow(dead_code)]
     Manual,
     /// NQ-Exit 模型全平。
+    #[allow(dead_code)]
     ModelExit,
     /// NQ-Exit 模型部分减仓。
+    #[allow(dead_code)]
     ModelReduce,
 }
 
@@ -177,8 +179,14 @@ mod tests {
     ];
 
     /// `purpose` 位置允许的非退出原因订单用途。
-    const NON_EXIT_PURPOSES: &[&str] =
-        &["entry", "close", "partial-tp", "protection", "loss_hedge", "liquidation-reduce"];
+    const NON_EXIT_PURPOSES: &[&str] = &[
+        "entry",
+        "close",
+        "partial-tp",
+        "protection",
+        "loss_hedge",
+        "liquidation-reduce",
+    ];
 
     #[test]
     fn no_unknown_reason_literal_is_left_in_the_production_path() {

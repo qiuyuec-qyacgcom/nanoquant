@@ -247,6 +247,8 @@ mod tests {
                 low: 98.0,
                 close: 100.0,
                 volume: 10.0,
+                quote_volume: 0.0,
+                taker_buy_quote_volume: 0.0,
             })
             .collect()
     }

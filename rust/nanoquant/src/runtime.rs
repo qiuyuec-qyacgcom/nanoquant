@@ -5,9 +5,9 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
 use tokio::time::{sleep, Duration};
@@ -188,10 +188,7 @@ struct OpenLegRow {
     features: String,
 }
 
-fn open_leg_rows(
-    tx: &rusqlite::Transaction<'_>,
-    mode: &str,
-) -> Result<Vec<OpenLegRow>, String> {
+fn open_leg_rows(tx: &rusqlite::Transaction<'_>, mode: &str) -> Result<Vec<OpenLegRow>, String> {
     let mut stmt = tx
         .prepare(
             "SELECT id,symbol,side,COALESCE(qty,0),COALESCE(entry_price,0),\
@@ -223,33 +220,12 @@ fn open_leg_rows(
 
 /// 快照里某个 symbol 的标记价；缺失或非法返回 None。
 fn mark_price_of(snapshot: &crate::providers::TradingSnapshot, symbol: &str) -> Option<f64> {
-    let market = snapshot.markets.iter().find(|market| market.symbol == symbol)?;
+    let market = snapshot
+        .markets
+        .iter()
+        .find(|market| market.symbol == symbol)?;
     let mark = market.mark_price;
     (mark.is_finite() && mark > 0.0).then_some(mark)
-}
-
-/// 当前权益与权益峰值；快照缺失时按 0 处理。
-fn equity_and_peak(conn: &rusqlite::Connection, mode: &str) -> (f64, f64) {
-    let equity: f64 = conn
-        .query_row(
-            "SELECT value FROM engine_state WHERE key=?1",
-            [format!("snapshot.{mode}")],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|value| value["account"]["equity"].as_f64())
-        .unwrap_or(0.0);
-    let peak: f64 = conn
-        .query_row(
-            "SELECT value FROM engine_state WHERE key='equity_peak'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-        .unwrap_or(0.0);
-    (equity, peak)
 }
 
 /// 主仓是否仍然持有；用于识别需要平掉的孤儿对冲腿。
@@ -318,8 +294,6 @@ fn load_hedge_counts(
     Ok(counts)
 }
 
-const MODEL_NAME: &str = "nq-qxqy";
-
 /// 本轮模型输出快照：写入 engine_state 供同一轮同步的 collect_entries 读取。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ModelSignalState {
@@ -328,6 +302,18 @@ struct ModelSignalState {
     available: bool,
     reason: String,
     signals: Vec<nanoquant_model_sdk::Signal>,
+    #[serde(default)]
+    review_packets: std::collections::HashMap<String, Value>,
+    #[serde(default)]
+    elapsed_ms: u64,
+    #[serde(default)]
+    state_bytes: u64,
+    #[serde(default)]
+    neural_scale: f64,
+    #[serde(default)]
+    neural_paused_until: i64,
+    #[serde(default)]
+    neural_retrain_suggested: bool,
 }
 
 fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
@@ -337,11 +323,19 @@ fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
         available: false,
         reason: reason.into(),
         signals: Vec::new(),
+        review_packets: std::collections::HashMap::new(),
+        elapsed_ms: 0,
+        state_bytes: 0,
+        neural_scale: 1.0,
+        neural_paused_until: 0,
+        neural_retrain_suggested: false,
     }
 }
 
 /// 模型轨迹的数值映射（`factor_scores`）。
-fn model_score_map(signal: &nanoquant_model_sdk::Signal) -> std::collections::BTreeMap<String, f64> {
+fn model_score_map(
+    signal: &nanoquant_model_sdk::Signal,
+) -> std::collections::BTreeMap<String, f64> {
     signal
         .factor_scores
         .iter()
@@ -349,40 +343,26 @@ fn model_score_map(signal: &nanoquant_model_sdk::Signal) -> std::collections::BT
         .collect()
 }
 
-/// 把模型轨迹展平成数值特征键：供败率特征库按 `feature_key` 取值。
-///
-/// 这些值都在入场时可得且已归一化（`[-1,1]`）。只取思考层、序列概率与注意力最高的
-/// 5 条证据，避免候选特征维度爆炸。
-fn model_feature_keys(signal: &nanoquant_model_sdk::Signal) -> Vec<(String, f64)> {
-    let map = model_score_map(signal);
-    let mut out: Vec<(String, f64)> = Vec::new();
-    for (name, value) in &map {
-        if name.starts_with("think.") || name.starts_with("seq.") {
-            out.push((format!("model_{}", name.replace('.', "_")), *value));
+/// 从复核包中提取神经模型元数据，落库到持仓特征，供平仓反馈识别神经驱动交易。
+fn neural_signal_metadata(model: &Value) -> Option<Value> {
+    let direction = model
+        .get("neural_direction")
+        .and_then(Value::as_str)
+        .filter(|value| *value == "long" || *value == "short")?;
+    let driven = model
+        .get("neural_override")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(serde_json::json!({
+        "neural": {
+            "driven": driven,
+            "direction": direction,
+            "confidence": model.get("neural_confidence").cloned().unwrap_or(Value::from(0.0)),
+            "probs": model.get("neural_probs").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
         }
-    }
-    let mut evidence: Vec<(String, f64, f64)> = map
-        .iter()
-        .filter(|(name, _)| name.starts_with("ev."))
-        .map(|(name, score)| {
-            let key = name.trim_start_matches("ev.").to_string();
-            let attention = map.get(&format!("att.{key}")).copied().unwrap_or(0.0);
-            (key, *score, attention)
-        })
-        .collect();
-    evidence.sort_by(|left, right| right.2.total_cmp(&left.2));
-    for (key, score, attention) in evidence.into_iter().take(5) {
-        let safe = key.replace(['.', '-'], "_");
-        out.push((format!("model_ev_{safe}"), score));
-        out.push((format!("model_att_{safe}"), attention));
-    }
-    out
+    }))
 }
 
-/// 注入 AI 复核的模型信号摘要：只读参考，AI 不得据此修改方向与交易参数。
-///
-/// 数值一律用扁平稳定键（`model_*`），与 `build_facts` 的可引用键名逐字一致，
-/// AI 引用这些数字时才能通过事实校验。
 fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     let map = model_score_map(signal);
     let number = |key: &str| map.get(key).copied();
@@ -408,12 +388,37 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     let mut out = serde_json::Map::new();
     out.insert("model_action".into(), json!(signal.action.as_str()));
     out.insert("model_score".into(), json!(signal.score));
-    out.insert("model_direction_strength".into(), json!(signal.direction_strength));
+    out.insert(
+        "model_direction_strength".into(),
+        json!(signal.direction_strength),
+    );
     out.insert(
         "model_expected_edge_bps".into(),
         json!(signal.expected_edge_bps),
     );
     out.insert("model_horizon_bars".into(), json!(signal.horizon_bars));
+    let factor = |name: &str| {
+        signal
+            .factor_scores
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| *value)
+    };
+    for (source, fact) in [
+        ("kronos_q10", "model_return_q10"),
+        ("kronos_q50", "model_return_q50"),
+        ("kronos_q90", "model_return_q90"),
+    ] {
+        if let Some(value) = factor(source) {
+            out.insert(fact.into(), json!(value));
+        }
+    }
+    let probs = signal.direction_probs;
+    if probs.iter().any(|value| *value != 0.0) {
+        out.insert("model_p_up".into(), json!(probs[0]));
+        out.insert("model_p_down".into(), json!(probs[1]));
+        out.insert("model_p_flat".into(), json!(probs[2]));
+    }
     for (key, fact) in [
         ("seq.p_up", "model_p_up"),
         ("seq.p_down", "model_p_down"),
@@ -431,8 +436,14 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     }
     if let Some(plan) = signal.plan_band {
         // 计划只有区间：距离以 ATR 倍数表达，时间以 bar 区间表达，不含任何具体价格。
-        out.insert("model_plan_target_atr_low".into(), json!(plan.target_atr_band[0]));
-        out.insert("model_plan_target_atr_high".into(), json!(plan.target_atr_band[1]));
+        out.insert(
+            "model_plan_target_atr_low".into(),
+            json!(plan.target_atr_band[0]),
+        );
+        out.insert(
+            "model_plan_target_atr_high".into(),
+            json!(plan.target_atr_band[1]),
+        );
         out.insert(
             "model_plan_entry_offset_atr_low".into(),
             json!(plan.entry_offset_atr_band[0]),
@@ -441,8 +452,14 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
             "model_plan_entry_offset_atr_high".into(),
             json!(plan.entry_offset_atr_band[1]),
         );
-        out.insert("model_plan_stop_atr_low".into(), json!(plan.stop_atr_band[0]));
-        out.insert("model_plan_stop_atr_high".into(), json!(plan.stop_atr_band[1]));
+        out.insert(
+            "model_plan_stop_atr_low".into(),
+            json!(plan.stop_atr_band[0]),
+        );
+        out.insert(
+            "model_plan_stop_atr_high".into(),
+            json!(plan.stop_atr_band[1]),
+        );
         out.insert(
             "model_plan_hold_bars_low".into(),
             json!(plan.expected_hold_bars_band[0]),
@@ -472,6 +489,7 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
 /// 主周期 K 线对齐：模型帧与主进程快照取「最后一根收盘更晚」的一份，避免同一轮两套 K 线。
 ///
 /// 只在快照不短于已拉取序列时才替换，避免把模型的序列窗口截短。
+#[allow(dead_code)]
 fn prefer_freshest_candles(
     fetched: std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
     markets: &[crate::providers::MarketSnapshot],
@@ -494,6 +512,7 @@ fn prefer_freshest_candles(
     out
 }
 
+#[allow(dead_code)]
 fn verify_model_weights(path: &std::path::Path, expected: &str) -> Result<(), String> {
     use sha2::Digest;
     let bytes =
@@ -643,6 +662,27 @@ impl EntryDraft {
         row.regime_metrics = self.regime_metrics.clone();
         row.gate_hits = self.gate_hits.clone();
         row.ai_side = self.ai_side.clone();
+        if let Some(model) = &self.model_signal {
+            let number = |key: &str| model.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+            row.p_up = number("model_p_up");
+            row.p_down = number("model_p_down");
+            row.p_flat = number("model_p_flat");
+            row.expected_return = number("model_expected_edge_bps") / 10_000.0;
+            row.return_q10 = number("model_return_q10");
+            row.return_q50 = number("model_return_q50");
+            row.return_q90 = number("model_return_q90");
+            row.prediction_path = format!(
+                "{{\"model_action\":\"{}\",\"horizon_bars\":{}}}",
+                model
+                    .get("model_action")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                model
+                    .get("model_horizon_bars")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+            );
+        }
         // 复核成功时把 AI 扩展字段一并落库；初筛或复核失败时保持为空。
         if let Some(meta) = ai_meta {
             row.data_quality = meta.data_quality;
@@ -932,18 +972,19 @@ pub(crate) struct EngineRuntime {
     /// 本轮周期实际使用的交易环境，用于给样本分 key。
     cycle_mode: Arc<std::sync::Mutex<String>>,
     /// 跨策略分数校准状态；随运行时复用，重启后重新热身。
-    score_calibrator: Arc<Mutex<crate::score_calibration::ScoreCalibrator>>,
     /// 七段延迟样本的异步上报通道；None = 执行内核未连接。
     exec_client: Option<Arc<crate::exec_client::ExecClient>>,
-    /// NQ-QXQY 模型子进程；active 版本变化时重启。
-    model_client: tokio::sync::Mutex<Option<crate::signal_model::client::ModelClient>>,
+    /// NQ-Godkiller 模型子进程；active 版本变化时重启。
+    #[allow(dead_code)]
     /// 模型连续请求失败计数；达到 3 次触发自动回滚。
+    #[allow(dead_code)]
     model_failures: AtomicU32,
     /// 资金费历史分位缓存：symbol → (缓存时间, 分位)；REST 兜底结果复用 30 分钟。
     funding_percentile_cache: std::sync::Mutex<std::collections::HashMap<String, (i64, f64)>>,
     /// 资金费时段槽画像缓存：symbol → (缓存时间, UTC 24 小时均值)；与分位共用 30 分钟 TTL。
-    funding_slot_profile_cache:
-        std::sync::Mutex<std::collections::HashMap<String, (i64, crate::funding::FundingSlotProfile)>>,
+    funding_slot_profile_cache: std::sync::Mutex<
+        std::collections::HashMap<String, (i64, crate::funding::FundingSlotProfile)>,
+    >,
     /// 4h K 线缓存：每轮独立刷新并整体覆盖，拉取失败即清空，绝不沿用上一轮旧数据。
     candles_4h_cache:
         std::sync::Mutex<std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>>,
@@ -991,11 +1032,7 @@ pub(crate) struct ProtectionResult {
     pub degraded: bool,
 }
 
-fn credentials_for(
-    db: &Db,
-    master_key: &[u8],
-    mode: &str,
-) -> Result<(String, String), String> {
+fn credentials_for(db: &Db, master_key: &[u8], mode: &str) -> Result<(String, String), String> {
     let data = db
         .setting("data")
         .map_err(|error| error.to_string())?
@@ -1505,8 +1542,15 @@ impl EngineControl {
         }
         let qty_closed = qty.min(qty_total);
         if mode == "demo" {
-            crate::execution::reduce_position(&self.db, position_id, qty_closed, mark_price, reason, false)
-                .map_err(CloseError::Exchange)?;
+            crate::execution::reduce_position(
+                &self.db,
+                position_id,
+                qty_closed,
+                mark_price,
+                reason,
+                false,
+            )
+            .map_err(CloseError::Exchange)?;
             self.clear_review_cache_symbol(&symbol);
             return Ok(json!({
                 "ok": true,
@@ -2141,65 +2185,6 @@ const ENTRY_REALTIME_MAX_DRIFT_PCT: f64 = 0.5;
 /// 手动平仓后的最短再入场抑制（秒）；同时要求等待新的主周期 K 线收盘。
 const MANUAL_EXIT_MIN_BLOCK_SEC: i64 = 60;
 
-/// 趋势杠杆上限覆盖范围：趋势/突破/综合族，以及 trend 状态下的 regime_switch。
-/// regime_switch 在 family 里归入均值回归用于同族竞争，但在 trend 状态实际做趋势突破，
-/// 不能绕过 trend_max_leverage。
-fn trend_leverage_cap_applies(
-    strategy: crate::entry_strategies::StrategyKind,
-    features: &Value,
-) -> bool {
-    matches!(
-        strategy.family(),
-        crate::entry_strategies::StrategyFamily::Momentum
-            | crate::entry_strategies::StrategyFamily::Breakout
-            | crate::entry_strategies::StrategyFamily::Combined
-    ) || (strategy == crate::entry_strategies::StrategyKind::RegimeSwitch
-        && features.get("regime").and_then(Value::as_str) == Some("trend"))
-}
-
-/// 超买追多 / 超卖追空：当前价已越过布林带外轨，且处于 24h 区间边缘、RSI 极端。
-fn overbought_chase_reason(
-    side: &str,
-    price: f64,
-    range_pos_24h: f64,
-    chase_range_pos: f64,
-    bands: Option<(f64, f64)>,
-    rsi: Option<f64>,
-) -> Option<String> {
-    let (mean, stddev) = bands?;
-    let rsi = rsi?;
-    if !(price.is_finite()
-        && price > 0.0
-        && range_pos_24h.is_finite()
-        && chase_range_pos.is_finite())
-    {
-        return None;
-    }
-    let upper = mean + stddev;
-    let lower = mean - stddev;
-    if side == "long" && price > upper && range_pos_24h >= chase_range_pos && rsi >= 70.0 {
-        return Some(format!(
-            "超买追多：价格 {:.6} 高于布林上轨 {:.6}，24h 区间位置 {:.2} ≥ {:.2}，RSI {:.1} ≥ 70",
-            price, upper, range_pos_24h, chase_range_pos, rsi
-        ));
-    }
-    if side == "short"
-        && price < lower
-        && range_pos_24h <= 1.0 - chase_range_pos
-        && rsi <= 30.0
-    {
-        return Some(format!(
-            "超卖追空：价格 {:.6} 低于布林下轨 {:.6}，24h 区间位置 {:.2} ≤ {:.2}，RSI {:.1} ≤ 30",
-            price,
-            lower,
-            range_pos_24h,
-            1.0 - chase_range_pos,
-            rsi
-        ));
-    }
-    None
-}
-
 /// 复核后实时价格再校验：偏离信号价超过阈值就放弃，避免用旧快照追单。
 fn realtime_price_guard_reason(
     symbol: &str,
@@ -2252,108 +2237,7 @@ fn manual_exit_block_reason(
     Ok(None)
 }
 
-/// X2：按结算槽历史画像把持仓跨槽资金费成本写入信号审计快照（ROI 预估）。
-/// 只补审计字段，不改评分、杠杆、门禁与下单。
-fn apply_funding_roi_estimate(
-    signal: &mut crate::quant::EntrySignal,
-    market: &crate::providers::MarketSnapshot,
-    profile: &crate::funding::FundingSlotProfile,
-    timeframe_ms: i64,
-    now_ms: i64,
-) {
-    let horizon_ms = crate::funding::signal_horizon_ms(
-        signal.journal_snapshot["max_hold_minutes"]
-            .as_i64()
-            .unwrap_or(0),
-        signal.journal_snapshot["horizon_bars"].as_i64().unwrap_or(0),
-        timeframe_ms,
-    );
-    let funding_interval_ms = if market.funding_interval_ms > 0 {
-        market.funding_interval_ms
-    } else {
-        crate::funding::EIGHT_HOUR_MS
-    };
-    let fallback_slot_rate = if market.funding_rate.is_finite() {
-        market.funding_rate * funding_interval_ms as f64 / crate::funding::EIGHT_HOUR_MS as f64
-    } else {
-        0.0
-    };
-    let side_sign = if signal.side == "short" { -1.0 } else { 1.0 };
-    let holding_cost = crate::funding::estimate_future_holding_cost(
-        profile,
-        market.next_funding_time_ms,
-        funding_interval_ms,
-        now_ms,
-        horizon_ms,
-        side_sign,
-        fallback_slot_rate,
-    );
-    let expected_edge_bps = signal.journal_snapshot["expected_edge_bps"]
-        .as_f64()
-        .unwrap_or(0.0);
-    if let Some(object) = signal.journal_snapshot.as_object_mut() {
-        object.insert(
-            "holding_horizon_minutes".to_string(),
-            json!(horizon_ms as f64 / 60_000.0),
-        );
-        object.insert(
-            "estimated_funding_slots".to_string(),
-            json!(holding_cost.slots),
-        );
-        object.insert(
-            "estimated_funding_cost_bps".to_string(),
-            json!(holding_cost.funding_cost_bps),
-        );
-        object.insert(
-            "estimated_net_edge_bps".to_string(),
-            json!(expected_edge_bps - holding_cost.funding_cost_bps),
-        );
-    }
-}
-
 /// 把内部策略信号转成统一的模型入场信号，复用同一套杠杆/止损/止盈/仓位计算。
-fn synthesize_strategy_entry(
-    symbol: &str,
-    winner: &crate::entry_strategies::StrategySignal,
-    price: f64,
-    atr_pct: f64,
-    risk: &Value,
-    strategy: &Value,
-    exchange_max: Option<i64>,
-) -> crate::quant::EntrySignal {
-    let action = if winner.side == "long" {
-        nanoquant_model_sdk::Action::Long
-    } else {
-        nanoquant_model_sdk::Action::Short
-    };
-    let signal = nanoquant_model_sdk::Signal {
-        symbol: symbol.to_string(),
-        action,
-        score: winner.score.clamp(0.0, 1.0),
-        expected_edge_bps: (winner.score * atr_pct * 60.0).max(1.0),
-        horizon_bars: 4,
-        max_hold_minutes: 240,
-        direction_probs: [0.0; 3],
-        direction_strength: 0,
-        stop_atr_band: [2.0, 2.0],
-        factor_scores: vec![(winner.strategy.name().to_string(), winner.score)],
-        plan_band: None,
-    };
-    let input = crate::quant::ModelEntryInput {
-        signal: &signal,
-        mark_price: price,
-        atr_pct,
-        risk,
-        strategy,
-        exchange_max_leverage: exchange_max,
-        model_version: winner.strategy.name(),
-    };
-    crate::quant::evaluate_model_entry(&input)
-}
-
-/// X4 ADL 防护：`manage` 已判定需要减仓的动作，这里负责每仓位冷却与风险告警。
-/// 冷却期内将 AdlReduce 压回 Hold，避免浮盈分持续高位时每轮重复减仓。
-#[allow(clippy::too_many_arguments)]
 fn enforce_adl_guard(
     tx: &rusqlite::Transaction<'_>,
     mode: &str,
@@ -2501,7 +2385,8 @@ fn enforce_liquidation_cascade(
             .get(symbol)
             .map(|filter| (filter.qty_step, filter.min_qty))
             .unwrap_or((0.0, 0.0));
-        let qty = crate::manage::partial_close_qty(position.qty, cfg.reduce_ratio, qty_step, min_qty);
+        let qty =
+            crate::manage::partial_close_qty(position.qty, cfg.reduce_ratio, qty_step, min_qty);
         if qty <= 0.0 {
             continue;
         }
@@ -2526,7 +2411,13 @@ fn enforce_liquidation_cascade(
         reduced += 1;
         let message = format!(
             "{} 清算级联（{} 强平 ${:.0} / 阈值 ${:.0}，{}）主动减仓 {:.4}，滑点×{:.1}",
-            symbol, trigger.side, trigger.liquidated_usd, trigger.threshold_usd, trigger.source, qty, cfg.slippage_mult
+            symbol,
+            trigger.side,
+            trigger.liquidated_usd,
+            trigger.threshold_usd,
+            trigger.source,
+            qty,
+            cfg.slippage_mult
         );
         let payload = serde_json::json!({
             "symbol": symbol,
@@ -2648,11 +2539,8 @@ impl EngineRuntime {
             leverage_until: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             cycle_phases: Arc::new(std::sync::Mutex::new(Vec::new())),
             cycle_mode: Arc::new(std::sync::Mutex::new("demo".to_string())),
-            score_calibrator: Arc::new(Mutex::new(
-                crate::score_calibration::ScoreCalibrator::default(),
-            )),
             exec_client: None,
-            model_client: tokio::sync::Mutex::new(None),
+            #[allow(dead_code)]
             model_failures: AtomicU32::new(0),
             funding_percentile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             funding_slot_profile_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2951,33 +2839,7 @@ impl EngineRuntime {
             })
             .unwrap_or_default();
         // 因子先算一次，同时供实际交易的综合因子候选与逐轮诊断使用。
-        let timeframe = strategy["timeframe"].as_str().unwrap_or("15m");
-        let factor_signals = match crate::strategy_eval::compute_factor_scores(
-            &tx,
-            snapshot,
-            timeframe,
-            &candles_4h,
-            &funding_percentiles,
-        ) {
-            Ok(signals) => signals,
-            Err(error) => {
-                tracing::warn!(%error, "因子计算失败，本轮不生成综合因子候选");
-                std::collections::HashMap::new()
-            }
-        };
-        // 策略与因子逐轮诊断：只记录展示数据，不改变真实开仓路径。
-        if let Err(error) = crate::strategy_eval::record_round(
-            &tx,
-            mode,
-            snapshot,
-            &metrics,
-            &candles_4h,
-            &funding_percentiles,
-            &factor_signals,
-            &strategy,
-        ) {
-            tracing::warn!(%error, "策略与因子评估记录失败，不影响本轮周期");
-        }
+        let _timeframe = strategy["timeframe"].as_str().unwrap_or("15m");
         let drafts = if engine_is_enabled && !strategy_symbols.is_empty() {
             self.collect_entries(
                 &tx,
@@ -2989,7 +2851,6 @@ impl EngineRuntime {
                 &candles_4h,
                 &funding_percentiles,
                 &funding_slot_profiles,
-                &factor_signals,
             )?
         } else {
             Vec::new()
@@ -3096,10 +2957,6 @@ impl EngineRuntime {
             &serde_json::to_string(&preview_value).map_err(|e| e.to_string())?,
         )?;
         tx.commit().map_err(|error| error.to_string())?;
-        drop(conn);
-        if let Err(error) = crate::shadow_backtest::maybe_run_daily(&self.db) {
-            tracing::debug!(%error, "影子回测每日任务失败");
-        }
         self.record_phase("apply", elapsed_ms(t_apply));
         self.publish_cycle_events(mode, snapshot, &executed);
         if halt_flatten {
@@ -3335,7 +3192,8 @@ impl EngineRuntime {
             let filter = filters.get(&row.symbol).copied().unwrap_or_default();
             let hedge_count = hedge_count.get(&row.id).copied().unwrap_or(0);
 
-            if hedge_count == 0 && !pending.contains(&(row.symbol.clone(), "loss_hedge".to_string()))
+            if hedge_count == 0
+                && !pending.contains(&(row.symbol.clone(), "loss_hedge".to_string()))
             {
                 if let Some(hedge) = crate::rescue::loss_hedge_proposal(
                     &row.side,
@@ -3367,7 +3225,8 @@ impl EngineRuntime {
                     filter.qty_step,
                     filter.min_qty,
                 ) {
-                    if let Some(plan) = hedge_live_plan(row, &hedge, "profit_hedge", mark, &filter) {
+                    if let Some(plan) = hedge_live_plan(row, &hedge, "profit_hedge", mark, &filter)
+                    {
                         plans.push(plan);
                     }
                 }
@@ -3477,7 +3336,9 @@ impl EngineRuntime {
                     ),
                     crate::manage::ManageAction::AdlReduce { qty } => (
                         *qty,
-                        crate::exit_reason::ExitReason::AdlReduce.as_str().to_string(),
+                        crate::exit_reason::ExitReason::AdlReduce
+                            .as_str()
+                            .to_string(),
                     ),
                     crate::manage::ManageAction::LiquidationReduce { qty } => (
                         *qty,
@@ -4479,7 +4340,7 @@ impl EngineRuntime {
             .min(20) as usize;
 
         let concurrency = Self::scan_concurrency_of(&engine);
-        // 扫描排序直接使用本轮 NQ-QXQY 模型输出；模型不可用时 strength=0。
+        // 扫描排序直接使用本轮 NQ-Godkiller 模型输出；模型不可用时 strength=0。
         let model_state = load_model_signal_state(tx, mode)?;
         let model_signals = model_state.as_ref().filter(|state| state.available);
         let candidates: Vec<_> = Self::map_bounded(&snapshot.markets, concurrency, |market| {
@@ -4691,7 +4552,9 @@ impl EngineRuntime {
         }
         // close_on_halt 只认风控熔断（日亏/回撤/连亏/止损），手动熔断与普通 skipped 不算。
         let risk_halt = engine_enabled
-            && (sl_guard_active || (risk_gate.risk_halt && !risk_gate.ok) || model_unavailable_block);
+            && (sl_guard_active
+                || (risk_gate.risk_halt && !risk_gate.ok)
+                || model_unavailable_block);
         let rejected: std::collections::BTreeMap<_, _> = candidates
             .iter()
             .filter_map(|candidate| {
@@ -4748,17 +4611,13 @@ impl EngineRuntime {
         _engine: &Value,
 
         snapshot: &crate::providers::TradingSnapshot,
-        metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
+        _metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
         scanned: &[String],
-        candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
-        funding_percentiles: &std::collections::HashMap<String, f64>,
-        funding_slot_profiles: &std::collections::HashMap<
+        _candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        _funding_percentiles: &std::collections::HashMap<String, f64>,
+        _funding_slot_profiles: &std::collections::HashMap<
             String,
             crate::funding::FundingSlotProfile,
-        >,
-        factor_signals: &std::collections::HashMap<
-            String,
-            Vec<crate::entry_strategies::FactorSignal>,
         >,
     ) -> Result<Vec<EntryDraft>, String> {
         if mode == "live" {
@@ -4779,33 +4638,18 @@ impl EngineRuntime {
                 }
             }
         }
-        let cfg = Self::risk_settings(tx)?;
+        let _cfg = Self::risk_settings(tx)?;
         // 入场读合并后的策略组：新默认键（如 ensemble）对存量库立即可见。
         let strategy = crate::settings_api::group_value_public(tx, "strategy");
-        let ensemble = crate::entry_strategies::EnsembleConfig::from_strategy(&strategy);
         // 策略级奖罚：冷却中的策略不进入竞争；表现权重只调整竞争排序，
         // 胜出后仍会还原原始分，仓位、AI 复核与审计口径不变。
-        let strategy_cooldowns = crate::strategy_scoreboard::active_cooldowns(tx, crate::now())
-            .map(|map| {
-                map.into_keys()
-                    .collect::<std::collections::HashSet<String>>()
-            })
-            .unwrap_or_default();
-        let performance_cfg = crate::strategy_scoreboard::PerformanceCfg::from_strategy(&strategy);
-        let performance_weights = if performance_cfg.enabled {
-            crate::strategy_scoreboard::load_stats(tx, mode, crate::now(), &performance_cfg)
-                .map(|stats| crate::strategy_scoreboard::weights(&stats, &performance_cfg))
-                .unwrap_or_default()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let gates = Self::scan_gates_of(&strategy);
-        let model_state = load_model_signal_state(tx, mode)?;
+        let _gates = Self::scan_gates_of(&strategy);
+        let _model_state = load_model_signal_state(tx, mode)?;
         // 开仓语境门禁依赖交易池备注识别 TradFi；备注由换池扫描定期回填。
         // 老库/精简测试库可能没有 trading_symbols，此时按“无 TradFi 标记”放行。
-        let tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
-        let regime = current_regime(tx, mode)?;
-        let filters = crate::live::load_filters(tx, scanned);
+        let _tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
+        let _regime = current_regime(tx, mode)?;
+        let _filters = crate::live::load_filters(tx, scanned);
         // 结算窗口回避：结算前后盘口顶部深度收缩，市价单滑点从 1–2bp 扩大到 6–8bp，
         // 结算后深度才回流 → 窗口内不开新仓，等下一轮再评估。
         let settlement_avoid_minutes = crate::settings_api::group_value_public(tx, "risk")
@@ -4815,7 +4659,7 @@ impl EngineRuntime {
             .max(0.0);
         let now_ms = crate::now_millis();
         let settlement_window_ms = (settlement_avoid_minutes * 60_000.0) as i64;
-        let skip_settlement: std::collections::BTreeSet<String> = if settlement_window_ms > 0 {
+        let _skip_settlement: std::collections::BTreeSet<String> = if settlement_window_ms > 0 {
             snapshot
                 .markets
                 .iter()
@@ -4830,131 +4674,45 @@ impl EngineRuntime {
             std::collections::BTreeSet::new()
         };
         // 截面/趋势因子需要的全池上下文：24h 收益、排名、ATR 排名与 BTC 同期收益。
-        let context_interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
-        let context_lookback = ((24 * 3600 * 1000) / context_interval_ms).max(2) as usize;
-        let crate::market_context::CrossSectionContext {
-            returns_24h,
-            cross_ranks,
-            cross_zscores,
-            btc_return_24h,
-            breadth_pct,
-            market_regime,
-        } = crate::market_context::snapshot_cross_section(snapshot, context_lookback);
-        // CrossSection 新实现：短回看反转 + 慢速动量，两手都在全池截面上做 zscore（等波动尺度）。
-        let cs_cfg = ensemble.cfg(crate::entry_strategies::StrategyKind::CrossSection);
-        let reversal_bars = cs_cfg.i64_of("reversal_bars", 3).clamp(1, 12) as usize;
-        let momentum_hours = cs_cfg.f64_of("momentum_hours", 336.0).clamp(24.0, 1000.0);
-        let mut reversal_raw = std::collections::BTreeMap::new();
-        let mut momentum_raw = std::collections::BTreeMap::new();
-        for market in &snapshot.markets {
-            let closes = crate::entry_strategies::closes(&market.candles);
-            if let Some(value) =
-                crate::entry_strategies::short_reversal_return_pct(&closes, reversal_bars)
-            {
-                reversal_raw.insert(market.symbol.clone(), value);
-            }
-            let bars_4h = candles_4h
-                .get(&market.symbol)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            if let Some(value) =
-                crate::entry_strategies::slow_momentum_return_pct(bars_4h, momentum_hours)
-            {
-                momentum_raw.insert(market.symbol.clone(), value);
-            }
+        let model_state = load_model_signal_state(tx, mode)?;
+        if let Some(model_state) = model_state
+            .as_ref()
+            .filter(|state| state.available && state.model_version.starts_with("nq-godkiller"))
+        {
+            return Self::godkiller_drafts(
+                tx,
+                mode,
+                snapshot,
+                _metrics,
+                scanned,
+                &_filters,
+                &_skip_settlement,
+                &_cfg,
+                &strategy,
+                &_gates,
+                model_state,
+            );
         }
-        let reversal_zscores =
-            crate::signal_model::features::cross_section_zscore(&reversal_raw);
-        let momentum_zscores =
-            crate::signal_model::features::cross_section_zscore(&momentum_raw);
-        // S3：全池 8h 归一资金费率截面排名（低费率做多 / 高费率做空）。
-        let mut funding_rate_raw = std::collections::BTreeMap::new();
-        for market in &snapshot.markets {
-            if market.funding_rate.is_finite() {
-                funding_rate_raw.insert(market.symbol.clone(), market.funding_rate);
-            }
-        }
-        let funding_cross_ranks =
-            crate::signal_model::features::cross_section_rank(&funding_rate_raw);
-        // 动态相关性：用池内最近 48 根收益估计平均两两相关与对 BTC 的相关性。
-        let return_series: std::collections::HashMap<String, Vec<f64>> = snapshot
-            .markets
-            .iter()
-            .map(|market| {
-                (
-                    market.symbol.clone(),
-                    crate::market_context::log_returns(&market.candles, 48),
-                )
-            })
-            .filter(|(_, series)| series.len() >= 12)
-            .collect();
-        let correlation_series: Vec<Vec<f64>> = return_series.values().cloned().collect();
-        let average_correlation =
-            crate::market_context::average_pairwise_correlation(&correlation_series);
-        let now_ms = crate::now_millis();
-        let fear_greed = crate::market_context::fear_greed(now_ms).map(|value| value.value);
-        let liquidation_ready = crate::market_context::liquidation_ready();
-        // N4：四源拥挤度合成所需的横截面分位（OI、散户多空比、清算量；资金费用已有分位）。
-        let mut crowding_oi_raw = std::collections::BTreeMap::new();
-        let mut crowding_long_short_raw = std::collections::BTreeMap::new();
-        let mut crowding_liquidation_raw = std::collections::BTreeMap::new();
-        for market in &snapshot.markets {
-            let oi = market
-                .open_interest_change_4h_pct
-                .unwrap_or(market.open_interest_change_pct);
-            if oi.is_finite() {
-                crowding_oi_raw.insert(market.symbol.clone(), oi);
-            }
-            if let Some(ratio) = crate::market_context::symbol_snapshot(&market.symbol, now_ms)
-                .global_long_short_ratio
-                .filter(|value| value.is_finite())
-            {
-                crowding_long_short_raw.insert(market.symbol.clone(), ratio);
-            }
-            if liquidation_ready {
-                let stats = crate::market_context::liquidation_stats(&market.symbol, now_ms);
-                let total = stats.long_usd_5m + stats.short_usd_5m;
-                if total > 0.0 {
-                    crowding_liquidation_raw.insert(market.symbol.clone(), total);
-                }
-            }
-        }
-        let crowding_oi_ranks =
-            crate::signal_model::features::cross_section_rank(&crowding_oi_raw);
-        let crowding_long_short_ranks =
-            crate::signal_model::features::cross_section_rank(&crowding_long_short_raw);
-        let crowding_liquidation_ranks =
-            crate::signal_model::features::cross_section_rank(&crowding_liquidation_raw);
-        let macro_context = crate::market_context::macro_snapshot(now_ms).unwrap_or_default();
-        let atr_24h_scale = 24.0 * 3_600_000.0 / context_interval_ms as f64;
-        let mut atr_sorted: Vec<(&str, f64)> = metrics
-            .iter()
-            .map(|(symbol, metric)| (*symbol, metric.atr_pct))
-            .collect();
-        atr_sorted.sort_by(|left, right| left.1.total_cmp(&right.1));
-        let atr_ranks: std::collections::HashMap<&str, f64> = atr_sorted
-            .iter()
-            .enumerate()
-            .map(|(index, (symbol, _))| {
-                (
-                    *symbol,
-                    if atr_sorted.len() <= 1 {
-                        0.5
-                    } else {
-                        index as f64 / (atr_sorted.len() - 1) as f64
-                    },
-                )
-            })
-            .collect();
-        // 已有持仓用于相关性集中度检查：同向高相关标的只降权，不硬拒。
-        let open_positions: Vec<(String, String)> = snapshot
-            .positions
-            .iter()
-            .map(|position| (position.symbol.clone(), position.side.clone()))
-            .collect();
+        Ok(Vec::new())
+    }
+
+    /// 读取交易池的 TradFi 标记；表缺失时返回错误，由调用方按空表处理。
+    #[allow(clippy::too_many_arguments)]
+    fn godkiller_drafts(
+        tx: &rusqlite::Transaction<'_>,
+        mode: &str,
+        snapshot: &crate::providers::TradingSnapshot,
+        metrics: &std::collections::BTreeMap<&str, crate::providers::CandleMetrics>,
+        scanned: &[String],
+        filters: &std::collections::BTreeMap<String, crate::live::SymbolFilter>,
+        skip_settlement: &std::collections::BTreeSet<String>,
+        risk: &Value,
+        strategy: &Value,
+        gates: &crate::scan::ScanGates,
+        model_state: &ModelSignalState,
+    ) -> Result<Vec<EntryDraft>, String> {
         let mut drafts = Vec::new();
         for symbol in scanned {
-            // 结算窗口内不开新仓：下一轮扫描会重新评估这个标的。
             if skip_settlement.contains(symbol) {
                 continue;
             }
@@ -4971,10 +4729,13 @@ impl EngineRuntime {
             let Some(metric) = metrics.get(symbol.as_str()) else {
                 continue;
             };
-            let price = market.mark_price;
-
-            // 量化内核只接收已加载好的行情与参数，输出候选信号；
-            // 取数（配置/交易所上限/注入 ID）与落库仍留在 runtime。
+            let Some(signal) = model_state
+                .signals
+                .iter()
+                .find(|signal| signal.symbol == *symbol && signal.action.is_directional())
+            else {
+                continue;
+            };
             let Some(exchange_max): Option<Option<i64>> = tx
                 .query_row(
                     "SELECT max_leverage FROM trading_symbols WHERE symbol=?1 AND enabled!=0",
@@ -4982,21 +4743,18 @@ impl EngineRuntime {
                     |row| row.get(0),
                 )
                 .optional()
-                .map_err(|e| e.to_string())?
+                .map_err(|error| error.to_string())?
             else {
                 continue;
             };
-            let model_signal = model_state
-                .as_ref()
-                .filter(|state| state.available)
-                .and_then(|state| state.signals.iter().find(|signal| signal.symbol == *symbol));
-            // 入场语境：前 24h 区间位置与趋势，用于高位追多保护和审计追溯。
-            let interval_ms = Self::timeframe_ms(&strategy).unwrap_or(3_600_000).max(1);
+            let price = market.mark_price;
+            if !(price.is_finite() && price > 0.0) {
+                continue;
+            }
+            let interval_ms = Self::timeframe_ms(strategy).unwrap_or(3_600_000).max(1);
             let lookback = ((24 * 3600 * 1000) / interval_ms).max(2) as usize;
             let (range_low, range_high, range_pos, prior_trend_pct) =
                 crate::market_context::range_and_trend(&market.candles, lookback, price);
-            // 基础行情闸门：新策略也必须在量能/波动/点差达标时才能开仓。
-            let preview_side = model_signal.map(|signal| signal.action.as_str());
             let candidate = crate::scan::Candidate {
                 symbol: symbol.clone(),
                 data_ok: !market.candles.is_empty(),
@@ -5005,591 +4763,32 @@ impl EngineRuntime {
                 quote_volume: market.quote_volume,
                 spread_bps: market.spread_bps,
                 funding_rate: market.funding_rate,
-                strength: 0.0,
-                preview_side,
+                strength: signal.score,
+                preview_side: Some(signal.action.as_str()),
             };
-            let gate_reason = crate::scan::risk_gate(&candidate, &gates);
-            if !gate_reason.is_empty() {
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(preview_side.unwrap_or("flat"))
-                    .with_score(model_signal.map(|signal| signal.score).unwrap_or(0.0))
-                    .with_stage("gate")
-                    .with_strategy_type("ensemble")
-                    .with_features(serde_json::json!({
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "quote_volume": market.quote_volume,
-                        "spread_bps": market.spread_bps,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&gate_reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "基础闸门审计写入失败，不影响本轮周期");
-                }
+            if !crate::scan::risk_gate(&candidate, gates).is_empty() {
                 continue;
             }
-            // 多策略独立评估：每条策略只看自己的规则，任一通过即可进入后续风控。
-            let news_cfg = ensemble.cfg(crate::entry_strategies::StrategyKind::NewsEvent);
-            let (flow, news, context) = crate::market_context::strategy_market_inputs(
-                tx,
-                symbol,
-                now_ms,
-                price,
-                news_cfg,
-                fear_greed,
-                liquidation_ready,
-                &macro_context,
-                average_correlation,
-                &return_series,
-            );
-            let model_view = model_signal
-                .filter(|signal| signal.action.is_directional())
-                .map(|signal| crate::entry_strategies::ModelSignalInput {
-                    side: signal.action.as_str(),
-                    score: signal.score,
-                });
-            let strategy_input = crate::entry_strategies::StrategyInput {
-                candles: &market.candles,
-                candles_4h: candles_4h.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
+            let entry = crate::quant::evaluate_model_entry(&crate::quant::ModelEntryInput {
+                signal,
+                mark_price: price,
                 atr_pct: metric.atr_pct,
-                vol_ratio: metric.vol_ratio,
-                spread_bps: market.spread_bps,
-                quote_volume: market.quote_volume,
-                oi_change_pct: market.open_interest_change_pct,
-                oi_change_4h_pct: market.open_interest_change_4h_pct,
-                range_pos_24h: range_pos,
-                prior_24h_trend_pct: prior_trend_pct,
-                return_24h_pct: returns_24h.get(symbol).copied(),
-                atr_pct_24h: Some(metric.atr_pct * atr_24h_scale),
-                btc_return_24h,
-                cross_section_rank: cross_ranks.get(symbol).copied(),
-                cross_section_zscore: cross_zscores.get(symbol).copied(),
-                reversal_zscore: reversal_zscores.get(symbol).copied(),
-                slow_momentum_zscore: momentum_zscores.get(symbol).copied(),
-                universe_size: snapshot.markets.len(),
-                vol_rank: atr_ranks.get(symbol.as_str()).copied(),
-                funding_rate: Some(market.funding_rate),
-                funding_percentile: funding_percentiles.get(symbol).copied(),
-                funding_cross_rank: funding_cross_ranks.get(symbol).copied(),
-                interval_hours: context_interval_ms as f64 / 3_600_000.0,
-                now_sec: crate::now(),
-                atr_percentile: crate::entry_strategies::atr_percentile(&market.candles, 14, 100),
-                bb_width_percentile: crate::entry_strategies::bb_width_percentile(
-                    &market.candles,
-                    20,
-                    100,
-                ),
-                breadth_pct,
-                market_regime,
-                flow,
-                news,
-                model_signal: model_view,
-                context,
-                factor_signals: factor_signals.get(symbol).map(Vec::as_slice).unwrap_or(&[]),
-                closing: crate::entry_strategies::closes(&market.candles),
-                emit_market_context: true,
-            };
-            let mut signals = crate::entry_strategies::evaluate(&strategy_input, &ensemble);
-            // 策略级冷却：只剔除被惩罚的策略候选，其他策略照常竞争。
-            if !strategy_cooldowns.is_empty() {
-                signals.retain(|signal| !strategy_cooldowns.contains(signal.strategy.name()));
-            }
-            // 跨策略分数校准：只影响“同标的多策略竞争”的排序，胜出后还原原始分，
-            // 下游仓位、AI 复核与审计仍使用策略原始评分。
-            let calibration_cfg =
-                crate::score_calibration::CalibrationCfg::from_strategy(&strategy);
-            if let Ok(mut calibrator) = self.score_calibrator.lock() {
-                calibrator.calibrate(&mut signals, &calibration_cfg);
-            } else {
-                tracing::warn!("分数校准状态锁失败，本轮使用原始分数");
-            }
-            // 策略表现权重：样本达标的策略按滚动 ROI 加权/降权，同样只作用于竞争排序。
-            if !performance_weights.is_empty() {
-                for signal in &mut signals {
-                    let Some(weight) = performance_weights.get(signal.strategy.name()).copied()
-                    else {
-                        continue;
-                    };
-                    let raw = signal.score;
-                    signal.score = (signal.score * weight).clamp(0.0, 1.0);
-                    if let Some(features) = signal.features.as_object_mut() {
-                        features.insert(
-                            "performance_weighting".into(),
-                            json!({
-                                "strategy": signal.strategy.name(),
-                                "weight": weight,
-                                "raw": raw,
-                                "adjusted": signal.score,
-                            }),
-                        );
-                    }
-                }
-            }
-            let candidates = crate::entry_strategies::dedup_by_family(&signals);
-            let Some(mut winner) = crate::entry_strategies::best(&candidates).cloned() else {
-                // 所有标的都已进入模型与多策略评估；没有候选时只记录「无入场信号」。
-                let (reason, available) = match model_state.as_ref() {
-                    Some(state) if state.available => {
-                        ("多策略无入场信号，按 fail-closed 不开仓".to_string(), true)
-                    }
-                    Some(state) => {
-                        let reason = state.reason.trim();
-                        (
-                            if reason.is_empty() {
-                                "模型不可用，fail-closed 不开仓".to_string()
-                            } else {
-                                reason.to_string()
-                            },
-                            false,
-                        )
-                    }
-                    None => ("模型不可用，fail-closed 不开仓".to_string(), false),
-                };
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction("flat")
-                    .with_score(0.0)
-                    .with_stage("model")
-                    .with_features(serde_json::json!({
-                        "model_available": available,
-                        "model_signal": false,
-                        "model_reason": reason,
-                        "ensemble_evaluated": true,
-                        "ensemble_signals": signals.len(),
-                    }))
-                    .with_decision("flat")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "多策略 flat 审计写入失败，不影响本轮周期");
-                }
-                continue;
-            };
-            // 校准分只用于竞争排序；胜出后还原原始分，保持仓位/AI/审计口径不变。
-            if let Some(raw) = winner
-                .features
-                .pointer("/score_calibration/raw")
-                .and_then(Value::as_f64)
+                risk,
+                strategy,
+                exchange_max_leverage: exchange_max,
+                model_version: &model_state.model_version,
+            });
+            if !entry
+                .quant_side
+                .as_deref()
+                .is_some_and(|side| side == "long" || side == "short")
             {
-                winner.score = raw;
-            }
-            // 动态相关性集中度：与已有同向持仓高度相关时把评分打折，降低仓位而不是拒绝开仓。
-            if let Some(own_series) = return_series.get(symbol) {
-                let mut strongest: Option<(String, f64)> = None;
-                for (position_symbol, position_side) in &open_positions {
-                    if position_symbol == symbol || position_side != winner.side {
-                        continue;
-                    }
-                    let Some(other_series) = return_series.get(position_symbol) else {
-                        continue;
-                    };
-                    let Some(correlation) =
-                        crate::market_context::pearson(own_series, other_series)
-                    else {
-                        continue;
-                    };
-                    if correlation >= 0.90
-                        && strongest
-                            .as_ref()
-                            .is_none_or(|(_, current)| correlation > *current)
-                    {
-                        strongest = Some((position_symbol.clone(), correlation));
-                    }
-                }
-                if let Some((position_symbol, correlation)) = strongest {
-                    winner.score = (winner.score * 0.85).clamp(0.0, 1.0);
-                    if let Some(features) = winner.features.as_object_mut() {
-                        features.insert(
-                            "correlation_penalty".into(),
-                            serde_json::json!({
-                                "position": position_symbol,
-                                "correlation": correlation,
-                                "factor": 0.85,
-                            }),
-                        );
-                    }
-                }
-            }
-            // 方向集中度：已有同向持仓时，新的同向候选降分，降低同涨同跌暴露；
-            // 反向候选不受影响，避免两仓同向把账户压在一个方向上。
-            let same_side_penalty = strategy["same_side_score_penalty"]
-                .as_f64()
-                .unwrap_or(0.85)
-                .clamp(0.5, 1.0);
-            if same_side_penalty < 1.0 {
-                let same_side = open_positions
-                    .iter()
-                    .filter(|(_, position_side)| *position_side == winner.side)
-                    .count();
-                if same_side > 0 {
-                    winner.score = (winner.score * same_side_penalty).clamp(0.0, 1.0);
-                    if let Some(features) = winner.features.as_object_mut() {
-                        features.insert(
-                            "same_side_penalty".into(),
-                            serde_json::json!({
-                                "positions": same_side,
-                                "factor": same_side_penalty,
-                            }),
-                        );
-                    }
-                }
-            }
-            // 未入选策略也写审计，方便后续按 strategy_type 统计各自命中率。
-            let mut competition_rows = Vec::new();
-            for signal in &signals {
-                if signal.strategy == winner.strategy {
-                    continue;
-                }
-                let reason = if signal.strategy.family() == winner.strategy.family() {
-                    format!(
-                        "同族去重：{} 胜出（{:.2}）",
-                        winner.strategy.name(),
-                        winner.score
-                    )
-                } else {
-                    format!(
-                        "多策略竞争未入选：{} 胜出（{:.2}）",
-                        winner.strategy.name(),
-                        winner.score
-                    )
-                };
-                competition_rows.push(
-                    crate::signal_audit::AuditSignal::new(symbol)
-                        .with_direction(signal.side)
-                        .with_score(signal.score)
-                        .with_stage("ensemble")
-                        .with_strategy_type(signal.strategy.name())
-                        .with_features(signal.features.clone())
-                        .with_decision("rejected")
-                        .with_reject_reason(&reason),
-                );
-            }
-            if !competition_rows.is_empty() {
-                if let Err(error) =
-                    crate::signal_audit::record(tx, mode, crate::now(), &competition_rows)
-                {
-                    tracing::warn!(%error, "多策略竞争审计写入失败，不影响本轮周期");
-                }
-            }
-            let strategy_type = winner.strategy.name();
-            let mut signal = if winner.strategy == crate::entry_strategies::StrategyKind::NqQxqy {
-                if let Some(model_signal) = model_signal {
-                    let input = crate::quant::ModelEntryInput {
-                        signal: model_signal,
-                        mark_price: price,
-                        atr_pct: metric.atr_pct,
-                        risk: &cfg,
-                        strategy: &strategy,
-                        exchange_max_leverage: exchange_max,
-                        model_version: model_state
-                            .as_ref()
-                            .map(|state| state.model_version.as_str())
-                            .unwrap_or(""),
-                    };
-                    crate::quant::evaluate_model_entry(&input)
-                } else {
-                    synthesize_strategy_entry(
-                        symbol,
-                        &winner,
-                        price,
-                        metric.atr_pct,
-                        &cfg,
-                        &strategy,
-                        exchange_max,
-                    )
-                }
-            } else {
-                synthesize_strategy_entry(
-                    symbol,
-                    &winner,
-                    price,
-                    metric.atr_pct,
-                    &cfg,
-                    &strategy,
-                    exchange_max,
-                )
-            };
-            // X2：按结算槽（UTC 小时画像）把持仓跨槽资金费成本纳入 ROI 预估；
-            // 只写入信号审计快照，不参与门禁/排序，保持策略行为不变。
-            let profile = funding_slot_profiles
-                .get(symbol)
-                .copied()
-                .unwrap_or_default();
-            apply_funding_roi_estimate(&mut signal, market, &profile, interval_ms, now_ms);
-            // 净边际门槛：预期方向边际扣除往返手续费/滑点/点差与跨槽资金费；
-            // 0 = 关闭。开启后低于门槛的候选写入审计并跳过，不改已有默认行为。
-            let fee_bps = cfg["fee_rate_taker"]
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0005)
-                .max(0.0)
-                * 10_000.0;
-            let slippage_bps = cfg["estimated_slippage_bps"]
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .unwrap_or(1.0)
-                .max(0.0);
-            let expected_edge_bps = signal.journal_snapshot["expected_edge_bps"]
-                .as_f64()
-                .unwrap_or(0.0);
-            let funding_cost_bps = signal.journal_snapshot["estimated_funding_cost_bps"]
-                .as_f64()
-                .unwrap_or(0.0);
-            let net_edge = crate::net_edge::estimate(
-                expected_edge_bps,
-                funding_cost_bps,
-                fee_bps,
-                slippage_bps,
-                market.spread_bps,
-            );
-            if let Some(object) = signal.journal_snapshot.as_object_mut() {
-                object.insert(
-                    "estimated_round_trip_cost_bps".to_string(),
-                    json!(net_edge.round_trip_cost_bps),
-                );
-                object.insert(
-                    "estimated_net_edge_after_cost_bps".to_string(),
-                    json!(net_edge.net_edge_bps),
-                );
-            }
-            let min_net_edge = cfg["min_expected_net_edge_bps"]
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0)
-                .max(0.0);
-            if !crate::net_edge::passes(min_net_edge, net_edge.net_edge_bps) {
-                let reason = format!(
-                    "净边际不足：{:.2}bps < 门槛 {:.2}bps（预期 {:.2} − funding {:.2} − 成本 {:.2}）",
-                    net_edge.net_edge_bps,
-                    min_net_edge,
-                    expected_edge_bps,
-                    funding_cost_bps,
-                    net_edge.round_trip_cost_bps
-                );
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_strategy_type(strategy_type)
-                    .with_features(json!({
-                        "expected_edge_bps": expected_edge_bps,
-                        "estimated_funding_cost_bps": funding_cost_bps,
-                        "estimated_round_trip_cost_bps": net_edge.round_trip_cost_bps,
-                        "estimated_net_edge_after_cost_bps": net_edge.net_edge_bps,
-                        "min_expected_net_edge_bps": min_net_edge,
-                        "spread_bps": market.spread_bps,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "净边际门槛审计写入失败，不影响本轮周期");
-                }
                 continue;
             }
-            // N4：四源拥挤度分位合成仪表（只写审计快照，不参与开仓信号/排序）。
-            if let Some(crowding) = crate::crowding::composite_crowding_percentile([
-                funding_percentiles.get(symbol).copied(),
-                crowding_oi_ranks.get(symbol).copied(),
-                crowding_long_short_ranks.get(symbol).copied(),
-                crowding_liquidation_ranks.get(symbol).copied(),
-            ]) {
-                if let Some(object) = signal.journal_snapshot.as_object_mut() {
-                    object.insert("crowding_percentile".into(), json!(crowding));
-                    object.insert(
-                        "crowding_level".into(),
-                        json!(crate::crowding::crowding_level(crowding)),
-                    );
-                }
-            }
-            // 趋势/突破族：限制杠杆，让 ATR 止损先于 15% 资金止损生效。
-            // trend 状态下的 regime_switch 实际也是趋势突破，同样受该上限约束。
-            if trend_leverage_cap_applies(winner.strategy, &winner.features) {
-                let cap = cfg["trend_max_leverage"]
-                    .as_f64()
-                    .unwrap_or(5.0)
-                    .clamp(1.0, 20.0);
-                if signal.leverage > cap {
-                    signal.leverage = cap;
-                    if let Some(object) = signal.journal_snapshot.as_object_mut() {
-                        object.insert("trend_leverage_cap".to_string(), json!(cap));
-                    }
-                }
-            }
-            // 不再使用 24h 涨跌或 regime 做方向门禁：方向由策略与模型自行判断。
-            // 开仓语境门禁：TradFi 暂停、极端涨跌、高位追多。
-            // 这些语境在最近实盘里贡献了主要亏损，先于 AI 复核直接拒绝。
-            let guard_cfg = crate::scan::EntryGuardCfg {
-                tradfi_entry_enabled: cfg["tradfi_entry_enabled"].as_bool().unwrap_or(false),
-                extreme_move_pct: strategy["entry_extreme_move_pct"]
-                    .as_f64()
-                    .unwrap_or(15.0)
-                    .max(0.0),
-                chase_guard_enabled: strategy["entry_chase_guard_enabled"]
-                    .as_bool()
-                    .unwrap_or(true),
-                chase_range_pos: strategy["entry_chase_range_pos"]
-                    .as_f64()
-                    .unwrap_or(0.75)
-                    .clamp(0.5, 1.0),
-                chase_trend_pct: strategy["entry_chase_trend_pct"]
-                    .as_f64()
-                    .unwrap_or(5.0)
-                    .max(0.0),
-                oi_surge_guard_enabled: strategy["oi_surge_guard_enabled"]
-                    .as_bool()
-                    .unwrap_or(true),
-                oi_surge_4h_pct: strategy["oi_surge_4h_pct"]
-                    .as_f64()
-                    .unwrap_or(20.0)
-                    .max(0.0),
-                top_ratio_guard_enabled: strategy["top_ratio_guard_enabled"]
-                    .as_bool()
-                    .unwrap_or(true),
-                top_ratio_short_low_pct: strategy["top_ratio_short_low_pct"]
-                    .as_f64()
-                    .unwrap_or(0.10)
-                    .clamp(0.0, 1.0),
-                top_ratio_short_high_pct: strategy["top_ratio_short_high_pct"]
-                    .as_f64()
-                    .unwrap_or(0.85)
-                    .clamp(0.0, 1.0),
-                top_ratio_long_high_pct: strategy["top_ratio_long_high_pct"]
-                    .as_f64()
-                    .unwrap_or(0.90)
-                    .clamp(0.0, 1.0),
-            };
-            let is_tradfi = tradfi_notes.get(symbol).copied().unwrap_or(false);
-            if let Some(reason) = crate::scan::entry_context_veto(
-                &crate::scan::EntryContext {
-                    side: &signal.side,
-                    prior_24h_trend_pct: prior_trend_pct,
-                    range_pos_24h: range_pos,
-                    is_tradfi,
-                    oi_change_4h_pct: market.open_interest_change_4h_pct,
-                    top_position_ratio_pct: market.top_position_ratio_pct,
-                },
-                &guard_cfg,
-            ) {
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_features(serde_json::json!({
-                        "mark_price": price,
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "range_pos_24h": range_pos,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "tradfi": is_tradfi,
-                        "oi_change_4h_pct": market.open_interest_change_4h_pct,
-                        "top_position_ratio": market.top_position_ratio,
-                        "top_position_ratio_pct": market.top_position_ratio_pct,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "开仓语境门禁审计写入失败，不影响本轮周期");
-                }
-                continue;
-            }
-            // 超买/超卖追单硬门禁：价格越过布林带外轨且处于 24h 区间边缘、RSI 极端时拒绝。
-            // 原「高位追多」要求 24h 涨幅同时达标，PONSUSDT 案例中涨幅 4.87% 略低于 5.0% 就漏过了。
-            let overbought_reason = if guard_cfg.chase_guard_enabled
-                && strategy_type == "regime_switch"
-            {
-                let period = strategy
-                    .pointer("/ensemble/regime_switch/bollinger_period")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(20)
-                    .clamp(5, 100) as usize;
-                let closes = crate::entry_strategies::closes(&market.candles);
-                let bands = crate::entry_strategies::bollinger_bands(&closes, period);
-                let rsi_period = strategy["rsi_period"]
-                    .as_i64()
-                    .unwrap_or(14)
-                    .clamp(2, 50) as usize;
-                let rsi = crate::entry_strategies::rsi(&closes, rsi_period);
-                overbought_chase_reason(
-                    &signal.side,
-                    price,
-                    range_pos,
-                    guard_cfg.chase_range_pos,
-                    bands,
-                    rsi,
-                )
-            } else {
-                None
-            };
-            if let Some(reason) = overbought_reason {
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction(&signal.side)
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_strategy_type(strategy_type)
-                    .with_features(serde_json::json!({
-                        "mark_price": price,
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "range_pos_24h": range_pos,
-                        "prior_24h_trend_pct": prior_trend_pct,
-                        "reason_key": reason,
-                    }))
-                    .with_decision("rejected")
-                    .with_reject_reason(&reason);
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "超买超卖门禁审计写入失败，不影响本轮周期");
-                }
-                continue;
-            }
-            // 高位阈值复用 entry_position_guard_pct：反手与降杠杆共用同一条线。
-            let guard_enabled = strategy["entry_position_guard_enabled"]
-                .as_bool()
-                .unwrap_or(true);
-            let guard_pct = strategy["entry_position_guard_pct"]
-                .as_f64()
-                .unwrap_or(0.75)
-                .clamp(0.5, 1.0);
-            let guard_max_leverage = strategy["entry_position_guard_max_leverage"]
-                .as_f64()
-                .unwrap_or(10.0)
-                .clamp(1.0, 100.0);
-            let guard_capped = guard_enabled && signal.side == "long" && range_pos >= guard_pct;
-            if guard_capped {
-                signal.leverage = signal.leverage.min(guard_max_leverage);
-            }
-            // 严格执行：量化没有方向就不开仓，也不再交给 AI 补方向。
-            // 仍写一条 flat 审计，保留预览方向/评分，便于解释“扫描过但没开仓”。
-            if signal.quant_side.is_none() {
-                let row = crate::signal_audit::AuditSignal::new(symbol)
-                    .with_direction("flat")
-                    .with_score(signal.preview_score.unwrap_or(0.0))
-                    .with_stage("evaluate")
-                    .with_features(serde_json::json!({
-                        "atr_pct": metric.atr_pct,
-                        "vol_ratio": metric.vol_ratio,
-                        "quote_volume": market.quote_volume,
-                        "spread_bps": market.spread_bps,
-                        "preview_side": signal.preview_side,
-                        "preview_score": signal.preview_score,
-                        "quant_passed": signal.quant_passed,
-                        "model_available": true,
-                        "model_signal": false,
-                    }))
-                    .with_decision("flat")
-                    .with_reject_reason(
-                        signal
-                            .reason
-                            .as_deref()
-                            .filter(|reason| !reason.trim().is_empty())
-                            .unwrap_or("量化无方向，不开仓"),
-                    );
-                if let Err(error) = crate::signal_audit::record(tx, mode, crate::now(), &[row]) {
-                    tracing::warn!(%error, "无方向信号审计写入失败，不影响本轮周期");
-                }
-                continue;
-            }
-            let close_time = market.candles.last().map_or(0, |c| c.close_time);
+            let close_time = market.candles.last().map_or(0, |candle| candle.close_time);
             let (trend_consistency, volume_impact, chase_distance_pct) =
-                loss_signature_candle_metrics(&market.candles, &signal.side, price);
-            let entry = crate::quant::entry_features(crate::quant::EntryFeatureInput {
+                loss_signature_candle_metrics(&market.candles, &entry.side, price);
+            let features = crate::quant::entry_features(crate::quant::EntryFeatureInput {
                 mode,
                 symbol,
                 close_time,
@@ -5600,106 +4799,46 @@ impl EngineRuntime {
                 trend_consistency,
                 volume_impact,
                 chase_distance_pct,
-                signal: &signal,
+                signal: &entry,
             });
-            let mut features_text = entry.features_text;
-            if let Some(state) = model_state.as_ref().filter(|state| state.available) {
-                if let Some(model_signal) = model_signal {
-                    if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
-                        if let Some(object) = value.as_object_mut() {
-                            object.insert("model_available".into(), json!(true));
-                            object.insert("model_signal".into(), json!(true));
-                            object.insert("model_version".into(), json!(state.model_version));
-                            object.insert("model_score".into(), json!(model_signal.score));
-                            object
-                                .insert("factor_scores".into(), json!(model_signal.factor_scores));
-                            object.insert(
-                                "expected_edge_bps".into(),
-                                json!(model_signal.expected_edge_bps),
-                            );
-                            // 模糊计划只落审计：区间估计不参与下单。
-                            object.insert("model_plan_band".into(), json!(model_signal.plan_band));
-                            // 模型方向：与最终开仓方向可能不同（多策略竞争），用于归因。
-                            object.insert("model_action".into(), json!(model_signal.action.as_str()));
-                            // 轨迹展平成数值键：思考层、序列概率与注意力最高的证据。
-                            for (key, value) in model_feature_keys(model_signal) {
-                                object.insert(key, json!(value));
-                            }
-                        }
-                        features_text = value.to_string();
-                    }
-                }
-            }
-            if let Ok(mut value) = serde_json::from_str::<Value>(&features_text) {
-                if let Some(object) = value.as_object_mut() {
-                    object.insert(
-                        "ensemble".into(),
-                        serde_json::json!({
-                            "strategy": strategy_type,
-                            "score": winner.score,
-                            "reason": winner.reason,
-                            "evidence": winner.features,
-                            "competitors": signals
-                                .iter()
-                                .map(|item| serde_json::json!({
-                                    "strategy": item.strategy.name(),
-                                    "side": item.side,
-                                    "score": item.score,
-                                }))
-                                .collect::<Vec<_>>(),
-                        }),
-                    );
-                }
-                features_text = value.to_string();
-            }
             drafts.push(EntryDraft {
                 symbol: symbol.clone(),
-                side: signal.side,
-                quant_side: signal.quant_side,
-                quant_score: signal.quant_score,
-                preview_side: signal.preview_side,
-                preview_score: signal.preview_score,
-                quant_passed: signal.quant_passed,
-                leverage: signal.leverage,
-                margin_pct: signal.margin_pct,
-                stop_price: signal.stop_price,
-                take_profit: signal.take_profit,
-                regime: regime.clone().unwrap_or_else(|| "unknown".to_string()),
-                sub_regime: "unknown".to_string(),
-                strategy_type: strategy_type.to_string(),
+                side: entry.side,
+                quant_side: entry.quant_side,
+                quant_score: entry.quant_score,
+                preview_side: entry.preview_side,
+                preview_score: entry.preview_score,
+                quant_passed: entry.quant_passed,
+                leverage: entry.leverage,
+                margin_pct: entry.margin_pct,
+                stop_price: entry.stop_price,
+                take_profit: entry.take_profit,
+                regime: "unknown".into(),
+                sub_regime: "nq_godkiller".into(),
+                strategy_type: "nq_godkiller".into(),
                 regime_metrics: serde_json::json!({
-                    "range_low_24h": range_low,
-                    "range_high_24h": range_high,
-                    "range_pos_24h": range_pos,
-                    "prior_24h_trend_pct": prior_trend_pct,
-                    "entry_guard": {
-                        "enabled": guard_enabled,
-                        "capped": guard_capped,
-                        "max_leverage": guard_max_leverage,
-                    },
+                    "range_low_24h": range_low, "range_high_24h": range_high,
+                    "range_pos_24h": range_pos, "prior_24h_trend_pct": prior_trend_pct,
                 }),
-                score: signal.score,
+                score: entry.score,
                 mark_price: price,
                 filter: *filter,
-                features_text,
-
-                client_id: entry.client_id,
-                decision_id: entry.decision_id,
-
+                features_text: features.features_text,
+                client_id: features.client_id,
+                decision_id: features.decision_id,
                 gate_hits: Value::Null,
                 ai_side: String::new(),
                 close_time,
                 model_signal: model_state
-                    .as_ref()
-                    .filter(|state| state.available)
-                    .and_then(|state| state.signals.iter().find(|signal| signal.symbol == *symbol))
-                    .map(model_signal_summary),
+                    .review_packets
+                    .get(symbol)
+                    .cloned()
+                    .or_else(|| Some(model_signal_summary(signal))),
             });
         }
         Ok(drafts)
     }
 
-    /// 读取交易池的 TradFi 标记；表缺失时返回错误，由调用方按空表处理。
     fn load_tradfi_notes(
         tx: &rusqlite::Transaction<'_>,
     ) -> rusqlite::Result<std::collections::HashMap<String, bool>> {
@@ -6207,7 +5346,6 @@ impl EngineRuntime {
         let mut audit: Vec<crate::signal_audit::AuditSignal> = Vec::new();
         let mut reported_ai = std::collections::HashSet::new();
         let reverse_entry = reverse_entry_enabled(tx)?;
-        let flow_cfg = crate::entry_strategies::FlowGuardCfg::from_strategy(&strategy_cfg);
         let liquidation_cfg = crate::liquidation_risk::LiquidationRiskCfg::from_risk(&cfg);
         for ReviewedDraft { mut draft, result } in reviewed {
             let reviewed = match result {
@@ -6356,6 +5494,11 @@ impl EngineRuntime {
                     serde_json::json!(draft.strategy_type),
                 );
                 object.insert("regime_metrics".to_string(), draft.regime_metrics.clone());
+                if let Some(model) = &draft.model_signal {
+                    if let Some(metadata) = neural_signal_metadata(model) {
+                        object.insert("model_signal".to_string(), metadata);
+                    }
+                }
             }
             let features_text = serde_json::to_string(&features_value)
                 .unwrap_or_else(|_| draft.features_text.clone());
@@ -6417,23 +5560,6 @@ impl EngineRuntime {
             let target_margin = snapshot.account.equity * margin_pct / 100.0;
             // Flow 族降级为执行/风控输入：按盘口失衡、主动差、CVD、footprint 判断逆向选择；
             // 逆向流超阈值时不追单（等待下一轮扫描），缺失流数据不阻断。
-            let flow_input = crate::entry_strategies::FlowInput {
-                imbalance: crate::book_stream::imbalance(&draft.symbol),
-                taker_delta: crate::book_stream::taker_delta(&draft.symbol),
-                cvd_usd: crate::book_stream::cvd_usd(&draft.symbol),
-                vpin: crate::book_stream::vpin(&draft.symbol),
-                footprint: crate::book_stream::footprint(&draft.symbol, 5),
-            };
-            let quote_volume = features_value
-                .get("quote_volume")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let flow_block_reason = crate::entry_strategies::flow_entry_guard_reason(
-                &final_side,
-                &flow_input,
-                quote_volume,
-                &flow_cfg,
-            );
             let cascade_block_reason = snapshot
                 .markets
                 .iter()
@@ -6465,8 +5591,6 @@ impl EngineRuntime {
                 Some(reason)
             } else if let Some(reason) = cascade_block_reason.clone() {
                 Some(reason)
-            } else if let Some(reason) = flow_block_reason.clone() {
-                Some(reason)
             } else if position_margin_too_small(
                 qty,
                 draft.mark_price,
@@ -6483,7 +5607,7 @@ impl EngineRuntime {
                 None
             };
             if let Some(reason) = blocked {
-                let mut row = draft
+                let row = draft
                     .audit_row(
                         "rejected",
                         draft.quant_side.as_deref().unwrap_or(final_side.as_str()),
@@ -6504,23 +5628,6 @@ impl EngineRuntime {
                             "target_margin": target_margin,
                         }),
                     );
-                if flow_block_reason.is_some() {
-                    row = row.with_feature(
-                        "flow_guard",
-                        serde_json::json!({
-                            "adverse_score": crate::entry_strategies::flow_adverse_score(
-                                &final_side,
-                                &flow_input,
-                                quote_volume
-                            ),
-                            "threshold": flow_cfg.adverse_block,
-                            "enabled": flow_cfg.enabled,
-                            "vpin": flow_input.vpin,
-                            "taker_delta": flow_input.taker_delta,
-                            "imbalance": flow_input.imbalance,
-                        }),
-                    );
-                }
                 audit.push(row);
                 continue;
             }
@@ -8730,9 +7837,8 @@ impl EngineRuntime {
                                 "{symbol} 撤遗留保护单 {algo_id} 失败 HTTP {status}: {}",
                                 truncate_body(&body)
                             )),
-                            Err(error) => failures.push(format!(
-                                "{symbol} 撤遗留保护单 {algo_id} 失败: {error}"
-                            )),
+                            Err(error) => failures
+                                .push(format!("{symbol} 撤遗留保护单 {algo_id} 失败: {error}")),
                         }
                     }
                 }
@@ -8926,31 +8032,7 @@ impl EngineRuntime {
         .map_err(|error| error.to_string())
     }
 
-    #[cfg(test)]
-    async fn refresh_snapshot(
-        &self,
-        mode: &str,
-        provider: &dyn crate::providers::SnapshotProvider,
-    ) -> Result<Vec<LivePlan>, String> {
-        use crate::providers::ProviderError;
-        let t_snapshot = Instant::now();
-        let snapshot = tokio::time::timeout(Duration::from_secs(30), provider.snapshot())
-            .await
-            .map_err(|_| "交易所快照超时".to_string())?
-            .map_err(|error| match error {
-                ProviderError::Timeout => "交易所快照超时".into(),
-                ProviderError::Unavailable(message) | ProviderError::InvalidData(message) => {
-                    message
-                }
-            })?;
-        self.record_phase("snapshot", elapsed_ms(t_snapshot));
-        let t_persist = Instant::now();
-        let plans = self.persist_snapshot(mode, &snapshot)?;
-        self.record_phase("persist", elapsed_ms(t_persist));
-        Ok(plans)
-    }
-
-    /// 生产路径：拉快照 -> 请求 NQ-QXQY 模型 -> 把结果写入本轮状态 -> 落库。
+    /// 生产路径：拉快照 -> 请求 NQ-Godkiller 模型 -> 把结果写入本轮状态 -> 落库。
     /// 模型不可用时写入 available=false，collect_entries 按 fail-closed 不新开仓。
     async fn refresh_snapshot_with_model(
         &self,
@@ -8982,16 +8064,6 @@ impl EngineRuntime {
             .unwrap_or("15m")
             .to_string();
         Self::validate_snapshot(mode, &snapshot, &timeframe)?;
-        // 上下文历史：把本轮用到的内存态上下文落库，供回测帧按 as_of 取回。失败只告警。
-        if let Ok(conn) = self.db.conn.lock() {
-            if let Err(error) = crate::signal_model::context_history::record_live(
-                &conn,
-                &snapshot.markets,
-                crate::now_millis(),
-            ) {
-                tracing::warn!(%error, "上下文历史写入失败");
-            }
-        }
         // 4h K 线每轮独立刷新并覆盖缓存：模型不可用/拉取失败时清空，绝不沿用上一轮旧数据。
         let symbols: Vec<String> = snapshot
             .markets
@@ -8999,12 +8071,17 @@ impl EngineRuntime {
             .map(|market| market.symbol.clone())
             .collect();
         let candles_4h = Self::fetch_candles(provider, &symbols, "4h", 200).await;
+        let candles_1h = Self::fetch_candles(provider, &symbols, "1h", 200).await;
+        let candles_15m = Self::fetch_candles(provider, &symbols, "15m", 200).await;
+        let candles_30m = Self::fetch_candles(provider, &symbols, "30m", 200).await;
         if let Ok(mut cache) = self.candles_4h_cache.lock() {
             *cache = candles_4h.clone();
         }
+        let t_model = Instant::now();
         let model_state = self
-            .model_signals(mode, &snapshot, provider, &candles_4h)
+            .model_signals(mode, &snapshot, &candles_1h, &candles_4h, &candles_15m, &candles_30m)
             .await;
+        self.record_phase("model", elapsed_ms(t_model));
         if let Err(error) = self.store_model_signals(mode, &model_state) {
             tracing::warn!(%error, "模型信号状态写入失败，本轮按模型不可用处理");
         }
@@ -9019,220 +8096,352 @@ impl EngineRuntime {
         &self,
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
-        provider: &crate::providers::BinanceProvider,
+        candles_1h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
         candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        candles_15m: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        candles_30m: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
     ) -> ModelSignalState {
-        let active = {
-            let conn = match self.db.conn.lock() {
-                Ok(conn) => conn,
-                Err(_) => return model_unavailable("数据库锁不可用"),
-            };
-            match crate::signal_model::registry::active(&conn, MODEL_NAME) {
-                Ok(value) => value,
-                Err(error) => return model_unavailable(format!("读取 active 模型失败: {error}")),
-            }
+        let started = Instant::now();
+        let Some(root) = Self::godkiller_strategy_root() else {
+            return model_unavailable("NQ-Godkiller 策略目录缺失");
         };
-        let Some((version, _)) = active else {
-            return model_unavailable("没有 active 模型版本");
+        let registry = match nq_godkiller::StrategyRegistry::load(&root) {
+            Ok(registry) => registry,
+            Err(error) => return model_unavailable(format!("NQ-Godkiller 策略加载失败: {error}")),
         };
-        let full_version = format!("{}-{}", version.model_name, version.version);
-        let manifest =
-            serde_json::from_str::<nanoquant_model_sdk::ModelManifest>(&version.manifest_json).ok();
-        let model_params_json = manifest
-            .as_ref()
-            .filter(|manifest| !manifest.parameters.is_empty())
-            .and_then(|manifest| serde_json::to_string(&manifest.parameters).ok());
-        let binary = PathBuf::from(&version.binary_path);
-        if !binary.is_file() {
-            return model_unavailable(format!("模型二进制不存在: {}", binary.display()));
-        }
-        // 声明式插件：版本目录内的 plugins.json；没有则只有内置的 8 因子与 10 策略。
-        let plugins_path = crate::signal_model::client::plugins_beside(&binary);
-        if let Some(path) = &plugins_path {
-            tracing::info!(plugins = %path.display(), "模型声明式插件已启用");
-        }
-        let weights_path = match manifest
-            .as_ref()
-            .and_then(|manifest| manifest.weights.as_ref())
-        {
-            Some(reference) => {
-                let Some(directory) = binary.parent() else {
-                    return model_unavailable("模型路径没有父目录，无法定位权重");
-                };
-                let path = directory.join(&reference.file);
-                if let Err(error) = verify_model_weights(&path, &reference.sha256) {
-                    return model_unavailable(format!("模型权重校验失败: {error}"));
+        let frame = match Self::build_godkiller_frame(mode, snapshot, candles_1h, candles_4h, candles_15m, candles_30m) {
+            Ok(frame) => frame,
+            Err(error) => return model_unavailable(format!("NQ-Godkiller 特征构建失败: {error}")),
+        };
+        let state_path = std::env::var("NQ_GODKILLER_STATE")
+            .unwrap_or_else(|_| "data/nq-godkiller-state.json".into());
+        let feedback_path = std::env::var("NQ_GODKILLER_FEEDBACK_FILE")
+            .unwrap_or_else(|_| "data/research/nq-godkiller-feedback.jsonl".into());
+        let mut model = match nq_godkiller::GodkillerModel::new(
+            registry,
+            nq_godkiller::EngineConfig::default(),
+            nq_godkiller::feedback::StateStore::new(&state_path),
+            Box::new(nq_godkiller::stream::MemorySink::default()),
+            Box::new(nq_godkiller::review::AlwaysAgreeReviewer),
+        ) {
+            Ok(model) => model,
+            Err(error) => return model_unavailable(format!("NQ-Godkiller 模型初始化失败: {error}")),
+        };
+        let neural_path = std::env::var("NQ_GODKILLER_NEURAL_MODEL").unwrap_or_else(|_| {
+            std::path::Path::new(&root)
+                .join("../model/nq_godkiller_sor.json")
+                .to_string_lossy()
+                .to_string()
+        });
+        if std::path::Path::new(&neural_path).exists() {
+            match nq_godkiller::NeuralModel::from_file(&neural_path) {
+                Ok(neural) => {
+                    model.attach_neural_model(neural);
                 }
-                Some(path)
+                Err(error) => tracing::warn!(%error, "NQ-Godkiller neural model load failed"),
             }
-            None => None,
-        };
-        // 权重文件被进化流程替换后，指纹变化触发重启，让模型进程加载新权重。
-        let weights_fingerprint = weights_path
-            .as_deref()
-            .and_then(crate::signal_model::client::file_fingerprint);
-        // 联网：把当前模式的公开行情地址交给模型进程，由它后台刷新标的市场状态。
-        let market = self
-            .db
-            .setting("data")
-            .ok()
-            .flatten()
-            .and_then(|data| crate::signal_model::client::market_endpoints(&data, mode));
-        let strategy = {
-            let conn = match self.db.conn.lock() {
-                Ok(conn) => conn,
-                Err(_) => return model_unavailable("数据库锁不可用"),
-            };
-            crate::settings_api::group_value_public(&conn, "strategy")
-        };
-        let timeframe = strategy["timeframe"].as_str().unwrap_or("4h").to_string();
+        }
+        if std::path::Path::new(&feedback_path).exists() {
+            let _ = model.ingest_feedback(&feedback_path);
+        }
+        let close_path = std::env::var("NQ_GODKILLER_CLOSE_FEEDBACK_FILE")
+            .unwrap_or_else(|_| "data/research/nq-godkiller-closes.jsonl".into());
+        if std::path::Path::new(&close_path).exists() {
+            let _ = model.ingest_closes(&close_path);
+        }
+        // Apply deterministic weight/tag patches produced by accumulated feedback.
+        let _ = model.auto_evolve();
         let symbols: Vec<String> = snapshot
             .markets
             .iter()
             .map(|market| market.symbol.clone())
             .collect();
-        if symbols.is_empty() {
-            return model_unavailable("交易池为空");
-        }
-        let candles_primary = Self::fetch_candles(provider, &symbols, &timeframe, 200).await;
-        // 与主进程快照对齐：同一轮里模型与多策略评估必须看到同一根收盘 K 线。
-        let candles_primary = prefer_freshest_candles(candles_primary, &snapshot.markets);
-        // 策略周期是唯一主周期；模型只用主周期做指标。
-        let candles_1d = std::collections::HashMap::new();
-        let extras = self
-            .load_universe_extras(mode, provider, &snapshot.markets)
-            .await;
-        let as_of = crate::now_millis();
-        let mut build = match crate::signal_model::adapter::build_frame(
-            as_of,
-            "live",
-            &snapshot.markets,
-            &timeframe,
-            &candles_primary,
-            candles_4h,
-            &candles_1d,
-            "unknown",
-            &extras,
-        ) {
-            Ok(build) => build,
-            Err(error) => return model_unavailable(format!("特征帧构建失败: {error}")),
-        };
-        // 扩展输入：订单流/新闻/清算/宏观，与多策略评估同源；采集失败不影响主流程。
-        if let Ok(conn) = self.db.conn.lock() {
-            let stats = crate::signal_model::extras::apply_live_extras(
-                &conn,
-                mode,
-                &strategy,
-                &timeframe,
-                &snapshot.markets,
-                as_of,
-                &mut build.frame,
-            );
-            tracing::debug!(
-                market_keys = stats.market_keys,
-                symbols = stats.symbols,
-                footprint_symbols = stats.footprint_symbols,
-                "模型帧扩展输入已写入"
-            );
-        }
-        if build.dropped_future_bars > 0 {
-            tracing::warn!(
-                dropped = build.dropped_future_bars,
-                "模型特征帧丢弃了未来 bar"
-            );
-        }
-        let decision_ms = snapshot
-            .markets
-            .iter()
-            .filter_map(|market| market.candles.last().map(|candle| candle.close_time))
-            .max()
-            .unwrap_or(0);
-        self.persist_feature_frame(mode, &build, decision_ms);
-        let mut guard = self.model_client.lock().await;
-        let restart = guard.as_ref().is_none_or(|client| {
-            client.version() != full_version
-                || client.params_json() != model_params_json.as_deref()
-                || client.weights_path() != weights_path.as_deref()
-                || client.plugins_path() != plugins_path.as_deref()
-                || client.market() != market.as_ref()
-                || client.weights_fingerprint() != weights_fingerprint.as_deref()
-        });
-        if restart {
-            if let Some(mut old) = guard.take() {
-                old.shutdown().await;
+        let news = Self::godkiller_news(&self.db, &symbols, crate::now_millis());
+        let mut extras = nq_godkiller::expr::MarketExtras::default();
+        for market in &snapshot.markets {
+            let stats =
+                crate::market_context::liquidation_stats(&market.symbol, crate::now_millis());
+            extras
+                .values
+                .entry("liq_long".into())
+                .or_default()
+                .insert(market.symbol.clone(), stats.long_usd_5m);
+            extras
+                .values
+                .entry("liq_short".into())
+                .or_default()
+                .insert(market.symbol.clone(), stats.short_usd_5m);
+            let context =
+                crate::market_context::symbol_snapshot(&market.symbol, crate::now_millis());
+            if let Some(basis) = context.basis_pct.filter(|value| value.is_finite()) {
+                // `basis_pct` 单位是百分比，转 bp 需要 ×100。
+                extras
+                    .values
+                    .entry("basis_bps".into())
+                    .or_default()
+                    .insert(market.symbol.clone(), basis * 100.0);
             }
-            match crate::signal_model::client::ModelClient::spawn(
-                binary,
-                full_version.clone(),
-                crate::signal_model::client::DEFAULT_TIMEOUT,
-                model_params_json,
-                weights_path.clone(),
-                plugins_path.clone(),
-                market.clone(),
-            ) {
-                Ok(client) => *guard = Some(client),
-                Err(error) => {
-                    let state = model_unavailable(format!("启动模型进程失败: {error}"));
-                    drop(guard);
-                    self.record_model_metrics(version.id, 0, &state, None);
-                    return state;
-                }
+            if let Some(ratio) = context
+                .global_long_short_ratio
+                .filter(|value| value.is_finite())
+            {
+                extras
+                    .values
+                    .entry("long_short_ratio".into())
+                    .or_default()
+                    .insert(market.symbol.clone(), ratio);
             }
         }
-        let Some(client) = guard.as_mut() else {
-            let state = model_unavailable("模型客户端不可用");
-            drop(guard);
-            self.record_model_metrics(version.id, 0, &state, None);
-            return state;
-        };
-        let started = Instant::now();
-        let model_pid = client.pid();
-        let mut retried = false;
-        let evaluated = loop {
-            if !client.is_alive() {
-                tracing::warn!(version = %full_version, "模型进程已退出，尝试重启");
-                if let Err(error) = client.restart().await {
-                    break Err(error);
-                }
-            }
-            match client.evaluate(&build.frame).await {
-                Ok(batch) => break Ok(batch),
-                Err(error) => {
-                    if !retried && !client.is_alive() {
-                        retried = true;
-                        if let Err(restart_error) = client.restart().await {
-                            break Err(restart_error);
+        match model.engine.evaluate(&frame, &extras, &news) {
+            Ok(round) => {
+                let batch = nq_godkiller::to_signal_batch(&round);
+                let news = nq_godkiller::NewsSnapshot::default();
+                let mut review_packets = std::collections::HashMap::new();
+                for intent in &round.intents {
+                    if let Some(decision) = round
+                        .decisions
+                        .iter()
+                        .find(|decision| decision.symbol == intent.symbol)
+                    {
+                        let packet = model.review_packet(decision, intent, &news);
+                        if let Ok(value) = serde_json::to_value(packet) {
+                            review_packets.insert(intent.symbol.clone(), value);
                         }
-                        continue;
                     }
-                    break Err(error);
                 }
-            }
-        };
-        let latency_ms = started.elapsed().as_millis() as u64;
-        drop(guard);
-        let state = match evaluated {
-            Ok(batch) => {
-                self.model_failures.store(0, Ordering::Relaxed);
+                let state_bytes = std::fs::metadata(&state_path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let retrain_suggested = model.state.neural_retrain_suggested();
+                if state_bytes > 4 * 1024 * 1024 {
+                    tracing::warn!(
+                        state_bytes,
+                        elapsed_ms,
+                        "NQ-Godkiller state file is large; consider pruning history"
+                    );
+                }
+                if retrain_suggested {
+                    tracing::warn!(
+                        neural_trades = model.state.neural_stat.trades,
+                        neural_pnl_bps = model.state.neural_stat.pnl_bps_sum,
+                        "NQ-Godkiller neural feedback suggests offline recalibration/retraining"
+                    );
+                }
                 ModelSignalState {
                     as_of: batch.as_of,
-                    model_version: full_version,
+                    model_version: "nq-godkiller-1.0.0".into(),
                     available: true,
-                    reason: String::new(),
+                    reason: format!("NQ-Godkiller: {} signals", round.intents.len()),
                     signals: batch.signals,
+                    review_packets,
+                    elapsed_ms,
+                    state_bytes,
+                    neural_scale: model.state.neural_scale,
+                    neural_paused_until: model.state.neural_paused_until,
+                    neural_retrain_suggested: retrain_suggested,
                 }
             }
-            Err(error) => {
-                let failures = self.model_failures.fetch_add(1, Ordering::Relaxed) + 1;
-                self.record_model_failure(mode, failures, &error);
-                model_unavailable(format!("模型请求失败: {error}"))
-            }
-        };
-        self.record_model_metrics(version.id, latency_ms, &state, model_pid);
-        state
+            Err(error) => model_unavailable(format!("NQ-Godkiller 推理失败: {error}")),
+        }
     }
 
-    /// 并发拉取多周期 K 线；单个标的失败只跳过该周期，不拖垮整轮。
+    fn godkiller_news(
+        db: &crate::db::Db,
+        symbols: &[String],
+        as_of_ms: i64,
+    ) -> nq_godkiller::NewsSnapshot {
+        let Ok(conn) = db.conn.lock() else {
+            return nq_godkiller::NewsSnapshot::default();
+        };
+        let Ok(tx) = conn.unchecked_transaction() else {
+            return nq_godkiller::NewsSnapshot::default();
+        };
+        let signals = crate::news::event_signals_batch(&tx, symbols, as_of_ms, 240, 2);
+        let mut snapshot = nq_godkiller::NewsSnapshot {
+            as_of: as_of_ms,
+            ..Default::default()
+        };
+        let mut total = 0.0;
+        let mut count = 0.0;
+        for (symbol, signal) in signals {
+            let signed = if signal.side == "long" {
+                signal.score
+            } else {
+                -signal.score
+            };
+            snapshot.symbols.insert(symbol, signed.clamp(-1.0, 1.0));
+            total += signed;
+            count += 1.0;
+        }
+        if count > 0.0 {
+            snapshot.market_sentiment = (total / count).clamp(-1.0, 1.0);
+        }
+        snapshot
+    }
+
+    fn godkiller_strategy_root() -> Option<std::path::PathBuf> {
+        if let Ok(path) = std::env::var("NQ_GODKILLER_STRATEGIES") {
+            let path = std::path::PathBuf::from(path);
+            if path.is_dir() {
+                return Some(path);
+            }
+        }
+        [
+            std::path::PathBuf::from("rust/models/nq-godkiller/1.0.0/strategies"),
+            std::path::PathBuf::from("../models/nq-godkiller/1.0.0/strategies"),
+            std::path::PathBuf::from("models/nq-godkiller/1.0.0/strategies"),
+        ]
+        .into_iter()
+        .find(|path| path.is_dir())
+    }
+
+    fn build_godkiller_frame(
+        mode: &str,
+        snapshot: &crate::providers::TradingSnapshot,
+        candles_1h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        candles_4h: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        candles_15m: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+        candles_30m: &std::collections::HashMap<String, Vec<crate::providers::CandleSnapshot>>,
+    ) -> Result<nanoquant_model_sdk::FeatureFrame, String> {
+        let to_bars = |candles: &[crate::providers::CandleSnapshot], interval_ms: i64| {
+            candles
+                .iter()
+                .map(|candle| nanoquant_model_sdk::Bar {
+                    open_time: candle.close_time.saturating_sub(interval_ms),
+                    close_time: candle.close_time,
+                    open: candle.open,
+                    high: candle.high,
+                    low: candle.low,
+                    close: candle.close,
+                    volume: candle.volume,
+                    quote_volume: candle.quote_volume,
+                    taker_buy_quote_volume: candle.taker_buy_quote_volume,
+                })
+                .collect::<Vec<_>>()
+        };
+        let as_of = candles_1h
+            .values()
+            .filter_map(|bars| bars.last().map(|bar| bar.close_time))
+            .max()
+            .unwrap_or_else(crate::now_millis);
+        let btc_return = candles_1h
+            .get("BTCUSDT")
+            .and_then(|bars| {
+                if bars.len() <= 24 {
+                    return None;
+                }
+                let current = bars.last()?.close;
+                let previous = bars[bars.len() - 25].close;
+                (previous > 0.0).then_some(current / previous - 1.0)
+            })
+            .unwrap_or(0.0);
+        let regime = if btc_return > 0.01 {
+            "trend_up"
+        } else if btc_return < -0.01 {
+            "trend_down"
+        } else {
+            "range"
+        };
+        let mut seen = std::collections::HashSet::new();
+        let symbols = snapshot
+            .markets
+            .iter()
+            .filter(|market| seen.insert(market.symbol.clone()))
+            .map(|market| {
+                let h1 = candles_1h
+                    .get(&market.symbol)
+                    .map(|bars| to_bars(bars, 3_600_000))
+                    .unwrap_or_default();
+                let h4 = candles_4h
+                    .get(&market.symbol)
+                    .map(|bars| to_bars(bars, 14_400_000))
+                    .unwrap_or_default();
+                let m15 = candles_15m
+                    .get(&market.symbol)
+                    .map(|bars| to_bars(bars, 900_000))
+                    .unwrap_or_default();
+                let m30 = candles_30m
+                    .get(&market.symbol)
+                    .map(|bars| to_bars(bars, 1_800_000))
+                    .unwrap_or_default();
+                let context =
+                    crate::market_context::symbol_snapshot(&market.symbol, crate::now_millis());
+                // `basis_pct` 是百分比（mark/index - 1），乘以 100 得到 bp。
+                // 币安 premiumIndex 的定义就是 (mark - index) / index，因此 basis_bps 与
+                // premium_bps 取自同一实时基差，缺失时留 None 由模型按训练口径填 0。
+                let basis_bps = context
+                    .basis_pct
+                    .filter(|value| value.is_finite())
+                    .map(|value| value * 100.0);
+                nanoquant_model_sdk::SymbolFeatures {
+                    symbol: market.symbol.clone(),
+                    candles_1h: h1,
+                    candles_4h: h4,
+                    candles_15m: m15,
+                    candles_30m: m30,
+                    candles_1d: Vec::new(),
+                    funding_rate: market
+                        .funding_rate
+                        .is_finite()
+                        .then_some(market.funding_rate),
+                    funding_percentile: None,
+                    open_interest: market
+                        .open_interest
+                        .is_finite()
+                        .then_some(market.open_interest),
+                    oi_change_pct: market
+                        .open_interest_change_pct
+                        .is_finite()
+                        .then_some(market.open_interest_change_pct),
+                    book_imbalance: crate::book_stream::imbalance(&market.symbol),
+                    taker_buy_sell_delta: crate::book_stream::taker_delta(&market.symbol),
+                    cvd_usd: crate::book_stream::cvd_usd(&market.symbol),
+                    spread_bps: market.spread_bps.is_finite().then_some(market.spread_bps),
+                    depth_usd: None,
+                    quote_volume_24h: market
+                        .quote_volume
+                        .is_finite()
+                        .then_some(market.quote_volume),
+                    listing_age_days: None,
+                    cross_section_rank: None,
+                    cross_section_zscore: None,
+                    basis_bps,
+                    premium_bps: basis_bps,
+                }
+            })
+            .collect::<Vec<_>>();
+        if symbols.is_empty() {
+            return Err("快照里没有可用标的".into());
+        }
+        let frame = nanoquant_model_sdk::FeatureFrame {
+            as_of,
+            mode: if mode == "live" {
+                "live".into()
+            } else {
+                "replay".into()
+            },
+            symbols,
+            market: nanoquant_model_sdk::MarketContext {
+                regime: regime.into(),
+                btc_return_24h: Some(btc_return),
+                universe_size: snapshot.markets.len() as i64,
+                median_spread_bps: Some(
+                    snapshot
+                        .markets
+                        .iter()
+                        .map(|market| market.spread_bps)
+                        .sum::<f64>()
+                        / snapshot.markets.len().max(1) as f64,
+                ),
+            },
+            extras: std::collections::BTreeMap::new(),
+            footprints: std::collections::BTreeMap::new(),
+        };
+        frame.validate().map_err(|error| error.message)?;
+        Ok(frame)
+    }
+
     async fn fetch_candles(
         provider: &crate::providers::BinanceProvider,
         symbols: &[String],
@@ -9265,232 +8474,7 @@ impl EngineRuntime {
     }
 
     /// 从最近一轮 universe 快照补上市天数与 ±1% 深度，并补齐资金费历史分位。
-    async fn load_universe_extras(
-        &self,
-        mode: &str,
-        provider: &crate::providers::BinanceProvider,
-        markets: &[crate::providers::MarketSnapshot],
-    ) -> crate::signal_model::adapter::SymbolExtras {
-        let mut extras = crate::signal_model::adapter::SymbolExtras::default();
-        let mut pending = Vec::new();
-        {
-            let Ok(conn) = self.db.conn.lock() else {
-                return extras;
-            };
-            let as_of: Option<i64> = conn
-                .query_row(
-                    "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1",
-                    [mode],
-                    |row| row.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            if let Some(as_of) = as_of {
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
-                     WHERE mode=?1 AND as_of=?2 AND admitted=1",
-                ) {
-                    if let Ok(rows) = stmt.query_map((mode, as_of), |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, Option<f64>>(2)?,
-                        ))
-                    }) {
-                        for (symbol, age, depth) in rows.flatten() {
-                            if let Some(age) = age {
-                                extras.listing_age_days.insert(symbol.clone(), age);
-                            }
-                            if let Some(depth) = depth {
-                                extras.depth_usd.insert(symbol, depth);
-                            }
-                        }
-                    }
-                }
-            }
-            let now = crate::now();
-            let now_ms = crate::now_millis();
-            let mut cache = self.funding_percentile_cache.lock().ok();
-            let mut profile_cache = self.funding_slot_profile_cache.lock().ok();
-            for market in markets {
-                // X2：时段槽画像（最近 30 天按 UTC 小时的平均每期费率），只补一次缓存。
-                let profile_fresh = profile_cache
-                    .as_ref()
-                    .and_then(|cache| cache.get(&market.symbol))
-                    .is_some_and(|(cached_at, profile)| {
-                        now - *cached_at < 1_800 && !profile.is_empty()
-                    });
-                if !profile_fresh {
-                    if let Some(profile) =
-                        funding_slot_profile_from_history(&conn, &market.symbol, now_ms)
-                    {
-                        if !profile.is_empty() {
-                            if let Some(cache) = profile_cache.as_mut() {
-                                cache.insert(market.symbol.clone(), (now, profile));
-                            }
-                        }
-                    }
-                }
-                if let Some(cached) = cache
-                    .as_ref()
-                    .and_then(|cache| cache.get(&market.symbol))
-                    .copied()
-                {
-                    if now - cached.0 < 1_800 {
-                        extras
-                            .funding_percentile
-                            .insert(market.symbol.clone(), cached.1);
-                        continue;
-                    }
-                }
-                if let Some(percentile) = funding_percentile_from_history(
-                    &conn,
-                    &market.symbol,
-                    market.funding_rate,
-                    now_ms,
-                ) {
-                    extras
-                        .funding_percentile
-                        .insert(market.symbol.clone(), percentile);
-                    if let Some(cache) = cache.as_mut() {
-                        cache.insert(market.symbol.clone(), (now, percentile));
-                    }
-                } else if market.funding_rate.is_finite() {
-                    pending.push(market.symbol.clone());
-                }
-            }
-        }
-        // REST 兜底每轮最多补 10 个，失败不阻塞本轮模型评估；1h 合约 30 天最多 720 期，
-        // 必须取满 1000 期才能覆盖固定 30 天时间窗与时段槽画像。
-        for symbol in pending.into_iter().take(10) {
-            match provider.funding_samples(&symbol, 1_000).await {
-                Ok(points) => {
-                    let as_of =
-                        crate::now_millis().max(points.last().map(|point| point.ts).unwrap_or(0));
-                    if let Some(percentile) =
-                        crate::funding::percentile_30d(&points, as_of, None)
-                    {
-                        extras.funding_percentile.insert(symbol.clone(), percentile);
-                        if let Ok(mut cache) = self.funding_percentile_cache.lock() {
-                            cache.insert(symbol.clone(), (crate::now(), percentile));
-                        }
-                    }
-                    let profile = crate::funding::slot_profile(&points, as_of);
-                    if !profile.is_empty() {
-                        if let Ok(mut cache) = self.funding_slot_profile_cache.lock() {
-                            cache.insert(symbol, (crate::now(), profile));
-                        }
-                    }
-                }
-                Err(error) => tracing::debug!(%symbol, ?error, "资金费历史 REST 兜底失败"),
-            }
-        }
-        extras
-    }
-
-    /// 每根决策 bar 只落一帧特征；失败只告警，不影响模型信号。
-    fn persist_feature_frame(
-        &self,
-        mode: &str,
-        build: &crate::signal_model::feature_store::FrameBuild,
-        decision_ms: i64,
-    ) {
-        if decision_ms <= 0 {
-            return;
-        }
-        let Ok(conn) = self.db.conn.lock() else {
-            return;
-        };
-        let now = crate::now();
-        let prune_key = "feature_store.prune_day";
-        let today = now.div_euclid(86_400);
-        let prune_day = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                [prune_key],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.parse::<i64>().ok());
-        if prune_day != Some(today) {
-            let before = now - crate::signal_model::feature_store::RETENTION_DAYS * 86_400;
-            match crate::signal_model::feature_store::prune(&conn, before) {
-                Ok(removed) => {
-                    tracing::info!(removed, "清理过期特征帧");
-                    let _ = upsert_state(&conn, prune_key, &today.to_string());
-                }
-                Err(error) => tracing::debug!(%error, "清理过期特征帧失败"),
-            }
-        }
-        let key = format!("feature_store.last_as_of.{mode}");
-        let last = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key=?1",
-                [&key],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.parse::<i64>().ok());
-        if last.unwrap_or(0) >= decision_ms {
-            return;
-        }
-        let mut frame = build.frame.clone();
-        frame.as_of = decision_ms;
-        match crate::signal_model::feature_store::persist(
-            &conn,
-            now,
-            &frame,
-            build.dropped_future_bars,
-        ) {
-            Ok(hash) => {
-                let _ = upsert_state(&conn, &key, &decision_ms.to_string());
-                tracing::debug!(%hash, "特征帧落库");
-            }
-            Err(error) => tracing::warn!(%error, "特征帧落库失败"),
-        }
-    }
-
-    /// 把本轮模型评估结果写回 active 版本的 metrics_json，供模型页与回放归因。
-    fn record_model_metrics(
-        &self,
-        version_id: i64,
-        latency_ms: u64,
-        state: &ModelSignalState,
-        model_pid: Option<u32>,
-    ) {
-        let Ok(conn) = self.db.conn.lock() else {
-            return;
-        };
-        let previous: Value = conn
-            .query_row(
-                "SELECT metrics_json FROM model_versions WHERE id=?1",
-                [version_id],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(|| json!({}));
-        let metrics = json!({
-            "last_evaluate_at": crate::now(),
-            "last_latency_ms": latency_ms,
-            "last_signal_count": state.signals.len(),
-            "last_available": state.available,
-            "last_reason": state.reason,
-            "model_pid": model_pid,
-            "lifetime_evaluations": previous["lifetime_evaluations"].as_u64().unwrap_or(0) + 1,
-            "lifetime_failures": previous["lifetime_failures"].as_u64().unwrap_or(0) + u64::from(!state.available),
-        });
-        if let Err(error) = crate::signal_model::registry::set_metrics(&conn, version_id, &metrics)
-        {
-            tracing::debug!(%error, "模型指标写入失败");
-        }
-    }
-
+    #[allow(dead_code)]
     fn store_model_signals(&self, mode: &str, state: &ModelSignalState) -> Result<(), String> {
         let conn = self
             .db
@@ -9534,304 +8518,7 @@ impl EngineRuntime {
     }
 
     /// 连续 3 次失败自动回滚到上一版本；没有上一版本时只记录事件。
-    fn record_model_failure(
-        &self,
-        mode: &str,
-        failures: u32,
-        error: &nanoquant_model_sdk::ModelError,
-    ) {
-        tracing::warn!(%error, failures, "模型请求失败");
-        // 连续失败次数落库，供面板展示「距离自动回滚还差几次」。
-        if let Ok(conn) = self.db.conn.lock() {
-            let _ = upsert_state(&conn, &format!("model_failures.{mode}"), &failures.to_string());
-        }
-        if failures != 3 {
-            return;
-        }
-        let Ok(conn) = self.db.conn.lock() else {
-            return;
-        };
-        let (level, message, payload) = match crate::signal_model::registry::rollback(
-            &conn,
-            MODEL_NAME,
-            &format!("模型连续失败 3 次: {error}"),
-            "auto",
-        ) {
-            Ok(activation) => {
-                // 回滚成功后重新计数：换版本后的失败要重新累积到 3 次才会再次回滚。
-                let _ = upsert_state(&conn, &format!("model_failures.{mode}"), "0");
-                (
-                    "error",
-                    "模型连续失败已自动回滚",
-                    json!({
-                        "mode": mode,
-                        "from_version_id": activation.retired_version_id,
-                        "to_version_id": activation.version_id,
-                        "error": error.to_string(),
-                    }),
-                )
-            }
-            Err(rollback_error) => (
-                "error",
-                "模型连续失败但自动回滚失败",
-                json!({
-                    "mode": mode,
-                    "error": error.to_string(),
-                    "rollback_error": rollback_error,
-                }),
-            ),
-        };
-        let _ = conn.execute(
-            "INSERT INTO engine_events(ts,level,category,message,payload) \
-             VALUES(?1,?2,'signal_model',?3,?4)",
-            rusqlite::params![crate::now(), level, message, payload.to_string()],
-        );
-    }
-
-    /// 每小时调参入口：先检查总开关、间隔档、熔断暂停，再执行目标驱动的系统参数调参。
-    /// 模型职责只有信号生成具备可回放的 alpha 门禁；参数通过快照通道原地更新，
-    /// 不重新编译二进制。样本不足/无变化属于正常跳过，不进入熔断计数。
-    /// 周期尾检查模型迭代触发条件；同一版本同一触发只生成一次。
-    async fn maybe_generate_model(&self, mode: &str) {
-        let (input, version_id, version_label) = {
-            let Ok(conn) = self.db.conn.lock() else {
-                return;
-            };
-            let Ok(Some((active, _))) = crate::signal_model::registry::active(&conn, MODEL_NAME)
-            else {
-                return;
-            };
-            let activated_at = active.activated_at.unwrap_or(active.created_at);
-            let trades: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM positions WHERE status='closed' AND closed_at>=?1",
-                    [activated_at],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let (equity, peak) = equity_and_peak(&conn, mode);
-            let drawdown_pct = if peak > 0.0 && equity > 0.0 {
-                ((peak - equity) / peak * 100.0).max(0.0)
-            } else {
-                0.0
-            };
-            let version_age_days = crate::now().saturating_sub(activated_at) / 86_400;
-            let input = crate::signal_model::policy::TriggerInput {
-                trades_since_activation: trades,
-                drawdown_pct,
-                regime_switched: false,
-                rolling_sharpe_7d: None,
-                version_age_days,
-                manual: false,
-            };
-            (input, active.id, active.version)
-        };
-        let Some(trigger) = crate::signal_model::policy::generation_trigger(&input) else {
-            return;
-        };
-        let key = format!("{:?}:{version_id}", trigger);
-        {
-            let Ok(conn) = self.db.conn.lock() else {
-                return;
-            };
-            let now = crate::now();
-            // 同一触发每小时最多尝试一次：门禁/数据不足失败后仍可在冷却后重试。
-            let last_attempt: Option<i64> = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='model_generate.last_attempt_at'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| raw.parse().ok());
-            if last_attempt.is_some_and(|ts| now.saturating_sub(ts) < 3_600) {
-                return;
-            }
-            let last: Option<String> = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='model_generate.last_key'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            if last.as_deref() == Some(key.as_str()) {
-                return;
-            }
-            let _ = upsert_state(&conn, "model_generate.last_attempt_at", &now.to_string());
-            let _ = upsert_state(&conn, "model_generate.last_key", &key);
-            let _ = conn.execute(
-                "INSERT INTO engine_events(ts,level,category,message,payload) \
-                 VALUES(?1,'info','signal_model','模型自动生成触发',?2)",
-                rusqlite::params![
-                    now,
-                    json!({
-                        "trigger": format!("{:?}", trigger),
-                        "version_id": version_id,
-                        "version": version_label,
-                        "trades_since_activation": input.trades_since_activation,
-                        "drawdown_pct": input.drawdown_pct,
-                        "version_age_days": input.version_age_days,
-                        "mode": mode,
-                    })
-                    .to_string()
-                ],
-            );
-        }
-        let db = self.db.clone();
-        let retry_db = self.db.clone();
-        let retry_key = key.clone();
-        let models_root = Path::new(&self.db.path)
-            .parent()
-            .map(|parent| parent.join("models"))
-            .unwrap_or_else(|| PathBuf::from("models"));
-        let mode_owned = mode.to_string();
-        tokio::spawn(async move {
-            let outcome = crate::signal_model::forge::generate_and_activate(
-                db,
-                models_root,
-                format!("{:?}", trigger),
-                mode_owned,
-            )
-            .await;
-            let generated = matches!(&outcome, Ok(outcome) if outcome.success);
-            if !generated {
-                // 未生成/未通过门禁时释放去重键，冷却后允许重试；成功激活则保留。
-                if let Ok(conn) = retry_db.conn.lock() {
-                    let current: Option<String> = conn
-                        .query_row(
-                            "SELECT value FROM engine_state WHERE key='model_generate.last_key'",
-                            [],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten();
-                    if current.as_deref() == Some(retry_key.as_str()) {
-                        let _ = conn.execute(
-                            "DELETE FROM engine_state WHERE key='model_generate.last_key'",
-                            [],
-                        );
-                    }
-                }
-            }
-            match outcome {
-                Ok(outcome) if !outcome.success => tracing::warn!(
-                    version = %outcome.version,
-                    log = %outcome.log,
-                    "模型进化未通过，保留原版本"
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "模型自动生成失败"),
-            }
-        });
-    }
-
-
-    /// 权重进化：每小时评估一次触发条件；触发且没有任务在跑时，后台启动编排脚本
-    /// （导出 → 重训 → 门禁 → 通过才换权重）。任务登记与权重替换都由脚本完成。
-    fn maybe_evolve_weights(&self, mode: &str) {
-        const CHECK_INTERVAL_SEC: i64 = 3_600;
-        const LOCK_STALE_SEC: u64 = 6 * 3_600;
-        let script = std::env::var("NQ_EVOLVE_SCRIPT")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nanoquant-training/evolve_weights.py")
-            });
-        if !script.is_file() {
-            return;
-        }
-        let work = std::env::var("NQ_EVOLVE_WORK_DIR")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                script
-                    .parent()
-                    .map(|parent| parent.join("evolution"))
-                    .unwrap_or_else(|| PathBuf::from("evolution"))
-            });
-        if lock_is_fresh(&work.join("evolution.lock"), LOCK_STALE_SEC) {
-            return;
-        }
-        let reasons = {
-            let Ok(conn) = self.db.conn.lock() else {
-                return;
-            };
-            let now = crate::now();
-            let last_check: Option<i64> = conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='evolution.last_check_at'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| raw.parse().ok());
-            if last_check.is_some_and(|ts| now.saturating_sub(ts) < CHECK_INTERVAL_SEC) {
-                return;
-            }
-            let _ = upsert_state(&conn, "evolution.last_check_at", &now.to_string());
-            if crate::signal_model::evolve::ensure_tables(&conn).is_err() {
-                return;
-            }
-            let Ok(mut state) = crate::signal_model::evolve::load_state(&conn) else {
-                return;
-            };
-            let since_sec = state.last_run_ms.div_euclid(1_000);
-            state.closed_trades_since_last = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL AND closed_at > ?1",
-                    rusqlite::params![since_sec],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let (equity, peak) = equity_and_peak(&conn, mode);
-            if peak > 0.0 && equity > 0.0 {
-                state.last_drawdown_pct = ((peak - equity) / peak * 100.0).max(0.0);
-            }
-            if let Ok(Some((version, _))) = crate::signal_model::registry::active(&conn, MODEL_NAME) {
-                state.active_version = format!("{}-{}", version.model_name, version.version);
-            }
-            let drift = crate::signal_model::evolve::DriftSnapshot {
-                alert: state.last_drift_alert,
-                ece: state.last_ece,
-            };
-            crate::signal_model::evolve::evaluate_triggers(
-                &state,
-                crate::now_millis(),
-                &drift,
-                &crate::signal_model::evolve::EvolutionConfig::default(),
-            )
-        };
-        if reasons.is_empty() {
-            return;
-        }
-        let python = std::env::var("NQ_EVOLVE_PYTHON").unwrap_or_else(|_| "python".to_string());
-        let mut command = std::process::Command::new(python);
-        command
-            .arg(&script)
-            .env("NQ_BIN", std::env::current_exe().unwrap_or_default())
-            .env("NQ_WORK_DIR", &work)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // 独立进程组：训练不随引擎退出而中断。
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        match command.spawn() {
-            Ok(_) => tracing::info!(?reasons, script = %script.display(), "权重进化已后台启动"),
-            Err(error) => tracing::warn!(%error, "权重进化启动失败"),
-        }
-    }
-
+    #[allow(dead_code)]
     async fn sync_exchange(&self) -> Result<(String, Vec<LivePlan>), String> {
         let engine = self
             .db
@@ -10112,10 +8799,7 @@ impl EngineRuntime {
                             }
                         }
                     }
-                    if outcome.is_ok() {
-                        self.maybe_generate_model(&mode).await;
-                        self.maybe_evolve_weights(&mode);
-                    }
+                    if outcome.is_ok() {}
                     outcome
                 }
                 Err(error) => Err(error),
@@ -10399,6 +9083,7 @@ fn truncate_body(body: &str) -> String {
 /// 从本地 `funding_history` 取最近 30 天（外加 8h 边际用于推断窗口首期结算周期），
 /// 统一折算到 8h 后计算当前费率在固定时间窗内的分位；表缺失或不足 30 期返回 None。
 /// `current` 由调用方传入；`MarketSnapshot.funding_rate` 已折算到 8h。
+#[allow(dead_code)]
 fn funding_percentile_from_history(
     conn: &rusqlite::Connection,
     symbol: &str,
@@ -10438,6 +9123,7 @@ fn funding_percentile_from_history(
 
 /// 从本地 `funding_history` 取最近 30 天，按 UTC 小时聚合每期结算费率画像。
 /// 表缺失或窗口内无数据时返回 None。
+#[allow(dead_code)]
 fn funding_slot_profile_from_history(
     conn: &rusqlite::Connection,
     symbol: &str,
@@ -10511,16 +9197,7 @@ fn record_regimes(
     Ok(())
 }
 
-/// 锁文件是否仍在有效期内（存在且未过期）。
-fn lock_is_fresh(path: &Path, stale_sec: u64) -> bool {
-    path.metadata()
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|age| age.as_secs() < stale_sec)
-}
-
-/// 读取本轮已写入的 NQ-QXQY 模型信号状态（按模式隔离）。
+/// 读取本轮已写入的 NQ-Godkiller 模型信号状态（按模式隔离）。
 fn load_model_signal_state(
     tx: &rusqlite::Transaction<'_>,
     mode: &str,
@@ -10618,12 +9295,15 @@ fn apply_regime_transition_at(
 pub(crate) fn acquire_lock(data_dir: &Path) -> io::Result<File> {
     std::fs::create_dir_all(data_dir)?;
     // 与 legacy 内核（已退役） 共用锁文件。不能截断或删除，否则其他进程可能锁住不同的文件。
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(data_dir.join("engine.lock"))?;
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Windows: deny all sharing while the engine lock is open.
+        options.share_mode(0);
+    }
+    let file = options.open(data_dir.join("engine.lock"))?;
     try_lock_exclusive(&file)?;
     Ok(file)
 }
@@ -10642,10 +9322,8 @@ fn try_lock_exclusive(file: &File) -> io::Result<()> {
 /// 非 unix 平台没有 flock：直接报不支持，不提供「看起来锁住了」的假象。
 #[cfg(not(unix))]
 fn try_lock_exclusive(_file: &File) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "引擎文件锁依赖 flock，仅支持 Linux",
-    ))
+    // Windows exclusivity is enforced by OpenOptions::share_mode(0).
+    Ok(())
 }
 
 pub(crate) fn stop_channel() -> (watch::Sender<bool>, watch::Receiver<bool>) {

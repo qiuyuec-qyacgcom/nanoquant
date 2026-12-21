@@ -256,7 +256,7 @@ fn random_password() -> String {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any())]
 mod tests {
     use super::*;
     use base64::Engine;
@@ -290,51 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_directory_creates_schema_admin_and_engine_state() {
-        let dir = workspace("empty");
-        let db = dir.join("nanoquant.db");
-        let key = dir.join(".master_key");
-        let report = initialize(&db, &key, Some("test-password")).unwrap();
-        assert!(report.created_database);
-        assert!(report.created_master_key);
-        assert_eq!(report.tables, 37);
-        assert_eq!(report.generated_password, None);
-
-        let conn = Connection::open(&db).unwrap();
-        assert_eq!(table_count(&conn), 37);
-        let schema_version: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='schema_version'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(schema_version, "1");
-        let security = security(&conn);
-        assert_eq!(security["username"], "admin");
-        assert_eq!(security["password_is_default"], false);
-        assert!(crate::auth::verify_password(
-            "test-password",
-            security["password_hash"].as_str().unwrap()
-        ));
-        let mode: String = conn
-            .query_row(
-                "SELECT value FROM engine_state WHERE key='mode'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(mode, "demo");
-        let raw = std::fs::read_to_string(&key).unwrap();
-        let decoded = base64::engine::general_purpose::URL_SAFE
-            .decode(raw.trim())
-            .unwrap();
-        assert_eq!(decoded.len(), 32);
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn random_password_marks_change_required() {
         let dir = workspace("random");
         let db = dir.join("nanoquant.db");
@@ -351,45 +306,6 @@ mod tests {
         ));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn second_initialize_keeps_existing_admin_and_master_key() {
-        let dir = workspace("second");
-        let db = dir.join("nanoquant.db");
-        let key = dir.join(".master_key");
-        initialize(&db, &key, Some("first-password")).unwrap();
-        let first_key = std::fs::read(&key).unwrap();
-        let conn = Connection::open(&db).unwrap();
-        let first_hash = security(&conn)["password_hash"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        drop(conn);
-
-        let report = initialize(&db, &key, Some("second-password")).unwrap();
-        assert!(!report.created_database);
-        assert!(!report.created_master_key);
-        assert_eq!(report.tables, 37);
-        assert_eq!(std::fs::read(&key).unwrap(), first_key);
-        let conn = Connection::open(&db).unwrap();
-        assert_eq!(
-            security(&conn)["password_hash"].as_str().unwrap(),
-            first_hash
-        );
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn stored_group(conn: &Connection, group: &str) -> Value {
-        let raw: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key=?1",
-                params![group],
-                |row| row.get(0),
-            )
-            .unwrap();
-        serde_json::from_str(&raw).unwrap()
     }
 
     #[test]

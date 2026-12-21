@@ -88,12 +88,7 @@ pub(crate) struct FastRiskInput<'a> {
 ///
 /// 止损看亏损侧（多单在下方、空单在上方），止盈看盈利侧。
 /// 价格缺失、落在错误一侧或距离非正时返回 None：视为没有保护价。
-fn protection_distance_pct(
-    entry: f64,
-    price: f64,
-    direction: f64,
-    adverse: bool,
-) -> Option<f64> {
+fn protection_distance_pct(entry: f64, price: f64, direction: f64, adverse: bool) -> Option<f64> {
     if !(entry.is_finite() && entry > 0.0 && price.is_finite() && price > 0.0) {
         return None;
     }
@@ -190,7 +185,7 @@ fn trend_like_strategy(strategy_type: &str) -> bool {
             | "trend_pullback"
             | "breakout"
             | "volatility_breakout"
-            | "nq_qxqy"
+            | "nq_godkiller"
             | "composite_factor"
     )
 }
@@ -347,7 +342,11 @@ mod tests {
             defaults["global_stop_loss_pct"].as_f64().unwrap()
         );
         assert_eq!(
-            risk_number(Some(&serde_json::json!({})), &defaults, "global_take_profit_pct"),
+            risk_number(
+                Some(&serde_json::json!({})),
+                &defaults,
+                "global_take_profit_pct"
+            ),
             defaults["global_take_profit_pct"].as_f64().unwrap()
         );
         assert_eq!(

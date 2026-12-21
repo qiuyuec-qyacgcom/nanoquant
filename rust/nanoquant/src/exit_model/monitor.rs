@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::exit_model::policy::{decide, constrained_reduce_qty, ExitModelAction, PolicyDecision};
+use crate::exit_model::policy::{constrained_reduce_qty, decide, ExitModelAction, PolicyDecision};
 use crate::exit_model::registry::ExitThresholds;
 
 #[derive(Debug, Clone)]
@@ -92,9 +92,9 @@ impl ExitMonitor {
     }
 
     pub fn is_warm(&self, position_id: i64, available_bars: usize, required_warmup: usize) -> bool {
-        self.positions.get(&position_id).is_some_and(|p| {
-            p.warmup_bars >= required_warmup && available_bars >= required_warmup
-        })
+        self.positions
+            .get(&position_id)
+            .is_some_and(|p| p.warmup_bars >= required_warmup && available_bars >= required_warmup)
     }
 
     pub fn len(&self) -> usize {
@@ -188,7 +188,13 @@ impl ExitMonitor {
                     ExitModelAction::Reduce => MonitorDecisionKind::Reduce,
                     ExitModelAction::Close => MonitorDecisionKind::Close,
                 };
-                MonitorDecision { kind, action: d.action, qty: d.qty, reduce_fraction: d.reduce_fraction, output: Some(out) }
+                MonitorDecision {
+                    kind,
+                    action: d.action,
+                    qty: d.qty,
+                    reduce_fraction: d.reduce_fraction,
+                    output: Some(out),
+                }
             }
         }
     }
@@ -203,17 +209,28 @@ pub fn decide_from_output(
     if let Some(action) = out.preferred_action {
         let frac = thresholds.reduce_fraction as f64;
         return match action {
-            ExitModelAction::Hold => PolicyDecision { action, reduce_fraction: 0.0, qty: 0.0 },
+            ExitModelAction::Hold => PolicyDecision {
+                action,
+                reduce_fraction: 0.0,
+                qty: 0.0,
+            },
             ExitModelAction::Reduce => PolicyDecision {
                 action,
                 reduce_fraction: frac,
-                qty: if qty.is_finite() && qty > 0.0 { qty * frac } else { qty },
+                qty: if qty.is_finite() && qty > 0.0 {
+                    qty * frac
+                } else {
+                    qty
+                },
             },
-            ExitModelAction::Close => PolicyDecision { action, reduce_fraction: 1.0, qty },
+            ExitModelAction::Close => PolicyDecision {
+                action,
+                reduce_fraction: 1.0,
+                qty,
+            },
         };
     }
-    let protect = (out.dispersion.clamp(0.0, 1.0) * 0.25
-        + out.tail_risk.clamp(0.0, 1.0) * 0.15)
+    let protect = (out.dispersion.clamp(0.0, 1.0) * 0.25 + out.tail_risk.clamp(0.0, 1.0) * 0.15)
         .clamp(0.0, 0.4);
     let p_hold = (out.p_hold - protect).max(0.0);
     let p_reduce = out.p_reduce + 0.5 * protect;
@@ -228,12 +245,7 @@ pub fn decide_from_output(
     )
 }
 
-pub fn reduce_or_full_close(
-    qty: f64,
-    fraction: f64,
-    qty_step: f64,
-    min_qty: f64,
-) -> (f64, bool) {
+pub fn reduce_or_full_close(qty: f64, fraction: f64, qty_step: f64, min_qty: f64) -> (f64, bool) {
     match constrained_reduce_qty(qty, fraction, qty_step, min_qty) {
         Some(part) => (part, false),
         None => (qty, true),
@@ -272,11 +284,27 @@ mod tests {
         let mut m = ExitMonitor::default();
         m.register(pos());
         let runner = FakeRunner(Err("timeout".into()));
-        let d = m.evaluate(1, 5_000_000, 180, 180, 1000, &ExitThresholds::default(), &runner);
+        let d = m.evaluate(
+            1,
+            5_000_000,
+            180,
+            180,
+            1000,
+            &ExitThresholds::default(),
+            &runner,
+        );
         assert_eq!(d.kind, MonitorDecisionKind::ModelError);
         assert_eq!(d.action, ExitModelAction::Hold);
         // not warm -> no evaluation, position kept
-        let d = m.evaluate(1, 6_000_000, 10, 180, 1000, &ExitThresholds::default(), &runner);
+        let d = m.evaluate(
+            1,
+            6_000_000,
+            10,
+            180,
+            1000,
+            &ExitThresholds::default(),
+            &runner,
+        );
         assert_eq!(d.kind, MonitorDecisionKind::NotWarm);
     }
 
@@ -286,21 +314,31 @@ mod tests {
         m.register(pos());
         let thresholds = ExitThresholds::default();
         let out = ModelOutput {
-            p_hold: 0.1, p_reduce: 0.7, p_close: 0.2,
-            consensus: 0.0, dispersion: 0.0, tail_risk: 0.0,
-            adverse_hazard_30: 0.0, adverse_hazard_60: 0.0,
-            preferred_action: None, confidence: 0.0,
+            p_hold: 0.1,
+            p_reduce: 0.7,
+            p_close: 0.2,
+            consensus: 0.0,
+            dispersion: 0.0,
+            tail_risk: 0.0,
+            adverse_hazard_30: 0.0,
+            adverse_hazard_60: 0.0,
+            preferred_action: None,
+            confidence: 0.0,
         };
         let runner = FakeRunner(Ok(out));
         assert_eq!(
-            m.evaluate(1, 1000, 180, 180, 1000, &thresholds, &runner).kind,
+            m.evaluate(1, 1000, 180, 180, 1000, &thresholds, &runner)
+                .kind,
             MonitorDecisionKind::Throttled
         );
         let d = m.evaluate(1, 2_000_000, 180, 180, 1000, &thresholds, &runner);
         assert_eq!(d.kind, MonitorDecisionKind::Reduce);
         assert_eq!(d.qty, 2.0);
-        assert_eq!(m.evaluate(1, 2_000_001, 180, 180, 1000, &thresholds, &runner).kind,
-                   MonitorDecisionKind::Throttled);
+        assert_eq!(
+            m.evaluate(1, 2_000_001, 180, 180, 1000, &thresholds, &runner)
+                .kind,
+            MonitorDecisionKind::Throttled
+        );
         let _ = m.get(1);
         assert!(m.update_position(1, 2.0, 102.0));
         assert!(!m.update_position(1, 0.0, 102.0));

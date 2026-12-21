@@ -716,7 +716,13 @@ async fn list_symbols(State(db): State<Db>) -> Json<Value> {
         let conn = db.lock();
         let (items, maximum, scan_last, scan_result) =
             pool_snapshot(&conn).expect("symbols snapshot");
-        (items, maximum, scan_last, scan_result, scan_interval_hours(&conn))
+        (
+            items,
+            maximum,
+            scan_last,
+            scan_result,
+            scan_interval_hours(&conn),
+        )
     };
     let symbols: Vec<Value> = items.iter().map(|item| item["symbol"].clone()).collect();
     json!({

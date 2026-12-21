@@ -1,0 +1,48 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "volatility_carry",
+  "name": "Volatility Carry Proxy",
+  "code": "VC",
+  "family": "carry",
+  "version": 1,
+  "enabled": true,
+  "weight": 0.8,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "long_when": "funding_rate < -0.0001 and vol(24) < 0.03",
+  "short_when": "funding_rate > 0.0001 and vol(24) < 0.03",
+  "score": "clamp(abs(funding_rate)*10000/5,0,1)",
+  "edge_bps": null,
+  "filters": [
+    "spread_bps < 15",
+    "quote_volume > 3000000"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "https://www.binance.com/en/support/faq/detail/360033525031",
+    "url": "https://www.binance.com/en/support/faq/detail/360033525031",
+    "kind": "public_research"
+  },
+  "notes": "Second batch: public technical / flow / cross-sectional variants.",
+  "compact": "VC:g2",
+  "tags": [
+    "volatility",
+    "carry"
+  ]
+}

@@ -11,9 +11,6 @@ pub const STATUS_ACTIVE: &str = "active";
 pub const STATUS_RETIRED: &str = "retired";
 pub const STATUS_FAILED: &str = "failed";
 
-/// 内置基底版本：install.sh 会安装该版本目录，删除会连带清掉二进制与 manifest。
-pub const BUILTIN_VERSION: &str = "1.0.0";
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelVersion {
     pub id: i64,
@@ -363,25 +360,6 @@ pub fn rollback(
     })
 }
 
-/// 构建失败/契约失败：只改状态，不触碰 active 指针。
-pub fn mark_failed(conn: &Connection, version_id: i64, reason: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE model_versions SET status=?1, rollback_reason=?2 WHERE id=?3 AND status=?4",
-        params![STATUS_FAILED, reason, version_id, STATUS_CANDIDATE],
-    )
-    .map_err(|error| format!("标记版本失败失败: {error}"))?;
-    Ok(())
-}
-
-pub fn set_build_log(conn: &Connection, version_id: i64, log: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE model_versions SET build_log=?1 WHERE id=?2",
-        params![log, version_id],
-    )
-    .map_err(|error| format!("写入构建日志失败: {error}"))?;
-    Ok(())
-}
-
 pub fn set_metrics(
     conn: &Connection,
     version_id: i64,
@@ -392,83 +370,6 @@ pub fn set_metrics(
         params![metrics.to_string(), version_id],
     )
     .map_err(|error| format!("写入版本指标失败: {error}"))?;
-    Ok(())
-}
-
-/// 删除非 active/previous 的版本，并清理版本目录；active 与回滚目标禁止删除。
-pub fn delete(
-    conn: &Connection,
-    model_name: &str,
-    version_id: i64,
-    models_root: &std::path::Path,
-) -> Result<(), String> {
-    let version = get(conn, version_id)?.ok_or_else(|| format!("版本 {version_id} 不存在"))?;
-    if version.model_name != model_name {
-        return Err(format!("版本 {version_id} 不属于 {model_name}"));
-    }
-    if version.version == BUILTIN_VERSION {
-        return Err(format!(
-            "内置基底 {BUILTIN_VERSION} 不允许删除；目录丢失请重新运行 scripts/install.sh"
-        ));
-    }
-    let (active_id, previous_id) = active(conn, model_name)?
-        .map(|(current, previous)| (Some(current.id), previous))
-        .unwrap_or((None, None));
-    if active_id == Some(version_id) || previous_id == Some(version_id) {
-        return Err("active 或上一版本不能删除".to_string());
-    }
-
-    if !matches!(
-        version.status.as_str(),
-        STATUS_CANDIDATE | STATUS_FAILED | STATUS_RETIRED
-    ) {
-        return Err(format!(
-            "版本 {version_id} 状态为 {}，不能删除",
-            version.status
-        ));
-    }
-    if version.version.is_empty()
-        || version.version.contains('/')
-        || version.version.contains('\\')
-        || version.version.contains("..")
-    {
-        return Err("版本号包含路径字符，拒绝删除".to_string());
-    }
-    let base = models_root.join(model_name);
-    let dir = base.join(&version.version);
-    // 参数快照版本可能复用同一份源码/二进制目录；目录仍被其他版本引用时只删记录，
-    // 避免删除一个 retired 版本把当前 active 版本的可执行文件一并清掉。
-    let shared_files: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM model_versions WHERE model_name=?1 AND id!=?2 \
-             AND (binary_path=?3 OR source_path=?4)",
-            params![
-                model_name,
-                version_id,
-                version.binary_path,
-                version.source_path
-            ],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    if shared_files == 0 && dir != base && dir.starts_with(&base) && dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|error| format!("删除版本目录失败: {error}"))?;
-    }
-    conn.execute(
-        "DELETE FROM model_versions WHERE id=?1 AND model_name=?2",
-        params![version_id, model_name],
-    )
-    .map_err(|error| format!("删除版本记录失败: {error}"))?;
-    write_event(
-        conn,
-        "info",
-        "模型版本已删除",
-        serde_json::json!({
-            "model_name": model_name,
-            "version_id": version_id,
-            "version": version.version,
-        }),
-    );
     Ok(())
 }
 
@@ -553,19 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_candidate_cannot_be_activated_and_duplicate_registration_is_idempotent() {
-        let conn = setup();
-        let first = register(&conn, "1.0.0");
-        assert_eq!(register(&conn, "1.0.0"), first);
-        mark_failed(&conn, first, "构建失败").unwrap();
-        assert_eq!(
-            activate(&conn, "nq-qxqy", first, "manual").unwrap_err(),
-            format!("版本 {first} 状态为 failed，不能激活")
-        );
-        assert!(active(&conn, "nq-qxqy").unwrap().is_none());
-    }
-
-    #[test]
     fn rollback_without_previous_is_rejected() {
         let conn = setup();
         let first = register(&conn, "1.0.0");
@@ -574,29 +462,5 @@ mod tests {
             rollback(&conn, "nq-qxqy", "no-op", "manual").unwrap_err(),
             "没有上一版本可回滚"
         );
-    }
-
-    #[test]
-    fn delete_protects_active_and_previous_but_removes_candidate() {
-        let conn = setup();
-        let first = register(&conn, "1.0.0");
-        let second = register(&conn, "1.0.1");
-        let third = register(&conn, "1.0.2");
-        activate(&conn, "nq-qxqy", first, "manual").unwrap();
-        activate(&conn, "nq-qxqy", second, "manual").unwrap();
-        let root = std::env::temp_dir().join("nq-model-delete-test");
-        assert!(delete(&conn, "nq-qxqy", second, &root).is_err());
-        assert!(delete(&conn, "nq-qxqy", first, &root).is_err());
-        delete(&conn, "nq-qxqy", third, &root).unwrap();
-        assert!(get(&conn, third).unwrap().is_none());
-    }
-
-    #[test]
-    fn delete_refuses_builtin_base_version() {
-        let conn = setup();
-        let builtin = register(&conn, "1.0.0");
-        let root = std::env::temp_dir().join("nq-model-delete-builtin-test");
-        assert!(delete(&conn, "nq-qxqy", builtin, &root).is_err());
-        assert!(get(&conn, builtin).unwrap().is_some());
     }
 }

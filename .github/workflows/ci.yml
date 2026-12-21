@@ -43,11 +43,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Bash syntax
         run: bash -n install.sh scripts/*.sh
-      - name: Model manifest SDK version matches
-        run: |
-          sdk=$(sed -n 's/.*pub const SDK_VERSION: &str = "\([^"]*\)".*/\1/p' rust/nanoquant-model-sdk/src/lib.rs | head -1)
-          manifest=$(sed -n 's/.*"sdk_version": "\([^"]*\)".*/\1/p' rust/models/nq-qxqy/1.0.0/manifest.json | head -1)
-          test -n "$sdk" && test "$sdk" = "$manifest" || { echo "manifest sdk_version=$manifest != SDK_VERSION=$sdk"; exit 1; }
 
   rust-nanoquant:
     name: rust (nanoquant)
@@ -157,7 +152,6 @@ jobs:
             rust/nanoquant
             rust/exec-core
             rust/nanoquant-model-sdk
-            rust/models/nq-qxqy/1.0.0
 
       - uses: actions/setup-node@v4
         with:
@@ -169,7 +163,6 @@ jobs:
         run: |
           start=$(date +%s)
           cargo build --release --locked --timings --manifest-path rust/nanoquant/Cargo.toml
-          cargo build --release --locked --manifest-path rust/models/nq-qxqy/1.0.0/Cargo.toml
           secs=$(( $(date +%s) - start ))
           echo "release_build_sec=$secs" >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
@@ -187,11 +180,6 @@ jobs:
           mkdir -p "diststage/$STAGE"
           cp rust/nanoquant/target/release/nanoquant "diststage/$STAGE/"
           cp -R frontend/dist "diststage/$STAGE/frontend-dist"
-          mkdir -p "diststage/$STAGE/models/nq-qxqy/1.0.0"
-          cp rust/models/nq-qxqy/1.0.0/target/release/nq-signal-model \
-            "diststage/$STAGE/models/nq-qxqy/1.0.0/"
-          cp rust/models/nq-qxqy/1.0.0/manifest.json \
-            "diststage/$STAGE/models/nq-qxqy/1.0.0/"
           printf 'commit=%s\nref=%s\nbuilt_at=%s\n' \
             "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u +%FT%TZ)" \
             > "diststage/$STAGE/BUILD_INFO.txt"
@@ -245,13 +233,6 @@ jobs:
       - name: Start Rust service and mock exchange
         run: |
           mkdir -p "$GITHUB_WORKSPACE/.ci/data" "$GITHUB_WORKSPACE/.ci/logs"
-          cargo build --release --locked --manifest-path \
-            "$GITHUB_WORKSPACE/rust/models/nq-qxqy/1.0.0/Cargo.toml"
-          mkdir -p "$GITHUB_WORKSPACE/.ci/data/models/nq-qxqy/1.0.0"
-          cp "$GITHUB_WORKSPACE/rust/models/nq-qxqy/1.0.0/target/release/nq-signal-model" \
-            "$GITHUB_WORKSPACE/.ci/data/models/nq-qxqy/1.0.0/"
-          cp "$GITHUB_WORKSPACE/rust/models/nq-qxqy/1.0.0/manifest.json" \
-            "$GITHUB_WORKSPACE/.ci/data/models/nq-qxqy/1.0.0/"
           export NANOQUANT_HOME="$GITHUB_WORKSPACE/.ci"
           export NANOQUANT_DATA_DIR="$GITHUB_WORKSPACE/.ci/data"
           export NANOQUANT_LOG_DIR="$GITHUB_WORKSPACE/.ci/logs"

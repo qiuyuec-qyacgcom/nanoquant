@@ -28,6 +28,7 @@ pub enum ManageAction {
         reason: String,
     },
     /// NQ-Exit 模型减仓（reduce-only，固定比例在运行时已折算成 qty）。
+    #[allow(dead_code)]
     ModelReduce {
         qty: f64,
     },

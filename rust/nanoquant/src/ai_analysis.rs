@@ -31,7 +31,50 @@ fn ema(values: &[f64], period: usize) -> Option<f64> {
 }
 
 pub fn routes() -> Router<AiState> {
-    Router::new().route("/ai/analyze", post(analyze))
+    Router::new()
+        .route("/ai/analyze", post(analyze))
+        .route("/ai/godkiller-review", post(godkiller_review))
+}
+
+#[derive(Deserialize)]
+struct GodkillerReviewIn {
+    packet: nq_godkiller::ReviewPacket,
+}
+
+/// Project AI provider endpoint used by NQ-Godkiller. The prompt is generated
+/// by the signal model; this handler only calls the configured provider chain.
+async fn godkiller_review(
+    State(state): State<AiState>,
+    Json(body): Json<GodkillerReviewIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (cfg, chain) = provider_chain(&state);
+    if chain.is_empty() {
+        return Err(unavailable("未配置可用的 AI 模型"));
+    }
+    let messages = vec![
+        ChatMessage::new(
+            "system",
+            "你是 NQ-Godkiller 的入场复核器。只输出一个 JSON 对象，不输出 Markdown。",
+        ),
+        ChatMessage::new("user", &body.packet.prompt()),
+    ];
+    let mut call = ChatCall::new(&messages, "godkiller_review");
+    call.temperature = Some(0.1);
+    let outcome =
+        ai_client::chat_with_fallback(state.transport.as_ref(), &state.db, &chain, call, &cfg)
+            .await;
+    if !outcome.ok {
+        return Err(unavailable(format!("AI 复核失败: {}", outcome.error)));
+    }
+    let response = nq_godkiller::review::parse_ai_response(&outcome.text)
+        .map_err(|error| unavailable(format!("AI 复核 JSON 无效: {error}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "provider": outcome.provider,
+        "model": outcome.model,
+        "latency_ms": outcome.latency_ms,
+        "response": response,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -265,72 +308,6 @@ fn analyze_messages(symbol: &str, snapshot: &Value) -> Vec<ChatMessage> {
     ]
 }
 
-#[cfg(test)]
-pub(crate) fn decision_messages(compact: &Value) -> Vec<ChatMessage> {
-    decision_messages_for_mode(compact)
-}
-
-/// 复核提示词固定为否决版：只要求同意/否决/降仓与审计字段，不要求方向、杠杆、保证金、止损、止盈。
-pub(crate) fn decision_messages_for_mode(compact: &Value) -> Vec<ChatMessage> {
-    vec![
-        ChatMessage::new("system", &decision_system_prompt()),
-        ChatMessage::new(
-            "user",
-            &serde_json::to_string(compact).unwrap_or_else(|_| "{}".to_string()),
-        ),
-    ]
-}
-
-fn decision_system_prompt() -> String {
-    [
-        "Decision engine (loss-signature veto only). Output ONLY one JSON object, no prose/markdown/thinking in the answer. \
-     {\"a\":\"L|S|H\",\"gh\":[\"<rubric code>\"],\"dq\":0..1,\"rr\":0..10,\"f\":\"中文补充<=200字\",\
-     \"why\":\"中文理由<=800字\",\"risk\":\"中文风险<=500字\",\"inv\":\"中文失效条件<=500字\",\"ip\":0,\"vb\":0,\"ep\":0,\
-     \"sa\":0,\"ta\":0,\"ld\":0,\"claims\":[{\"k\":\"<fact key>\",\"v\":1.23}],\"r\":[int],\"k\":[int],\"x\":int,\"n\":{\"rsi\":..}} \
-     a: L=long S=short H=hold; gh: codes exactly as listed in loss_signature_rubric.items, empty array when none. \
-     The facts object is the only source of numeric truth. Every number you mention in why/risk/f MUST be copied \
-     from facts with the same key and value; claims lists up to 5 decisive numbers you relied on (k = exact fact key, \
-     v = its value). Never invent fact keys, indicator values or thresholds; unknown or missing numbers must be \
-     written as 未提供, not estimated. Do not use vague hedging (感觉/可能/似乎/大概) as the sole evidence. \
-     You have two veto powers. First, hitting an active loss-signature item in loss_signature_rubric always means H \
-     (no entry) and you must list that code in gh. Second, even when no item is hit, you MAY output H (no entry) if the \
-     facts show concrete structural risk — overbought or chasing price, price already far from the entry, volume-price \
-     divergence, widened spread or thin liquidity, crowded open interest, or an invalidation level already violated — \
-     and you explain it in why using fact keys (gh stays empty in that case). Only output L/S matching proposal.side \
-     when there is no such risk. Never change the direction. \
-     H or reject always means no entry (fail-closed); only L/S matching proposal.side can open. \
-     The library entries, codes and thresholds are defined only by loss_signature_rubric; never invent codes, rules or thresholds. \
-     dq: data quality 0..1; rr: expected reward/risk 0..10; both are audit-only and must NOT be veto reasons. \
-     sa/ta: ATR multiples for stop-loss / take-profit, ONLY when regime is \"range\" (sa 1..4, ta 1..8, ta/sa must be \
-     >= min_reward_risk_ratio); otherwise output 0 and the engine keeps its own prices. ld: leverage reduction 1..8, \
-     ONLY in range; engine leverage becomes max(1, proposal.leverage - ld). \
-     In range, the stop MUST sit outside the 24h range boundary (long: below range.low by about 0.25 ATR; short: above \
-     range.high by about 0.25 ATR); never place it inside the range where it gets swept. If the range is too wide for a \
-     sane stop, output H. Outside range, direction, leverage, margin, stop loss and take profit are decided by the quant \
-     engine; never output or try to override them. \
-     why/risk/inv: free Chinese text; ip: invalidation price (0 = not given, within 10% of current price); \
-     vb: valid bars 1..24 (0 = not given); ep: preferred entry price (0 = not given, within 0.5% of current price). \
-     Four Chinese text fields (why+risk+inv+f) must not exceed 2000 chars in total (including indicator/supplement prefixes). \
-     r/k codes: 1trend 2momentum 3volume 4funding 5oi 6meanrev 7breakout 8exhaust 9fees 10illiquid \
-     11spread 12overbought 13oversold 14crowdlong 15crowdshort 16news 17conflict 18nodata 19volok \
-     20volhigh 21liqnear 22resist 23lowvol. \
-     Do not propose or modify any parameters during entry review. \
-     Hard risk limits always win. \
-     Think silently; the answer itself MUST be only the JSON object.",
-    ]
-    .concat()
-}
-
-/// 按开关移除上下文中不应注入的资讯字段；字段缺失时保持原样。
-pub(crate) fn gate_injected_context(context: &mut Value, inject_news: bool) {
-    let Some(map) = context.as_object_mut() else {
-        return;
-    };
-    if !inject_news {
-        map.remove("news");
-    }
-}
-
 pub(crate) fn news_digest(state: &AiState, symbol: Option<&str>, limit: i64) -> Vec<Value> {
     crate::news::digest_rows(&state.db, symbol, limit)
 }
@@ -355,8 +332,8 @@ async fn analyze(
     if market.candles.len() < 30 {
         return Err(bad_request("K 线数据不足, 无法分析"));
     }
-    let interval_ms = crate::history::interval_ms(&interval)
-        .ok_or_else(|| bad_request("K 线周期无效"))?;
+    let interval_ms =
+        crate::history::interval_ms(&interval).ok_or_else(|| bad_request("K 线周期无效"))?;
     if !crate::providers::candles_are_fresh(&market.candles, interval_ms, crate::now_millis()) {
         return Err(bad_request("K 线数据过期, 无法分析"));
     }
@@ -472,13 +449,12 @@ mod tests {
                 low: close - 1.0,
                 close: *close,
                 volume: 10.0,
+                quote_volume: 0.0,
+                taker_buy_quote_volume: 0.0,
             })
             .collect();
-        let market = crate::test_support::market_snapshot(
-            "BTCUSDT",
-            *closes.last().unwrap(),
-            candles,
-        );
+        let market =
+            crate::test_support::market_snapshot("BTCUSDT", *closes.last().unwrap(), candles);
         let features = feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 9, slow: 21 });
         for key in [
             "macd_dif",
@@ -509,13 +485,12 @@ mod tests {
                 low: close - 0.5,
                 close: *close,
                 volume: 10.0,
+                quote_volume: 0.0,
+                taker_buy_quote_volume: 0.0,
             })
             .collect();
-        let market = crate::test_support::market_snapshot(
-            "BTCUSDT",
-            *closes.last().unwrap(),
-            candles,
-        );
+        let market =
+            crate::test_support::market_snapshot("BTCUSDT", *closes.last().unwrap(), candles);
         let default_ema =
             feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 9, slow: 21 });
         let short_ema = feature_snapshot(&market, "15m", 14, 14, EmaPeriods { fast: 5, slow: 11 });
@@ -533,136 +508,6 @@ mod tests {
             json!(ema(&closes, 9).map(round4)),
             "AI 特征 EMA 必须与信号内核共用同一实现"
         );
-    }
-
-    #[test]
-    fn feature_snapshot_respects_rsi_period_argument() {
-        assert_eq!(RSI_PERIOD, 14, "缺省 RSI 周期是 14");
-
-        let mut closes = vec![100.0; 20];
-        for index in 0..7 {
-            let last = *closes.last().unwrap();
-            closes.push(if index % 2 == 0 {
-                last + 1.0
-            } else {
-                last - 1.0
-            });
-        }
-        for _ in 0..7 {
-            let last = *closes.last().unwrap();
-            closes.push(last + 1.0);
-        }
-        let candles: Vec<CandleSnapshot> = closes
-            .iter()
-            .enumerate()
-            .map(|(index, close)| CandleSnapshot {
-                close_time: 1_700_000_000 + index as i64 * 60,
-                open: *close,
-                high: close + 0.5,
-                low: close - 0.5,
-                close: *close,
-                volume: 10.0,
-            })
-            .collect();
-        let market = crate::test_support::market_snapshot(
-            "BTCUSDT",
-            *closes.last().unwrap(),
-            candles,
-        );
-        let ema = ema_periods_of(&json!({}));
-        let short = feature_snapshot(&market, "15m", 7, ATR_PERIOD, ema);
-        let long = feature_snapshot(&market, "15m", 14, ATR_PERIOD, ema);
-        assert_eq!(short["rsi_period"], json!(7));
-        assert_eq!(long["rsi_period"], json!(14));
-        assert_ne!(
-            short["rsi"], long["rsi"],
-            "不同 RSI 周期必须产出不同的 rsi 读数: {short} vs {long}"
-        );
-        assert_eq!(short["rsi"], json!(100.0), "最后 7 根全涨，7 周期应是 100");
-    }
-
-    #[test]
-    fn decision_prompt_has_no_parameter_tuning() {
-        let messages = decision_messages(&json!({}));
-        let system = &messages[0].content;
-        assert!(!system.contains("writable_parameters"));
-        assert!(!system.contains("parameter_changes"));
-        assert!(!system.contains("\"p\":"));
-        assert!(system.contains("Do not propose or modify any parameters"));
-        assert!(!system.contains("constraints.min_leverage"));
-        assert!(!system.contains("constraints.max_leverage"));
-        assert!(!system.contains("constraints.atr_stop_mult"));
-        assert!(!system.contains("min_leverage"));
-        assert!(!system.contains("s ≥ constraints.atr_stop_mult"));
-        assert!(!system.contains("15–25x"));
-        assert!(!system.contains("5–25"));
-    }
-
-    #[test]
-    fn decision_prompt_excludes_position_fields() {
-        let messages = decision_messages_for_mode(&json!({"symbol":"BTCUSDT","price":100.0}));
-        let system = &messages[0].content;
-        for key in ["\"l\":", "\"m\":", "\"s\":", "\"t\":"] {
-            assert!(
-                !system.contains(key),
-                "决策 prompt 不应要求仓位字段输出: {key}"
-            );
-        }
-        assert!(system.contains("\"a\""), "动作仍是必需字段");
-    }
-
-    #[test]
-    fn review_prompt_omits_leverage_and_stop_fields() {
-        let context = json!({"symbol":"BTCUSDT","price":100.0});
-        let messages = decision_messages_for_mode(&context);
-        let system = &messages[0].content;
-        assert!(system.contains("\"dq\""), "否决模式仍要求数据质量分");
-        assert!(system.contains("\"rr\""), "否决模式仍要求盈亏比");
-        assert!(system.contains("\"f\""), "否决模式仍要求补充文本");
-        for key in [
-            "\"l\":",
-            "\"m\":",
-            "\"s\":",
-            "\"t\":",
-            "constraints.min_leverage",
-            "constraints.max_leverage",
-            "constraints.atr_stop_mult",
-            "m=margin%",
-            "s=stop%",
-            "t=tp%",
-        ] {
-            assert!(!system.contains(key), "复核 prompt 不应再出现 {key}");
-        }
-    }
-
-    #[test]
-    fn decision_prompt_lists_extended_fields() {
-        let context = json!({"symbol":"BTCUSDT","price":100.0});
-        let messages = decision_messages_for_mode(&context);
-        let system = &messages[0].content;
-        for key in ["why", "risk", "inv", "ip", "vb", "dq", "rr", "ep"] {
-            assert!(system.contains(key), "prompt 缺少字段 {key}");
-        }
-        for key in ["2000", "1..24", "10%", "0.5%", "\"ip\":0"] {
-            assert!(system.contains(key), "prompt 缺少口径 {key}");
-        }
-    }
-
-    #[test]
-    fn inject_news_gates_context_fields() {
-        let mut context = json!({
-            "news": [{"title": "headline"}],
-            "symbol": "BTCUSDT",
-        });
-        gate_injected_context(&mut context, false);
-        assert!(context.get("news").is_none(), "关闭后 context 不含 news");
-        assert_eq!(context["symbol"], json!("BTCUSDT"));
-
-        let mut kept = json!({
-            "news": [{"title": "headline"}],
-        });
-        gate_injected_context(&mut kept, true);
-        assert!(kept.get("news").is_some(), "打开时保留 news");
     }
 
     struct StaticMarket {
@@ -687,6 +532,8 @@ mod tests {
                     low: 99.0 + index as f64 * 0.1,
                     close: 100.0 + index as f64 * 0.1,
                     volume: 10.0 + index as f64,
+                    quote_volume: 0.0,
+                    taker_buy_quote_volume: 0.0,
                 })
                 .collect();
             let snapshot = TradingSnapshot {

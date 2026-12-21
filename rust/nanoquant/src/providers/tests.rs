@@ -206,6 +206,8 @@ fn candle_metrics_use_previous_close_and_include_latest_volume() {
         low,
         close,
         volume,
+        quote_volume: 0.0,
+        taker_buy_quote_volume: 0.0,
     };
     let mut candles = vec![candle(100.0, 101.0, 99.0, 10.0); 19];
     candles.push(candle(110.0, 112.0, 108.0, 30.0));
@@ -862,6 +864,35 @@ fn http_418_cooldown_respects_retry_after_and_bounds() {
 }
 
 #[test]
+fn parse_closed_candles_reads_quote_and_taker_volume() {
+    let now = 1_800_000_000_000_i64;
+    let close_time = now - 1_000;
+    let open_time = close_time - 3_600_000;
+    let row = serde_json::json!([
+        [open_time, "100", "110", "95", "105", "8", close_time,
+         "840.0", 100, "42.0", "470.0", "0"]
+    ]);
+    let candles = parse_closed_candles(&row, now).unwrap();
+    assert_eq!(candles.len(), 1);
+    assert_eq!(candles[0].quote_volume, 840.0);
+    assert_eq!(candles[0].taker_buy_quote_volume, 470.0);
+
+    let legacy = serde_json::json!([[open_time, "100", "110", "95", "105", "8", close_time]]);
+    let candles = parse_closed_candles(&legacy, now).unwrap();
+    assert_eq!(candles[0].quote_volume, 0.0);
+    assert_eq!(candles[0].taker_buy_quote_volume, 0.0);
+
+    let negative = serde_json::json!([
+        [open_time, "100", "110", "95", "105", "8", close_time,
+         "-1", 100, "42.0", "470.0", "0"]
+    ]);
+    assert!(matches!(
+        parse_closed_candles(&negative, now),
+        Err(ProviderError::InvalidData(_))
+    ));
+}
+
+#[test]
 fn candles_are_fresh_requires_the_latest_closed_bar() {
     let interval = 3_600_000;
     let now = 1_800_000_000_000_i64;
@@ -873,6 +904,8 @@ fn candles_are_fresh_requires_the_latest_closed_bar() {
         low: 99.0,
         close: 100.0,
         volume: 1.0,
+        quote_volume: 0.0,
+        taker_buy_quote_volume: 0.0,
     };
     assert!(candles_are_fresh(&[candle(latest)], interval, now));
     assert!(

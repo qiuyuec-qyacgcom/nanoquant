@@ -861,8 +861,14 @@ async fn admission_score_drops_when_only_part_of_the_pool_is_tradeable() {
     let (status, body) = get(app, "/api/v1/engine/admission").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["tradeable_count"], 1);
-    assert!(body["can_open"].as_bool().unwrap(), "仍有可交易标的时可开仓");
-    assert!(body["score"].as_f64().unwrap() < 1.0, "部分标的不可交易时不能是 100%");
+    assert!(
+        body["can_open"].as_bool().unwrap(),
+        "仍有可交易标的时可开仓"
+    );
+    assert!(
+        body["score"].as_f64().unwrap() < 1.0,
+        "部分标的不可交易时不能是 100%"
+    );
     let symbols_step = body["steps"]
         .as_array()
         .unwrap()

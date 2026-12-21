@@ -54,13 +54,4 @@ rm -rf "$FRONTEND_DIST"
 cp -a "$STAGE/frontend-dist" "$FRONTEND_DIST"
 echo "[INFO] 已替换二进制与前端 dist"
 
-if [ -d "$STAGE/models" ]; then
-  mkdir -p "$ROOT/data/models"
-  cp -a "$STAGE/models/." "$ROOT/data/models/"
-  echo "[INFO] 已安装制品内信号模型"
-else
-  [ -x "$ROOT/data/models/nq-qxqy/1.0.0/nq-signal-model" ] \
-    || echo "[WARN] 制品未包含信号模型，且本地未安装；交易引擎会 fail-closed" >&2
-fi
-
 bash "$ROOT/scripts/install.sh" --skip-build --no-frontend --skip-deps --profile release "$@"

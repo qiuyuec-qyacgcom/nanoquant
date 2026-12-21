@@ -1,0 +1,86 @@
+{
+  "schema": "nq-godkiller.strategy-index/v1",
+  "count": 8,
+  "strategies": [
+    {
+      "id": "bb_rsi_reversion",
+      "code": "BBRSI",
+      "name": "Bollinger + RSI Reversion",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": true,
+      "weight": 0.8,
+      "hash": "4d111ce1852ba84cb819230e6218e3fc7484ebacab212a468f029fa6a050f10d"
+    },
+    {
+      "id": "cross_section_reversal",
+      "code": "XSR",
+      "name": "Cross-Sectional Reversal",
+      "family": "cross_section",
+      "version": 1,
+      "enabled": true,
+      "weight": 1.268,
+      "hash": "04c7664d901d442f5845d5c738a07a10947df4106768dc50882250c689d5f26f"
+    },
+    {
+      "id": "liquidation_fade",
+      "code": "LQ",
+      "name": "Liquidation Cascade Fade",
+      "family": "flow",
+      "version": 1,
+      "enabled": true,
+      "weight": 0.8,
+      "hash": "aeb6f40d4a2227e7a2111850ee60a9c94e798a76cb5768e4048984bf78c4134b"
+    },
+    {
+      "id": "liquidity_sweep",
+      "code": "LS",
+      "name": "Liquidity Sweep Reversal",
+      "family": "flow",
+      "version": 1,
+      "enabled": true,
+      "weight": 1.24,
+      "hash": "ca4f125ff96dbbd5007def218a33ca4735d93034232af6e9ce37ded43df2c2c9"
+    },
+    {
+      "id": "news_momentum",
+      "code": "NM",
+      "name": "News Sentiment Momentum",
+      "family": "news",
+      "version": 1,
+      "enabled": true,
+      "weight": 0.8,
+      "hash": "829fcd2ce8833babc48b0e7bea78060b1809e9add338ece2b0b57bf8b11a6575"
+    },
+    {
+      "id": "oi_surge",
+      "code": "OI24",
+      "name": "Open Interest Surge",
+      "family": "flow",
+      "version": 1,
+      "enabled": true,
+      "weight": 0.8,
+      "hash": "de33143c1fbf785bb34b018a7671898d5b4e10ec69cf32cf4203e493e6391470"
+    },
+    {
+      "id": "pairs_zscore",
+      "code": "PZ",
+      "name": "Statistical Pairs Z-Score",
+      "family": "stat_arb",
+      "version": 1,
+      "enabled": true,
+      "weight": 1.104,
+      "hash": "55dff093f3587c09ef297e6d9cbc199a626a798aa5f268cd2b57e1c8d45eb733"
+    },
+    {
+      "id": "short_overbought_reversion",
+      "code": "SOR",
+      "name": "Short Overbought Reversion",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": true,
+      "weight": 1.308,
+      "hash": "b05224f61cc79e13c9ac18384a02b8229ecb37354a21659541e713e59c841bf7"
+    }
+  ]
+}

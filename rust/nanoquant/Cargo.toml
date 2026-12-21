@@ -12,9 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 nanoquant-model-sdk = { path = "../nanoquant-model-sdk" }
-nanoquant-signals = { path = "../nanoquant-signals" }
-nq-qxqy-1-0-0 = { path = "../models/nq-qxqy/1.0.0" }
 nq-exit-1-0-0 = { path = "../models/nq-exit/1.0.0" }
+
+nq-godkiller-1-0-0 = { path = "../models/nq-godkiller/1.0.0" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "io-util", "sync", "process"] }
 axum = { version = "0.8", features = ["json", "ws"] }
@@ -28,8 +28,6 @@ rand = "0.9"
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 hex = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-tar = "0.4"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 crc32fast = "1"
 base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }

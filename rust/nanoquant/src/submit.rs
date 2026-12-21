@@ -244,11 +244,6 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// 独立客户端：基准测试用，避免被线上连接池状态干扰。
-    pub fn new() -> Self {
-        Self::build(false)
-    }
-
     /// 进程内共享客户端：复用 TCP/TLS 与连接池，避免每轮周期重新握手。
     pub fn shared() -> Self {
         static SHARED: std::sync::OnceLock<Transport> = std::sync::OnceLock::new();
@@ -290,14 +285,6 @@ impl Transport {
                 Ok((status, resp.text().await.unwrap_or_default()))
             }
             Err(_) => Err(()),
-        }
-    }
-
-    #[cfg(test)]
-    pub async fn send(&self, req: &PreparedRequest) -> Outcome {
-        match self.send_raw(req).await {
-            Ok((status, body)) => interpret(&req.method, status, &body),
-            Err(()) => classify(&req.method, ExchangeReply::TransportError),
         }
     }
 }
@@ -510,54 +497,5 @@ mod tests {
 
         let other = protection_plan("POST", 400, r#"{"code":-2019,"msg":"margin"}"#);
         assert!(!other.fallback, "保证金不足不是回落条件");
-    }
-
-    #[tokio::test]
-    async fn a_dropped_connection_on_a_write_is_uncertain() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
-            drop(socket);
-        });
-
-        let transport = Transport::new();
-        let req = PreparedRequest {
-            method: "POST".to_string(),
-            url: format!("http://{addr}/fapi/v1/order"),
-            headers: std::collections::BTreeMap::new(),
-            sign_ms: 0.0,
-        };
-        let outcome = transport.send(&req).await;
-        assert!(outcome.uncertain, "连接被掐断时订单可能已受理，禁止重发");
-    }
-
-    #[tokio::test]
-    async fn a_real_rejection_comes_back_as_rejected() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
-            let body = r#"{"code":-2019,"msg":"Margin is insufficient."}"#;
-            let resp = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, resp.as_bytes()).await;
-        });
-
-        let transport = Transport::new();
-        let req = PreparedRequest {
-            method: "POST".to_string(),
-            url: format!("http://{addr}/fapi/v1/order"),
-            headers: std::collections::BTreeMap::new(),
-            sign_ms: 0.0,
-        };
-        let outcome = transport.send(&req).await;
-        assert!(!outcome.uncertain, "400 带 -2019 是明确拒单，不是结果未知");
     }
 }

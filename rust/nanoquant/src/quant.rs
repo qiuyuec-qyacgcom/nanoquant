@@ -123,7 +123,7 @@ pub(crate) fn atr_leverage_cap(risk: &Value, atr_pct: f64) -> Option<f64> {
     Some((100.0 / distance_pct).floor().clamp(min_cap, max_cap))
 }
 
-/// NQ-QXQY 模型方向的输入：模型只给方向/评分/止损建议，杠杆与仓位仍由本地风控计算。
+/// NQ-Godkiller 模型方向的输入：模型只给方向/评分/止损建议，杠杆与仓位仍由本地风控计算。
 pub(crate) struct ModelEntryInput<'a> {
     pub(crate) signal: &'a Signal,
     pub(crate) mark_price: f64,
@@ -226,7 +226,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         preview_score: Some(score),
         quant_passed: true,
         reason: Some(format!(
-            "nq_qxqy:{version}:score={score:.3}:edge_bps={edge:.1}",
+            "nq_godkiller:{version}:score={score:.3}:edge_bps={edge:.1}",
             version = input.model_version,
             edge = input.signal.expected_edge_bps
         )),
@@ -301,23 +301,6 @@ pub(crate) fn percentile(sorted: &[f64], q: f64) -> f64 {
     }
     let index = ((sorted.len() as f64 * q).floor() as usize).min(sorted.len() - 1);
     round2(sorted[index])
-}
-
-/// 标准正态分布累积分布（Abramowitz-Stegun 7.1.26 近似，误差 < 1.5e-7）。
-pub(crate) fn normal_cdf(value: f64) -> f64 {
-    0.5 * (1.0 + erf(value / 2.0_f64.sqrt()))
-}
-
-fn erf(value: f64) -> f64 {
-    let sign = if value < 0.0 { -1.0 } else { 1.0 };
-    let x = value.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let y = 1.0
-        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
-            + 0.254_829_592)
-            * t
-            * (-x * x).exp();
-    sign * y
 }
 
 #[cfg(test)]

@@ -1,0 +1,48 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "pairs_zscore",
+  "name": "Statistical Pairs Z-Score",
+  "code": "PZ",
+  "family": "stat_arb",
+  "version": 1,
+  "enabled": true,
+  "weight": 1.104,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "long_when": "xz(\"ret24\") < -1 and xz(\"spread_bps\") < 0",
+  "short_when": "xz(\"ret24\") > 1 and xz(\"spread_bps\") < 0",
+  "score": "clamp(abs(xz(\"ret24\"))/2.5,0,1)",
+  "edge_bps": null,
+  "filters": [
+    "spread_bps < 15",
+    "quote_volume > 3000000"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.7,
+    "boost": 0.2
+  },
+  "source": {
+    "title": "https://www.investopedia.com/terms/s/statisticalarbitrage.asp / https://www.investopedia.com/terms/p/pairstrading.asp",
+    "url": "https://www.investopedia.com/terms/s/statisticalarbitrage.asp",
+    "kind": "public_research"
+  },
+  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy)",
+  "compact": "PZ:g1",
+  "tags": [
+    "stat_arb",
+    "zscore"
+  ]
+}

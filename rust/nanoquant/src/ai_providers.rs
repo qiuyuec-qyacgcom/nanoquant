@@ -247,8 +247,7 @@ fn load_providers(conn: &rusqlite::Connection) -> Vec<ProviderRow> {
 
 fn load_provider(conn: &rusqlite::Connection, id: i64) -> Option<ProviderRow> {
     let sql = format!("SELECT {PROVIDER_COLUMNS} FROM ai_providers WHERE id = ?1");
-    conn.query_row(&sql, [id], provider_row)
-    .ok()
+    conn.query_row(&sql, [id], provider_row).ok()
 }
 
 /// 最近一段时间内按供应商聚合的 P95 延迟；样本不足的供应商不进入结果。
@@ -516,12 +515,7 @@ async fn list_providers(State(state): State<AiState>) -> Json<Value> {
                     .unwrap_or_else(|| provider.model.clone()),
             )
         }
-        None => (
-            cfg.provider_id,
-            String::new(),
-            cfg.model_id,
-            String::new(),
-        ),
+        None => (cfg.provider_id, String::new(), cfg.model_id, String::new()),
     };
     json!({
         "items": items,

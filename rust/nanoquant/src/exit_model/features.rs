@@ -30,10 +30,10 @@ pub struct Normalizer {
 impl Normalizer {
     pub fn from_json_str(text: &str) -> Result<Self, String> {
         let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let mean: Vec<f32> = serde_json::from_value(value["mean"].clone())
-            .map_err(|e| format!("mean: {e}"))?;
-        let std: Vec<f32> = serde_json::from_value(value["std"].clone())
-            .map_err(|e| format!("std: {e}"))?;
+        let mean: Vec<f32> =
+            serde_json::from_value(value["mean"].clone()).map_err(|e| format!("mean: {e}"))?;
+        let std: Vec<f32> =
+            serde_json::from_value(value["std"].clone()).map_err(|e| format!("std: {e}"))?;
         if mean.len() != FEATURE_CHANNELS || std.len() != FEATURE_CHANNELS {
             return Err("normalizer expect 36 channels".into());
         }
@@ -96,7 +96,11 @@ fn ema_series(close: &[f64], span: usize) -> Vec<f64> {
     let mut out = vec![0.0f64; close.len()];
     let mut e = close.first().copied().unwrap_or(0.0);
     for (i, value) in close.iter().enumerate() {
-        e = if i == 0 { *value } else { alpha * value + (1.0 - alpha) * e };
+        e = if i == 0 {
+            *value
+        } else {
+            alpha * value + (1.0 - alpha) * e
+        };
         out[i] = e;
     }
     out
@@ -206,7 +210,10 @@ pub fn raw_sequence_with_enrich(
         )
         .1;
         let vwap = sqv60 / sv60.max(1e-12);
-        let btc_ret = btc.and_then(|map| map.get(&bars[t].ts_ms)).copied().unwrap_or((0.0, 0.0));
+        let btc_ret = btc
+            .and_then(|map| map.get(&bars[t].ts_ms))
+            .copied()
+            .unwrap_or((0.0, 0.0));
         let wick_range = (high[t] - low[t]).max(1e-9);
         let enr = enrich
             .and_then(|map| map.get(&bars[t].ts_ms))
@@ -223,7 +230,11 @@ pub fn raw_sequence_with_enrich(
             (high[t] - open[t].max(close[t])) / wick_range,
             (open[t].min(close[t]) - low[t]) / wick_range,
             (volume[t] - m60) / s60.max(1e-9),
-            if volume[t] > 0.0 { taker[t] / volume[t] } else { 0.5 },
+            if volume[t] > 0.0 {
+                taker[t] / volume[t]
+            } else {
+                0.5
+            },
             (2.0 * taker[t] - volume[t]) / m60.max(1e-9),
             (count[t] - m60) / s60.max(1e-9),
             atr_pct * 100.0,
@@ -235,8 +246,15 @@ pub fn raw_sequence_with_enrich(
             (close[t] - m20) / (2.0 * s20).max(1e-9),
             (close[t] - lo20) / (hi20 - lo20).max(1e-9) - 0.5,
             (close[t] - vwap) / atr14.max(1e-9),
-            0.0, enr[3] as f64, enr[4] as f64, 0.0, 0.0,
-            enr[0] as f64, enr[1] as f64, enr[2] as f64, 0.0,
+            0.0,
+            enr[3] as f64,
+            enr[4] as f64,
+            0.0,
+            0.0,
+            enr[0] as f64,
+            enr[1] as f64,
+            enr[2] as f64,
+            0.0,
             btc_ret.0,
             btc_ret.1,
             0.0,

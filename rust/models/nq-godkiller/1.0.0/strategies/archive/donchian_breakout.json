@@ -1,0 +1,48 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "donchian_breakout",
+  "name": "Donchian 20 Breakout",
+  "code": "DC20",
+  "family": "breakout",
+  "version": 1,
+  "enabled": true,
+  "weight": 1.0,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "long_when": "close > highest_prev(20) and atr_pct(14) > 0.005",
+  "short_when": "close < lowest_prev(20) and atr_pct(14) > 0.005",
+  "score": "clamp(atr_pct(14)*40,0,1)",
+  "edge_bps": null,
+  "filters": [
+    "spread_bps < 15",
+    "quote_volume > 3000000"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.7,
+    "boost": 0.2
+  },
+  "source": {
+    "title": "https://www.investopedia.com/terms/d/donchianchannels.asp",
+    "url": "https://www.investopedia.com/terms/d/donchianchannels.asp",
+    "kind": "public_research"
+  },
+  "notes": "",
+  "compact": "DC20:g1",
+  "tags": [
+    "breakout",
+    "donchian"
+  ]
+}

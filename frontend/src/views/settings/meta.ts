@@ -693,4 +693,18 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
   rl_exec: {
     enabled: { label: '启用 RL 执行', widget: 'switch', hint: '只决定下单方式与限价偏移；关闭时完全走原执行逻辑' },
   },
+  exit_model: {
+    mode: { label: 'NQ-Exit 模式', hint: 'model=模型决策；shadow=只记录不执行；off=关闭' },
+    version: { label: '出场模型版本', hint: 'NQ-Exit 权重版本号，需与模型目录一致' },
+    reduce_fraction: { label: '默认减仓比例', unit: '比例', hint: '模型建议减仓时默认平掉的仓位比例；范围 0–1' },
+    eval_hz: { label: '评估频率', unit: 'Hz', hint: '持仓出场模型评估频率，1=每秒一次' },
+    seq_len: { label: '序列长度', unit: '根', hint: '出场模型输入的 K 线根数' },
+    interval: { label: 'K 线周期', hint: '出场模型使用的 K 线周期，默认 1m' },
+    warmup_bars: { label: '预热根数', unit: '根', hint: '启动或恢复后先积攒多少根 K 线再开始评估' },
+    block_new_entries_on_unavailable: {
+      label: '模型不可用时禁止新开仓',
+      widget: 'switch',
+      hint: '出场模型不可用时是否阻断新开仓（fail-closed）',
+    },
+  },
 }

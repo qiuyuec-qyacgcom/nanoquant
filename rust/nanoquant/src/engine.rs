@@ -1961,7 +1961,10 @@ fn account_view(conn: &rusqlite::Connection, mode: &str) -> Value {
         .unwrap_or(Value::Null);
     let initial = engine_settings["initial_equity"].as_f64().unwrap_or(1000.0);
     // 最大持仓数与开仓检查同口径：engine.max_positions，缺省 2。
-    let max_positions = engine_settings["max_positions"].as_i64().unwrap_or(2).clamp(1, 10);
+    let max_positions = engine_settings["max_positions"]
+        .as_i64()
+        .unwrap_or(2)
+        .clamp(1, 10);
     // 权益口径：实时账户快照优先，其次最近一次账户快照，最后账本/初始资金。
     // `wallet + unrealized == equity` 必须始终成立；仓位浮盈单独用
     // `positions_unrealized` 暴露，便于对账时定位交易所快照与本地持仓的差异。

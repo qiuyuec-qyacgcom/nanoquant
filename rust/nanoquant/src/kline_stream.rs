@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch};
 
-use crate::market_context::{normalize_env, wait_backoff};
 use crate::app_state::AppState;
+use crate::market_context::{normalize_env, wait_backoff};
 
 /// 币安 U 本位永续行情推送（模拟盘=测试网，实盘=主网）。
 pub const STREAM_HOSTS: &[(&str, &str)] = &[
@@ -48,7 +48,6 @@ const BAR_CHANNEL_CAPACITY: usize = 256;
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 
 pub fn stream_url(env: &str) -> &'static str {
     STREAM_HOSTS
@@ -92,6 +91,12 @@ pub struct KlineBar {
     pub l: f64,
     pub c: f64,
     pub v: f64,
+    /// 计价资产成交额（USDT）；`0.0` 表示上游未提供。
+    #[serde(default)]
+    pub q: f64,
+    /// 主动买入的计价资产成交额（USDT）；`0.0` 表示上游未提供。
+    #[serde(default)]
+    pub tbq: f64,
     pub closed: bool,
     pub next_close_at: i64,
     pub event_time: i64,
@@ -110,6 +115,7 @@ pub fn parse_kline(raw: &str) -> Option<KlineBar> {
     }
     let k = data.get("k")?.as_object()?;
     let number = |key: &str| k.get(key).and_then(Value::as_f64);
+    let non_negative = |key: &str| number(key).filter(|value| value.is_finite() && *value >= 0.0).unwrap_or(0.0);
     Some(KlineBar {
         symbol: k.get("s")?.as_str()?.to_uppercase(),
         interval: k.get("i")?.as_str()?.to_string(),
@@ -119,6 +125,8 @@ pub fn parse_kline(raw: &str) -> Option<KlineBar> {
         l: number("l")?,
         c: number("c")?,
         v: number("v")?,
+        q: non_negative("q"),
+        tbq: non_negative("Q"),
         closed: k.get("x").and_then(Value::as_bool).unwrap_or(false),
         next_close_at: k.get("T")?.as_i64()? + 1,
         event_time: data
@@ -500,7 +508,6 @@ fn dispatch(inner: &HubInner, raw: &str) {
     status.last_message_at = Some(Instant::now());
 }
 
-
 fn subscribe_command(streams: &[String]) -> String {
     json!({
         "method": "SUBSCRIBE",
@@ -701,6 +708,8 @@ mod tests {
                 "h": price + 1.0,
                 "l": price - 2.0,
                 "v": 12.5,
+                "q": 1250.0,
+                "Q": 700.0,
                 "x": false,
             }
         })
@@ -721,6 +730,8 @@ mod tests {
         assert_eq!(bar.h, 101.0);
         assert_eq!(bar.l, 98.0);
         assert_eq!(bar.v, 12.5);
+        assert_eq!(bar.q, 1250.0);
+        assert_eq!(bar.tbq, 700.0);
         assert!(!bar.closed);
         assert_eq!(bar.next_close_at, 1_700_000_060_000);
         assert_eq!(bar.event_time, 1_700_000_000_000);

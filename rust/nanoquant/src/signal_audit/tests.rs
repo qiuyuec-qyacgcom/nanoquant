@@ -1002,3 +1002,85 @@ fn modes_do_not_share_rows() {
     tx.commit().unwrap();
     assert_eq!(count(&conn), 2);
 }
+
+#[test]
+fn prediction_audit_columns_are_recorded_and_preserved_on_merge() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::schema::migrate(&conn).unwrap();
+    let mut row = AuditSignal::new("BTCUSDT")
+        .with_direction("long")
+        .with_score(0.6)
+        .with_ai("none", "")
+        .with_decision("flat")
+        .with_reject_reason("测试");
+    row.p_up = 0.7;
+    row.p_down = 0.2;
+    row.p_flat = 0.1;
+    row.expected_return = 0.0025;
+    row.return_q10 = -0.001;
+    row.return_q50 = 0.002;
+    row.return_q90 = 0.005;
+    row.prediction_path = "{\"model_action\":\"long\"}".into();
+    row.inputs_hash = "abc123".into();
+    {
+        let tx = conn.transaction().unwrap();
+        record(&tx, "demo", 1_000, &[row.clone()]).unwrap();
+        tx.commit().unwrap();
+    }
+    let read = |conn: &Connection| -> (f64, f64, f64, f64, f64, String, String) {
+        conn.query_row(
+            "SELECT p_up, p_down, p_flat, expected_return, return_q90, prediction_path, inputs_hash \
+             FROM signals WHERE symbol='BTCUSDT'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        )
+        .unwrap()
+    };
+    let (p_up, p_down, p_flat, expected, q90, path, hash) = read(&conn);
+    assert!(
+        (p_up - 0.7).abs() < 1e-12 && (p_down - 0.2).abs() < 1e-12 && (p_flat - 0.1).abs() < 1e-12
+    );
+    assert!((expected - 0.0025).abs() < 1e-12 && (q90 - 0.005).abs() < 1e-12);
+    assert_eq!(path, "{\"model_action\":\"long\"}");
+    assert_eq!(hash, "abc123");
+
+    // Merge without prediction data keeps previous audit values.
+    let plain = AuditSignal::new("BTCUSDT")
+        .with_direction("long")
+        .with_score(0.61)
+        .with_ai("none", "")
+        .with_decision("flat")
+        .with_reject_reason("测试");
+    {
+        let tx = conn.transaction().unwrap();
+        record(&tx, "demo", 1_100, &[plain]).unwrap();
+        tx.commit().unwrap();
+    }
+    let (p_up, _, _, expected, _, _, hash) = read(&conn);
+    assert!((p_up - 0.7).abs() < 1e-12 && (expected - 0.0025).abs() < 1e-12 && hash == "abc123");
+
+    // Merge with new prediction data overwrites values.
+    let mut row2 = AuditSignal::new("BTCUSDT")
+        .with_direction("long")
+        .with_score(0.4)
+        .with_ai("none", "")
+        .with_decision("flat")
+        .with_reject_reason("测试");
+    row2.p_up = 0.2;
+    row2.p_down = 0.7;
+    row2.p_flat = 0.1;
+    row2.expected_return = -0.001;
+    row2.inputs_hash = "def456".into();
+    {
+        let tx = conn.transaction().unwrap();
+        record(&tx, "demo", 1_200, &[row2]).unwrap();
+        tx.commit().unwrap();
+    }
+    let (p_up, p_down, _, expected, _, _, hash) = read(&conn);
+    assert!(
+        (p_up - 0.2).abs() < 1e-12
+            && (p_down - 0.7).abs() < 1e-12
+            && (expected + 0.001).abs() < 1e-12
+    );
+    assert_eq!(hash, "def456");
+}

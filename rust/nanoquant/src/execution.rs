@@ -726,6 +726,15 @@ fn write_close(
             (exit_price, now, reason, pnl - fee - entry_fee, fee, position_id),
         )
         .map_err(|e| e.to_string())?;
+        record_nq_close_feedback(
+            tx,
+            position_id,
+            qty_before,
+            exit_price,
+            pnl - fee - entry_fee,
+            now,
+            reason,
+        );
         register_symbol_cooldown(tx, position_id, now, pnl - fee - entry_fee)?;
         // 连亏与全局冷却必须在平仓落账时就更新：交易所保护单触发、手动平仓
         // 都不经过主周期事务，靠主周期扫描「最近 2 秒」会永远漏掉这些亏损。
@@ -772,6 +781,93 @@ fn write_close(
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+fn record_nq_close_feedback(
+    tx: &Transaction<'_>,
+    position_id: i64,
+    qty_before: f64,
+    exit_price: f64,
+    pnl: f64,
+    now: i64,
+    reason: &str,
+) {
+    let Ok((symbol, side, entry_price, features)) = tx.query_row(
+        "SELECT symbol,side,entry_price,COALESCE(features,'') FROM positions WHERE id=?1",
+        [position_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, f64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        },
+    ) else {
+        return;
+    };
+    let direction = nq_godkiller::Direction::parse(&side).unwrap_or(nq_godkiller::Direction::Flat);
+    let value: serde_json::Value =
+        serde_json::from_str(&features).unwrap_or(serde_json::Value::Null);
+    let mut contributors: Vec<String> = value
+        .pointer("/journal_snapshot/factor_scores")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get(0)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if contributors.is_empty() {
+        if let Some(name) = value
+            .get("strategy_type")
+            .and_then(serde_json::Value::as_str)
+        {
+            contributors.push(name.to_string());
+        }
+    }
+    let signal_id = value
+        .get("decision_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{symbol}-{now}"));
+    let pnl_bps = if entry_price > 0.0 && qty_before > 0.0 {
+        pnl / (entry_price * qty_before) * 10_000.0
+    } else {
+        0.0
+    };
+    let trade = nq_godkiller::ClosedTrade {
+        signal_id,
+        symbol,
+        direction,
+        entry_price,
+        exit_price,
+        pnl_bps,
+        closed_at: now.saturating_mul(1000),
+        contributors,
+        market_snapshot: value,
+        note: reason.to_string(),
+    };
+    let path = std::env::var("NQ_GODKILLER_CLOSE_FEEDBACK_FILE")
+        .unwrap_or_else(|_| "data/research/nq-godkiller-closes.jsonl".into());
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        if let Ok(line) = serde_json::to_string(&trade) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
 }
 
 fn register_symbol_cooldown(
@@ -946,10 +1042,7 @@ fn register_strategy_cooldown(
     let Some(reason) = trigger else {
         return Ok(());
     };
-    let key = format!(
-        "{}{strategy_type}",
-        crate::strategy_scoreboard::COOLDOWN_PREFIX
-    );
+    let key = format!("{}{strategy_type}", "strategy:");
     tx.execute(
         "INSERT INTO cooldowns(symbol,until_ts,reason,kind) VALUES(?1,?2,?3,'strategy') \
          ON CONFLICT(symbol) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,kind=excluded.kind \
@@ -1358,7 +1451,9 @@ pub(crate) fn demo_fill_for_manage(
         ManageAction::AdlReduce { qty } => (
             *qty,
             "adl-reduce",
-            crate::exit_reason::ExitReason::AdlReduce.as_str().to_string(),
+            crate::exit_reason::ExitReason::AdlReduce
+                .as_str()
+                .to_string(),
         ),
         ManageAction::LiquidationReduce { qty } => (
             *qty,

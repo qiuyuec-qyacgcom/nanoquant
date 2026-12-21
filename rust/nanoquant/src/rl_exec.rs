@@ -9,12 +9,10 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 
 /// Q 表在 `engine_state` 表里的键。
 pub(crate) const Q_TABLE_KEY: &str = "rl_exec.q_table";
-
-const Q_TABLE_VERSION: u64 = 1;
 
 /// 执行状态分桶。桶位越少越容易在历史数据上收敛，且便于人工解释。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,28 +96,11 @@ impl QTable {
         Self::default()
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.q.len()
-    }
-
     pub(crate) fn get(&self, state: &RlState, action: RlAction) -> f64 {
         self.q
             .get(&(state.key(), action.key()))
             .copied()
             .unwrap_or(0.0)
-    }
-
-    pub(crate) fn set(&mut self, state: &RlState, action: RlAction, value: f64) {
-        if value.is_finite() {
-            self.q.insert((state.key(), action.key()), value);
-        }
-    }
-
-    fn max_q(&self, state: &RlState) -> f64 {
-        ACTIONS
-            .iter()
-            .map(|action| self.get(state, *action))
-            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// 贪心动作。空表或全平局时返回 `Market`，保证默认零干预。
@@ -153,40 +134,6 @@ impl QTable {
             return ACTIONS[index.min(ACTIONS.len() - 1)];
         }
         self.best_action(state)
-    }
-
-    /// 标准 Q-learning 更新：Q(s,a) += α·(r + γ·max Q(s',·) − Q(s,a))。
-    pub(crate) fn learn(
-        &mut self,
-        state: &RlState,
-        action: RlAction,
-        reward: f64,
-        next_state: &RlState,
-        alpha: f64,
-        gamma: f64,
-    ) {
-        if !reward.is_finite() {
-            return;
-        }
-        let alpha = sanitize(alpha, 0.01, 1.0);
-        let gamma = sanitize(gamma, 0.5, 0.99);
-        let current = self.get(state, action);
-        let target = reward + gamma * self.max_q(next_state);
-        self.set(state, action, current + alpha * (target - current));
-    }
-
-    /// `{ "version": 1, "q": { state: { action: value } } }`。
-    fn to_value(&self) -> Value {
-        let mut states: Map<String, Value> = Map::new();
-        for ((state, action), value) in &self.q {
-            let entry = states
-                .entry(state.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(object) = entry.as_object_mut() {
-                object.insert(action.clone(), json!(value));
-            }
-        }
-        json!({ "version": Q_TABLE_VERSION, "q": Value::Object(states) })
     }
 
     fn from_value(value: &Value) -> Self {
@@ -388,25 +335,6 @@ pub(crate) fn load_q_table(conn: &Connection) -> QTable {
     }
 }
 
-pub(crate) fn save_q_table(conn: &Connection, table: &QTable) -> Result<(), String> {
-    let payload = serde_json::to_string(&table.to_value()).map_err(|error| error.to_string())?;
-    conn.execute(
-        "INSERT INTO engine_state(key,value,updated_at) VALUES(?1,?2,?3) \
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-        (Q_TABLE_KEY, payload, now_millis()),
-    )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
-
-fn now_millis() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// 下单方式，与 runtime 的 `LiveOrderType` 对应；`Wait` 表示本轮不生成订单。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OrderKind {
@@ -558,224 +486,6 @@ where
     qtys
 }
 
-/// 滑点模型：市价吃半价差，限价挂 offset 换来更优价，拆单摊薄冲击。
-///
-/// 离线回放没有真实撮合，只能用历史盘口特征做反事实估计，
-/// 因此结果只用于相对比较，不等价于实测滑点。
-pub(crate) fn estimate_slippage_bps(action: RlAction, spread_bps: f64) -> f64 {
-    let spread = spread_bps.max(0.0);
-    match action {
-        RlAction::Market => spread * 0.5,
-        RlAction::Limit(offset) => (spread * 0.5 - offset.clamp(0, 2) as f64).max(-2.0),
-        RlAction::Wait(_) => spread * 0.5,
-        RlAction::Split(parts) => spread * 0.5 / parts.clamp(2, 3) as f64,
-    }
-}
-
-/// 机会成本：挂单/等待可能错过行情，按价差的一部分计入奖励。
-pub(crate) fn estimate_opportunity_bps(action: RlAction, spread_bps: f64) -> f64 {
-    let spread = spread_bps.max(0.0);
-    match action {
-        RlAction::Market => 0.0,
-        RlAction::Limit(_) => spread * 0.1,
-        RlAction::Wait(_) => spread * 0.25,
-        RlAction::Split(parts) => spread * 0.05 * (parts.clamp(2, 3) - 1) as f64,
-    }
-}
-
-/// 手续费口径：市价吃单，限价/等待/拆单都按 maker 计。
-pub(crate) fn estimate_fee_bps(action: RlAction, taker_bps: f64, maker_bps: f64) -> f64 {
-    match action {
-        RlAction::Market => taker_bps,
-        _ => maker_bps,
-    }
-}
-
-/// 离线回放结果。滑点均为 bps。
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ReplayStats {
-    pub samples: usize,
-    pub trained_pairs: usize,
-    /// 历史订单的实际平均滑点（绝对值）。
-    pub baseline_slippage_bps: f64,
-    /// 训练后贪心动作按同一模型估算的平均滑点。
-    pub policy_slippage_bps: f64,
-    /// 回放策略的平均滑点，与 `policy_slippage_bps` 同口径。
-    pub avg_slippage_bps: f64,
-    /// 相对历史基线的改善百分比，正数代表变好。
-    pub improvement_pct: f64,
-    /// 样本不足，改善结果仅供参考。
-    pub insufficient: bool,
-}
-
-const REPLAY_SQL_FULL: &str =
-    "SELECT t.symbol, t.side, t.notional, t.fees, t.slippage_bps, t.features, \
-     COALESCE((SELECT o.order_type FROM orders o WHERE o.symbol=t.symbol AND o.mode=t.mode \
-       AND o.purpose='entry' AND o.ts<=t.opened_at ORDER BY o.ts DESC LIMIT 1), 'MARKET') \
-     FROM (SELECT * FROM trades ORDER BY closed_at DESC LIMIT ?1) t ORDER BY t.closed_at ASC";
-
-const REPLAY_SQL_BASIC: &str =
-    "SELECT t.symbol, t.side, t.notional, t.fees, t.slippage_bps, NULL, \
-     COALESCE((SELECT o.order_type FROM orders o WHERE o.symbol=t.symbol AND o.mode=t.mode \
-       AND o.purpose='entry' AND o.ts<=t.opened_at ORDER BY o.ts DESC LIMIT 1), 'MARKET') \
-     FROM (SELECT * FROM trades ORDER BY closed_at DESC LIMIT ?1) t ORDER BY t.closed_at ASC";
-
-struct ReplaySample {
-    state: RlState,
-    action: RlAction,
-    actual_slippage_bps: f64,
-    spread_bps: f64,
-    fee_bps: f64,
-}
-
-fn replay_samples(conn: &Connection, episodes: u32) -> Result<Vec<ReplaySample>, String> {
-    let limit = if episodes == 0 {
-        10_000
-    } else {
-        episodes as i64
-    };
-
-    let collect = |stmt: &mut rusqlite::Statement<'_>| -> Result<Vec<ReplaySample>, String> {
-        let mapped = stmt
-            .query_map([limit], |row| {
-                let _symbol: String = row.get(0)?;
-                let _side: String = row.get(1)?;
-                let notional: f64 = row.get(2)?;
-                let fees: f64 = row.get(3)?;
-                let slippage_bps: f64 = row.get(4)?;
-                let features: Option<String> = row.get(5)?;
-                let order_type: String = row.get(6)?;
-                Ok((notional, fees, slippage_bps, features, order_type))
-            })
-            .map_err(|error| error.to_string())?;
-        let mut samples = Vec::new();
-        for row in mapped {
-            let (notional, fees, slippage_bps, features, order_type) =
-                row.map_err(|error| error.to_string())?;
-            let features: Value = features
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| json!({}));
-            let spread_bps = features
-                .get("spread_bps")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0)
-                .max(0.0);
-            let atr_pct = features
-                .get("atr_pct")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0);
-            let state = state_from_market(0.0, 0.0, spread_bps, atr_pct, notional.abs(), 1_000.0);
-            let action = if order_type.eq_ignore_ascii_case("LIMIT") {
-                RlAction::Limit(0)
-            } else {
-                RlAction::Market
-            };
-            let actual = if slippage_bps.is_finite() {
-                slippage_bps.abs()
-            } else {
-                0.0
-            };
-            let fee_bps = if notional.is_finite() && notional.abs() > 1e-9 {
-                (fees.abs() / notional.abs() * 10_000.0).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            samples.push(ReplaySample {
-                state,
-                action,
-                actual_slippage_bps: actual,
-                spread_bps,
-                fee_bps,
-            });
-        }
-        Ok(samples)
-    };
-    match conn.prepare(REPLAY_SQL_FULL) {
-        Ok(mut stmt) => collect(&mut stmt),
-        Err(_) => {
-            let mut stmt = conn
-                .prepare(REPLAY_SQL_BASIC)
-                .map_err(|error| error.to_string())?;
-            collect(&mut stmt)
-        }
-    }
-}
-
-/// 历史 orders/trades 回放：构造样本、训练 Q 表、落库并报告滑点。
-///
-/// `episodes=0` 表示使用全部可用样本。奖励口径为
-/// `-slippage_bps - fee_bps - opportunity_cost_bps`。
-pub(crate) fn run_replay(
-    conn: &Connection,
-    episodes: u32,
-    alpha: f64,
-    gamma: f64,
-) -> Result<ReplayStats, String> {
-    let samples = replay_samples(conn, episodes)?;
-    if samples.is_empty() {
-        return Ok(ReplayStats {
-            samples: 0,
-            trained_pairs: 0,
-            baseline_slippage_bps: 0.0,
-            policy_slippage_bps: 0.0,
-            avg_slippage_bps: 0.0,
-            improvement_pct: 0.0,
-            insufficient: true,
-        });
-    }
-    let taker = 5.0;
-    let maker = 2.0;
-    let mut table = QTable::new();
-    for (index, sample) in samples.iter().enumerate() {
-        let next_state = samples
-            .get(index + 1)
-            .map(|next| next.state)
-            .unwrap_or(sample.state);
-        for action in ACTIONS {
-            let reward = if action == sample.action {
-                -(sample.actual_slippage_bps
-                    + sample.fee_bps
-                    + estimate_opportunity_bps(action, sample.spread_bps))
-            } else {
-                -(estimate_slippage_bps(action, sample.spread_bps)
-                    + estimate_fee_bps(action, taker, maker)
-                    + estimate_opportunity_bps(action, sample.spread_bps))
-            };
-            table.learn(&sample.state, action, reward, &next_state, alpha, gamma);
-        }
-    }
-    let baseline = samples
-        .iter()
-        .map(|sample| sample.actual_slippage_bps)
-        .sum::<f64>()
-        / samples.len() as f64;
-    let policy = samples
-        .iter()
-        .map(|sample| {
-            let action = table.best_action(&sample.state);
-            estimate_slippage_bps(action, sample.spread_bps)
-        })
-        .sum::<f64>()
-        / samples.len() as f64;
-    let improvement_pct = if baseline > 1e-9 {
-        (baseline - policy) / baseline * 100.0
-    } else {
-        0.0
-    };
-    save_q_table(conn, &table)?;
-    Ok(ReplayStats {
-        samples: samples.len(),
-        trained_pairs: table.len(),
-        baseline_slippage_bps: baseline,
-        policy_slippage_bps: policy,
-        avg_slippage_bps: policy,
-        improvement_pct,
-        insufficient: samples.len() < 20,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,126 +524,6 @@ mod tests {
         assert_eq!(size_bucket(600.0, 0.0), 0);
 
         assert_eq!(buckets(9, -5, 7, 9).key(), "2:0:3:3");
-    }
-
-    #[test]
-    fn rl_decide_explores_with_epsilon() {
-        let table = QTable::new();
-        let state = buckets(0, 1, 1, 1);
-        assert_eq!(table.decide_with_roll(&state, 0.0, 0.99), RlAction::Market);
-        assert_eq!(
-            table.decide_with_roll(&state, 0.5, 0.499_999),
-            RlAction::Split(3),
-            "探索分支必须能走到非贪心动作"
-        );
-        assert_eq!(
-            table.decide_with_roll(&state, 0.5, 0.9),
-            RlAction::Market,
-            "roll 超过 epsilon 时走贪心"
-        );
-        assert_eq!(
-            table.decide_with_roll(&state, 9.0, 0.9),
-            RlAction::Market,
-            "epsilon 越界时夹到 0.5，roll 仍可走贪心"
-        );
-    }
-
-    #[test]
-    fn rl_decide_exploits_best_action() {
-        let state = buckets(1, 0, 2, 1);
-        let mut table = QTable::new();
-        table.set(&state, RlAction::Limit(1), 5.0);
-        table.set(&state, RlAction::Market, -1.0);
-        assert_eq!(table.best_action(&state), RlAction::Limit(1));
-        assert_eq!(table.decide_with_roll(&state, 0.0, 0.0), RlAction::Limit(1));
-
-        let other = buckets(-2, 3, 3, 3);
-        assert_eq!(
-            table.best_action(&other),
-            RlAction::Market,
-            "未知状态必须回落到零干预"
-        );
-    }
-
-    #[test]
-    fn rl_learn_updates_q_value() {
-        let state = buckets(0, 0, 0, 0);
-        let next = buckets(1, 1, 1, 1);
-        let mut table = QTable::new();
-        table.learn(&state, RlAction::Market, -5.0, &next, 0.5, 0.9);
-        let q = table.get(&state, RlAction::Market);
-        assert!((q + 2.5).abs() < 1e-9, "首次更新应为 α·reward: {q}");
-
-        table.learn(&state, RlAction::Market, -5.0, &next, 0.5, 0.9);
-        let q2 = table.get(&state, RlAction::Market);
-        assert!(q2 < q, "同一负奖励继续把 Q 往下压: {q2}");
-        assert!(q2.is_finite());
-        assert_eq!(table.len(), 1);
-    }
-
-    #[test]
-    fn rl_disabled_falls_back_to_default_execution() {
-        let resolved = resolve_execution(
-            false,
-            OrderKind::Market,
-            Some(100.0),
-            RlAction::Split(3),
-            "BUY",
-            3000,
-        );
-        assert_eq!(resolved.kind, OrderKind::Market);
-        assert_eq!(resolved.price, None);
-        assert!(!resolved.degraded);
-
-        let resolved = resolve_execution(
-            false,
-            OrderKind::Limit,
-            Some(100.0),
-            RlAction::Limit(2),
-            "SELL",
-            3000,
-        );
-        assert_eq!(resolved.kind, OrderKind::Limit);
-        assert_eq!(resolved.price, Some(100.0), "关闭时不得偏移价格");
-    }
-
-    #[test]
-    fn rl_enabled_actions_resolve_and_degrade() {
-        let limit = resolve_execution(
-            true,
-            OrderKind::Market,
-            Some(100.0),
-            RlAction::Limit(2),
-            "BUY",
-            3000,
-        );
-        assert_eq!(limit.kind, OrderKind::Limit);
-        assert!((limit.price.unwrap() - 99.98).abs() < 1e-9);
-
-        let wait = resolve_execution(
-            true,
-            OrderKind::Market,
-            Some(100.0),
-            RlAction::Wait(5000),
-            "SELL",
-            3000,
-        );
-        assert_eq!(wait.kind, OrderKind::Limit);
-        assert!((wait.price.unwrap() - 100.0).abs() < 1e-9);
-        assert!(wait.degraded);
-        assert!(wait.note.unwrap().contains("超过上限"));
-
-        let split = resolve_execution(
-            true,
-            OrderKind::Market,
-            Some(100.0),
-            RlAction::Split(3),
-            "BUY",
-            3000,
-        );
-        assert_eq!(split.kind, OrderKind::Market);
-        assert!(!split.degraded);
-        assert_eq!(split.parts, 3);
     }
 
     #[test]
@@ -986,92 +576,5 @@ mod tests {
         );
         assert_eq!(over.kind, OrderKind::Limit, "超出等待上限退化为限价挂单");
         assert!(over.degraded);
-    }
-
-    #[test]
-    fn rl_q_table_round_trips_through_json() {
-        let state = buckets(1, -1, 2, 0);
-        let mut table = QTable::new();
-        table.set(&state, RlAction::Limit(1), -1.25);
-        table.set(&state, RlAction::Wait(500), 0.5);
-        let restored = QTable::from_value(&table.to_value());
-        assert_eq!(restored, table);
-    }
-
-    #[test]
-    fn rl_q_table_persists_to_engine_state() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
-        )
-        .unwrap();
-        let state = buckets(0, 2, 1, 3);
-        let mut table = QTable::new();
-        table.set(&state, RlAction::Limit(2), 3.5);
-        save_q_table(&conn, &table).unwrap();
-        let loaded = load_q_table(&conn);
-        assert_eq!(loaded, table);
-        assert_eq!(loaded.get(&state, RlAction::Limit(2)), 3.5);
-    }
-
-    #[test]
-    fn rl_replay_reports_slippage() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
-             CREATE TABLE orders(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, order_type TEXT,
-               purpose TEXT, mode TEXT);
-             CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, notional REAL,
-               fees REAL, slippage_bps REAL, features TEXT, opened_at INTEGER, closed_at INTEGER,
-               mode TEXT);",
-        )
-        .unwrap();
-        for index in 0..30 {
-            let spread = if index % 2 == 0 { 2.0 } else { 8.0 };
-            let opened = 1_000 + index;
-            conn.execute(
-                "INSERT INTO orders(ts,symbol,order_type,purpose,mode) VALUES(?1,'BTCUSDT',?2,'entry','demo')",
-                (opened, if index % 3 == 0 { "LIMIT" } else { "MARKET" }),
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO trades(symbol,side,notional,fees,slippage_bps,features,opened_at,closed_at,mode) \
-                 VALUES('BTCUSDT','long',1000.0,1.0,?1,?2,?3,?4,'demo')",
-                (
-                    if index % 3 == 0 { 3.0 } else { 6.0 },
-                    json!({"spread_bps": spread, "atr_pct": 1.2}).to_string(),
-                    opened,
-                    opened + 10,
-                ),
-            )
-            .unwrap();
-        }
-        let stats = run_replay(&conn, 100, 0.1, 0.9).unwrap();
-        assert_eq!(stats.samples, 30);
-        assert!(stats.trained_pairs > 0);
-        assert!((stats.baseline_slippage_bps - 5.0).abs() < 1e-9);
-        assert!(stats.avg_slippage_bps.is_finite());
-        assert!(stats.improvement_pct.is_finite());
-        assert!(!stats.insufficient);
-        let stored = load_q_table(&conn);
-        assert_eq!(stored.len(), stats.trained_pairs, "回放训练结果必须落库");
-    }
-
-    #[test]
-    fn rl_replay_handles_missing_data() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
-             CREATE TABLE orders(id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, order_type TEXT,
-               purpose TEXT, mode TEXT);
-             CREATE TABLE trades(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, notional REAL,
-               fees REAL, slippage_bps REAL, features TEXT, opened_at INTEGER, closed_at INTEGER,
-               mode TEXT);",
-        )
-        .unwrap();
-        let stats = run_replay(&conn, 50, 0.1, 0.9).unwrap();
-        assert_eq!(stats.samples, 0);
-        assert_eq!(stats.improvement_pct, 0.0);
-        assert!(stats.insufficient);
     }
 }

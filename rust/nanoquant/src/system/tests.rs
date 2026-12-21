@@ -1258,12 +1258,14 @@ async fn diagnostics_flags_the_last_engine_error() {
         .find(|item| item["name"] == "引擎最近一轮")
         .expect("缺少「引擎最近一轮」检查项");
     assert_eq!(
-        check["ok"],
-        false,
+        check["ok"], false,
         "引擎上一轮报错时，这项必须判失败，不能仍然显示「全部正常」"
     );
     assert!(
-        check["detail"].as_str().unwrap_or_default().contains("行情不可用"),
+        check["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("行情不可用"),
         "检查项要带上真实错误原因"
     );
 }

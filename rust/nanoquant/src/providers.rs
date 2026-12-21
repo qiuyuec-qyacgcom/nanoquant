@@ -32,8 +32,20 @@ pub struct MarketSnapshot {
     pub candles: Vec<CandleSnapshot>,
 }
 
-/// 已收盘 K 线快照；定义在共享信号库 `nanoquant-signals`，主服务与信号模型共用同一类型。
-pub use nanoquant_signals::CandleSnapshot;
+/// 已收盘 K 线快照；主服务与信号模型共用同一类型。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CandleSnapshot {
+    pub close_time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    /// 计价资产成交额（USDT）；`0.0` 表示数据缺失。
+    pub quote_volume: f64,
+    /// 主动买入的计价资产成交额（USDT）；`0.0` 表示数据缺失。
+    pub taker_buy_quote_volume: f64,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExchangeTicker {
@@ -287,6 +299,8 @@ impl SnapshotProvider for DemoProvider {
                     low: self.mark_price,
                     close: self.mark_price,
                     volume: 100.0,
+                    quote_volume: 0.0,
+                    taker_buy_quote_volume: 0.0,
                 })
                 .collect();
             Ok(TradingSnapshot {
@@ -709,7 +723,9 @@ impl BinanceProvider {
                 false,
             )
             .await;
-        let interval = value.ok().and_then(|value| parse_funding_interval_ms(&value));
+        let interval = value
+            .ok()
+            .and_then(|value| parse_funding_interval_ms(&value));
         match interval {
             Some(interval) => {
                 store_funding_interval(key, interval, now_ms + FUNDING_INTERVAL_TTL_MS);
@@ -723,39 +739,6 @@ impl BinanceProvider {
                 );
                 crate::funding::EIGHT_HOUR_MS
             }
-        }
-    }
-
-    /// 拉取 `/fapi/v1/fundingRate` 最近 `limit` 期历史（按时间升序）。
-    /// 同时顺手刷新结算周期缓存，供分位、时段槽画像与快照归一共用。
-    pub async fn funding_samples(
-        &self,
-        symbol: &str,
-        limit: usize,
-    ) -> Result<Vec<crate::funding::FundingPoint>, ProviderError> {
-        let limit = limit.clamp(1, 1_000);
-        let value = self
-            .get_json(
-                "/fapi/v1/fundingRate",
-                &[
-                    ("symbol".to_string(), symbol.to_string()),
-                    ("limit".to_string(), limit.to_string()),
-                ],
-                false,
-            )
-            .await?;
-        if let Some(interval) = parse_funding_interval_ms(&value) {
-            store_funding_interval(
-                format!("{}|{}", self.base_url, symbol),
-                interval,
-                crate::now_millis() + FUNDING_INTERVAL_TTL_MS,
-            );
-        }
-        let points = parse_funding_history(&value);
-        if points.is_empty() {
-            Err(ProviderError::InvalidData("资金费历史不足".into()))
-        } else {
-            Ok(points)
         }
     }
 
@@ -841,7 +824,7 @@ impl BinanceProvider {
             .ok_or_else(|| ProviderError::InvalidData("盘口档位缺失或无效".into()))
     }
 
-    /// 指定周期与标的的已收盘 K 线，供 NQ-QXQY 多周期特征使用。
+    /// 指定周期与标的的已收盘 K 线，供 NQ-Godkiller 多周期特征使用。
     pub async fn klines_with_interval(
         &self,
         symbol: &str,
@@ -890,9 +873,7 @@ impl BinanceProvider {
             ));
         }
         let now_ms = crate::now_millis();
-        if let Some(cached) =
-            crate::market_stream::cached_candles(symbol, &self.timeframe, limit)
-        {
+        if let Some(cached) = crate::market_stream::cached_candles(symbol, &self.timeframe, limit) {
             return require_fresh_candles(symbol, &self.timeframe, cached, crate::now_millis());
         }
         let value = self
@@ -1041,20 +1022,18 @@ impl BinanceProvider {
             }
         };
         // 结算周期只用于把 lastFundingRate 折算到 8h；失败按 8h 兜底，不拖垮本轮快照。
-        let funding_interval_fut = async {
-            Ok::<_, ProviderError>(self.funding_interval_ms(symbol, now_ms).await)
-        };
-        let (ticker, quote, oi, oi4h, top_ratio, klines, book, funding_interval) =
-            tokio::try_join!(
-                ticker_fut,
-                quote_fut,
-                oi_fut,
-                oi4h_fut,
-                top_ratio_fut,
-                klines_fut,
-                book_fut,
-                funding_interval_fut
-            )?;
+        let funding_interval_fut =
+            async { Ok::<_, ProviderError>(self.funding_interval_ms(symbol, now_ms).await) };
+        let (ticker, quote, oi, oi4h, top_ratio, klines, book, funding_interval) = tokio::try_join!(
+            ticker_fut,
+            quote_fut,
+            oi_fut,
+            oi4h_fut,
+            top_ratio_fut,
+            klines_fut,
+            book_fut,
+            funding_interval_fut
+        )?;
 
         let (mark_price, raw_funding_rate, next_funding_time_ms, timestamp) =
             if let Some(state) = local_mark {
@@ -1075,12 +1054,7 @@ impl BinanceProvider {
                     .ok_or_else(|| ProviderError::InvalidData("标记价格时间无效".into()))?
                     / 1_000;
                 // REST 回退拿不到结算时刻（0 = 不触发窗口回避）。
-                (
-                    mark_price,
-                    number(ticker, "lastFundingRate")?,
-                    0,
-                    timestamp,
-                )
+                (mark_price, number(ticker, "lastFundingRate")?, 0, timestamp)
             };
         // 跨标的比较统一折算到 8h：4h 合约 ×2、1h 合约 ×8、8h 不变。
         let funding_rate = crate::funding::rate_8h(raw_funding_rate, funding_interval);
@@ -1528,11 +1502,7 @@ pub(crate) fn freshness_slack_ms(interval_ms: i64) -> i64 {
 
 /// 收盘 K 线序列是否已包含当前时间应存在的最新已收盘 bar。
 /// 缺最新 bar（哪怕只缺一根）都视为过期，不能继续用于交易决策。
-pub(crate) fn candles_are_fresh(
-    candles: &[CandleSnapshot],
-    interval_ms: i64,
-    now_ms: i64,
-) -> bool {
+pub(crate) fn candles_are_fresh(candles: &[CandleSnapshot], interval_ms: i64, now_ms: i64) -> bool {
     let Some(last) = candles.last() else {
         return false;
     };
@@ -1606,6 +1576,14 @@ fn parse_closed_candles(value: &Value, now_ms: i64) -> Result<Vec<CandleSnapshot
         let low = numeric(3)?;
         let close = numeric(4)?;
         let volume = numeric(5)?;
+        // Binance kline row: [0]open_time [1]open [2]high [3]low [4]close
+        // [5]volume [6]close_time [7]quote_volume ... [10]taker_buy_quote_volume.
+        // Older/short rows keep 0.0 so strict consumers can fail closed on missing flow.
+        let quote_volume = if fields.len() > 7 { numeric(7)? } else { 0.0 };
+        let taker_buy_quote_volume = if fields.len() > 10 { numeric(10)? } else { 0.0 };
+        if quote_volume < 0.0 || taker_buy_quote_volume < 0.0 {
+            return Err(ProviderError::InvalidData("K 线成交额无效".into()));
+        }
         if timestamp(0)? >= close_time
             || close_time <= previous_close_time
             || low <= 0.0
@@ -1626,6 +1604,8 @@ fn parse_closed_candles(value: &Value, now_ms: i64) -> Result<Vec<CandleSnapshot
             low,
             close,
             volume,
+            quote_volume,
+            taker_buy_quote_volume,
         });
     }
     Ok(candles)

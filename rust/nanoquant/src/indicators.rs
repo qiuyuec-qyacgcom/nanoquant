@@ -1,6 +1,6 @@
 //! 全仓唯一的技术指标实现。
 //!
-//! 信号内核（NQ-QXQY 适配）、AI 特征快照（ai_analysis）、regime 判定都从这里取指标，
+//! 信号内核（NQ-Godkiller 适配）、AI 特征快照（ai_analysis）、regime 判定都从这里取指标，
 //! 保证「AI 看到的」与「引擎算的」是同一份数字。
 use crate::providers::CandleSnapshot;
 
@@ -147,6 +147,8 @@ mod tests {
                 low: close - 1.0,
                 close: *close,
                 volume: 10.0,
+                quote_volume: 0.0,
+                taker_buy_quote_volume: 0.0,
             })
             .collect()
     }

@@ -224,9 +224,16 @@ mod tests {
             ece: 0.04,
             decisions: 100,
         };
-        let good = ExitGateMetrics { net_utility: -0.0005, ..base };
+        let good = ExitGateMetrics {
+            net_utility: -0.0005,
+            ..base
+        };
         assert_eq!(gate_exit_model(&base, &good), GateStatus::Pass);
-        let bad = ExitGateMetrics { net_utility: -0.001, ece: 0.08, ..base };
+        let bad = ExitGateMetrics {
+            net_utility: -0.001,
+            ece: 0.08,
+            ..base
+        };
         assert!(matches!(gate_exit_model(&base, &bad), GateStatus::Fail(_)));
     }
 

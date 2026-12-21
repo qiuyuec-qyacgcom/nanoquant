@@ -43,8 +43,7 @@ impl ExitHealth {
         if self.consecutive_errors >= 5 {
             return HealthLevel::Error;
         }
-        if self.last_market_ts_ms <= 0 || now_ms.saturating_sub(self.last_market_ts_ms) > stale_ms
-        {
+        if self.last_market_ts_ms <= 0 || now_ms.saturating_sub(self.last_market_ts_ms) > stale_ms {
             return HealthLevel::Error;
         }
         if self.last_latency_ms > latency_budget_ms * 5.0 {
@@ -89,13 +88,25 @@ mod tests {
             last_latency_ms: 2.0,
             ..Default::default()
         };
-        assert_eq!(h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS), HealthLevel::Ok);
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Ok
+        );
         h.last_market_ts_ms = now - 200_000;
-        assert_eq!(h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS), HealthLevel::Error);
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Error
+        );
         h.last_market_ts_ms = now;
         h.last_latency_ms = 50.0;
-        assert_eq!(h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS), HealthLevel::Warn);
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Warn
+        );
         h.schema_ok = false;
-        assert_eq!(h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS), HealthLevel::Error);
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Error
+        );
     }
 }

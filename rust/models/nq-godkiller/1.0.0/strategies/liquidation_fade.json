@@ -1,0 +1,45 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "version": 1,
+  "enabled": true,
+  "weight": 0.8,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "edge_bps": null,
+  "filters": [],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "notes": "category representative; historical extras unavailable so not replay-validated yet",
+  "tags": [
+    "category",
+    "unvalidated"
+  ],
+  "id": "liquidation_fade",
+  "name": "Liquidation Cascade Fade",
+  "code": "LQ",
+  "family": "flow",
+  "long_when": "liq_short > 500000 and ret(1) < -0.01",
+  "short_when": "liq_long > 500000 and ret(1) > 0.01",
+  "score": "clamp(abs(ret(1))*20,0,1)",
+  "compact": "LQ:g1",
+  "source": {
+    "title": "Liquidation cascade fade representative",
+    "url": "https://arxiv.org/html/2602.00776v1",
+    "kind": "public_research"
+  }
+}

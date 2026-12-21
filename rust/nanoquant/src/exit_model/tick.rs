@@ -99,7 +99,8 @@ fn last_non_hold_recent(db: &Db, position_id: i64, now_ms: i64) -> bool {
 }
 
 fn record_event(deps: &TickDeps, level: &str, message: String, payload: serde_json::Value) {
-    deps.events.record(level, "exit_model", &message, payload.clone());
+    deps.events
+        .record(level, "exit_model", &message, payload.clone());
     let db = &deps.db;
     if let Ok(conn) = db.conn.lock() {
         let _ = conn.execute(
@@ -115,11 +116,7 @@ fn record_event(deps: &TickDeps, level: &str, message: String, payload: serde_js
 }
 
 /// Build a synthetic market snapshot from cached exit-interval candles + current tick mark.
-fn market_snapshot(
-    symbol: &str,
-    interval: &str,
-    now_ms: i64,
-) -> Option<MarketSnapshot> {
+fn market_snapshot(symbol: &str, interval: &str, now_ms: i64) -> Option<MarketSnapshot> {
     // Real closed bars + the live unclosed WS bar (true OHLCV from market_stream).
     let candles = crate::market_stream::cached_candles_with_live(symbol, interval, 250)?;
     let mark = crate::market_stream::fresh_mark(symbol, 5_000, now_ms)
@@ -135,7 +132,10 @@ fn market_snapshot(
         timestamp: now_ms,
         quote_volume: 0.0,
         funding_rate: mark_state.as_ref().map(|s| s.funding_rate).unwrap_or(0.0),
-        next_funding_time_ms: mark_state.as_ref().map(|s| s.next_funding_time).unwrap_or(0),
+        next_funding_time_ms: mark_state
+            .as_ref()
+            .map(|s| s.next_funding_time)
+            .unwrap_or(0),
         funding_interval_ms: 0,
         open_interest: 0.0,
         open_interest_change_pct: 0.0,
@@ -148,7 +148,6 @@ fn market_snapshot(
         candles,
     })
 }
-
 
 /// Build per-bar enrichment from persisted `market_metrics` OI history + live basis/book.
 fn enrichment_from_db(
@@ -184,7 +183,11 @@ fn enrichment_from_db(
     }
     let oi_at = |ts: i64| -> Option<f64> {
         let idx = metrics.partition_point(|(t, _)| *t <= ts);
-        if idx == 0 { None } else { Some(metrics[idx - 1].1) }
+        if idx == 0 {
+            None
+        } else {
+            Some(metrics[idx - 1].1)
+        }
     };
     let mut out = std::collections::HashMap::with_capacity(bars.len());
     for b in &bars {
@@ -209,7 +212,10 @@ pub async fn evaluate_once(
         return;
     }
     let now_ms = crate::now_millis();
-    if cache.as_ref().is_none_or(|(version, _)| version != &cfg.version) {
+    if cache
+        .as_ref()
+        .is_none_or(|(version, _)| version != &cfg.version)
+    {
         let root = default_model_root();
         match ExitModelRuntime::load(&root, &cfg.version) {
             Ok(runtime) => {
@@ -291,9 +297,17 @@ pub async fn evaluate_once(
             side: p.side.clone(),
             entry_price: p.entry_price,
             mark_price: market.mark_price,
-            peak_price: if p.peak_price > 0.0 { p.peak_price } else { p.entry_price },
+            peak_price: if p.peak_price > 0.0 {
+                p.peak_price
+            } else {
+                p.entry_price
+            },
             sl_price: p.sl_price,
-            initial_sl: if p.initial_sl > 0.0 { p.initial_sl } else { p.sl_price },
+            initial_sl: if p.initial_sl > 0.0 {
+                p.initial_sl
+            } else {
+                p.sl_price
+            },
             tp_price: p.tp_price,
             qty: p.qty,
             partial_taken: p.partial_taken,
@@ -362,7 +376,9 @@ pub async fn evaluate_once(
             "reduce_fraction": runtime.thresholds.reduce_fraction,
         });
         record.inputs_hash = crate::exit_model::registry::sha256_bytes(
-            serde_json::to_string(&ctx.to_vec()).unwrap_or_default().as_bytes(),
+            serde_json::to_string(&ctx.to_vec())
+                .unwrap_or_default()
+                .as_bytes(),
         );
         record.inputs_json = serde_json::json!({
             "seq_len": 120, "channels": 36, "interval": interval,
@@ -370,7 +386,10 @@ pub async fn evaluate_once(
         })
         .to_string();
         record.latency_ms = latency_ms;
-        if let Err(error) = crate::exit_model::audit::insert_decision(&deps.db.conn.lock().unwrap_or_else(|e| e.into_inner()), &record) {
+        if let Err(error) = crate::exit_model::audit::insert_decision(
+            &deps.db.conn.lock().unwrap_or_else(|e| e.into_inner()),
+            &record,
+        ) {
             tracing::warn!(%error, "NQ-Exit tick 审计写入失败");
             continue;
         }

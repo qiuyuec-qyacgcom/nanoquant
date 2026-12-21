@@ -1,0 +1,44 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "version": 1,
+  "enabled": true,
+  "weight": 0.8,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "both",
+  "edge_bps": null,
+  "filters": [],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 3.0,
+    "max_hold_hours": 24,
+    "min_rr": 1.2
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "fmzquant/strategies + freqtrade-stuff public list",
+    "url": "https://github.com/fmzquant/strategies",
+    "kind": "public_research"
+  },
+  "notes": "candidate from web search; validate before enabling",
+  "tags": [
+    "candidate"
+  ],
+  "id": "bb_rsi_reversion",
+  "name": "Bollinger + RSI Reversion",
+  "code": "BBRSI",
+  "family": "mean_reversion",
+  "long_when": "close < sma(20) * 0.98 and rsi(14) < 40",
+  "short_when": "close > sma(20) * 1.02 and rsi(14) > 60",
+  "score": "clamp(abs(rsi(14)-50)/50,0,1)",
+  "compact": "BBRSI:g1"
+}

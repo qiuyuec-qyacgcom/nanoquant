@@ -477,7 +477,10 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     assert!(cfg.enabled);
     assert_eq!(cfg.interval_hours, 3);
     assert_eq!(cfg.max_scan_symbols, 0, "默认全市场扫描");
-    assert_eq!(cfg.target, 20, "未配置 target_pool_size 时回落到池上限默认值");
+    assert_eq!(
+        cfg.target, 20,
+        "未配置 target_pool_size 时回落到池上限默认值"
+    );
     assert_eq!(cfg.concurrency, 8);
     assert_eq!(cfg.kline_limit, 200);
     assert_eq!(cfg.atr_period, 14);
@@ -1296,7 +1299,11 @@ fn tradfi_candidates_are_capped_at_one_third_of_pool() {
         &tradfi,
     );
     assert_eq!(plan.tradfi_cap, 2, "6 个位置最多 2 个股票/商品类永续");
-    let added_tradfi = plan.add.iter().filter(|symbol| tradfi.contains(*symbol)).count();
+    let added_tradfi = plan
+        .add
+        .iter()
+        .filter(|symbol| tradfi.contains(*symbol))
+        .count();
     assert_eq!(added_tradfi, 2, "新增的股票/商品类永续不能超过上限");
     assert_eq!(plan.add.len(), 6, "其余位置由加密标的补满");
     assert!(!plan.add.contains(&"TSLAUSDT".to_string()));

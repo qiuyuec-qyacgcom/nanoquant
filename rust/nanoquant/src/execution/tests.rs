@@ -560,7 +560,7 @@ fn closing_trade_inherits_strategy_context() {
              realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
              partial_taken_at,mode,status,trade_id,regime,sub_regime,strategy_type,regime_metrics) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
-             'demo','open',0,'range','volatile_range','nq_qxqy','{\"adx\":18.5,\"touch_count\":4}');",
+             'demo','open',0,'range','volatile_range','nq_godkiller','{\"adx\":18.5,\"touch_count\":4}');",
         )
         .unwrap();
     let fill = DemoFill {
@@ -586,7 +586,7 @@ fn closing_trade_inherits_strategy_context() {
         .unwrap();
     assert_eq!(regime, "range");
     assert_eq!(sub_regime, "volatile_range");
-    assert_eq!(strategy_type, "nq_qxqy");
+    assert_eq!(strategy_type, "nq_godkiller");
     assert!(metrics.contains("\"adx\":18.5"));
 }
 
@@ -964,12 +964,18 @@ fn model_reduce_position_partial_close_keeps_remaining_qty() {
     reduce_position(&db, 1, 0.4, 105.0, "model_reduce", false).unwrap();
     let guard = db.conn.lock().unwrap();
     let (qty, status): (f64, String) = guard
-        .query_row("SELECT qty,status FROM positions WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT qty,status FROM positions WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
     assert!((qty - 0.6).abs() < 1e-9);
     assert_eq!(status, "open");
     let (trade_qty, reason): (f64, String) = guard
-        .query_row("SELECT qty,exit_reason FROM trades ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT qty,exit_reason FROM trades ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
     assert!((trade_qty - 0.4).abs() < 1e-9);
     assert_eq!(reason, "model_reduce");

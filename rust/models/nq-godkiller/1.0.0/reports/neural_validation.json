@@ -1,0 +1,1006 @@
+{
+  "base": {
+    "rows": 543359,
+    "labels_short_long": [
+      300338,
+      243021
+    ],
+    "base_accuracy": 0.5389641102843608,
+    "base_short_precision": 0.5568469615453064,
+    "base_short_recall": 0.8126044656353841,
+    "base_long_precision": 0.46437374496797584,
+    "base_long_recall": 0.20078511733553892,
+    "ece_raw": 0.00921532597490632,
+    "temperature": 1.4083863766828342,
+    "nll_raw": 0.6902522317140827,
+    "nll_calibrated": 0.6896828298130567,
+    "ece_calibrated": 0.006272215273201856,
+    "fee_bps": 12.0
+  },
+  "threshold_sweeps_raw": [
+    {
+      "threshold": 0.5,
+      "all": {
+        "trades": 543359,
+        "accuracy": 0.5389641102843608,
+        "win_rate_net": 0.5353605995299608,
+        "avg_gross_bps": 2.7901463131820012,
+        "avg_net_bps": -9.209853686817999,
+        "median_net_bps": 19.196823120117188,
+        "profit_factor": 0.9413185474210514,
+        "total_net_bps": -5004256.889415741,
+        "coverage": 1.0
+      },
+      "short": {
+        "trades": 438282,
+        "accuracy": 0.5568469615453064,
+        "win_rate_net": 0.5533880013324755,
+        "avg_gross_bps": 3.655626048988046,
+        "avg_net_bps": -8.344373951011955,
+        "median_net_bps": 30.16952133178711,
+        "profit_factor": 0.9500854936653812,
+        "total_net_bps": -3657188.9039974213,
+        "coverage": 0.8066158837895387
+      },
+      "long": {
+        "trades": 105077,
+        "accuracy": 0.46437374496797584,
+        "win_rate_net": 0.4601673058804496,
+        "avg_gross_bps": -0.8198177090925673,
+        "avg_net_bps": -12.819817709092568,
+        "median_net_bps": -37.62459945678711,
+        "profit_factor": 0.8878310928310921,
+        "total_net_bps": -1347067.9854183197,
+        "coverage": 0.19338411621046123
+      },
+      "short_calibrated": {
+        "trades": 438282,
+        "accuracy": 0.5568469615453064,
+        "win_rate_net": 0.5533880013324755,
+        "avg_gross_bps": 3.655626048988046,
+        "avg_net_bps": -8.344373951011955,
+        "median_net_bps": 30.16952133178711,
+        "profit_factor": 0.9500854936653812,
+        "total_net_bps": -3657188.9039974213,
+        "coverage": 0.8066158837895387
+      }
+    },
+    {
+      "threshold": 0.52,
+      "all": {
+        "trades": 421980,
+        "accuracy": 0.5464690269681027,
+        "win_rate_net": 0.5430020380112801,
+        "avg_gross_bps": 3.5364010526498997,
+        "avg_net_bps": -8.4635989473501,
+        "median_net_bps": 24.612499237060547,
+        "profit_factor": 0.9495879370005327,
+        "total_net_bps": -3571469.4838027954,
+        "coverage": 0.7766136200927931
+      },
+      "short": {
+        "trades": 363555,
+        "accuracy": 0.5604323967487725,
+        "win_rate_net": 0.5571014014385719,
+        "avg_gross_bps": 5.103120067936034,
+        "avg_net_bps": -6.896879932063966,
+        "median_net_bps": 33.70383834838867,
+        "profit_factor": 0.9608808472115304,
+        "total_net_bps": -2507395.183701515,
+        "coverage": 0.6690880246761349
+      },
+      "long": {
+        "trades": 58425,
+        "accuracy": 0.45958065896448436,
+        "win_rate_net": 0.4552674368848952,
+        "avg_gross_bps": -6.2126538314297,
+        "avg_net_bps": -18.2126538314297,
+        "median_net_bps": -39.15546417236328,
+        "profit_factor": 0.8423401212321343,
+        "total_net_bps": -1064074.3001012802,
+        "coverage": 0.10752559541665824
+      },
+      "short_calibrated": {
+        "trades": 325277,
+        "accuracy": 0.5620963056102952,
+        "win_rate_net": 0.5588959563694943,
+        "avg_gross_bps": 5.417613510127121,
+        "avg_net_bps": -6.582386489872879,
+        "median_net_bps": 35.842803955078125,
+        "profit_factor": 0.9639039538873794,
+        "total_net_bps": -2141098.9302663803,
+        "coverage": 0.5986410457910883
+      }
+    },
+    {
+      "threshold": 0.54,
+      "all": {
+        "trades": 295732,
+        "accuracy": 0.5526862158981781,
+        "win_rate_net": 0.5495076623429321,
+        "avg_gross_bps": 4.5260132919641896,
+        "avg_net_bps": -7.4739867080358104,
+        "median_net_bps": 30.613636016845703,
+        "profit_factor": 0.9596660413752465,
+        "total_net_bps": -2210297.0371408463,
+        "coverage": 0.5442663137999002
+      },
+      "short": {
+        "trades": 264157,
+        "accuracy": 0.5648421204056678,
+        "win_rate_net": 0.5618136184163206,
+        "avg_gross_bps": 6.67425838093866,
+        "avg_net_bps": -5.32574161906134,
+        "median_net_bps": 39.798561096191406,
+        "profit_factor": 0.9724402436802818,
+        "total_net_bps": -1406831.9288663864,
+        "coverage": 0.4861555619765201
+      },
+      "long": {
+        "trades": 31575,
+        "accuracy": 0.45098970704671415,
+        "win_rate_net": 0.44655581947743467,
+        "avg_gross_bps": -13.446242542342354,
+        "avg_net_bps": -25.446242542342354,
+        "median_net_bps": -43.17913818359375,
+        "profit_factor": 0.7859310646665768,
+        "total_net_bps": -803465.1082744598,
+        "coverage": 0.05811075182338012
+      },
+      "short_calibrated": {
+        "trades": 178466,
+        "accuracy": 0.5692120628018782,
+        "win_rate_net": 0.5664048053971065,
+        "avg_gross_bps": 7.732187566006622,
+        "avg_net_bps": -4.267812433993378,
+        "median_net_bps": 47.449527740478516,
+        "profit_factor": 0.9802570943497688,
+        "total_net_bps": -761659.4138450623,
+        "coverage": 0.32844951496156316
+      }
+    },
+    {
+      "threshold": 0.55,
+      "all": {
+        "trades": 234118,
+        "accuracy": 0.5557881068521002,
+        "win_rate_net": 0.5527810762094328,
+        "avg_gross_bps": 5.197221838921513,
+        "avg_net_bps": -6.802778161078487,
+        "median_net_bps": 34.50824737548828,
+        "profit_factor": 0.9655646872251364,
+        "total_net_bps": -1592652.8175153732,
+        "coverage": 0.43087167047937
+      },
+      "short": {
+        "trades": 210863,
+        "accuracy": 0.5677762338580026,
+        "win_rate_net": 0.5649355268586713,
+        "avg_gross_bps": 7.6057993815356255,
+        "avg_net_bps": -4.3942006184643745,
+        "median_net_bps": 44.49171829223633,
+        "profit_factor": 0.9786670222072388,
+        "total_net_bps": -926574.3250112534,
+        "coverage": 0.3880730787564023
+      },
+      "long": {
+        "trades": 23255,
+        "accuracy": 0.44708664803268117,
+        "win_rate_net": 0.44257149000215007,
+        "avg_gross_bps": -16.642377660895285,
+        "avg_net_bps": -28.642377660895285,
+        "median_net_bps": -45.26039505004883,
+        "profit_factor": 0.7635230342370736,
+        "total_net_bps": -666078.4925041199,
+        "coverage": 0.04279859172296769
+      },
+      "short_calibrated": {
+        "trades": 115031,
+        "accuracy": 0.5753666402969634,
+        "win_rate_net": 0.5727412610513688,
+        "avg_gross_bps": 10.478483968262294,
+        "avg_net_bps": -1.521516031737706,
+        "median_net_bps": 57.54103088378906,
+        "profit_factor": 0.9936844604607522,
+        "total_net_bps": -175021.51064682007,
+        "coverage": 0.21170349621520945
+      }
+    },
+    {
+      "threshold": 0.56,
+      "all": {
+        "trades": 177039,
+        "accuracy": 0.5586622156699936,
+        "win_rate_net": 0.5557363066894865,
+        "avg_gross_bps": 5.89185225771755,
+        "avg_net_bps": -6.10814774228245,
+        "median_net_bps": 38.73280715942383,
+        "profit_factor": 0.9712695095135436,
+        "total_net_bps": -1081380.3681459427,
+        "coverage": 0.32582325865587947
+      },
+      "short": {
+        "trades": 159874,
+        "accuracy": 0.5711122508975819,
+        "win_rate_net": 0.568353828640054,
+        "avg_gross_bps": 8.687041259860925,
+        "avg_net_bps": -3.3129587401390754,
+        "median_net_bps": 49.98164176940918,
+        "profit_factor": 0.9850848987325188,
+        "total_net_bps": -529655.9656209946,
+        "coverage": 0.29423272642948767
+      },
+      "long": {
+        "trades": 17165,
+        "accuracy": 0.44270317506554036,
+        "win_rate_net": 0.43821730265074277,
+        "avg_gross_bps": -20.142406205939302,
+        "avg_net_bps": -32.1424062059393,
+        "median_net_bps": -47.357418060302734,
+        "profit_factor": 0.740655743945391,
+        "total_net_bps": -551724.4025249481,
+        "coverage": 0.03159053222639176
+      },
+      "short_calibrated": {
+        "trades": 67908,
+        "accuracy": 0.5841727042469224,
+        "win_rate_net": 0.5816545915061554,
+        "avg_gross_bps": 15.046504137281072,
+        "avg_net_bps": 3.046504137281072,
+        "median_net_bps": 72.63166046142578,
+        "profit_factor": 1.0112868957995838,
+        "total_net_bps": 206882.00295448303,
+        "coverage": 0.1249781452041836
+      }
+    },
+    {
+      "threshold": 0.58,
+      "all": {
+        "trades": 89432,
+        "accuracy": 0.5658265497808391,
+        "win_rate_net": 0.5629975847571339,
+        "avg_gross_bps": 9.251769628590042,
+        "avg_net_bps": -2.748230371409958,
+        "median_net_bps": 50.93071746826172,
+        "profit_factor": 0.9888796694217389,
+        "total_net_bps": -245779.73857593536,
+        "coverage": 0.1645909978485679
+      },
+      "short": {
+        "trades": 80037,
+        "accuracy": 0.5818309032072666,
+        "win_rate_net": 0.5792196109299449,
+        "avg_gross_bps": 13.949459905276578,
+        "avg_net_bps": 1.9494599052765786,
+        "median_net_bps": 68.07391357421875,
+        "profit_factor": 1.0074831371720734,
+        "total_net_bps": 156028.92243862152,
+        "coverage": 0.14730040360056612
+      },
+      "long": {
+        "trades": 9395,
+        "accuracy": 0.42948376796168175,
+        "win_rate_net": 0.4248004257583821,
+        "avg_gross_bps": -30.76835135865427,
+        "avg_net_bps": -42.76835135865427,
+        "median_net_bps": -52.736515045166016,
+        "profit_factor": 0.6788358970400473,
+        "total_net_bps": -401808.6610145569,
+        "coverage": 0.01729059424800178
+      },
+      "short_calibrated": {
+        "trades": 19243,
+        "accuracy": 0.6024008730447435,
+        "win_rate_net": 0.60073793067609,
+        "avg_gross_bps": 31.296324986687434,
+        "avg_net_bps": 19.296324986687434,
+        "median_net_bps": 105.74600219726562,
+        "profit_factor": 1.0611962715945087,
+        "total_net_bps": 371319.1817188263,
+        "coverage": 0.03541489144377842
+      }
+    },
+    {
+      "threshold": 0.6,
+      "all": {
+        "trades": 39247,
+        "accuracy": 0.5702346676179071,
+        "win_rate_net": 0.5678650597497898,
+        "avg_gross_bps": 13.946345074093502,
+        "avg_net_bps": 1.9463450740935024,
+        "median_net_bps": 61.61671447753906,
+        "profit_factor": 1.006917131782659,
+        "total_net_bps": 76388.2051229477,
+        "coverage": 0.07223033022366428
+      },
+      "short": {
+        "trades": 34128,
+        "accuracy": 0.5949074074074074,
+        "win_rate_net": 0.5927684013127051,
+        "avg_gross_bps": 23.887894296249314,
+        "avg_net_bps": 11.887894296249312,
+        "median_net_bps": 93.34845733642578,
+        "profit_factor": 1.039513358240984,
+        "total_net_bps": 405710.05654239655,
+        "coverage": 0.06280930287342254
+      },
+      "long": {
+        "trades": 5119,
+        "accuracy": 0.40574330924008595,
+        "win_rate_net": 0.4018362961515921,
+        "avg_gross_bps": -52.33323919114062,
+        "avg_net_bps": -64.33323919114062,
+        "median_net_bps": -66.0111198425293,
+        "profit_factor": 0.5754339327670583,
+        "total_net_bps": -329321.85141944885,
+        "coverage": 0.009421027350241737
+      },
+      "short_calibrated": {
+        "trades": 4201,
+        "accuracy": 0.6072363722923113,
+        "win_rate_net": 0.6053320637943347,
+        "avg_gross_bps": 30.5516989107956,
+        "avg_net_bps": 18.5516989107956,
+        "median_net_bps": 123.83699035644531,
+        "profit_factor": 1.0560002049306143,
+        "total_net_bps": 77935.68712425232,
+        "coverage": 0.007731536608393346
+      }
+    },
+    {
+      "threshold": 0.62,
+      "all": {
+        "trades": 15356,
+        "accuracy": 0.5655118520448034,
+        "win_rate_net": 0.5632977337848398,
+        "avg_gross_bps": 14.445750110190993,
+        "avg_net_bps": 2.4457501101909935,
+        "median_net_bps": 60.77773666381836,
+        "profit_factor": 1.0083367603126632,
+        "total_net_bps": 37556.938692092896,
+        "coverage": 0.02826124164686699
+      },
+      "short": {
+        "trades": 12497,
+        "accuracy": 0.608866127870689,
+        "win_rate_net": 0.6071057053692887,
+        "avg_gross_bps": 37.592729926157006,
+        "avg_net_bps": 25.59272992615701,
+        "median_net_bps": 120.18632507324219,
+        "profit_factor": 1.0800195759614515,
+        "total_net_bps": 319832.34588718414,
+        "coverage": 0.022999527016208436
+      },
+      "long": {
+        "trades": 2859,
+        "accuracy": 0.37600559636236447,
+        "win_rate_net": 0.37180832458901714,
+        "avg_gross_bps": -86.73221657750656,
+        "avg_net_bps": -98.73221657750656,
+        "median_net_bps": -86.9250717163086,
+        "profit_factor": 0.44439853463942036,
+        "total_net_bps": -282275.40719509125,
+        "coverage": 0.005261714630658552
+      },
+      "short_calibrated": {
+        "trades": 706,
+        "accuracy": 0.6076487252124646,
+        "win_rate_net": 0.6076487252124646,
+        "avg_gross_bps": 51.80214264169969,
+        "avg_net_bps": 39.80214264169969,
+        "median_net_bps": 131.80360412597656,
+        "profit_factor": 1.1342177525352288,
+        "total_net_bps": 28100.312705039978,
+        "coverage": 0.0012993251239051898
+      }
+    },
+    {
+      "threshold": 0.65,
+      "all": {
+        "trades": 3248,
+        "accuracy": 0.5095443349753694,
+        "win_rate_net": 0.5076970443349754,
+        "avg_gross_bps": -10.439174401349035,
+        "avg_net_bps": -22.439174401349035,
+        "median_net_bps": 6.70966911315918,
+        "profit_factor": 0.919245941758314,
+        "total_net_bps": -72882.43845558167,
+        "coverage": 0.005977631731507162
+      },
+      "short": {
+        "trades": 2123,
+        "accuracy": 0.6071596796985398,
+        "win_rate_net": 0.6066886481394254,
+        "avg_gross_bps": 60.00683346010299,
+        "avg_net_bps": 48.00683346010299,
+        "median_net_bps": 123.73480224609375,
+        "profit_factor": 1.1559071053140175,
+        "total_net_bps": 101918.50743579865,
+        "coverage": 0.003907177391006682
+      },
+      "long": {
+        "trades": 1125,
+        "accuracy": 0.3253333333333333,
+        "win_rate_net": 0.3208888888888889,
+        "avg_gross_bps": -143.37861857011583,
+        "avg_net_bps": -155.37861857011583,
+        "median_net_bps": -121.72716522216797,
+        "profit_factor": 0.2974535042545251,
+        "total_net_bps": -174800.9458913803,
+        "coverage": 0.0020704543405004796
+      },
+      "short_calibrated": {
+        "trades": 25,
+        "accuracy": 0.64,
+        "win_rate_net": 0.64,
+        "avg_gross_bps": 116.97224197387695,
+        "avg_net_bps": 104.97224197387695,
+        "median_net_bps": 221.32272338867188,
+        "profit_factor": 1.5521841593541132,
+        "total_net_bps": 2624.306049346924,
+        "coverage": 4.601009645556621e-05
+      }
+    },
+    {
+      "threshold": 0.68,
+      "all": {
+        "trades": 691,
+        "accuracy": 0.4037626628075253,
+        "win_rate_net": 0.402315484804631,
+        "avg_gross_bps": -85.11404445581947,
+        "avg_net_bps": -97.11404445581947,
+        "median_net_bps": -102.197265625,
+        "profit_factor": 0.6248861946353629,
+        "total_net_bps": -67105.80471897125,
+        "coverage": 0.00127171906603185
+      },
+      "short": {
+        "trades": 252,
+        "accuracy": 0.6468253968253969,
+        "win_rate_net": 0.6468253968253969,
+        "avg_gross_bps": 166.56726683889116,
+        "avg_net_bps": 154.56726683889116,
+        "median_net_bps": 223.45940399169922,
+        "profit_factor": 1.7607492353606549,
+        "total_net_bps": 38950.951243400574,
+        "coverage": 0.0004637817722721074
+      },
+      "long": {
+        "trades": 439,
+        "accuracy": 0.2642369020501139,
+        "win_rate_net": 0.2619589977220957,
+        "avg_gross_bps": -229.5871434222593,
+        "avg_net_bps": -241.5871434222593,
+        "median_net_bps": -185.56983947753906,
+        "profit_factor": 0.16944439523750549,
+        "total_net_bps": -106056.75596237183,
+        "coverage": 0.0008079372937597427
+      },
+      "short_calibrated": {
+        "trades": 0,
+        "coverage": 0.0
+      }
+    },
+    {
+      "threshold": 0.7,
+      "all": {
+        "trades": 225,
+        "accuracy": 0.3022222222222222,
+        "win_rate_net": 0.3022222222222222,
+        "avg_gross_bps": -195.00541696336535,
+        "avg_net_bps": -207.00541696336535,
+        "median_net_bps": -186.4720001220703,
+        "profit_factor": 0.301053786073046,
+        "total_net_bps": -46576.2188167572,
+        "coverage": 0.00041409086810009586
+      },
+      "short": {
+        "trades": 41,
+        "accuracy": 0.6585365853658537,
+        "win_rate_net": 0.6585365853658537,
+        "avg_gross_bps": 141.3299079522854,
+        "avg_net_bps": 129.3299079522854,
+        "median_net_bps": 193.7142791748047,
+        "profit_factor": 1.7622308775019335,
+        "total_net_bps": 5302.526226043701,
+        "coverage": 7.545655818712859e-05
+      },
+      "long": {
+        "trades": 184,
+        "accuracy": 0.22282608695652173,
+        "win_rate_net": 0.22282608695652173,
+        "avg_gross_bps": -269.9497013195701,
+        "avg_net_bps": -281.9497013195701,
+        "median_net_bps": -213.45663452148438,
+        "profit_factor": 0.13073533131346893,
+        "total_net_bps": -51878.7450428009,
+        "coverage": 0.0003386343099129673
+      },
+      "short_calibrated": {
+        "trades": 0,
+        "coverage": 0.0
+      }
+    }
+  ],
+  "threshold_sweeps_calibrated": [
+    {
+      "threshold": 0.5,
+      "all": {
+        "trades": 543359,
+        "accuracy": 0.5389641102843608,
+        "win_rate_net": 0.5353605995299608,
+        "avg_gross_bps": 2.7901463131820012,
+        "avg_net_bps": -9.209853686817999,
+        "median_net_bps": 19.196823120117188,
+        "profit_factor": 0.9413185474210514,
+        "total_net_bps": -5004256.889415741,
+        "coverage": 1.0
+      },
+      "short": {
+        "trades": 438282,
+        "accuracy": 0.5568469615453064,
+        "win_rate_net": 0.5533880013324755,
+        "avg_gross_bps": 3.655626048988046,
+        "avg_net_bps": -8.344373951011955,
+        "median_net_bps": 30.16952133178711,
+        "profit_factor": 0.9500854936653812,
+        "total_net_bps": -3657188.9039974213,
+        "coverage": 0.8066158837895387
+      },
+      "long": {
+        "trades": 105077,
+        "accuracy": 0.46437374496797584,
+        "win_rate_net": 0.4601673058804496,
+        "avg_gross_bps": -0.8198177090925673,
+        "avg_net_bps": -12.819817709092568,
+        "median_net_bps": -37.62459945678711,
+        "profit_factor": 0.8878310928310921,
+        "total_net_bps": -1347067.9854183197,
+        "coverage": 0.19338411621046123
+      },
+      "short_gross_avg_bps": 3.655626048988046
+    },
+    {
+      "threshold": 0.52,
+      "all": {
+        "trades": 370824,
+        "accuracy": 0.5492174185058141,
+        "win_rate_net": 0.5458627273315643,
+        "avg_gross_bps": 3.704285364808037,
+        "avg_net_bps": -8.295714635191963,
+        "median_net_bps": 27.09830093383789,
+        "profit_factor": 0.9523880814168402,
+        "total_net_bps": -3076250.0838804245,
+        "coverage": 0.6824659203215554
+      },
+      "short": {
+        "trades": 325277,
+        "accuracy": 0.5620963056102952,
+        "win_rate_net": 0.5588959563694943,
+        "avg_gross_bps": 5.417613510127121,
+        "avg_net_bps": -6.582386489872879,
+        "median_net_bps": 35.842803955078125,
+        "profit_factor": 0.9639039538873794,
+        "total_net_bps": -2141098.9302663803,
+        "coverage": 0.5986410457910883
+      },
+      "long": {
+        "trades": 45547,
+        "accuracy": 0.45724196983335896,
+        "win_rate_net": 0.45278503523832525,
+        "avg_gross_bps": -8.53156417797098,
+        "avg_net_bps": -20.531564177970978,
+        "median_net_bps": -39.932960510253906,
+        "profit_factor": 0.8233633606391197,
+        "total_net_bps": -935151.1536140442,
+        "coverage": 0.08382487453046697
+      },
+      "short_gross_avg_bps": 5.417613510127121
+    },
+    {
+      "threshold": 0.54,
+      "all": {
+        "trades": 197645,
+        "accuracy": 0.5569581826001164,
+        "win_rate_net": 0.5539932707632371,
+        "avg_gross_bps": 5.067776992013469,
+        "avg_net_bps": -6.932223007986531,
+        "median_net_bps": 36.68549346923828,
+        "profit_factor": 0.9665302255172513,
+        "total_net_bps": -1370119.216413498,
+        "coverage": 0.36374662055841533
+      },
+      "short": {
+        "trades": 178466,
+        "accuracy": 0.5692120628018782,
+        "win_rate_net": 0.5664048053971065,
+        "avg_gross_bps": 7.732187566006622,
+        "avg_net_bps": -4.267812433993378,
+        "median_net_bps": 47.449527740478516,
+        "profit_factor": 0.9802570943497688,
+        "total_net_bps": -761659.4138450623,
+        "coverage": 0.32844951496156316
+      },
+      "long": {
+        "trades": 19179,
+        "accuracy": 0.4429323739506752,
+        "win_rate_net": 0.43850044319307574,
+        "avg_gross_bps": -19.725314279599335,
+        "avg_net_bps": -31.725314279599335,
+        "median_net_bps": -46.904014587402344,
+        "profit_factor": 0.7418635102569703,
+        "total_net_bps": -608459.8025684357,
+        "coverage": 0.035297105596852174
+      },
+      "short_gross_avg_bps": 7.732187566006622
+    },
+    {
+      "threshold": 0.55,
+      "all": {
+        "trades": 127607,
+        "accuracy": 0.5616698143518772,
+        "win_rate_net": 0.5588721621854601,
+        "avg_gross_bps": 7.102016152529701,
+        "avg_net_bps": -4.897983847470299,
+        "median_net_bps": 44.27558135986328,
+        "profit_factor": 0.9786832601057783,
+        "total_net_bps": -625017.0248241425,
+        "coverage": 0.2348484151362175
+      },
+      "short": {
+        "trades": 115031,
+        "accuracy": 0.5753666402969634,
+        "win_rate_net": 0.5727412610513688,
+        "avg_gross_bps": 10.478483968262294,
+        "avg_net_bps": -1.521516031737706,
+        "median_net_bps": 57.54103088378906,
+        "profit_factor": 0.9936844604607522,
+        "total_net_bps": -175021.51064682007,
+        "coverage": 0.21170349621520945
+      },
+      "long": {
+        "trades": 12576,
+        "accuracy": 0.43638676844783714,
+        "win_rate_net": 0.43201335877862596,
+        "avg_gross_bps": -23.782086050995737,
+        "avg_net_bps": -35.78208605099574,
+        "median_net_bps": -49.41648483276367,
+        "profit_factor": 0.7200899261228314,
+        "total_net_bps": -449995.5141773224,
+        "coverage": 0.023144918921008027
+      },
+      "short_gross_avg_bps": 10.478483968262294
+    },
+    {
+      "threshold": 0.56,
+      "all": {
+        "trades": 76144,
+        "accuracy": 0.5670440218533306,
+        "win_rate_net": 0.5642860895146039,
+        "avg_gross_bps": 9.622991226718415,
+        "avg_net_bps": -2.3770087732815846,
+        "median_net_bps": 53.58319091796875,
+        "profit_factor": 0.9906936620178797,
+        "total_net_bps": -180994.956032753,
+        "coverage": 0.14013571138050535
+      },
+      "short": {
+        "trades": 67908,
+        "accuracy": 0.5841727042469224,
+        "win_rate_net": 0.5816545915061554,
+        "avg_gross_bps": 15.046504137281072,
+        "avg_net_bps": 3.046504137281072,
+        "median_net_bps": 72.63166046142578,
+        "profit_factor": 1.0112868957995838,
+        "total_net_bps": 206882.00295448303,
+        "coverage": 0.1249781452041836
+      },
+      "long": {
+        "trades": 8236,
+        "accuracy": 0.4258135016998543,
+        "win_rate_net": 0.42107819329771734,
+        "avg_gross_bps": -35.09530827916902,
+        "avg_net_bps": -47.09530827916902,
+        "median_net_bps": -54.4421329498291,
+        "profit_factor": 0.653424811628915,
+        "total_net_bps": -387876.958987236,
+        "coverage": 0.015157566176321732
+      },
+      "short_gross_avg_bps": 15.046504137281072
+    },
+    {
+      "threshold": 0.58,
+      "all": {
+        "trades": 22904,
+        "accuracy": 0.5686342996856444,
+        "win_rate_net": 0.5664512748864827,
+        "avg_gross_bps": 15.09823751054025,
+        "avg_net_bps": 3.0982375105402498,
+        "median_net_bps": 61.89275360107422,
+        "profit_factor": 1.01062923393628,
+        "total_net_bps": 70962.03194141388,
+        "coverage": 0.04215260996873154
+      },
+      "short": {
+        "trades": 19243,
+        "accuracy": 0.6024008730447435,
+        "win_rate_net": 0.60073793067609,
+        "avg_gross_bps": 31.296324986687434,
+        "avg_net_bps": 19.296324986687434,
+        "median_net_bps": 105.74600219726562,
+        "profit_factor": 1.0611962715945087,
+        "total_net_bps": 371319.1817188263,
+        "coverage": 0.03541489144377842
+      },
+      "long": {
+        "trades": 3661,
+        "accuracy": 0.3911499590275881,
+        "win_rate_net": 0.3862332695984704,
+        "avg_gross_bps": -70.0423790705852,
+        "avg_net_bps": -82.0423790705852,
+        "median_net_bps": -78.09195709228516,
+        "profit_factor": 0.5063508699445955,
+        "total_net_bps": -300357.1497774124,
+        "coverage": 0.006737718524953116
+      },
+      "short_gross_avg_bps": 31.296324986687434
+    },
+    {
+      "threshold": 0.6,
+      "all": {
+        "trades": 5763,
+        "accuracy": 0.5360055526635433,
+        "win_rate_net": 0.5332292208918966,
+        "avg_gross_bps": -10.997385382797079,
+        "avg_net_bps": -22.99738538279708,
+        "median_net_bps": 31.668121337890625,
+        "profit_factor": 0.9224291793122736,
+        "total_net_bps": -132533.93196105957,
+        "coverage": 0.010606247434937122
+      },
+      "short": {
+        "trades": 4201,
+        "accuracy": 0.6072363722923113,
+        "win_rate_net": 0.6053320637943347,
+        "avg_gross_bps": 30.5516989107956,
+        "avg_net_bps": 18.5516989107956,
+        "median_net_bps": 123.83699035644531,
+        "profit_factor": 1.0560002049306143,
+        "total_net_bps": 77935.68712425232,
+        "coverage": 0.007731536608393346
+      },
+      "long": {
+        "trades": 1562,
+        "accuracy": 0.3444302176696543,
+        "win_rate_net": 0.3393085787451985,
+        "avg_gross_bps": -122.74367419034051,
+        "avg_net_bps": -134.74367419034053,
+        "median_net_bps": -105.43323516845703,
+        "profit_factor": 0.33574438528979733,
+        "total_net_bps": -210469.6190853119,
+        "coverage": 0.002874710826543777
+      },
+      "short_gross_avg_bps": 30.5516989107956
+    },
+    {
+      "threshold": 0.62,
+      "all": {
+        "trades": 1399,
+        "accuracy": 0.44603288062902074,
+        "win_rate_net": 0.44460328806290206,
+        "avg_gross_bps": -69.98997478675979,
+        "avg_net_bps": -81.98997478675979,
+        "median_net_bps": -74.3501205444336,
+        "profit_factor": 0.7076471644411512,
+        "total_net_bps": -114703.97472667694,
+        "coverage": 0.002574724997653485
+      },
+      "short": {
+        "trades": 706,
+        "accuracy": 0.6076487252124646,
+        "win_rate_net": 0.6076487252124646,
+        "avg_gross_bps": 51.80214264169969,
+        "avg_net_bps": 39.80214264169969,
+        "median_net_bps": 131.80360412597656,
+        "profit_factor": 1.1342177525352288,
+        "total_net_bps": 28100.312705039978,
+        "coverage": 0.0012993251239051898
+      },
+      "long": {
+        "trades": 693,
+        "accuracy": 0.2813852813852814,
+        "win_rate_net": 0.2784992784992785,
+        "avg_gross_bps": -194.06679283076033,
+        "avg_net_bps": -206.06679283076033,
+        "median_net_bps": -171.588623046875,
+        "profit_factor": 0.21958104524886093,
+        "total_net_bps": -142804.28743171692,
+        "coverage": 0.0012753998737482953
+      },
+      "short_gross_avg_bps": 51.80214264169969
+    },
+    {
+      "threshold": 0.65,
+      "all": {
+        "trades": 163,
+        "accuracy": 0.2822085889570552,
+        "win_rate_net": 0.2822085889570552,
+        "avg_gross_bps": -225.21044748692424,
+        "avg_net_bps": -237.21044748692424,
+        "median_net_bps": -198.6729736328125,
+        "profit_factor": 0.24945976986258436,
+        "total_net_bps": -38665.30294036865,
+        "coverage": 0.0002999858288902917
+      },
+      "short": {
+        "trades": 25,
+        "accuracy": 0.64,
+        "win_rate_net": 0.64,
+        "avg_gross_bps": 116.97224197387695,
+        "avg_net_bps": 104.97224197387695,
+        "median_net_bps": 221.32272338867188,
+        "profit_factor": 1.5521841593541132,
+        "total_net_bps": 2624.306049346924,
+        "coverage": 4.601009645556621e-05
+      },
+      "long": {
+        "trades": 138,
+        "accuracy": 0.21739130434782608,
+        "win_rate_net": 0.21739130434782608,
+        "avg_gross_bps": -287.2000651428665,
+        "avg_net_bps": -299.2000651428665,
+        "median_net_bps": -212.43514251708984,
+        "profit_factor": 0.11706492273089927,
+        "total_net_bps": -41289.608989715576,
+        "coverage": 0.0002539757324347255
+      },
+      "short_gross_avg_bps": 116.97224197387695
+    },
+    {
+      "threshold": 0.68,
+      "all": {
+        "trades": 10,
+        "accuracy": 0.0,
+        "win_rate_net": 0.0,
+        "avg_gross_bps": -511.72020721435547,
+        "avg_net_bps": -523.7202072143555,
+        "median_net_bps": -549.69140625,
+        "profit_factor": 0.0,
+        "total_net_bps": -5237.202072143555,
+        "coverage": 1.8404038582226483e-05
+      },
+      "short": {
+        "trades": 0,
+        "coverage": 0.0
+      },
+      "long": {
+        "trades": 10,
+        "accuracy": 0.0,
+        "win_rate_net": 0.0,
+        "avg_gross_bps": -511.72020721435547,
+        "avg_net_bps": -523.7202072143555,
+        "median_net_bps": -549.69140625,
+        "profit_factor": 0.0,
+        "total_net_bps": -5237.202072143555,
+        "coverage": 1.8404038582226483e-05
+      },
+      "short_gross_avg_bps": null
+    },
+    {
+      "threshold": 0.7,
+      "all": {
+        "trades": 1,
+        "accuracy": 0.0,
+        "win_rate_net": 0.0,
+        "avg_gross_bps": -142.29249572753906,
+        "avg_net_bps": -154.29249572753906,
+        "median_net_bps": -154.29249572753906,
+        "profit_factor": 0.0,
+        "total_net_bps": -154.29249572753906,
+        "coverage": 1.8404038582226483e-06
+      },
+      "short": {
+        "trades": 0,
+        "coverage": 0.0
+      },
+      "long": {
+        "trades": 1,
+        "accuracy": 0.0,
+        "win_rate_net": 0.0,
+        "avg_gross_bps": -142.29249572753906,
+        "avg_net_bps": -154.29249572753906,
+        "median_net_bps": -154.29249572753906,
+        "profit_factor": 0.0,
+        "total_net_bps": -154.29249572753906,
+        "coverage": 1.8404038582226483e-06
+      },
+      "short_gross_avg_bps": null
+    }
+  ],
+  "calibration_bins": [
+    {
+      "bin": [
+        0.5,
+        0.55
+      ],
+      "rows": 415752,
+      "mean_conf_cal": 0.5241610277799663,
+      "accuracy": 0.5319950355019338,
+      "short_precision": 0.5502566117351532,
+      "long_precision": 0.4681787223921903,
+      "avg_net_bps_all_cal": -10.533298371605184
+    },
+    {
+      "bin": [
+        0.55,
+        0.58
+      ],
+      "rows": 104703,
+      "mean_conf_cal": 0.5616293584501315,
+      "accuracy": 0.5601463186346141,
+      "short_precision": 0.569935691318328,
+      "long_precision": 0.45496354458777344,
+      "avg_net_bps_all_cal": -6.647173975583855
+    },
+    {
+      "bin": [
+        0.58,
+        0.6
+      ],
+      "rows": 17141,
+      "mean_conf_cal": 0.5880034332933209,
+      "accuracy": 0.5796044571495246,
+      "short_precision": 0.6010503922350752,
+      "long_precision": 0.4259171033825631,
+      "avg_net_bps_all_cal": 11.871884015079251
+    },
+    {
+      "bin": [
+        0.6,
+        0.63
+      ],
+      "rows": 5047,
+      "mean_conf_cal": 0.61000607377176,
+      "accuracy": 0.5537943332672876,
+      "short_precision": 0.6037112353838332,
+      "long_precision": 0.37735849056603776,
+      "avg_net_bps_all_cal": -13.120527806555089
+    },
+    {
+      "bin": [
+        0.63,
+        0.66
+      ],
+      "rows": 635,
+      "mean_conf_cal": 0.6399119763708192,
+      "accuracy": 0.4377952755905512,
+      "short_precision": 0.6628352490421456,
+      "long_precision": 0.2807486631016043,
+      "avg_net_bps_all_cal": -61.19415618866447
+    },
+    {
+      "bin": [
+        0.66,
+        0.7
+      ],
+      "rows": 80,
+      "mean_conf_cal": 0.6693579167998028,
+      "accuracy": 0.2,
+      "short_precision": 0.5,
+      "long_precision": 0.17567567567567569,
+      "avg_net_bps_all_cal": -341.275580573082
+    },
+    {
+      "bin": [
+        0.7,
+        1.0
+      ],
+      "rows": 1,
+      "mean_conf_cal": 0.7124154276038291,
+      "accuracy": 0.0,
+      "short_precision": null,
+      "long_precision": 0.0,
+      "avg_net_bps_all_cal": -154.29249572753906
+    }
+  ]
+}

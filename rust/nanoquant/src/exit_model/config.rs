@@ -198,13 +198,19 @@ mod tests {
         assert_eq!(cfg.mode, ExitMode::Model);
         assert_eq!(cfg.reduce_fraction, 0.25);
         assert!(cfg.is_model());
-        assert_eq!(ExitModelConfig::from_value(&json!({})).mode, ExitMode::Rules);
+        assert_eq!(
+            ExitModelConfig::from_value(&json!({})).mode,
+            ExitMode::Rules
+        );
         assert!(validate(&json!({"mode": "bogus"})).is_err());
         assert!(validate(&json!({"mode": "shadow", "reduce_fraction": 0.5})).is_ok());
         assert!(validate(&json!({"seq_len": 60})).is_err());
         assert!(validate(&json!({"interval": "3m"})).is_err());
         assert!(validate(&json!({"warmup_bars": 60})).is_err());
         assert!(validate(&json!({"eval_hz": 0.0})).is_err());
-        assert!(validate(&json!({"seq_len": 120, "interval": "1m", "warmup_bars": 180, "eval_hz": 1.0})).is_ok());
+        assert!(validate(
+            &json!({"seq_len": 120, "interval": "1m", "warmup_bars": 180, "eval_hz": 1.0})
+        )
+        .is_ok());
     }
 }

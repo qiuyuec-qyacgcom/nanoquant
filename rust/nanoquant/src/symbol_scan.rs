@@ -363,9 +363,8 @@ pub fn plan_with_speed(input: &PlanInput<'_>) -> ScanPlan {
             let mut kept = Vec::with_capacity(plan.keep.len());
             for symbol in std::mem::take(&mut plan.keep) {
                 if evicted.contains(symbol.as_str()) {
-                    let reason = format!(
-                        "股票/商品类永续超出整池 1/3 上限（{total_tradfi}/{max_tradfi}）"
-                    );
+                    let reason =
+                        format!("股票/商品类永续超出整池 1/3 上限（{total_tradfi}/{max_tradfi}）");
                     plan.blocked.push((symbol.clone(), reason.clone()));
                     to_replace.push((symbol.clone(), reason, median_of(symbol.as_str())));
                 } else {

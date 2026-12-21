@@ -130,7 +130,17 @@ fn enabled_symbols(conn: &Connection) -> Vec<String> {
 /// 清洗历史行里已落库的 U+FFFD，并为缺失 symbols 的消息补推断交易对。
 pub fn backfill_clean(conn: &Connection) -> Result<usize, String> {
     let enabled = enabled_symbols(conn);
-    let rows: Vec<(i64, String, String, String, String, String, String, String, String)> = {
+    let rows: Vec<(
+        i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    )> = {
         let mut stmt = conn
             .prepare(
                 "SELECT id,title,COALESCE(summary,''),COALESCE(original,''),COALESCE(tags,'[]'),\
@@ -790,7 +800,9 @@ mod tests {
             .iter()
             .any(|symbol| symbol == "BTCUSDT"));
         let stored: String = conn
-            .query_row("SELECT title FROM news_messages WHERE id=10", [], |row| row.get(0))
+            .query_row("SELECT title FROM news_messages WHERE id=10", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(stored, "铜、特币与比特币");
     }
@@ -893,9 +905,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(title, "比特币新闻");
-        assert!(symbols.contains("BTCUSDT"), "空 symbols 要补推断值: {symbols}");
+        assert!(
+            symbols.contains("BTCUSDT"),
+            "空 symbols 要补推断值: {symbols}"
+        );
         let event_title: String = conn
-            .query_row("SELECT title FROM news_events WHERE id=99", [], |row| row.get(0))
+            .query_row("SELECT title FROM news_events WHERE id=99", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(event_title, "事件标题");
     }
