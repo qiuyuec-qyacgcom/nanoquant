@@ -97,6 +97,44 @@ fn registry_loads_catalog() {
 }
 
 #[test]
+fn engine_config_reads_manifest_parameters() {
+    let dir = std::env::temp_dir().join(format!("nq-gk-manifest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("manifest.json");
+    fs::write(
+        &manifest,
+        r#"{"model_name":"nq-godkiller","parameters":{"min_confidence":0.12,"min_edge_bps":5.0,"min_analysis_coverage":0.05}}"#,
+    )
+    .unwrap();
+    let config = EngineConfig::from_manifest_file(&manifest);
+    assert!((config.min_confidence - 0.12).abs() < 1e-9);
+    assert!((config.min_edge_bps - 5.0).abs() < 1e-9);
+    assert!((config.min_analysis_coverage - 0.05).abs() < 1e-9);
+
+    // 文件缺失回退内置默认
+    let fallback = EngineConfig::from_manifest_file(&dir.join("missing.json"));
+    assert!((fallback.min_confidence - 0.18).abs() < 1e-9);
+    assert!((fallback.min_edge_bps - 8.0).abs() < 1e-9);
+
+    // 越界值收敛到合法区间
+    fs::write(
+        &manifest,
+        r#"{"parameters":{"min_confidence":3,"min_edge_bps":-1}}"#,
+    )
+    .unwrap();
+    let clamped = EngineConfig::from_manifest_file(&manifest);
+    assert_eq!(clamped.min_confidence, 1.0);
+    assert_eq!(clamped.min_edge_bps, 0.0);
+
+    // JSON 损坏回退内置默认
+    fs::write(&manifest, "not-json").unwrap();
+    let broken = EngineConfig::from_manifest_file(&manifest);
+    assert!((broken.min_confidence - 0.18).abs() < 1e-9);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn engine_emits_signal_and_same_direction_review() {
     let dir =
         std::env::temp_dir().join(format!("nq-godkiller-test-registry-{}", std::process::id()));

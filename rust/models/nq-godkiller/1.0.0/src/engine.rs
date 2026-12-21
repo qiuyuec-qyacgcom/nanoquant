@@ -50,6 +50,31 @@ impl Default for EngineConfig {
     }
 }
 
+impl EngineConfig {
+    /// 量化闸门从模型目录 manifest.json 的 `parameters` 读取（策略即数据）。
+    /// 文件缺失、JSON 损坏或字段非法时逐项回退内置默认；越界值按范围收敛。
+    pub fn from_manifest_file(path: &std::path::Path) -> Self {
+        let mut config = Self::default();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return config;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return config;
+        };
+        let params = &value["parameters"];
+        if let Some(v) = params["min_confidence"].as_f64() {
+            config.min_confidence = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = params["min_edge_bps"].as_f64() {
+            config.min_edge_bps = v.clamp(0.0, 50.0);
+        }
+        if let Some(v) = params["min_analysis_coverage"].as_f64() {
+            config.min_analysis_coverage = v.clamp(0.0, 1.0);
+        }
+        config
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoundResult {
     pub as_of: i64,

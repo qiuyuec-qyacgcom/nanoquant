@@ -8034,7 +8034,7 @@ impl EngineRuntime {
         };
         let mut model = match nq_godkiller::GodkillerModel::new(
             registry,
-            nq_godkiller::EngineConfig::default(),
+            crate::signal_model::engine_config(),
             nq_godkiller::feedback::StateStore::new(&state_path),
             sink,
             Box::new(nq_godkiller::review::AlwaysAgreeReviewer),

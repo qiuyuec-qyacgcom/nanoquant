@@ -1304,6 +1304,7 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
             "neural_retrain_suggested": false,
             "model_dir": crate::signal_model::model_dir().map(|path| path.display().to_string()),
             "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
+            "thresholds": thresholds_json(),
         })
     };
     let Ok(conn) = db.read() else {
@@ -1342,7 +1343,18 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
         "neural_retrain_suggested": value["neural_retrain_suggested"].as_bool().unwrap_or(false),
         "model_dir": crate::signal_model::model_dir().map(|path| path.display().to_string()),
         "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
+        "thresholds": thresholds_json(),
     }))
+}
+
+/// 当前生效的量化闸门（来自模型 manifest），用于诊断面板核对复核包数量。
+fn thresholds_json() -> Value {
+    let config = crate::signal_model::engine_config();
+    json!({
+        "min_confidence": config.min_confidence,
+        "min_edge_bps": config.min_edge_bps,
+        "min_analysis_coverage": config.min_analysis_coverage,
+    })
 }
 
 fn evaluate_admission(db: &Db) -> Value {
