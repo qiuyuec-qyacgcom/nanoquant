@@ -1,7 +1,7 @@
 {
   "schema": "nq-godkiller.strategy/v1",
-  "version": 1,
-  "enabled": false,
+  "version": 2,
+  "enabled": true,
   "weight": 0.8,
   "regimes": [
     "all"
@@ -24,11 +24,8 @@
     "veto_abs": 0.75,
     "boost": 0.15
   },
-  "notes": "category representative; historical extras unavailable so not replay-validated yet",
-  "tags": [
-    "category",
-    "unvalidated"
-  ],
+  "notes": "category representative; historical extras unavailable so not replay-validated yet | 2026-12-22 经运营确认启用，真实历史数据验证仍待补",
+  "tags": [],
   "id": "liquidation_fade",
   "name": "Liquidation Cascade Fade",
   "code": "LQ",

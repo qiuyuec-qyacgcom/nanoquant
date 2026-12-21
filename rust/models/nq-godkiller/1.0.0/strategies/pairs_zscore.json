@@ -4,8 +4,8 @@
   "name": "Statistical Pairs Z-Score",
   "code": "PZ",
   "family": "stat_arb",
-  "version": 1,
-  "enabled": false,
+  "version": 2,
+  "enabled": true,
   "weight": 1.104,
   "regimes": [
     "all"
@@ -39,11 +39,10 @@
     "url": "https://www.investopedia.com/terms/s/statisticalarbitrage.asp",
     "kind": "public_research"
   },
-  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy) | 待真实 spread_bps 历史数据验证，上线前默认禁用",
+  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy) | 2026-12-22 经运营确认启用，真实 spread_bps 历史数据验证仍待补",
   "compact": "PZ:g1",
   "tags": [
     "stat_arb",
-    "zscore",
-    "unvalidated"
+    "zscore"
   ]
 }

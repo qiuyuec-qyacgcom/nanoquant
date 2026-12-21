@@ -27,10 +27,10 @@
       "code": "LQ",
       "name": "Liquidation Cascade Fade",
       "family": "flow",
-      "version": 1,
-      "enabled": false,
+      "version": 2,
+      "enabled": true,
       "weight": 0.8,
-      "hash": "57d73d7482faae1211b5a878273cde3184bf3beb4663ba39c9d2ba51f0f48e19"
+      "hash": "a0625e35b4630162ae52ae7ba53670b44b862ed9dedd56d3246ffb04eb3ab31b"
     },
     {
       "id": "liquidity_sweep",
@@ -47,30 +47,30 @@
       "code": "NM",
       "name": "News Sentiment Momentum",
       "family": "news",
-      "version": 1,
-      "enabled": false,
+      "version": 2,
+      "enabled": true,
       "weight": 0.8,
-      "hash": "10d1b6ef38d7230d1ec9244a3b28f7c4b41919e981f183bc57fa9907815b45cd"
+      "hash": "6a279311bdadebd70ed158e7449be65136d9fcab20451ac17b94498c8eb489c5"
     },
     {
       "id": "oi_surge",
       "code": "OI24",
       "name": "Open Interest Surge",
       "family": "flow",
-      "version": 1,
-      "enabled": false,
+      "version": 2,
+      "enabled": true,
       "weight": 0.8,
-      "hash": "13ddf2b61289c4d37607355c05c482420d1964bb4471514c8404f30f367e805e"
+      "hash": "eed66479ca42de5fc9c80720bd37c54834b39b48e70cee01d49e90a8b923f31f"
     },
     {
       "id": "pairs_zscore",
       "code": "PZ",
       "name": "Statistical Pairs Z-Score",
       "family": "stat_arb",
-      "version": 1,
-      "enabled": false,
+      "version": 2,
+      "enabled": true,
       "weight": 1.104,
-      "hash": "cddcb3c77f2c6db245c1e5a5138d206d41d45088590b2a7bc15ac937e98a6054"
+      "hash": "3751a4d0cb52ed53668a89b0aee8df7cea1761f78d1e2dc2184900a97f5582be"
     },
     {
       "id": "short_overbought_reversion",

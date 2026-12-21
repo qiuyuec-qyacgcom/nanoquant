@@ -30,7 +30,7 @@ rust/models/nq-godkiller/1.0.0/
     similarity.rs   相似策略聚类与去重
     compact.rs      NQG1 zlib+base64 压缩 token
     http.rs         信号模型联网：1ms.news、抓取、搜索
-  strategies/      8 条策略 JSON（4 条启用，4 条未验证默认禁用）
+  strategies/      8 条策略 JSON（全部启用；LQ/NM/OI24/PZ 真实历史数据验证仍待补）
   strategies/packed 8 个紧凑 token
   strategies/archive 15 个归档策略（可回滚）
   model/           神经权重与训练报告

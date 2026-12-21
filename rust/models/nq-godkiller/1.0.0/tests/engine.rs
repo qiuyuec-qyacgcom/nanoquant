@@ -86,14 +86,13 @@ fn root() -> std::path::PathBuf {
 fn registry_loads_catalog() {
     let registry = StrategyRegistry::load(root()).unwrap();
     assert_eq!(registry.len(), 8);
-    assert_eq!(registry.enabled().count(), 4);
-    let disabled: Vec<&str> = registry
+    assert_eq!(registry.enabled().count(), 8);
+    let codes: Vec<&str> = registry
         .iter()
-        .filter(|strategy| !strategy.enabled)
         .map(|strategy| strategy.code.as_str())
         .collect();
-    for code in ["LQ", "NM", "OI24", "PZ"] {
-        assert!(disabled.contains(&code), "未验证策略 {code} 应默认禁用");
+    for code in ["BBRSI", "XSR", "LS", "SOR", "LQ", "NM", "OI24", "PZ"] {
+        assert!(codes.contains(&code), "策略 {code} 应在目录中");
     }
 }
 

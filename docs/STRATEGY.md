@@ -254,7 +254,7 @@ if sig.direction == "flat":
 ## 十二、NQ-Godkiller 信号模型
 
 当前新开仓方向来自 NQ-Godkiller 1.0.0（策略即数据）：
-- 策略：`strategies/*.json` 独立描述指标/DSL 条件、权重、regime、过滤与风险参数；当前启用 4 条（BBRSI/XSR/LS/SOR 等，以 `_index.json` 为准）；LQ/NM/OI24/PZ 因缺少真实历史数据验证默认禁用，待补齐验证后再启用；归档策略保留可回滚。
+- 策略：`strategies/*.json` 独立描述指标/DSL 条件、权重、regime、过滤与风险参数；当前 8 条全部启用（BBRSI/XSR/LS/SOR/LQ/NM/OI24/PZ，以 `_index.json` 为准）；LQ/NM/OI24/PZ 于 2026-12-22 经运营确认启用，真实历史数据验证仍待补齐；归档策略保留可回滚。
 - 推理：每轮对全池标的并行评估所有启用策略，按基础权重 × 动态权重投票，输出方向、置信度、贡献者与 `expected_edge_bps`；开仓前生成 `ReviewPacket` 交项目内 AI Provider 复核，AI 只能否决/同意策略已给方向。
 - 神经覆盖：`model/nq_godkiller_sor.json` 提供 59 维特征的 short 方向覆盖；仅校准置信度 ≥0.58 时生效，long 方向已禁用；缺失特征时 fail-closed。
 - 反馈：平仓结果调整策略动态权重与 `neural_scale`；AI 否决扣分；连续亏损暂停神经覆盖 24h；状态文件保存加权统计，模型指纹变化后重置。
