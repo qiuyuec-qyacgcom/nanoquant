@@ -1,0 +1,125 @@
+{
+  "baseline_no_teacher": {
+    "name": "baseline_no_teacher",
+    "lambda_teacher": 0.0,
+    "best_epoch": 2,
+    "temperature": 1.8651820848001386,
+    "main": {
+      "temperature": 1.8651820848001386,
+      "2025": {
+        "trades": 6075,
+        "precision": 0.65119341563786,
+        "avg_net_bps": 45.81565847043638,
+        "profit_factor": 1.3225360933396488,
+        "total_net_bps": 278330.125207901,
+        "coverage": 0.011180350556901083
+      },
+      "2026_10_11": {
+        "trades": 900,
+        "precision": 0.5533333333333333,
+        "avg_net_bps": -25.602889879014757,
+        "profit_factor": 0.8861192159897191,
+        "total_net_bps": -23042.60089111328,
+        "coverage": 0.0016563482306520122
+      },
+      "2026_all": {
+        "trades": 4607,
+        "precision": 0.5495984371608422,
+        "avg_net_bps": 0.7030667840515892,
+        "profit_factor": 1.003449798693743,
+        "total_net_bps": 3239.0286741256714,
+        "coverage": 0.008478662554015356
+      }
+    },
+    "teacher": {
+      "rows": 2138,
+      "accuracy": 0.45182413470533206,
+      "long_rate": 0.558933582787652
+    },
+    "train_rows": 266934,
+    "teacher_train_rows": 748,
+    "teacher_eval_rows": 2138
+  },
+  "distill_lam01": {
+    "name": "distill_lam01",
+    "lambda_teacher": 0.1,
+    "best_epoch": 4,
+    "temperature": 2.300972786889981,
+    "main": {
+      "temperature": 2.300972786889981,
+      "2025": {
+        "trades": 6129,
+        "precision": 0.6368086147821831,
+        "avg_net_bps": 43.175609567150204,
+        "profit_factor": 1.510634804234179,
+        "total_net_bps": 264623.3110370636,
+        "coverage": 0.011279731450740203
+      },
+      "2026_10_11": {
+        "trades": 832,
+        "precision": 0.5396634615384616,
+        "avg_net_bps": 3.8886875017331195,
+        "profit_factor": 1.0303937675237562,
+        "total_net_bps": 3235.3880014419556,
+        "coverage": 0.001531201919891638
+      },
+      "2026_all": {
+        "trades": 3488,
+        "precision": 0.5642201834862385,
+        "avg_net_bps": 1.3028816971756996,
+        "profit_factor": 1.0097595895232183,
+        "total_net_bps": 4544.45135974884,
+        "coverage": 0.006419269587238021
+      }
+    },
+    "teacher": {
+      "rows": 2138,
+      "accuracy": 0.5869971936389149,
+      "long_rate": 0.558933582787652
+    },
+    "train_rows": 266934,
+    "teacher_train_rows": 748,
+    "teacher_eval_rows": 2138
+  },
+  "distill_lam03": {
+    "name": "distill_lam03",
+    "lambda_teacher": 0.3,
+    "best_epoch": 3,
+    "temperature": 1.7818732760968101,
+    "main": {
+      "temperature": 1.7818732760968101,
+      "2025": {
+        "trades": 5378,
+        "precision": 0.6329490516920788,
+        "avg_net_bps": 43.13494301569333,
+        "profit_factor": 1.3766211134418025,
+        "total_net_bps": 231979.72353839874,
+        "coverage": 0.009897600871607246
+      },
+      "2026_10_11": {
+        "trades": 771,
+        "precision": 0.5577172503242542,
+        "avg_net_bps": -24.800534947218445,
+        "profit_factor": 0.8781442958176369,
+        "total_net_bps": -19121.21244430542,
+        "coverage": 0.0014189383175918905
+      },
+      "2026_all": {
+        "trades": 3710,
+        "precision": 0.5636118598382749,
+        "avg_net_bps": 7.484789516726594,
+        "profit_factor": 1.0423404366082865,
+        "total_net_bps": 27768.569107055664,
+        "coverage": 0.006827835484132184
+      }
+    },
+    "teacher": {
+      "rows": 2138,
+      "accuracy": 0.5753040224508886,
+      "long_rate": 0.558933582787652
+    },
+    "train_rows": 266934,
+    "teacher_train_rows": 748,
+    "teacher_eval_rows": 2138
+  }
+}
