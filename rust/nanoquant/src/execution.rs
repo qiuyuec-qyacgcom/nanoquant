@@ -1476,13 +1476,6 @@ pub(crate) fn demo_fill_for_manage(
                 .as_str()
                 .to_string(),
         ),
-        ManageAction::ModelReduce { qty } => (
-            *qty,
-            "partial-tp",
-            crate::exit_reason::ExitReason::ModelReduce
-                .as_str()
-                .to_string(),
-        ),
         ManageAction::Close { reason } => (position_qty, "close", reason.clone()),
         ManageAction::Hold | ManageAction::MoveToBreakeven { .. } => return None,
     };

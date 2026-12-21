@@ -143,52 +143,6 @@ fn funding_history_interval_uses_adjacent_settlement_times() {
 }
 
 #[test]
-fn funding_percentile_normalizes_each_settlement_period_before_ranking() {
-    let hour = 3_600_000_i64;
-    let now = crate::now_millis();
-    // 30 期 4h 历史（raw 0.0002 → 8h 0.0004），最后一期缩到 1h（raw 0.0001 → 8h 0.0008）。
-    let mut rows = Vec::new();
-    for index in 0..30_i64 {
-        rows.push(serde_json::json!({
-            "fundingTime": now - 2 * hour - (29 - index) * 4 * hour,
-            "fundingRate": "0.0002"
-        }));
-    }
-    rows.push(serde_json::json!({
-        "fundingTime": now - hour,
-        "fundingRate": "0.0001"
-    }));
-    let value = serde_json::Value::Array(rows);
-    let percentile = parse_funding_percentile(&value).expect("31 期应给分位");
-    assert!(
-        (percentile - 1.0).abs() < 1e-9,
-        "现价折算后 0.0008 高于 4h 历史的 0.0004，分位应为 1；旧口径按 raw 比会给 1/31"
-    );
-
-    // 最近 30 天窗口内不足 30 期：更早的一期不能凑数。
-    let mut sparse = Vec::new();
-    for index in 0..29_i64 {
-        sparse.push(serde_json::json!({
-            "fundingTime": now - (29 - index) * 4 * hour,
-            "fundingRate": "0.0002"
-        }));
-    }
-    sparse.push(serde_json::json!({
-        "fundingTime": now - 31 * 24 * hour,
-        "fundingRate": "0.0001"
-    }));
-    assert!(
-        parse_funding_percentile(&serde_json::Value::Array(sparse)).is_none(),
-        "30 天时间窗内不足 30 期不得给分位"
-    );
-    assert!(parse_funding_percentile(&serde_json::json!([])).is_none());
-    assert!(parse_funding_percentile(&serde_json::json!([
-        {"fundingTime": now - hour, "fundingRate": "0.0001"}
-    ]))
-    .is_none());
-}
-
-#[test]
 fn sane_available_falls_back_for_outlier_against_margin_used() {
     assert_eq!(sane_available(113.86, 2.03, 0.0), 113.86);
     assert!((sane_available(113.86, 2.03, 50.0) - 63.86).abs() < 1e-9);

@@ -23,14 +23,3 @@ export function freshnessInfo(latestTs: number, nowSec: number = Date.now() / 10
     stale: diff > 86400,
   }
 }
-
-/** 实际数据跨度：查询窗口（近 N 天）与真实有数据的范围是两回事。 */
-export function spanText(earliestTs: number, latestTs: number): string {
-  if (!earliestTs || !latestTs || !Number.isFinite(earliestTs) || !Number.isFinite(latestTs)) {
-    return '—'
-  }
-  const diff = Math.max(0, latestTs - earliestTs)
-  if (diff < 3600) return '1 天以内'
-  if (diff < 86400) return `${Math.max(1, Math.round(diff / 3600))} 小时`
-  return `${Math.max(1, Math.round(diff / 86400))} 天`
-}

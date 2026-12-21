@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { freshnessInfo, spanText } from './freshness'
+import { freshnessInfo } from './freshness'
 
 describe('freshnessInfo', () => {
   const now = 1_800_000_000
@@ -26,17 +26,5 @@ describe('freshnessInfo', () => {
 
   it('不足 1 小时显示分钟', () => {
     expect(freshnessInfo(now - 120, now).ageText).toBe('2 分钟前')
-  })
-})
-
-describe('spanText', () => {
-  it('空数据返回破折号', () => {
-    expect(spanText(0, 0)).toBe('—')
-  })
-
-  it('按天/小时展示实际跨度', () => {
-    expect(spanText(1000, 1000 + 5 * 86400)).toBe('5 天')
-    expect(spanText(1000, 1000 + 6 * 3600)).toBe('6 小时')
-    expect(spanText(1000, 1000)).toBe('1 天以内')
   })
 })

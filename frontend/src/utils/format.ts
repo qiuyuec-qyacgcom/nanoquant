@@ -35,14 +35,6 @@ export function timeStr(ts: number, withSeconds = true): string {
   return withSeconds ? `${base}:${pad(d.getSeconds())}` : base
 }
 
-export function ago(ts: number): string {
-  if (!ts) return '--'
-  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts))
-  if (diff < 60) return `${diff}s 前`
-  if (diff < 3600) return `${Math.floor(diff / 60)}m 前`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h 前`
-  return `${Math.floor(diff / 86400)}d 前`
-}
 
 export function duration(seconds: number): string {
   if (!seconds || seconds < 0) return '--'

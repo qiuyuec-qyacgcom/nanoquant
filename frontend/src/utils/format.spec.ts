@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ago,
   duration,
   fmt,
   numClass,
@@ -92,21 +91,6 @@ describe('timeStr', () => {
   })
 })
 
-describe('ago', () => {
-  const now = () => Math.floor(Date.now() / 1000)
-
-  it('秒 / 分 / 时 / 天 四档', () => {
-    expect(ago(now() - 5)).toBe('5s 前')
-    expect(ago(now() - 90)).toBe('1m 前')
-    expect(ago(now() - 3700)).toBe('1h 前')
-    expect(ago(now() - 90000)).toBe('1d 前')
-  })
-
-  it('未来时间不会出现负数', () => {
-    expect(ago(now() + 100)).toBe('0s 前')
-    expect(ago(0)).toBe('--')
-  })
-})
 
 describe('duration', () => {
   it('按秒/分/时切换单位', () => {

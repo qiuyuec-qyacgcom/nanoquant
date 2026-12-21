@@ -332,17 +332,6 @@ fn model_unavailable(reason: impl Into<String>) -> ModelSignalState {
     }
 }
 
-/// 模型轨迹的数值映射（`factor_scores`）。
-fn model_score_map(
-    signal: &nanoquant_model_sdk::Signal,
-) -> std::collections::BTreeMap<String, f64> {
-    signal
-        .factor_scores
-        .iter()
-        .map(|(name, value)| (name.clone(), *value))
-        .collect()
-}
-
 /// 从复核包中提取神经模型元数据，落库到持仓特征，供平仓反馈识别神经驱动交易。
 fn neural_signal_metadata(model: &Value) -> Option<Value> {
     let direction = model
@@ -364,27 +353,6 @@ fn neural_signal_metadata(model: &Value) -> Option<Value> {
 }
 
 fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
-    let map = model_score_map(signal);
-    let number = |key: &str| map.get(key).copied();
-    let mut evidence: Vec<Value> = map
-        .iter()
-        .filter(|(name, _)| name.starts_with("ev."))
-        .map(|(name, score)| {
-            let key = name.trim_start_matches("ev.");
-            json!({
-                "name": key,
-                "score": score,
-                "attention": map.get(&format!("att.{key}")).copied().unwrap_or(0.0),
-            })
-        })
-        .collect();
-    evidence.sort_by(|left, right| {
-        right["attention"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .total_cmp(&left["attention"].as_f64().unwrap_or(0.0))
-    });
-    evidence.truncate(5);
     let mut out = serde_json::Map::new();
     out.insert("model_action".into(), json!(signal.action.as_str()));
     out.insert("model_score".into(), json!(signal.score));
@@ -397,42 +365,11 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
         json!(signal.expected_edge_bps),
     );
     out.insert("model_horizon_bars".into(), json!(signal.horizon_bars));
-    let factor = |name: &str| {
-        signal
-            .factor_scores
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| *value)
-    };
-    for (source, fact) in [
-        ("kronos_q10", "model_return_q10"),
-        ("kronos_q50", "model_return_q50"),
-        ("kronos_q90", "model_return_q90"),
-    ] {
-        if let Some(value) = factor(source) {
-            out.insert(fact.into(), json!(value));
-        }
-    }
     let probs = signal.direction_probs;
     if probs.iter().any(|value| *value != 0.0) {
         out.insert("model_p_up".into(), json!(probs[0]));
         out.insert("model_p_down".into(), json!(probs[1]));
         out.insert("model_p_flat".into(), json!(probs[2]));
-    }
-    for (key, fact) in [
-        ("seq.p_up", "model_p_up"),
-        ("seq.p_down", "model_p_down"),
-        ("seq.p_flat", "model_p_flat"),
-        ("seq.p_dir", "model_p_dir"),
-        ("think.consensus", "model_think_consensus"),
-        ("think.dispersion", "model_think_dispersion"),
-        ("think.mass", "model_think_mass"),
-        ("think.timing", "model_think_timing"),
-        ("think.reward_risk_norm", "model_think_reward_risk_norm"),
-    ] {
-        if let Some(value) = number(key) {
-            out.insert(fact.into(), json!(value));
-        }
     }
     if let Some(plan) = signal.plan_band {
         // 计划只有区间：距离以 ATR 倍数表达，时间以 bar 区间表达，不含任何具体价格。
@@ -478,7 +415,6 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
         );
         out.insert("model_plan_timing_score".into(), json!(plan.timing_score));
     }
-    out.insert("evidence_top".into(), Value::Array(evidence));
     out.insert(
         "note".into(),
         json!("模型输出仅作参考且为区间估计：距离以 ATR 倍数、时间以 bar 区间表达；方向、杠杆、止损止盈与保证金由量化与风控决定，AI 不得修改"),
@@ -3243,12 +3179,6 @@ impl EngineRuntime {
             .filter_map(|((symbol, position), action)| {
                 let (qty, purpose) = match action {
                     crate::manage::ManageAction::Close { reason } => (position.qty, reason.clone()),
-                    crate::manage::ManageAction::ModelReduce { qty } => (
-                        *qty,
-                        crate::exit_reason::ExitReason::ModelReduce
-                            .as_str()
-                            .to_string(),
-                    ),
                     crate::manage::ManageAction::PartialTakeProfit { qty } => (
                         *qty,
                         crate::exit_reason::ExitReason::PartialTakeProfit

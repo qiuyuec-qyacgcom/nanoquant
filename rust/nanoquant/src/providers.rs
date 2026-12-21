@@ -1678,18 +1678,6 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
     Some(crate::funding::interval_ms(Some(prev), last.ts))
 }
 
-/// 当前资金费率的固定 30 天窗口分位（含自身）：窗口内每一期先按各自结算周期
-/// 折算到 8h，窗口内不足 30 期视为缺失。
-/// runtime 使用 `funding_samples` 直接计算；此函数仅用于历史回归测试。
-#[cfg(test)]
-pub fn parse_funding_percentile(value: &Value) -> Option<f64> {
-    let points = parse_funding_history(value);
-    let latest = points.last()?.ts;
-    // 交易所时钟可能略快于本机；用两者较大值作截止，避免丢掉最新一期。
-    let as_of = crate::now_millis().max(latest);
-    crate::funding::percentile_30d(&points, as_of, None)
-}
-
 /// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_bps` 范围内的名义深度。
 /// 只统计有效价位；空盘口或没有落在带宽内的档位视为缺失。
 pub fn parse_depth_usd(value: &Value, band_bps: f64) -> Result<f64, ProviderError> {

@@ -926,7 +926,6 @@ pub(crate) fn signals_from_rows(
     out
 }
 
-#[allow(dead_code)]
 pub(crate) fn event_signals_batch(
     tx: &rusqlite::Transaction<'_>,
     symbols: &[String],
