@@ -75,7 +75,7 @@ onMounted(load)
       <div><b>决策数</b><span>{{ health.decisions }}</span></div>
       <div><b>错误数</b><span>{{ health.errors }}</span></div>
       <div><b>最近延迟 ms</b><span>{{ health.health?.last_latency_ms }}</span></div>
-      <div><b>数据年龄 ms</b><span>{{ health.health?.data_age_ms }}</span></div>
+      <div><b>数据年龄 ms</b><span>{{ health.health?.data_age_ms ?? '待机（无持仓）' }}</span></div>
       <div><b>持仓/已监控</b><span>{{ health.health?.open_positions }} / {{ health.health?.monitored_positions }}</span></div>
       <div v-if="health.model_error" class="wide"><b>模型错误</b><span>{{ health.model_error }}</span></div>
     </div>

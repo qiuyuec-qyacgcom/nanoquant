@@ -43,7 +43,13 @@ impl ExitHealth {
         if self.consecutive_errors >= 5 {
             return HealthLevel::Error;
         }
-        if self.last_market_ts_ms <= 0 || now_ms.saturating_sub(self.last_market_ts_ms) > stale_ms {
+        // 行情新鲜度只在有持仓需要盯盘时才有意义：无持仓待机（tick 尚未产生
+        // 行情时间戳，或上次盯盘早已结束）是正常状态，不算数据过期；
+        // 否则重启后没有持仓时会一直误报 error。
+        if self.open_positions > 0
+            && (self.last_market_ts_ms <= 0
+                || now_ms.saturating_sub(self.last_market_ts_ms) > stale_ms)
+        {
             return HealthLevel::Error;
         }
         if self.last_latency_ms > latency_budget_ms * 5.0 {
@@ -63,7 +69,11 @@ impl ExitHealth {
             "level": self.level(now_ms, stale_ms, latency_budget_ms).as_str(),
             "model_loaded": self.model_loaded,
             "schema_ok": self.schema_ok,
-            "data_age_ms": now_ms.saturating_sub(self.last_market_ts_ms),
+            "data_age_ms": if self.last_market_ts_ms <= 0 {
+                Value::Null
+            } else {
+                json!(now_ms.saturating_sub(self.last_market_ts_ms))
+            },
             "last_latency_ms": self.last_latency_ms,
             "consecutive_errors": self.consecutive_errors,
             "decisions": self.decisions,
@@ -95,6 +105,23 @@ mod tests {
         h.last_market_ts_ms = now - 200_000;
         assert_eq!(
             h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Ok
+        );
+        h.open_positions = 1;
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Error
+        );
+        // 无持仓待机：行情时间戳缺失/过期都不算错误
+        h.open_positions = 0;
+        h.last_market_ts_ms = 0;
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
+            HealthLevel::Ok
+        );
+        h.open_positions = 1;
+        assert_eq!(
+            h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
             HealthLevel::Error
         );
         h.last_market_ts_ms = now;
@@ -108,5 +135,18 @@ mod tests {
             h.level(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS),
             HealthLevel::Error
         );
+    }
+
+    #[test]
+    fn data_age_is_null_without_market_ts() {
+        let now = 1_000_000;
+        let h = ExitHealth {
+            model_loaded: true,
+            schema_ok: true,
+            ..Default::default()
+        };
+        let value = h.to_json(now, DEFAULT_STALE_MS, DEFAULT_LATENCY_BUDGET_MS);
+        assert_eq!(value["level"], "ok");
+        assert!(value["data_age_ms"].is_null());
     }
 }

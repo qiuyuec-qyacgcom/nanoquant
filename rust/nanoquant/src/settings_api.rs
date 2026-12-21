@@ -449,6 +449,13 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
         [],
     )
     .map_err(|error| format!("清理换池待确认结果失败: {error}"))?;
+    // 旧版本遗留的整个分组行（已删除功能的参数组）整体删除：
+    // `ai_tuning`=旧自动调参、`journal`=旧交易日志。schema_version 是活元数据，保留。
+    conn.execute(
+        "DELETE FROM app_settings WHERE key IN ('ai_tuning','journal')",
+        [],
+    )
+    .map_err(|error| format!("清理旧设置分组失败: {error}"))?;
     // 条件市价全量回退：把历史迁移留下的 stop_market 恢复为普通市价；
     // entry_trigger_* 已从默认配置移除，cleanup 会顺带清掉旧库残留键。
     let restored = conn
@@ -983,6 +990,13 @@ mod tests {
             [],
         )
         .unwrap();
+        for key in ["ai_tuning", "journal", "schema_version"] {
+            conn.execute(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES(?1,'{}',0)",
+                [key],
+            )
+            .unwrap();
+        }
         for key in [
             "symbol_scan.candidate_streak",
             "symbol_scan.removed_until",
@@ -1046,6 +1060,24 @@ mod tests {
         .unwrap();
         assert!(last.get("pending_confirm").is_none());
         assert_eq!(last["relaxed"], json!(false));
+        for key in ["ai_tuning", "journal"] {
+            let leftover: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM app_settings WHERE key=?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leftover, 0, "旧设置分组 {key} 必须整行清理");
+        }
+        let schema_version: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM app_settings WHERE key='schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(schema_version, 1, "schema_version 是活元数据，必须保留");
     }
 
     #[test]

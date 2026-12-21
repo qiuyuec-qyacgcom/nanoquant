@@ -425,6 +425,7 @@ mod tests {
             (200, "[]".to_string()),
             (200, "{}".to_string()),
             (200, "{}".to_string()),
+            (200, "{}".to_string()),
         ]));
         let (status, body) = trade_request(
             trade_state(trade_db(false), gateway.clone()),
@@ -434,8 +435,31 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["ok"], true);
-        assert_eq!(body["results"].as_array().unwrap().len(), 2);
-        assert_eq!(gateway.sent.lock().unwrap().len(), 4);
+        assert_eq!(body["results"].as_array().unwrap().len(), 3);
+        let sent = gateway.sent.lock().unwrap();
+        assert_eq!(sent.len(), 5, "{sent:?}");
+        assert!(sent[2].contains("allOpenOrders"), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn switch_trade_mode_skips_when_cancel_orders_fail() {
+        let gateway = Arc::new(FakeGateway::new(vec![
+            (200, r#"{"dualSidePosition":false}"#.to_string()),
+            (200, "[]".to_string()),
+            (500, "boom".to_string()),
+        ]));
+        let (status, body) = trade_request(
+            trade_state(trade_db(false), gateway.clone()),
+            "POST",
+            Some(r#"{"hedge":true,"isolated":true}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], false);
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(results[0]["target"], "cancel_orders");
+        assert_eq!(gateway.sent.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

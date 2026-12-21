@@ -1475,8 +1475,9 @@ async fn exec_core(State(state): State<SystemState>) -> Json<Value> {
         let has_key = exec_secret_configured(&conn, &trading_mode);
         let pending: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM orders WHERE status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED')",
-                [],
+                "SELECT COUNT(*) FROM orders \
+                 WHERE mode = ?1 AND status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED')",
+                rusqlite::params![trading_mode.as_str()],
                 |row| row.get(0),
             )
             .unwrap_or(0);
@@ -2258,7 +2259,11 @@ async fn info(State(state): State<SystemState>) -> impl IntoResponse {
         .and_then(|mut stmt| {
             stmt.query_map([], |row| row.get::<_, String>(0))
                 .ok()
-                .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.filter_map(Result::ok)
+                        .filter(|key| crate::settings_api::GROUPS.contains(&key.as_str()))
+                        .collect::<Vec<_>>()
+                })
         })
         .unwrap_or_default();
     Json(json!({

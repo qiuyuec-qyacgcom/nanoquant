@@ -1206,9 +1206,51 @@ impl EngineControl {
         let creds = self
             .live_credentials()
             .map_err(TradeModeError::Credentials)?;
+        // 持仓方向/保证金模式切换要求账户无挂单，否则币安报 -4067
+        // （Position side cannot be changed if there exists open orders）。
+        // 先撤销标的池全部挂单（无挂单时是空操作），失败则跳过模式切换。
+        let symbols = self.pool_symbols();
         let mut results = Vec::new();
         let mut ok = true;
-        if hedge {
+        let mut cancel_failed: Vec<Value> = Vec::new();
+        for symbol in &symbols {
+            match self
+                .exchange_request(
+                    &creds,
+                    "DELETE",
+                    "/fapi/v1/allOpenOrders",
+                    &[("symbol".to_string(), symbol.clone())],
+                )
+                .await
+            {
+                Ok((status, _)) if (200..300).contains(&status) => {}
+                Ok((status, body)) => {
+                    cancel_failed.push(json!({
+                        "symbol": symbol,
+                        "detail": format!("HTTP {status}: {}", truncate_body(&body)),
+                    }));
+                }
+                Err(error) => {
+                    cancel_failed.push(json!({"symbol": symbol, "detail": error}));
+                }
+            }
+        }
+        if cancel_failed.is_empty() {
+            results.push(json!({
+                "target": "cancel_orders",
+                "ok": true,
+                "detail": format!("已撤销 {} 个标的的挂单（无挂单时为空操作）", symbols.len()),
+            }));
+        } else {
+            ok = false;
+            results.push(json!({
+                "target": "cancel_orders",
+                "ok": false,
+                "detail": "撤销挂单失败，已跳过持仓方向/保证金模式切换；稍后重试",
+                "failed": cancel_failed,
+            }));
+        }
+        if hedge && cancel_failed.is_empty() {
             if dual {
                 results.push(json!({"target": "hedge", "ok": true, "detail": "已是双向持仓"}));
             } else {
@@ -1233,11 +1275,10 @@ impl EngineControl {
                 }
             }
         }
-        if isolated {
+        if isolated && cancel_failed.is_empty() {
             if hedge && !ok {
                 results.push(json!({"target": "isolated", "ok": false, "detail": "上一步连接币安失败，已跳过逐仓切换以避免重复超时；稍后重试", "failed": []}));
             } else {
-                let symbols = self.pool_symbols();
                 let mut failed = Vec::new();
                 for symbol in &symbols {
                     let params = vec![

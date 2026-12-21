@@ -157,6 +157,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         drop_legacy_default_leverage(conn)?;
         drop_legacy_removed_params(conn)?;
         crate::settings_api::cleanup_legacy_keys(conn)?;
+        expire_stale_pending_orders(conn)?;
         drop_legacy_removed_schema(conn)?;
         backfill_opened_signals(conn)?;
         Ok(())
@@ -404,6 +405,23 @@ fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
             conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
                 .map_err(|error| format!("删除孤儿列 {table}.{column} 失败: {error}"))?;
         }
+    }
+    Ok(())
+}
+
+/// 非终态订单超过 7 天视为过期：引擎崩溃、模式切换或演示盘遗留的挂单残留
+/// 不再把「订单账本 pending」计数撑大，避免误判为存在未决订单。
+fn expire_stale_pending_orders(conn: &Connection) -> Result<(), String> {
+    let cutoff = crate::now() - 7 * 24 * 3600;
+    let changed = conn
+        .execute(
+            "UPDATE orders SET status='EXPIRED' \
+             WHERE status NOT IN ('FILLED','REJECTED','CANCELED','EXPIRED') AND ts < ?1",
+            [cutoff],
+        )
+        .map_err(|e| format!("清理过期订单失败: {e}"))?;
+    if changed > 0 {
+        tracing::info!(changed, "已将超过 7 天的非终态订单标记为 EXPIRED");
     }
     Ok(())
 }
