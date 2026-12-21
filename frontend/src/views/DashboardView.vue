@@ -1093,7 +1093,6 @@ useSilentRefresh(load, 3000)
         </div>
         <div class="studio-drawer-actions">
           <button class="btn btn-xs btn-danger" type="button" @click="closeSelected">平仓</button>
-          <router-link class="btn btn-xs" to="/admin/trading/signals">查看信号</router-link>
         </div>
         <p class="studio-drawer-note">行内下钻，不跳页；字段与持仓表同源。移动端自动变为全屏抽屉。</p>
       </aside>
