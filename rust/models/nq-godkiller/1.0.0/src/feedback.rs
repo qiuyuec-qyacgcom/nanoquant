@@ -400,6 +400,37 @@ impl Evolver {
         state: &mut ModelState,
         feedback: ReviewFeedback,
     ) -> Reflection {
+        let strategy_confidence = feedback
+            .packet
+            .get("strategy_confidence")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let min_confidence = engine.config.ai_veto_penalty_min_confidence;
+        if strategy_confidence < min_confidence {
+            // 低置信候选被 AI 否决属于量化粗筛预期内的拒绝：量化层本来就把握不足，
+            // 再惩罚策略权重/神经 scale 等于把「本不该放行的弱信号」记成策略错误，
+            // 反馈信号有偏。这里只保留 ReviewFeedback 留痕，不调整任何权重与 scale。
+            let observation = format!(
+                "AI 复核否决 {} {}（策略置信 {:.3} < 惩罚阈值 {:.3}）：仅留痕，不调整策略权重与神经 scale",
+                feedback.symbol,
+                feedback.strategy_direction.as_str(),
+                strategy_confidence,
+                min_confidence
+            );
+            state.review_feedback.push(feedback);
+            if state.review_feedback.len() > 200 {
+                let drain = state.review_feedback.len() - 200;
+                state.review_feedback.drain(0..drain);
+            }
+            state.updated_at = crate::now_ms();
+            return Reflection {
+                as_of: crate::now_ms(),
+                closed_trade: None,
+                weight_changes: Vec::new(),
+                observations: vec![observation],
+                strategy_patches: Vec::new(),
+            };
+        }
         let opposite = feedback.ai_direction.is_directional()
             && feedback.ai_direction != feedback.strategy_direction;
         let neural_aligned = feedback

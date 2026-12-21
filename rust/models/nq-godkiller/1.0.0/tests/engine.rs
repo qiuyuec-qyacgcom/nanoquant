@@ -104,26 +104,32 @@ fn engine_config_reads_manifest_parameters() {
     let manifest = dir.join("manifest.json");
     fs::write(
         &manifest,
-        r#"{"model_name":"nq-godkiller","parameters":{"min_confidence":0.12,"min_analysis_coverage":0.05}}"#,
+        r#"{"model_name":"nq-godkiller","parameters":{"min_confidence":0.12,"min_analysis_coverage":0.05,"ai_veto_penalty_min_confidence":0.18}}"#,
     )
     .unwrap();
     let config = EngineConfig::from_manifest_file(&manifest);
     assert!((config.min_confidence - 0.12).abs() < 1e-9);
     assert!((config.min_analysis_coverage - 0.05).abs() < 1e-9);
+    assert!((config.ai_veto_penalty_min_confidence - 0.18).abs() < 1e-9);
 
     // 文件缺失回退内置默认
     let fallback = EngineConfig::from_manifest_file(&dir.join("missing.json"));
     assert!((fallback.min_confidence - 0.18).abs() < 1e-9);
+    assert_eq!(
+        fallback.ai_veto_penalty_min_confidence, 0.0,
+        "缺失该参数时默认 0.0，保持旧行为"
+    );
 
     // 越界值收敛到合法区间
     fs::write(
         &manifest,
-        r#"{"parameters":{"min_confidence":3,"min_analysis_coverage":-1}}"#,
+        r#"{"parameters":{"min_confidence":3,"min_analysis_coverage":-1,"ai_veto_penalty_min_confidence":3}}"#,
     )
     .unwrap();
     let clamped = EngineConfig::from_manifest_file(&manifest);
     assert_eq!(clamped.min_confidence, 1.0);
     assert_eq!(clamped.min_analysis_coverage, 0.0);
+    assert_eq!(clamped.ai_veto_penalty_min_confidence, 1.0);
 
     // JSON 损坏回退内置默认
     fs::write(&manifest, "not-json").unwrap();
@@ -252,16 +258,18 @@ fn close_feedback_changes_weight() {
 fn opposite_ai_review_fails_closed_and_feeds_model() {
     let registry = StrategyRegistry::load(root()).unwrap();
     let sink = Arc::new(MemorySink::default());
+    let state_path = std::env::temp_dir().join(format!(
+        "nq-godkiller-review-state-{}.json",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&state_path);
     let mut model = GodkillerModel::new(
         registry,
         EngineConfig {
             min_confidence: 0.0,
             ..EngineConfig::default()
         },
-        StateStore::new(std::env::temp_dir().join(format!(
-            "nq-godkiller-review-state-{}.json",
-            std::process::id()
-        ))),
+        StateStore::new(&state_path),
         Box::new(SharedSink(sink.clone())),
         Box::new(AlwaysAgreeReviewer),
     )
@@ -293,6 +301,86 @@ fn opposite_ai_review_fails_closed_and_feeds_model() {
     let events = sink.events();
     assert!(events.iter().any(|e| e.kind() == "reflection"));
     assert!(!events.iter().any(|e| e.kind() == "ai_review_passed"));
+}
+
+#[test]
+fn ai_veto_penalty_is_conditional_on_strategy_confidence() {
+    let news = NewsSnapshot::default();
+    let build = |tag: &str, threshold: f64| {
+        let state_path = std::env::temp_dir().join(format!(
+            "nq-godkiller-veto-{}-{}.json",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&state_path);
+        let model = GodkillerModel::new(
+            StrategyRegistry::load(root()).unwrap(),
+            EngineConfig {
+                min_confidence: 0.0,
+                ai_veto_penalty_min_confidence: threshold,
+                ..EngineConfig::default()
+            },
+            StateStore::new(&state_path),
+            Box::new(MemorySink::default()),
+            Box::new(AlwaysAgreeReviewer),
+        )
+        .unwrap();
+        let round = model
+            .engine
+            .evaluate(&frame(), &MarketExtras::default(), &news)
+            .unwrap();
+        let intent = round.intents.first().expect("intent").clone();
+        let decision = round
+            .decisions
+            .iter()
+            .find(|d| d.symbol == intent.symbol)
+            .unwrap();
+        let packet = model.review_packet(decision, &intent, &news);
+        (model, intent, packet, state_path)
+    };
+    let reject = |intent: &nq_godkiller::TradeIntent| AiReviewResponse {
+        summary: "反向否决".into(),
+        direction: Some(intent.direction.opposite()),
+        worth_trading: false,
+        confidence: 0.9,
+        reason: "test".into(),
+        invalidation: None,
+    };
+
+    // 高置信否决（strategy_confidence 0.25 >= 0.18）：照常惩罚权重与 inference scale。
+    let (mut high, intent, mut packet, high_state) = build("high", 0.18);
+    packet.strategy_confidence = 0.25;
+    let contributor = intent.contributors[0].clone();
+    let weight_before = high.engine.dynamic_weight(&contributor);
+    let scale_before = high.state.inference_scale;
+    let review = high
+        .accept_ai_review(&intent, &packet, reject(&intent))
+        .unwrap();
+    assert!(!review.allowed);
+    assert!(high.engine.dynamic_weight(&contributor) < weight_before);
+    assert!(high.state.inference_scale < scale_before);
+    assert_eq!(high.state.review_feedback.len(), 1);
+    let _ = fs::remove_file(&high_state);
+
+    // 低置信否决（strategy_confidence 0.10 < 0.18）：只留痕，不调整权重与 scale。
+    let (mut low, intent, mut packet, low_state) = build("low", 0.18);
+    packet.strategy_confidence = 0.10;
+    let contributor = intent.contributors[0].clone();
+    let weight_before = low.engine.dynamic_weight(&contributor);
+    let scale_before = low.state.inference_scale;
+    let neural_before = low.state.neural_scale;
+    let stats_before = low.state.stats.len();
+    let review = low
+        .accept_ai_review(&intent, &packet, reject(&intent))
+        .unwrap();
+    assert!(!review.allowed);
+    assert_eq!(low.engine.dynamic_weight(&contributor), weight_before);
+    assert_eq!(low.state.inference_scale, scale_before);
+    assert_eq!(low.state.neural_scale, neural_before);
+    assert_eq!(low.state.stats.len(), stats_before);
+    assert_eq!(low.state.review_feedback.len(), 1, "低置信否决仍留痕");
+    assert_eq!(low.state.review_feedback[0].signal_id, intent.signal_id);
+    let _ = fs::remove_file(&low_state);
 }
 
 #[test]

@@ -24,6 +24,10 @@ pub struct EngineConfig {
     /// 允许神经模型覆盖的方向白名单；验证集 long 方向扣费后为负，默认仅 short。
     #[serde(default = "default_neural_allowed_directions")]
     pub neural_allowed_directions: Vec<String>,
+    /// AI 否决惩罚所需的最小策略共识置信度：被否决候选的 strategy_confidence
+    /// 低于该值时只留痕、不调整动态权重与神经 scale。默认 0.0 = 保持旧行为。
+    #[serde(default)]
+    pub ai_veto_penalty_min_confidence: f64,
 }
 
 fn default_news_veto_penalty() -> f64 {
@@ -44,6 +48,7 @@ impl Default for EngineConfig {
             news_veto_penalty: 0.5,
             neural_min_confidence: default_neural_min_confidence(),
             neural_allowed_directions: default_neural_allowed_directions(),
+            ai_veto_penalty_min_confidence: 0.0,
         }
     }
 }
@@ -65,6 +70,9 @@ impl EngineConfig {
         }
         if let Some(v) = params["min_analysis_coverage"].as_f64() {
             config.min_analysis_coverage = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = params["ai_veto_penalty_min_confidence"].as_f64() {
+            config.ai_veto_penalty_min_confidence = v.clamp(0.0, 1.0);
         }
         config
     }

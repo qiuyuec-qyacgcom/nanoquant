@@ -167,10 +167,37 @@
 
 ## 4. 整体验收清单
 
-- [ ] `docs/reports/scoring_calibration.md` 存在，结论明确、样本不足处如实标注
-- [ ] 全仓无 `expected_edge_bps` 被用于门槛/决策/AI 语义（仅协议字段保留）
-- [ ] `/engine/model-status` 的 `thresholds` 只含 `min_confidence`、`min_analysis_coverage`
-- [ ] 复核包含 `calibration` 块，AI 提示词含语义说明
-- [ ] `ai_veto_penalty_min_confidence` 生效且低置信否决不再惩罚
-- [ ] 两个 Rust crate 测试/fmt/clippy 全绿；`git status` 干净；已推送 main
-- [ ] 本文档末尾追加"实施记录"（每个任务：实际改动点、测试结果、与计划的偏差）
+- [x] `docs/reports/scoring_calibration.md` 存在，结论明确、样本不足处如实标注
+- [x] 全仓无 `expected_edge_bps` 被用于门槛/决策/AI 语义（仅协议字段保留）
+- [x] `/engine/model-status` 的 `thresholds` 只含 `min_confidence`、`min_analysis_coverage`
+- [x] 复核包含 `calibration` 块，AI 提示词含语义说明
+- [x] `ai_veto_penalty_min_confidence` 生效且低置信否决不再惩罚
+- [x] 两个 Rust crate 测试/fmt/clippy 全绿；`git status` 干净；已推送 main
+- [x] 本文档末尾追加"实施记录"（每个任务：实际改动点、测试结果、与计划的偏差）
+
+## 5. 实施记录
+
+### 任务 A（提交 `2fc917b`）
+
+- 实际改动：新增 `rust/nanoquant/src/score_calibration.rs`（固定 0.05 分桶、`pnl > 0` 胜率、`n >= 20` 统计效力门槛、越界样本单独计数）；`cli.rs`/`ops_tools.rs` 新增只读子命令 `score-report`（总表 + long/short 分表 + JSON 输出）；报告写入 `docs/reports/scoring_calibration.md`。
+- 测试结果：`cargo test --locked`（nanoquant）通过；报告明确标注本地库 `data/nanoquant.db` 的 `trades` 中符合条件样本为 **0**，无法判断 confidence 与胜率的单调性，未编造结论。
+- 与计划的偏差：交接文档 §0.4 的约 174 笔历史平仓在线上服务器，本机库无这些样本；因此任务 E 的前置条件（分桶胜率单调且样本充分）不成立，**任务 E 未实施**。
+
+### 任务 B（提交 `f8c3f92`）
+
+- 实际改动：`inference.rs` 删除 `min_edge_bps` 参数与 edge 门槛，诊断字段改为 `consensus_confidence_x50` 并注明"共识线性缩放，非期望边际"；`EngineConfig` 删除 `min_edge_bps`，`manifest.json` 删除该键，`thresholds_json()` 只保留 `min_confidence`/`min_analysis_coverage`；SDK `TradeIntent.expected_edge_bps` 保留为协议兼容字段并改写文档，主服务不再据此伪造期望收益；`signal_reason` 改输出 `consensus_x50=`。
+- 额外清理：败率特征键 `expected_edge_bps` 迁移为 `consensus_confidence_x50`（旧键进黑名单并按别名读取），移除建立在伪边际前提上的 S2 种子。
+- 行为边界：旧 edge 门槛在 `min_confidence=0.12` 下恒不生效（5bps ⟺ conf≥0.10），删除后开仓判定方向不变。
+- 测试结果：nq-godkiller 43、nanoquant 773、SDK 22 测试全过；fmt/clippy `-D warnings` 干净。
+
+### 任务 C（本次提交）
+
+- 实际改动：`ReviewPacket` 新增 `calibration: Option<Value>`（`#[serde(default)]`，未注入时为 null）；主服务 `ai_review.rs` 组装复核包后按当前 mode、候选方向、`strategy_confidence` 查询 `score_calibration::calibration_for` 并注入 `quant.calibration`（`bucket_low`/`bucket_high`/`n`/`wins`/`win_rate`/`avg_pnl`/`sufficient`，confidence 越界时返回带 `note` 的空桶）；`ReviewPacket::prompt()` 增加固定语义说明（confidence 是共识净占比非概率、calibration 是分桶参考数据、n<20 统计效力不足），full/slim 共用同一 prompt 文本；复核缓存键未改。
+- 测试结果：模型侧 `review_packet` 测试断言未注入为 null、注入后可读且 prompt 含语义说明；主服务新增分桶 SQL 聚合单测与复核请求集成测试（捕获真实出站请求体，断言 `calibration` 块与语义说明出现在 user 消息中，且 `godkiller_review` 调用正常写入 `ai_call_logs`）。
+- 与计划的偏差：因任务 A 本地样本为 0、无法证明单调，措辞统一为"分桶参考数据"而非"校准胜率"；未加 60s 缓存（单次 SQL 很轻）。另发现 `/ai/logs` 数据源 `ai_call_logs` 只存响应 `raw_text`、不存请求体，故请求体校验在传输层单测完成，同时复核反馈 JSONL 会持久化含 `calibration` 的 packet。
+
+### 任务 D（本次提交）
+
+- 实际改动：`manifest.json` 新增 `ai_veto_penalty_min_confidence: 0.18`；`EngineConfig` 新增同名字段（`#[serde(default)]`，默认 0.0 保持旧行为，`from_manifest_file` 读取并 clamp 到 0–1）；`feedback.rs` 的 `on_review_rejection` 从 `packet.strategy_confidence` 读取候选置信度，低于阈值时只把 `ReviewFeedback` 写入 `state.review_feedback` 留痕并返回带说明的 `Reflection`，不调整 `dynamic_weights`、`inference_scale`、`neural_scale` 与策略统计；调用链（`ingest_feedback` / `accept_ai_review`）通过 `engine.config` 取得阈值，无需改签名；`docs/STRATEGY.md` 反馈段落补充说明（同时修正其中残留的 `min_edge_bps`/`expected_edge_bps` 旧描述）。
+- 测试结果：`engine_config_reads_manifest_parameters` 覆盖新参数读取、缺失默认 0.0、越界 clamp；新增高置信否决（权重与 inference scale 下降）与低置信否决（留痕但权重/scale/统计不变）两分支测试；原有神经反馈测试在默认阈值 0.0 下保持通过。
+- 与计划的偏差：无。生产 manifest 阈值 0.18 生效后，低置信（<0.18）AI 否决不再惩罚，高置信否决行为不变。
