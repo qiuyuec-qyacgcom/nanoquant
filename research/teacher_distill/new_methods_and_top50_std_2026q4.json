@@ -1,0 +1,57 @@
+{
+  "date": "2026-12-22",
+  "top50_standardization_retrain": {
+    "method": "standardize 12 new features using 2026Q1+Q3 training statistics; 59 vs 71 features",
+    "base59": {
+      "validation_2026q2": {
+        "trades": 2,
+        "avg_net_pct": 0.6025,
+        "win_rate_net": 1.0
+      },
+      "holdout_2026q4": {
+        "trades": 0
+      }
+    },
+    "aug71_std": {
+      "validation_2026q2": {
+        "trades": 4,
+        "avg_net_pct": 1.1514,
+        "win_rate_net": 0.75
+      },
+      "holdout_2026q4": {
+        "trades": 2,
+        "avg_net_pct": -2.3334,
+        "win_rate_net": 0.0
+      }
+    },
+    "decision": "standardization did not restore trade coverage; not deployed"
+  },
+  "new_methods_reviewed": [
+    {
+      "name": "KAN / TabKAN",
+      "source": "https://ieeexplore.ieee.org/ielx8/6287639/11323511/11393617.pdf",
+      "status": "reviewed; candidate for tabular feature representation"
+    },
+    {
+      "name": "FT-Transformer feature tokenizer",
+      "source": "https://ieeexplore.ieee.org/document/11075767",
+      "status": "reviewed; candidate for tabular feature interactions"
+    },
+    {
+      "name": "Conformal prediction / adaptive conformal",
+      "source": "https://ieeexplore.ieee.org/document/11558277",
+      "status": "reviewed; candidate for coverage-controlled execution"
+    },
+    {
+      "name": "Kronos financial foundation model",
+      "source": "https://ojs.aaai.org/index.php/AAAI/article/view/39730",
+      "status": "not integrated"
+    },
+    {
+      "name": "SureTick conformal + LightGBM",
+      "source": "https://pypi.org/project/suretick/0.3.2/",
+      "status": "reviewed; not integrated"
+    }
+  ],
+  "decision": "No new method tested this round beat production; top50 data expansion and feature standardization both reduced trade coverage. Production unchanged."
+}
