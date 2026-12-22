@@ -140,7 +140,6 @@ v0.4：新增 Binance 合约带单公开历史，生产模型已替换为新 59 
 - `teacher_standalone.pt`：用于过滤的教师模型权重。
 - `distill_summary.json` / `finetune_summary.json`：多任务/微调结果。
 - `chart_teacher_filter_2026q4.png`：2026-10/11 胜率/覆盖图。
-- 完整报告：`docs/公开交易者数据源蒸馏实验报告.docx`。
 
 ## 下一步
 
