@@ -1,0 +1,18 @@
+{
+  "all": {
+    "train_rows": 333,
+    "eval_rows": 2875,
+    "train_long_rate": 0.5075075075075075,
+    "eval_long_rate": 0.5478260869565217,
+    "accuracy": 0.576,
+    "majority": 0.5478260869565217
+  },
+  "swing4h7d": {
+    "train_rows": 187,
+    "eval_rows": 1318,
+    "train_long_rate": 0.47593582887700536,
+    "eval_long_rate": 0.5811836115326252,
+    "accuracy": 0.5288315629742033,
+    "majority": 0.5811836115326252
+  }
+}
