@@ -23,6 +23,14 @@ v0.4：新增 Binance 合约带单公开历史，生产模型已替换为新 59 
 - 候选实验：从零走步训练、旧模型微调、短方向盈利分类器、meta-labeling 均做了验证；最终按 2026Q2 验证指标选择当前模型。
 - 方法参考：[Purged walk-forward / meta-labeling 说明](https://pypi.org/project/deepalpha-freqai/1.0.0/)、[meta-labeling 仓库集合](https://github.com/topics/meta-labeling)。
 - 数据来源：Binance 公开跟单持仓接口、OKX 公开跟单接口、Hyperliquid 公开 leaderboard/成交接口；此前收集的教师样本和 2025–2026 SOR 主数据用于本次训练。
+
+## 2026-12-22 新方法搜索
+
+- 检索了近期金融时间序列的训练方法：近期样本加权、focal loss、SAM、EMA、近期数据独占训练、meta-labeling/短方向盈利分类器。
+- 在相同的 2026Q2 验证 / 2026Q4 holdout 协议下测试；当前生产模型 2026Q2 为 +0.2439%、2026Q4 为 +0.2207%。
+- 各方法均未在 2026Q2 验证上超过当前生产：近期加权 2026Q2 +0.1471%、2026Q4 +0.1952%；SAM 2026Q2 +0.1412%、2026Q4 +0.1853%；近期数据独占 2026Q2 +0.1725%、2026Q4 +0.1847%；focal loss 2026Q4 -0.1680%。
+- 因此生产模型保持不变，没有把验证更差的实验模型推上生产。
+- 方法来源：[Focal loss 实验](https://www.mdpi.com/2079-9292/15/17/3942)、[Online self-knowledge distillation](https://link.springer.com/article/10.1007/s00500-025-10801-x)、[Which Past Matters](https://browse-export.arxiv.org/pdf/2611.23126)。
 - 教师方向过滤（高胜率模式候选）在 2026-10/11 干净窗口：
 
 | 教师阈值 | 交易数 | 平均净收益 % | 总净收益 % | 方向命中率 |

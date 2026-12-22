@@ -1,0 +1,101 @@
+{
+  "date": "2026-12-22",
+  "protocol": {
+    "train": "2023-2025 + 2026Q1 + 2026Q3 SOR rows; old production initialization",
+    "validation": "2026Q2",
+    "holdout": "2026-10-01..2026-11-30",
+    "fee_pct": 0.12,
+    "confidence_threshold": 0.58,
+    "purge_hours": 4,
+    "features": 59,
+    "selection_metric": "2026Q2 validation average net pct"
+  },
+  "current_production": {
+    "method": "walk-forward fine-tune (2023-2025 + 2026Q1 + 2026Q3; Q2 validation)",
+    "validation_2026q2": {
+      "trades": 2161,
+      "avg_net_pct": 0.2439,
+      "win_rate_net": 0.5794
+    },
+    "holdout_2026q4": {
+      "trades": 2031,
+      "avg_net_pct": 0.2207,
+      "win_rate_net": 0.5825,
+      "profit_factor": 1.1786
+    }
+  },
+  "tested_methods": {
+    "recency_sample_weighting": {
+      "validation_2026q2": {
+        "trades": 2467,
+        "avg_net_pct": 0.1471,
+        "win_rate_net": 0.5938
+      },
+      "holdout_2026q4": {
+        "trades": 2239,
+        "avg_net_pct": 0.1952,
+        "win_rate_net": 0.5967,
+        "profit_factor": 1.2474
+      }
+    },
+    "focal_loss": {
+      "validation_2026q2": {
+        "trades": 2512,
+        "avg_net_pct": 0.0729,
+        "win_rate_net": 0.5752
+      },
+      "holdout_2026q4": {
+        "trades": 1754,
+        "avg_net_pct": -0.168,
+        "win_rate_net": 0.5462
+      }
+    },
+    "sharpness_aware_minimization": {
+      "validation_2026q2": {
+        "trades": 3979,
+        "avg_net_pct": 0.1412,
+        "win_rate_net": 0.5878
+      },
+      "holdout_2026q4": {
+        "trades": 2762,
+        "avg_net_pct": 0.1853,
+        "win_rate_net": 0.5905,
+        "profit_factor": 1.1971
+      }
+    },
+    "recent_data_only": {
+      "validation_2026q2": {
+        "trades": 2881,
+        "avg_net_pct": 0.1725,
+        "win_rate_net": 0.5908
+      },
+      "holdout_2026q4": {
+        "trades": 2663,
+        "avg_net_pct": 0.1847,
+        "win_rate_net": 0.5986,
+        "profit_factor": 1.125
+      }
+    },
+    "stronger_old_downweighting": {
+      "validation_2026q2": {
+        "trades": 2396,
+        "avg_net_pct": 0.1305,
+        "win_rate_net": 0.596
+      },
+      "holdout_2026q4": {
+        "trades": 2308,
+        "avg_net_pct": 0.0978,
+        "win_rate_net": 0.5945,
+        "profit_factor": 1.0702
+      }
+    }
+  },
+  "decision": "No tested method beat the current production model on 2026Q2 validation; production was left unchanged.",
+  "references": [
+    "https://www.mdpi.com/2079-9292/15/17/3942",
+    "https://link.springer.com/article/10.1007/s00500-025-10801-x",
+    "https://browse-export.arxiv.org/pdf/2611.23126",
+    "https://pypi.org/project/deepalpha-freqai/1.0.0/",
+    "https://github.com/topics/meta-labeling"
+  ]
+}
