@@ -6,32 +6,32 @@
     "holdout": "2026-01-01..2026-11-30",
     "confidence_threshold": 0.58,
     "fee_pct": 0.12,
-    "note": "current production artifact replaced with baseline_no_teacher (new 59-dim run); metrics in percent"
+    "note": "current production uses ft_lr5e-5_lam0.1; metrics in percent"
   },
   "best_val": {
-    "trades": 3494,
-    "precision": 0.665140240412135,
-    "avg_net_pct": 0.4535058490003117,
-    "profit_factor": 1.5396539087704633,
-    "total_net_pct": 1584.5494364070892,
-    "coverage": 0.006430311908775701
+    "trades": 9928,
+    "precision": 0.6296333601933924,
+    "avg_net_pct": 0.3818715119092912,
+    "profit_factor": 1.4440824878160203,
+    "total_net_pct": 3791.220370235443,
+    "coverage": 0.018271361371014642
   },
   "holdout_2026": {
-    "trades": 1923,
-    "precision": 0.5553822152886115,
-    "avg_net_pct": 0.07856092798666475,
-    "profit_factor": 1.063944251857603,
-    "total_net_pct": 151.07266451835633,
-    "coverage": 0.003539064052826466
+    "trades": 6870,
+    "precision": 0.5541484716157206,
+    "avg_net_pct": -0.0026380934833265634,
+    "profit_factor": 0.9979914976262412,
+    "total_net_pct": -18.123702230453492,
+    "coverage": 0.012643458160643694
   },
   "holdout_2026_q4": {
-    "trades": 402,
-    "precision": 0.5298507462686567,
-    "avg_net_pct": 0.4384534255544938,
-    "profit_factor": 1.4245835021219786,
-    "total_net_pct": 176.25827707290648,
-    "coverage": 0.0007398355430245655
+    "trades": 1379,
+    "precision": 0.5308194343727338,
+    "avg_net_pct": -0.12528165640218955,
+    "profit_factor": 0.910309575230367,
+    "total_net_pct": -172.7634041786194,
+    "coverage": 0.0025378935667434723
   },
-  "temperature": 3.0097030326696204,
-  "note": "Replaces previous neural_validation report; current artifact uses basis_pct/premium_pct features."
+  "temperature": 2.231533462072427,
+  "note": "Production artifact uses 59-dim main model trained with teacher auxiliary loss."
 }
