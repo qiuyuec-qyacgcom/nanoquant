@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-22",
+  "new_data_types": {
+    "open_interest_and_positioning": {
+      "source": "local data/backtest/independent_data/metrics_hourly (661 symbols) and HuggingFace ismatsamadov/binance-usdt-archive um_metrics",
+      "features": [
+        "log open_interest",
+        "log open_interest_value",
+        "1h OI change",
+        "4h OI change",
+        "log long_short_ratio",
+        "log top_count_ratio",
+        "log top_sum_ratio",
+        "log taker_vol_ratio"
+      ],
+      "experiment": "2025-2026 rows with hourly metrics; 59-feature baseline vs 67-feature OI model; 2026Q2 validation, 2026Q3 test",
+      "base59": {
+        "validation_2026q2": {
+          "trades": 5195,
+          "avg_net_pct": 0.0891,
+          "win_rate_net": 0.5898
+        },
+        "test_2026q3": {
+          "trades": 3111,
+          "avg_net_pct": -0.1377,
+          "win_rate_net": 0.5468
+        }
+      },
+      "oi67": {
+        "validation_2026q2": {
+          "trades": 6157,
+          "avg_net_pct": 0.1399,
+          "win_rate_net": 0.5896
+        },
+        "test_2026q3": {
+          "trades": 3622,
+          "avg_net_pct": -0.0854,
+          "win_rate_net": 0.5646
+        }
+      },
+      "note": "OI features improved the restricted Q3 test but it remained negative; metrics data ended 2026-09-18, so no Q4 holdout; not deployed."
+    },
+    "order_book_and_order_flow": {
+      "source": "local data/backtest/independent_data/lob_features, lob_agg_features, bookdepth, aggtrades_top30",
+      "experiment": "existing 5-min LOB direction and meta-labeling runs",
+      "direction_accuracy": 0.5281,
+      "meta_top25_win_rate": 0.5148,
+      "note": "LOB direction edge was too weak to add to production; not deployed."
+    },
+    "candlestick_pattern_features": {
+      "source": "local dataset_patterns (75 features; 16 pattern scores)",
+      "experiment": "75-feature model with old model 59-feature weights expanded and fine-tuned",
+      "validation_2026q2": {
+        "trades": 3932,
+        "avg_net_pct": 0.1004,
+        "win_rate_net": 0.5753
+      },
+      "test_2026q4": {
+        "trades": 3039,
+        "avg_net_pct": 0.0587,
+        "win_rate_net": 0.5791
+      },
+      "note": "Below current production; not deployed."
+    }
+  },
+  "sources": [
+    "https://huggingface.co/datasets/ismatsamadov/binance-usdt-archive",
+    "https://huggingface.co/datasets/linxy/USDT-M_Perpetual_Futures",
+    "https://hf-mirror.com/datasets/ismatsamadov/binance-usdt-archive",
+    "https://zenodo.org/records/23287171",
+    "https://pypi.org/project/candlefeed/0.3.5/"
+  ],
+  "decision": "No new data type beat the current production on a clean Q4 comparison. Production remains the 80/20 old/current cross-expert trust gate."
+}

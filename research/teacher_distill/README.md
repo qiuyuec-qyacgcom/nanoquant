@@ -53,6 +53,13 @@ v0.4：新增 Binance 合约带单公开历史，生产模型已替换为新 59 
 - 尝试 363 万条两类全量数据监督预训练，再做 SOR 微调；2026Q2 为 +0.1814%、2026Q4 为 +0.0103%，未部署。
 - 采用跨专家信任门：混合概率阈值 0.56，同时要求当前模型 short 概率 ≥0.58、旧模型 short 概率 ≥0.50；2026Q2 +0.2837%（871 笔）、2026Q4 +0.4127%（815 笔，净胜率 59.0%，profit factor 1.43）。
 - 该门保留 AI 复核；比上一版 0.57 单阈值增加交易数，并提升 2026Q4 净胜率与合计净收益。
+
+## 2026-12-22 新数据类型实验
+
+- Open interest / long-short / top-trader / taker-volume 特征：本地 `metrics_hourly` 覆盖 661 个币种，数据到 2026-09-18；59 维基线在 2026Q3 为 -0.1377%，加入 8 个 OI 特征后为 -0.0854%，仍为负，且没有 2026Q4 数据，未部署。
+- LOB/order flow：现有 5 分钟 LOB 方向模型平均准确率约 52.8%，meta 模型 top25 胜率约 51.5%，边际过弱，未部署。
+- K 线形态 16 维特征：75 维模型 2026Q2 为 +0.1004%，2026Q4 为 +0.0587%，低于当前生产，未部署。
+- 新数据源包括 [Binance USDT archive](https://huggingface.co/datasets/ismatsamadov/binance-usdt-archive)、[USDT-M perpetual futures](https://huggingface.co/datasets/linxy/USDT-M_Perpetual_Futures)、[LOB sample](https://zenodo.org/records/23287171) 和 [CandleFeed](https://pypi.org/project/candlefeed/0.3.5/)。
 - 教师方向过滤（高胜率模式候选）在 2026-10/11 干净窗口：
 
 | 教师阈值 | 交易数 | 平均净收益 % | 总净收益 % | 方向命中率 |
