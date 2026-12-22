@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-22",
+  "scope": "top 50 symbols by 2025-2026 SOR row count; 2026 Q1-Q4",
+  "downloaded": {
+    "bookDepth": "2026-01-01..2026-11-30, ~16,636 files",
+    "q4_daily_metrics": "~3,049 files",
+    "q4_1m_klines": "100 monthly files"
+  },
+  "dataset": {
+    "rows": 38651,
+    "features": 71,
+    "split": {
+      "train": "2026Q1+2026Q3",
+      "validation": "2026Q2",
+      "test": "2026Q4"
+    }
+  },
+  "results": {
+    "base59_old_init": {
+      "validation_2026q2": {
+        "trades": 2,
+        "avg_net_pct": 0.6025,
+        "win_rate_net": 1.0
+      },
+      "holdout_2026q4": {
+        "trades": 0
+      }
+    },
+    "aug71_old_init": {
+      "validation_2026q2": {
+        "trades": 1,
+        "avg_net_pct": 1.1566,
+        "win_rate_net": 1.0
+      },
+      "holdout_2026q4": {
+        "trades": 1,
+        "avg_net_pct": -0.7229,
+        "win_rate_net": 0.0
+      }
+    },
+    "aug71_current_init": {
+      "validation_2026q2": {
+        "trades": 0
+      },
+      "holdout_2026q4": {
+        "trades": 0
+      }
+    }
+  },
+  "decision": "Top-50 expansion completed but the 71-feature models produced almost no trades and did not beat the top-30 proof-of-concept. Production unchanged.",
+  "paths": {
+    "dataset": "D:/nanoquant-training/augmented_top50/augmented_top50.npz",
+    "report": "D:/nanoquant-training/augmented_top50/report.json"
+  }
+}
