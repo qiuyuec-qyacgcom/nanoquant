@@ -36,6 +36,8 @@ impl GodkillerModel {
         engine.inference_scale_by_family = state.inference_scale_by_family.clone();
         engine.neural_scale = state.neural_scale;
         engine.neural_paused_until = state.neural_paused_until;
+        engine.neural_temp_primary = state.temp_primary;
+        engine.neural_temp_secondary = state.temp_secondary;
         for (id, weight) in &state.dynamic_weights {
             engine.set_dynamic_weight(id, *weight);
         }
@@ -184,6 +186,7 @@ impl GodkillerModel {
         let cursor_changed = cursor != previous_cursor;
         self.state.closes_cursor = cursor;
         let mut applied = 0;
+        let mut now = crate::now_ms();
         for trade in trades {
             if self
                 .state
@@ -193,9 +196,28 @@ impl GodkillerModel {
             {
                 continue;
             }
+            now = now.max(trade.closed_at);
+            Self::collect_temp_sample(&mut self.state, &trade);
             self.apply_close(&trade)?;
             self.state.applied_closes.push(trade.signal_id.clone());
             applied += 1;
+        }
+        if applied > 0 {
+            // 季度温度重校准：用神经驱动平仓样本重拟合专家温度（推理时覆盖）。
+            let artifact_temps = self
+                .engine
+                .neural
+                .as_ref()
+                .map(|n| n.artifact_temperatures())
+                .unwrap_or((1.0, None));
+            if let Some((tp, ts)) = crate::feedback::maybe_recalibrate_temperatures(
+                &mut self.state,
+                artifact_temps,
+                now,
+            ) {
+                self.engine.neural_temp_primary = Some(tp);
+                self.engine.neural_temp_secondary = ts;
+            }
         }
         if self.state.applied_closes.len() > 2000 {
             let drain = self.state.applied_closes.len() - 2000;
@@ -205,6 +227,45 @@ impl GodkillerModel {
             self.state_store.save(&self.state)?;
         }
         Ok(applied)
+    }
+
+    /// 从平仓反馈的 market_snapshot.neural 提取决策时专家概率样本（仅神经驱动短向）。
+    fn collect_temp_sample(state: &mut ModelState, trade: &ClosedTrade) {
+        let Some(neural) = trade.market_snapshot.get("neural") else {
+            return;
+        };
+        if !neural
+            .get("driven")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        if trade.direction != crate::types::Direction::Short {
+            return;
+        }
+        let (Some(p), Some(s)) = (
+            neural
+                .get("primary_short")
+                .and_then(serde_json::Value::as_f64),
+            neural
+                .get("secondary_short")
+                .and_then(serde_json::Value::as_f64),
+        ) else {
+            return;
+        };
+        if !p.is_finite() || !s.is_finite() || p <= 0.0 || s <= 0.0 {
+            return;
+        }
+        crate::feedback::push_temp_sample(
+            state,
+            crate::feedback::TempSample {
+                closed_at: trade.closed_at,
+                primary_short: p,
+                secondary_short: s,
+                win: trade.pnl_pct > 0.0,
+            },
+        );
     }
 
     fn apply_close(&mut self, trade: &ClosedTrade) -> Result<Reflection> {

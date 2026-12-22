@@ -348,6 +348,8 @@ fn neural_signal_metadata(model: &Value) -> Option<Value> {
             "direction": direction,
             "confidence": model.get("neural_confidence").cloned().unwrap_or(Value::from(0.0)),
             "probs": model.get("neural_probs").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+            "primary_short": model.get("neural_primary_short").cloned().unwrap_or(Value::from(0.0)),
+            "secondary_short": model.get("neural_secondary_short").cloned().unwrap_or(Value::from(0.0)),
         }
     }))
 }

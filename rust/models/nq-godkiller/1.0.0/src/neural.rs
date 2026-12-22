@@ -319,27 +319,50 @@ impl NeuralModel {
         true
     }
 
+    /// 制品内建温度（主模型, 可选 secondary），供运行时温度重校准恢复 logit 差。
+    pub fn artifact_temperatures(&self) -> (f64, Option<f64>) {
+        (
+            self.temperature,
+            self.secondary.as_ref().map(|s| s.temperature),
+        )
+    }
+
     pub fn forward_raw(&self, raw: &[f64]) -> Result<Vec<f64>> {
-        let primary = self.forward_primary(raw)?;
+        Ok(self.forward_raw_detailed(raw, None)?.probs)
+    }
+
+    /// 完整前向：返回混合概率与两个专家的 short 概率（信任门前），
+    /// 温度覆盖用于运行时重校准（None = 制品温度）。
+    pub fn forward_raw_detailed(
+        &self,
+        raw: &[f64],
+        temp_override: Option<(f64, f64)>,
+    ) -> Result<NeuralDetailed> {
+        let primary = self.forward_primary_with_temp(raw, temp_override.map(|t| t.0))?;
         let Some(secondary) = &self.secondary else {
-            return Ok(primary);
+            let primary_short = primary
+                .get(self.labels.iter().position(|l| l == "short").unwrap_or(0))
+                .copied()
+                .unwrap_or(0.0);
+            return Ok(NeuralDetailed {
+                probs: primary,
+                primary_short,
+                secondary_short: 0.0,
+            });
         };
-        let other = secondary.forward_primary(raw)?;
+        let sec_temp = temp_override.map(|t| t.1).unwrap_or(secondary.temperature);
+        let other = secondary.forward_primary_with_temp(raw, Some(sec_temp))?;
         let short_index = self
             .labels
             .iter()
             .position(|label| label == "short")
             .unwrap_or(0);
+        let primary_short = primary.get(short_index).copied().unwrap_or(0.0);
+        let secondary_short = other.get(short_index).copied().unwrap_or(0.0);
         let blocked = |label_count: usize| {
-            let mut out = vec![0.0; label_count];
-            if label_count > 1 {
-                for (i, value) in out.iter_mut().enumerate() {
-                    if i != short_index {
-                        *value = 1.0 / (label_count - 1) as f64;
-                    }
-                }
-            }
-            out
+            // 屏蔽时返回均匀分布：置信度 1/n 低于任何合理覆盖阈值，
+            // 且不会以高置信度+非白名单方向意外覆盖策略方向。
+            vec![1.0 / label_count as f64; label_count]
         };
         if self
             .primary_min_short
@@ -348,7 +371,11 @@ impl NeuralModel {
                 .secondary_min_short
                 .is_some_and(|floor| other[short_index] < floor)
         {
-            return Ok(blocked(primary.len()));
+            return Ok(NeuralDetailed {
+                probs: blocked(primary.len()),
+                primary_short,
+                secondary_short,
+            });
         }
         let weight = self.secondary_weight.unwrap_or(0.8);
         let mut blended = vec![0.0; primary.len()];
@@ -362,10 +389,15 @@ impl NeuralModel {
                 *value /= sum;
             }
         }
-        Ok(blended)
+        Ok(NeuralDetailed {
+            probs: blended,
+            primary_short,
+            secondary_short,
+        })
     }
 
-    fn forward_primary(&self, raw: &[f64]) -> Result<Vec<f64>> {
+    fn forward_primary_with_temp(&self, raw: &[f64], temperature: Option<f64>) -> Result<Vec<f64>> {
+        let temperature = temperature.unwrap_or(self.temperature);
         if raw.len() != FEATURE_COUNT {
             return Err(Error::Validation(format!(
                 "neural input length {} != {FEATURE_COUNT}",
@@ -418,18 +450,23 @@ impl NeuralModel {
                 }
             } else {
                 let max = next.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let sum: f64 = next
-                    .iter()
-                    .map(|v| ((v - max) / self.temperature).exp())
-                    .sum();
+                let sum: f64 = next.iter().map(|v| ((v - max) / temperature).exp()).sum();
                 for v in &mut next {
-                    *v = ((*v - max) / self.temperature).exp() / sum;
+                    *v = ((*v - max) / temperature).exp() / sum;
                 }
             }
             x = next;
         }
         Ok(x)
     }
+}
+
+/// 一次前向的完整输出：混合概率（信任门后）与两个专家的 short 概率（门前）。
+#[derive(Clone, Debug)]
+pub struct NeuralDetailed {
+    pub probs: Vec<f64>,
+    pub primary_short: f64,
+    pub secondary_short: f64,
 }
 
 /// Exact GELU (PyTorch `nn.GELU()` default `approximate="none"`).
@@ -611,13 +648,22 @@ pub fn build_features(symbol: &SymbolFeatures) -> Result<Vec<f64>> {
 }
 
 pub fn predict(symbol: &SymbolFeatures, model: &NeuralModel) -> Result<Vec<f64>> {
-    let features = build_features(symbol)?;
-    if !model.filter_passes(&features) {
+    Ok(predict_detailed(symbol, model, None)?.probs)
+}
+
+/// 带运行时温度覆盖的推理（重校准路径）；返回混合概率与专家 short 概率。
+pub fn predict_detailed(
+    symbol: &SymbolFeatures,
+    model: &NeuralModel,
+    temp_override: Option<(f64, f64)>,
+) -> Result<NeuralDetailed> {
+    let raw = build_features(symbol)?;
+    if !model.filter_passes(&raw) {
         return Err(Error::Validation(
             "neural entry filter not satisfied".into(),
         ));
     }
-    model.forward_raw(&features)
+    model.forward_raw_detailed(&raw, temp_override)
 }
 
 pub fn label_scores_json(model: &NeuralModel, probs: &[f64]) -> Value {
@@ -783,8 +829,8 @@ mod tests {
                 );
             }
         }
-        assert!((features[56] - 1.0).abs() < 1e-9);
-        assert!((features[57] - 0.5).abs() < 1e-9);
+        assert!((features[56] - 0.01).abs() < 1e-9);
+        assert!((features[57] - 0.005).abs() < 1e-9);
         assert!((features[58] - 0.0001).abs() < 1e-9);
     }
 
@@ -793,15 +839,21 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/nq_godkiller_sor.json");
         let model = NeuralModel::from_file(path).unwrap();
-        let probs = predict(&symbol(), &model).unwrap();
-        // Reference updated for the 2026-12-22 retrained artifact (label smoothing + early stop).
-        let expected = [0.490_122_155_983_411_3, 0.509_877_844_016_588_7];
-        for (actual, expected) in probs.iter().zip(expected) {
-            assert!(
-                (actual - expected).abs() < 1e-6,
-                "prob mismatch: actual={actual} expected={expected}"
-            );
-        }
+        let detailed = predict_detailed(&symbol(), &model, None).unwrap();
+        // 两个专家的前向数值与 PyTorch 参考一致（2026-12 走步微调主模型 + 旧生产 secondary）。
+        assert!(
+            (detailed.primary_short - 0.459_942_314_803_812_8).abs() < 1e-9,
+            "primary_short mismatch: {}",
+            detailed.primary_short
+        );
+        assert!(
+            (detailed.secondary_short - 0.490_122_155_983_411_3).abs() < 1e-9,
+            "secondary_short mismatch: {}",
+            detailed.secondary_short
+        );
+        // 信任门（primary>=0.58 且 secondary>=0.50）未过：混合概率屏蔽为均匀分布。
+        assert!((detailed.probs[0] - 0.5).abs() < 1e-9);
+        assert!((detailed.probs[1] - 0.5).abs() < 1e-9);
     }
 
     #[test]

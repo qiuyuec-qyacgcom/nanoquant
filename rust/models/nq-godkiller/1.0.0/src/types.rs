@@ -95,6 +95,11 @@ pub struct SymbolDecision {
     pub neural_probs: Vec<f64>,
     #[serde(default)]
     pub neural_override: bool,
+    /// 决策时两个专家的 short 概率（信任门前），供运行时温度重校准使用。
+    #[serde(default)]
+    pub neural_primary_short: f64,
+    #[serde(default)]
+    pub neural_secondary_short: f64,
     pub indicators: serde_json::Value,
 }
 

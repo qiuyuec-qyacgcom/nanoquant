@@ -102,6 +102,9 @@ pub struct GodkillerEngine {
     pub neural_scale: f64,
     /// While `as_of < neural_paused_until` the neural layer may not override direction.
     pub neural_paused_until: i64,
+    /// 运行时温度重校准覆盖（主/secondary）；None = 制品温度。
+    pub neural_temp_primary: Option<f64>,
+    pub neural_temp_secondary: Option<f64>,
 }
 
 impl GodkillerEngine {
@@ -116,6 +119,8 @@ impl GodkillerEngine {
             neural: None,
             neural_scale: 1.0,
             neural_paused_until: 0,
+            neural_temp_primary: None,
+            neural_temp_secondary: None,
         }
     }
 
@@ -459,11 +464,23 @@ impl GodkillerEngine {
         let mut neural_confidence = 0.0;
         let mut neural_probs = Vec::new();
         let mut neural_override = false;
+        let mut neural_primary_short = 0.0;
+        let mut neural_secondary_short = 0.0;
         if let Some(model) = &self.neural {
-            if let Ok(probs) = crate::neural::predict(symbol, model) {
-                neural_probs = probs.clone();
-                if let Some((idx, prob)) =
-                    probs.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+            let temps = match (self.neural_temp_primary, self.neural_temp_secondary) {
+                (Some(p), Some(s)) => Some((p, s)),
+                (Some(p), None) => Some((p, model.artifact_temperatures().1.unwrap_or(p))),
+                _ => None,
+            };
+            if let Ok(detailed) = crate::neural::predict_detailed(symbol, model, temps) {
+                neural_probs = detailed.probs.clone();
+                neural_primary_short = detailed.primary_short;
+                neural_secondary_short = detailed.secondary_short;
+                if let Some((idx, prob)) = detailed
+                    .probs
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
                 {
                     neural_confidence = *prob;
                     neural_direction = model
@@ -518,6 +535,8 @@ impl GodkillerEngine {
             neural_confidence,
             neural_probs,
             neural_override,
+            neural_primary_short,
+            neural_secondary_short,
             indicators: indicators(symbol, news_value, extras, market),
         }
     }

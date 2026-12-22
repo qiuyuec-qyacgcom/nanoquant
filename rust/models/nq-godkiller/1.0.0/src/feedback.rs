@@ -117,6 +117,27 @@ pub struct ModelState {
     /// Fingerprint of the neural artifact the online feedback state belongs to.
     #[serde(default)]
     pub neural_model_fingerprint: String,
+    /// 运行时温度重校准：最近神经驱动平仓样本（滚动窗口）。
+    #[serde(default)]
+    pub temp_samples: Vec<TempSample>,
+    /// 重校准后的主/secondary 温度覆盖；None = 制品温度。
+    #[serde(default)]
+    pub temp_primary: Option<f64>,
+    #[serde(default)]
+    pub temp_secondary: Option<f64>,
+    /// 上次重校准时间（ms）；0 = 尚未校准（先收集样本）。
+    #[serde(default)]
+    pub temp_recal_at: i64,
+}
+
+/// 一次神经驱动平仓的 (决策时专家 short 概率, 是否盈利) 样本。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TempSample {
+    pub closed_at: i64,
+    pub primary_short: f64,
+    pub secondary_short: f64,
+    /// 短向平仓是否盈利（pnl_pct > 0）。
+    pub win: bool,
 }
 
 fn default_inference_scale() -> f64 {
@@ -160,6 +181,10 @@ impl Default for ModelState {
             neural_scale: 1.0,
             neural_paused_until: 0,
             neural_model_fingerprint: String::new(),
+            temp_samples: Vec::new(),
+            temp_primary: None,
+            temp_secondary: None,
+            temp_recal_at: 0,
         }
     }
 }
@@ -816,4 +841,197 @@ pub fn load_closed_trades(path: impl AsRef<Path>) -> Result<Vec<crate::types::Cl
         }
     }
     Ok(out)
+}
+
+/// 温度重校准：季度触发，用最近神经驱动平仓样本按 CE 重拟合专家温度。
+pub const TEMP_RECAL_INTERVAL_MS: i64 = 91 * 24 * 3600 * 1000;
+pub const TEMP_RECAL_WINDOW_MS: i64 = 91 * 24 * 3600 * 1000;
+pub const TEMP_RECAL_MIN_SAMPLES: usize = 200;
+pub const TEMP_SAMPLE_CAP: usize = 600;
+/// 温度收敛区间，避免病态拟合。
+pub const TEMP_CLAMP: (f64, f64) = (0.8, 6.0);
+
+/// 记录一个神经驱动平仓样本（滚动窗口，超限淘汰最旧）。
+pub fn push_temp_sample(state: &mut ModelState, sample: TempSample) {
+    state.temp_samples.push(sample);
+    if state.temp_samples.len() > TEMP_SAMPLE_CAP {
+        let drain = state.temp_samples.len() - TEMP_SAMPLE_CAP;
+        state.temp_samples.drain(0..drain);
+    }
+}
+
+/// 从决策时 short 概率恢复 logit 差：delta = T_effective * logit(p)。
+fn logit_delta(p: f64, t_effective: f64) -> f64 {
+    let p = p.clamp(1e-6, 1.0 - 1e-6);
+    t_effective * (p / (1.0 - p)).ln()
+}
+
+fn cross_entropy(deltas: &[f64], wins: &[bool], t: f64) -> f64 {
+    let mut loss = 0.0;
+    for (d, w) in deltas.iter().zip(wins) {
+        let p = 1.0 / (1.0 + (-d / t).exp());
+        loss += if *w { -p.ln() } else { -(1.0 - p).ln() };
+    }
+    loss / deltas.len().max(1) as f64
+}
+
+/// 黄金分割搜索最小化 CE(sigma(delta / T), outcome)。
+fn fit_temperature(deltas: &[f64], wins: &[bool], lo: f64, hi: f64) -> f64 {
+    let mut a = lo;
+    let mut b = hi;
+    let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let mut c = b - phi * (b - a);
+    let mut d = a + phi * (b - a);
+    let mut fc = cross_entropy(deltas, wins, c);
+    let mut fd = cross_entropy(deltas, wins, d);
+    for _ in 0..60 {
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - phi * (b - a);
+            fc = cross_entropy(deltas, wins, c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + phi * (b - a);
+            fd = cross_entropy(deltas, wins, d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// 季度温度重校准：窗口样本足够且 CE 相对改善 ≥0.5% 时更新温度覆盖。
+/// 返回 Some((primary, Option<secondary>)) 表示发生了更新。
+pub fn maybe_recalibrate_temperatures(
+    state: &mut ModelState,
+    artifact_temps: (f64, Option<f64>),
+    now: i64,
+) -> Option<(f64, Option<f64>)> {
+    if state.temp_recal_at != 0 && now - state.temp_recal_at < TEMP_RECAL_INTERVAL_MS {
+        return None;
+    }
+    let cutoff = now - TEMP_RECAL_WINDOW_MS;
+    let samples: Vec<&TempSample> = state
+        .temp_samples
+        .iter()
+        .filter(|s| s.closed_at >= cutoff)
+        .collect();
+    if samples.len() < TEMP_RECAL_MIN_SAMPLES {
+        // 样本不足：推迟一个周期，避免每轮重试
+        state.temp_recal_at = now;
+        return None;
+    }
+    let wins: Vec<bool> = samples.iter().map(|s| s.win).collect();
+    if wins.iter().all(|w| *w) || wins.iter().all(|w| !*w) {
+        state.temp_recal_at = now;
+        return None;
+    }
+    let t0p = state.temp_primary.unwrap_or(artifact_temps.0);
+    let deltas_p: Vec<f64> = samples
+        .iter()
+        .map(|s| logit_delta(s.primary_short, t0p))
+        .collect();
+    let ce_identity = cross_entropy(&deltas_p, &wins, 1.0);
+    let new_p = fit_temperature(&deltas_p, &wins, TEMP_CLAMP.0, TEMP_CLAMP.1);
+    let ce_fit = cross_entropy(&deltas_p, &wins, new_p);
+    if ce_identity - ce_fit < ce_identity * 0.005 {
+        // 重校准无实质改善：保持现温度
+        state.temp_recal_at = now;
+        return None;
+    }
+    let new_s = state.temp_secondary.or(artifact_temps.1).map(|t0| {
+        let deltas_s: Vec<f64> = samples
+            .iter()
+            .map(|s| logit_delta(s.secondary_short, t0))
+            .collect();
+        fit_temperature(&deltas_s, &wins, TEMP_CLAMP.0, TEMP_CLAMP.1)
+    });
+    state.temp_primary = Some(new_p.clamp(TEMP_CLAMP.0, TEMP_CLAMP.1));
+    state.temp_secondary = new_s.map(|t| t.clamp(TEMP_CLAMP.0, TEMP_CLAMP.1));
+    state.temp_recal_at = now;
+    Some((state.temp_primary.unwrap(), state.temp_secondary))
+}
+
+#[cfg(test)]
+mod temp_recal_tests {
+    use super::*;
+
+    fn sample(closed_at: i64, primary_short: f64, secondary_short: f64, win: bool) -> TempSample {
+        TempSample {
+            closed_at,
+            primary_short,
+            secondary_short,
+            win,
+        }
+    }
+
+    /// 构造 miscalibrated 样本：模型以 ~0.5 概率输出，但实际胜率 70%
+    /// （真实概率应为 ~0.7 → 温度需要变尖锐）。
+    fn miscalibrated_state(now: i64, n: usize) -> ModelState {
+        let mut state = ModelState::default();
+        for i in 0..n {
+            let p = 0.45 + 0.1 * ((i % 7) as f64 / 7.0); // 0.45..0.55
+            let win = (i % 10) < 7; // 70% 胜率
+            push_temp_sample(
+                &mut state,
+                sample(now - (n - i) as i64 * 3600 * 1000, p, p + 0.02, win),
+            );
+        }
+        state
+    }
+
+    #[test]
+    fn recalibration_fires_after_quarter_with_enough_samples() {
+        let now = 1_800_000_000_000i64;
+        let mut state = miscalibrated_state(now, 300);
+        let updated = maybe_recalibrate_temperatures(&mut state, (1.0, Some(1.0)), now);
+        assert!(updated.is_some(), "miscalibrated 样本应触发重校准");
+        let (tp, ts) = updated.unwrap();
+        assert!((0.8..=6.0).contains(&tp));
+        assert!((0.8..=6.0).contains(&ts.unwrap()));
+        assert_eq!(state.temp_recal_at, now);
+        // 重校准后 CE 应低于恒等温度
+        let deltas: Vec<f64> = state
+            .temp_samples
+            .iter()
+            .map(|s| logit_delta(s.primary_short, tp))
+            .collect();
+        let wins: Vec<bool> = state.temp_samples.iter().map(|s| s.win).collect();
+        assert!(cross_entropy(&deltas, &wins, 1.0) > cross_entropy(&deltas, &wins, tp));
+    }
+
+    #[test]
+    fn recalibration_defers_without_enough_samples() {
+        let now = 1_800_000_000_000i64;
+        let mut state = miscalibrated_state(now, 50);
+        assert!(maybe_recalibrate_temperatures(&mut state, (1.0, None), now).is_none());
+        assert_eq!(state.temp_recal_at, now, "样本不足应推迟一个周期");
+        // 同周期内不再触发
+        assert!(maybe_recalibrate_temperatures(&mut state, (1.0, None), now + 1000).is_none());
+    }
+
+    #[test]
+    fn recalibration_skips_single_class_samples() {
+        let now = 1_800_000_000_000i64;
+        let mut state = ModelState::default();
+        for i in 0..300 {
+            push_temp_sample(
+                &mut state,
+                sample(now - (300 - i) as i64 * 3600 * 1000, 0.5, 0.5, true),
+            );
+        }
+        assert!(maybe_recalibrate_temperatures(&mut state, (1.0, None), now).is_none());
+    }
+
+    #[test]
+    fn temp_sample_window_is_capped() {
+        let mut state = ModelState::default();
+        for i in 0..(TEMP_SAMPLE_CAP + 50) {
+            push_temp_sample(&mut state, sample(i as i64, 0.5, 0.5, true));
+        }
+        assert_eq!(state.temp_samples.len(), TEMP_SAMPLE_CAP);
+        assert_eq!(state.temp_samples[0].closed_at, 50);
+    }
 }

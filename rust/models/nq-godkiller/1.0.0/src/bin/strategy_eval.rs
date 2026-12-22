@@ -138,7 +138,7 @@ fn main() {
             // 历史 bars 没有逐根盘口；用 1h 振幅的 5% 作为点差代理（cap 12bp），
             // 真实历史 spread_pct 校验见任务清单单独条目，避免代理把流动性过滤全部拦死。
             let spread_proxy = if last_bar.close > 0.0 {
-        ((last_bar.high - last_bar.low) / last_bar.close * 100.0 * 0.05).clamp(0.005, 0.12)
+                ((last_bar.high - last_bar.low) / last_bar.close * 100.0 * 0.05).clamp(0.005, 0.12)
             } else {
                 2.0
             };
@@ -195,7 +195,7 @@ fn main() {
                     regime: regime.into(),
                     btc_return_24h: Some(btc_return),
                     universe_size: 0,
-        median_spread_pct: Some(0.01),
+                    median_spread_pct: Some(0.01),
                 },
                 extras: BTreeMap::new(),
                 footprints: BTreeMap::new(),
