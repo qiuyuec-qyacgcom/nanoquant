@@ -2,26 +2,33 @@
   "protocol": {
     "artifact": "model/nq_godkiller_sor.json",
     "model": "80% old production + 20% current walk-forward probability blend",
-    "confidence_threshold": 0.58,
+    "confidence_threshold": 0.57,
     "fee_pct": 0.12,
     "holdout": "2026-10-01..2026-11-30",
-    "note": "hybrid model; metrics in percent"
+    "note": "hybrid model; lower threshold expands candidates; AI review remains enabled; metrics in percent"
   },
   "best_val": {
-    "trades": 522,
-    "avg_net_pct": 0.36772997112566486,
-    "win_rate_net": 0.5804597701149425,
-    "total_net_pct": 191.95504492759704,
-    "profit_factor": 1.351287559692851
+    "trades": 1051,
+    "avg_net_pct": 0.11637247441270938,
+    "win_rate_net": 0.5575642245480494,
+    "total_net_pct": 122.30747060775757,
+    "profit_factor": 1.1005115212018148
   },
   "holdout_2026": {
-    "trades": 452,
-    "avg_net_pct": 0.8028047666718474,
-    "win_rate_net": 0.6061946902654868,
-    "total_net_pct": 362.86775453567503,
-    "profit_factor": 1.9461828591735488
+    "trades": 719,
+    "avg_net_pct": 0.43140668872997723,
+    "win_rate_net": 0.5632823365785814,
+    "total_net_pct": 310.1814091968536,
+    "profit_factor": 1.451592974074939
   },
   "holdout_2026_q4": {
+    "trades": 719,
+    "avg_net_pct": 0.43140668872997723,
+    "win_rate_net": 0.5632823365785814,
+    "total_net_pct": 310.1814091968536,
+    "profit_factor": 1.451592974074939
+  },
+  "holdout_2026_at_0.58": {
     "trades": 452,
     "avg_net_pct": 0.8028047666718474,
     "win_rate_net": 0.6061946902654868,

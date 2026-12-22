@@ -3,29 +3,44 @@
   "torch": "2.6.0+cu124",
   "protocol": {
     "model": "probability blend: 80% old production 59-dim model + 20% current 59-dim walk-forward model",
-    "threshold": 0.58,
+    "threshold": 0.57,
     "fee_pct": 0.12,
     "feature_count": 59,
     "validation": "2026Q2 (weight selection)",
     "holdout": "2026-10-01..2026-11-30",
-    "selection_metric": "validation average net pct"
+    "selection_metric": "validation average net pct",
+    "ai_review_gate": "kept enabled; lower threshold expands candidates for AI review"
   },
   "secondary_weight": 0.8,
   "primary_temperature": 1.6303796862983297,
   "secondary_temperature": 2.808006210816541,
   "best_val": {
+    "trades": 1051,
+    "avg_net_pct": 0.11637247441270938,
+    "win_rate_net": 0.5575642245480494,
+    "total_net_pct": 122.30747060775757,
+    "profit_factor": 1.1005115212018148
+  },
+  "holdout_2026": {
+    "trades": 719,
+    "avg_net_pct": 0.43140668872997723,
+    "win_rate_net": 0.5632823365785814,
+    "total_net_pct": 310.1814091968536,
+    "profit_factor": 1.451592974074939
+  },
+  "best_val_at_0.58": {
     "trades": 522,
     "avg_net_pct": 0.36772997112566486,
     "win_rate_net": 0.5804597701149425,
     "total_net_pct": 191.95504492759704,
     "profit_factor": 1.351287559692851
   },
-  "holdout_2026": {
+  "holdout_2026_at_0.58": {
     "trades": 452,
     "avg_net_pct": 0.8028047666718474,
     "win_rate_net": 0.6061946902654868,
     "total_net_pct": 362.86775453567503,
     "profit_factor": 1.9461828591735488
   },
-  "note": "Hybrid probability ensemble; metrics in percent."
+  "note": "Hybrid probability ensemble; production threshold lowered to 0.57 to increase candidates; AI review remains in the loop; metrics in percent."
 }

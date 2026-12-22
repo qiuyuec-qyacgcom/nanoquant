@@ -6,18 +6,18 @@
   "threshold": 0.58,
   "fee_pct": 0.12,
   "validation_2026q2": {
-    "trades": 522,
-    "avg_net_pct": 0.36772997112566486,
-    "win_rate_net": 0.5804597701149425,
-    "total_net_pct": 191.95504492759704,
-    "profit_factor": 1.351287559692851
+    "trades": 1051,
+    "avg_net_pct": 0.11637247441270938,
+    "win_rate_net": 0.5575642245480494,
+    "total_net_pct": 122.30747060775757,
+    "profit_factor": 1.1005115212018148
   },
   "holdout_2026q4": {
-    "trades": 452,
-    "avg_net_pct": 0.8028047666718474,
-    "win_rate_net": 0.6061946902654868,
-    "total_net_pct": 362.86775453567503,
-    "profit_factor": 1.9461828591735488
+    "trades": 719,
+    "avg_net_pct": 0.43140668872997723,
+    "win_rate_net": 0.5632823365785814,
+    "total_net_pct": 310.1814091968536,
+    "profit_factor": 1.451592974074939
   },
   "comparison": {
     "old_production_2026q4": {
@@ -29,7 +29,15 @@
       "trades": 2031,
       "avg_net_pct": 0.2207,
       "win_rate_net": 0.5825
+    },
+    "threshold_0.58_holdout_2026q4": {
+      "trades": 452,
+      "avg_net_pct": 0.8028047666718474,
+      "win_rate_net": 0.6061946902654868,
+      "total_net_pct": 362.86775453567503,
+      "profit_factor": 1.9461828591735488
     }
   },
-  "decision": "deployed as the production JSON artifact; 80% old / 20% current selected on validation"
+  "decision": "deployed; threshold lowered from 0.58 to 0.57 to increase candidates while keeping the AI review gate enabled",
+  "production_threshold": 0.57
 }

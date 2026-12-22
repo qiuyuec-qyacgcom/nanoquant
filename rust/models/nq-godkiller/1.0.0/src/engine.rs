@@ -74,6 +74,9 @@ impl EngineConfig {
         if let Some(v) = params["ai_veto_penalty_min_confidence"].as_f64() {
             config.ai_veto_penalty_min_confidence = v.clamp(0.0, 1.0);
         }
+        if let Some(v) = params["neural_min_confidence"].as_f64() {
+            config.neural_min_confidence = v.clamp(0.0, 1.0);
+        }
         config
     }
 }

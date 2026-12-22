@@ -256,6 +256,6 @@ if sig.direction == "flat":
 当前新开仓方向来自 NQ-Godkiller 1.0.0（策略即数据）：
 - 策略：`strategies/*.json` 独立描述指标/DSL 条件、权重、regime、过滤与风险参数；当前 8 条全部启用（BBRSI/XSR/LS/SOR/LQ/NM/OI24/PZ，以 `_index.json` 为准）；LQ/NM/OI24/PZ 于 2026-12-22 经运营确认启用，真实历史数据验证仍待补齐；归档策略保留可回滚。
 - 推理：每轮对全池标的并行评估所有启用策略，按基础权重 × 动态权重投票，输出方向、置信度、贡献者与共识线性缩放值（`consensus_confidence_x50`，仅诊断，非期望边际）；量化粗筛闸门（`min_confidence`/`min_analysis_coverage`）从模型目录 `manifest.json` 的 `parameters` 读取（当前 0.12 / 0.10，可用 `NQ_GODKILLER_MODEL_DIR` 换目录调阈值），不过线的标的本轮方向记为 Flat、不生成 `ReviewPacket`、不进入 AI 复核；过线的候选生成 `ReviewPacket`（含历史同 confidence 分段的实盘胜率参考 `calibration` 及「confidence 不是概率」的语义说明）交项目内 AI Provider 复核，AI 只能否决/同意策略已给方向。
-- 神经覆盖：`model/nq_godkiller_sor.json` 提供 59 维特征的 short 方向覆盖；仅校准置信度 ≥0.58 时生效，long 方向已禁用；缺失特征时 fail-closed。
+- 神经覆盖：`model/nq_godkiller_sor.json` 提供 59 维特征的 short 方向覆盖；生产阈值 0.57，仅校准置信度 ≥0.57 时生效，long 方向已禁用；缺失特征时 fail-closed。
 - 反馈：平仓结果调整策略动态权重与 `neural_scale`；AI 否决仅在候选策略共识置信度不低于 `ai_veto_penalty_min_confidence`（当前 0.18）时扣分，低置信否决只留痕不惩罚；连续亏损暂停神经覆盖 24h；状态文件保存加权统计，模型指纹变化后重置。
 - 故障：模型资产缺失、策略加载失败或特征不足时 `available=false`，引擎 fail-closed 不开新仓（已有仓位由独立风控管理）。
