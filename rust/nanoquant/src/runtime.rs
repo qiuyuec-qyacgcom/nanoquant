@@ -2600,19 +2600,31 @@ impl EngineRuntime {
             .get("timeframe")
             .and_then(Value::as_str)
             .unwrap_or("15m");
-        Self::validate_snapshot(mode, snapshot, interval)?;
+        // 快照校验失败只跳过开仓扫描：管仓/止损/对账必须照常执行，
+        // 否则一个标的的过期 K 线会让所有持仓失去监控。
+        let entries_blocked = match Self::validate_snapshot(mode, snapshot, interval) {
+            Ok(()) => None,
+            Err(error) => {
+                tracing::warn!(%error, "快照校验失败：本轮跳过开仓扫描，管仓与对账照常执行");
+                Some(error)
+            }
+        };
         let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
         let atr_period = crate::param_registry::strategy_int(&strategy_raw, "atr_period")
             .unwrap_or(crate::ai_analysis::ATR_PERIOD);
-        let metrics: std::collections::BTreeMap<_, _> = snapshot
-            .markets
-            .iter()
-            .map(|market| {
-                let metric = crate::providers::candle_metrics(&market.candles, atr_period)
-                    .ok_or_else(|| format!("{} K 线不足或无法计算 ATR/量比", market.symbol))?;
-                Ok::<_, String>((market.symbol.as_str(), metric))
-            })
-            .collect::<Result<_, _>>()?;
+        let metrics: std::collections::BTreeMap<_, _> = if entries_blocked.is_some() {
+            Default::default()
+        } else {
+            snapshot
+                .markets
+                .iter()
+                .map(|market| {
+                    let metric = crate::providers::candle_metrics(&market.candles, atr_period)
+                        .ok_or_else(|| format!("{} K 线不足或无法计算 ATR/量比", market.symbol))?;
+                    Ok::<_, String>((market.symbol.as_str(), metric))
+                })
+                .collect::<Result<_, _>>()?
+        };
         let mut conn = self
             .db
             .conn
@@ -4239,38 +4251,46 @@ impl EngineRuntime {
         // 扫描排序直接使用本轮 NQ-Godkiller 模型输出；模型不可用时 strength=0。
         let model_state = load_model_signal_state(tx, mode)?;
         let model_signals = model_state.as_ref().filter(|state| state.available);
-        let candidates: Vec<_> = Self::map_bounded(&snapshot.markets, concurrency, |market| {
-            let metric = &metrics[market.symbol.as_str()];
-            let recent = &market.candles[market.candles.len() - 20..];
-            let fresh = crate::providers::candles_are_fresh(&market.candles, interval_ms, now_ms)
-                && recent.last().is_some_and(|candle| {
-                    let age = now_ms.saturating_sub(candle.close_time);
-                    age > 0 && age as f64 <= max_age_ms
-                });
-            let gaps = recent
-                .windows(2)
-                .filter(|pair| pair[1].close_time.saturating_sub(pair[0].close_time) != interval_ms)
-                .count();
-            let (strength, preview_side) = model_signals
-                .and_then(|state| {
-                    state.signals.iter().find(|signal| {
-                        signal.symbol == market.symbol && signal.action.is_directional()
+        // 空 metrics = 快照校验失败（上游置空）：本轮不开仓，管仓照常。
+        let candidates: Vec<_> = if metrics.is_empty() {
+            Vec::new()
+        } else {
+            Self::map_bounded(&snapshot.markets, concurrency, |market| {
+                let metric = &metrics[market.symbol.as_str()];
+                let recent = &market.candles[market.candles.len() - 20..];
+                let fresh =
+                    crate::providers::candles_are_fresh(&market.candles, interval_ms, now_ms)
+                        && recent.last().is_some_and(|candle| {
+                            let age = now_ms.saturating_sub(candle.close_time);
+                            age > 0 && age as f64 <= max_age_ms
+                        });
+                let gaps = recent
+                    .windows(2)
+                    .filter(|pair| {
+                        pair[1].close_time.saturating_sub(pair[0].close_time) != interval_ms
                     })
-                })
-                .map(|signal| (signal.score, Some(signal.action.as_str())))
-                .unwrap_or((0.0, None));
-            crate::scan::Candidate {
-                symbol: market.symbol.clone(),
-                data_ok: fresh && gaps <= max_gaps,
-                atr_pct: metric.atr_pct,
-                vol_ratio: metric.vol_ratio,
-                quote_volume: market.quote_volume,
-                spread_pct: market.spread_pct,
-                funding_rate: market.funding_rate,
-                strength,
-                preview_side,
-            }
-        });
+                    .count();
+                let (strength, preview_side) = model_signals
+                    .and_then(|state| {
+                        state.signals.iter().find(|signal| {
+                            signal.symbol == market.symbol && signal.action.is_directional()
+                        })
+                    })
+                    .map(|signal| (signal.score, Some(signal.action.as_str())))
+                    .unwrap_or((0.0, None));
+                crate::scan::Candidate {
+                    symbol: market.symbol.clone(),
+                    data_ok: fresh && gaps <= max_gaps,
+                    atr_pct: metric.atr_pct,
+                    vol_ratio: metric.vol_ratio,
+                    quote_volume: market.quote_volume,
+                    spread_pct: market.spread_pct,
+                    funding_rate: market.funding_rate,
+                    strength,
+                    preview_side,
+                }
+            })
+        };
         let windows: Vec<String> = match engine.get("trading_windows") {
             None => vec!["00:00-24:00".into()],
             Some(value) => {

@@ -497,10 +497,31 @@ async fn main() {
                 None
             }
         },
-        (Some(_), Some(_)) => {
-            tracing::warn!("执行内核未连接，交易引擎不启动");
-            set_runtime_task(database.as_ref(), "exec_unavailable");
-            None
+        // 执行内核只承担签名校验与延迟指标（下单走 provider REST），
+        // 它不可用不应一票否决交易引擎：降级启动，管仓/止损照常运行。
+        (Some(db), Some(ai)) => {
+            tracing::warn!("执行内核未连接，交易引擎降级启动（管仓/止损不受影响）");
+            set_runtime_task(database.as_ref(), "exec_degraded");
+            match runtime::acquire_lock(&data_dir) {
+                Ok(lock) => {
+                    let mut engine = runtime::EngineRuntime::new(db, lock, master_key, events_bus)
+                        .with_reviewer(std::sync::Arc::new(ai_review::EngineAiReviewer::new(
+                            ai,
+                            tokio::runtime::Handle::try_current().ok(),
+                        )))
+                        .with_review_cache(review_cache.clone())
+                        .with_cycle(cycle_signal, cycle_busy, runtime_active);
+                    if let Some(client) = core_client.clone() {
+                        engine = engine.with_exec_client(client);
+                    }
+                    Some(tokio::spawn(engine.run(stop_rx)))
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "无法获取引擎锁，仅启动 HTTP 服务");
+                    set_runtime_task(database.as_ref(), "lock_failed");
+                    None
+                }
+            }
         }
         _ => {
             set_runtime_task(database.as_ref(), "no_runtime");
