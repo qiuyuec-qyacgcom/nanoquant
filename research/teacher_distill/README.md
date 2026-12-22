@@ -123,6 +123,15 @@ v0.4：新增 Binance 合约带单公开历史，生产模型已替换为新 59 
 - 2025Q4 生产门 76% 胜率（404 笔）属极端有利 regime，与高覆盖工作点不可直接比较。
 - 详见 `meta_2025_validation.json`（脚本 `D:/nanoquant-training/meta_2025_validation.py`）。
 
+## 2026-12-22 第六轮：部署精确口径复检——温度重校准是真实杠杆，meta 无增量（修正第四轮）
+
+用生产制品的真实温度（secondary 2.808，旧模型自己时代拟合）复检全部结论，发现第四轮的 66% 提升是**温度伪影**：
+
+- **真实发现 1（可部署）**：secondary 温度陈旧是生产门的最大拖累。2026Q4 真实生产权重门：陈旧温度 180 笔/62.2%/总 +9,325bps；secondary 温度用 2026Q2 重校准后 **677 笔/58.0%/总 +26,135bps（2.8 倍）**，OOS 有效（Q2 拟合→Q4 测试）。2025Q4 重校准中性（不伤害）——陈旧只在跨年后显现。**部署动作：专家温度每季度重校准（最近一季度数据、logit 上 LBFGS 拟合），零新模型依赖。**
+- **修正 2**：meta 门在温度重校准后无增量（+21.6k vs 重校准生产门 +26.1k，0.83x）。第四轮"+74.4k/1.66x"依赖实验内重拟合的 secondary 温度（3.228 vs 制品 2.808），meta 训练数据随该选择剧烈变化——结果不稳健。**LightGBM meta 线关闭。**
+- **修正 3**：蒸馏 MLP 对实际结果 AUC 0.494（无排序能力）——教师本身在部署口径下无排序能力，蒸馏无从挽救。
+- 详见 `temp_recalibration_finding.json`（脚本 `D:/nanoquant-training/revalidate_meta_deployment.py`、`distill_meta_2026q4.py`）。
+
 ## 文件
 
 - `teacher_aligned.npz`：对齐后的 59 维教师数据（含 OKX/Hyperliquid/Binance）。
