@@ -1,12 +1,13 @@
 {
-  "rows": 3208,
-  "symbols": 116,
-  "traders": 71,
+  "rows": 3349,
+  "symbols": 122,
+  "traders": 75,
   "sources": {
     "okx": 2292,
-    "hyperliquid": 916
+    "hyperliquid": 916,
+    "binance": 141
   },
-  "skipped": 1894,
+  "skipped": 2053,
   "features": [
     "1h_ret1",
     "1h_ret2",
@@ -69,5 +70,5 @@
     "funding_rate"
   ],
   "time_min": 1735699811553,
-  "time_max": 1796104782227
+  "time_max": 1796104787174
 }
