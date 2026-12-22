@@ -53,6 +53,12 @@ pub struct NeuralModel {
     /// Temperature scaling fitted on the validation split (1.0 = uncalibrated).
     #[serde(default = "default_temperature")]
     temperature: f64,
+    /// Optional second 59-feature model. The two probability vectors are
+    /// blended with `secondary_weight` (0 = primary only, 1 = secondary only).
+    #[serde(default)]
+    secondary: Option<Box<NeuralModel>>,
+    #[serde(default)]
+    secondary_weight: Option<f64>,
     layers: Vec<Layer>,
 }
 
@@ -99,6 +105,12 @@ impl NeuralModel {
             for value in layer.norm_weight.iter().chain(layer.norm_bias.iter()) {
                 hasher.update(value.to_le_bytes());
             }
+        }
+        if let Some(secondary) = &self.secondary {
+            hasher.update(secondary.fingerprint().as_bytes());
+        }
+        if let Some(weight) = self.secondary_weight {
+            hasher.update(weight.to_le_bytes());
         }
         hasher
             .finalize()
@@ -160,6 +172,30 @@ impl NeuralModel {
             return Err(Error::Validation(
                 "neural temperature must be positive".into(),
             ));
+        }
+        if let Some(secondary) = &self.secondary {
+            if secondary.secondary.is_some() {
+                return Err(Error::Validation(
+                    "neural ensemble only supports one secondary model".into(),
+                ));
+            }
+            if secondary.features != self.features
+                || secondary.mean != self.mean
+                || secondary.std != self.std
+                || secondary.labels != self.labels
+            {
+                return Err(Error::Validation(
+                    "neural ensemble input/output schema mismatch".into(),
+                ));
+            }
+            secondary.validate()?;
+        }
+        if let Some(weight) = self.secondary_weight {
+            if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+                return Err(Error::Validation(
+                    "neural secondary weight must be in [0, 1]".into(),
+                ));
+            }
         }
         if let Some(filter) = &self.filter {
             let thresholds = [filter.rsi_min, filter.ret8_min, filter.ema_gap_min];
@@ -259,6 +295,27 @@ impl NeuralModel {
     }
 
     pub fn forward_raw(&self, raw: &[f64]) -> Result<Vec<f64>> {
+        let primary = self.forward_primary(raw)?;
+        let Some(secondary) = &self.secondary else {
+            return Ok(primary);
+        };
+        let other = secondary.forward_primary(raw)?;
+        let weight = self.secondary_weight.unwrap_or(0.8);
+        let mut blended = vec![0.0; primary.len()];
+        let mut sum = 0.0;
+        for (i, (a, b)) in primary.iter().zip(&other).enumerate() {
+            blended[i] = (1.0 - weight) * a + weight * b;
+            sum += blended[i];
+        }
+        if sum > 0.0 {
+            for value in &mut blended {
+                *value /= sum;
+            }
+        }
+        Ok(blended)
+    }
+
+    fn forward_primary(&self, raw: &[f64]) -> Result<Vec<f64>> {
         if raw.len() != FEATURE_COUNT {
             return Err(Error::Validation(format!(
                 "neural input length {} != {FEATURE_COUNT}",

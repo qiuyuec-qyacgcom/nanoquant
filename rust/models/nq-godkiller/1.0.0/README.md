@@ -240,7 +240,7 @@ batch.validate(round_result.as_of, "nq-godkiller-1.0.0")?;
 - fail-closed：特征不足 40 根、`quote_volume <= 0`（不再用 `0.5` 近似）、RSI 无下跌样本、价格区间为 0、模型文件缺失或结构异常时，该标的本轮不给神经方向，也不会生成神经覆盖后的开仓意图。
 - 宿主数据链路：`nanoquant` 从 REST/WS K 线解析逐根 `quote_volume` 与 `taker_buy_quote_volume`，并直接传入 `market_context.basis_pct` / `premium_pct`（百分比）。
 - 入场过滤：artifact 的 `filter`（`1h_rsi_min=55`、`1h_ret8_min=0.025`、`1h_ema_gap_min=0.01`）在 `predict` 中强制校验，模型只在训练时的 SOR 过滤分布内给出方向。
-- 校准与阈值（走步训练：2023–2025 + 2026Q1 + 2026Q3；2026Q2 用于早停与温度校准；2026-10/11 为从未参与选择/校准的 holdout，4h 前瞻，0.12% 双边费用）：`temperature=1.630`；2026Q2 验证 short ≥0.58 精度 58.2%、扣费后平均净收益 +0.24%；2026Q4 holdout short ≥0.58 精度 58.2%、扣费后平均净收益 +0.22%、profit factor 1.18、2,031 笔；`long` 方向仍禁用。默认 `EngineConfig.neural_min_confidence=0.58`、`neural_allowed_directions=["short"]`；完整报告见 `reports/neural_validation.json`。当前主模型在旧生产模型上使用近期数据走步微调。
+- 校准与阈值（当前生产 JSON 为概率混合：80% 旧生产 59 维模型 + 20% 走步微调 59 维模型；2026Q2 选择混合权重，2026-10/11 为 holdout；0.12% 双边费用）：2026Q2 验证 short ≥0.58 精度 58.0%、扣费后平均净收益 +0.37%（522 笔）；2026Q4 holdout short ≥0.58 精度 60.6%、扣费后平均净收益 +0.80%、profit factor 1.95、452 笔；`long` 方向仍禁用。默认 `EngineConfig.neural_min_confidence=0.58`、`neural_allowed_directions=["short"]`；完整报告见 `reports/neural_validation.json`。`model/nq_godkiller_sor.json` 内嵌旧模型作为 `secondary`（权重 0.8），`nq_godkiller_sor.pt` 保存当前走步微调主模型权重。
 
 ## 反馈学习与再训练闭环
 
