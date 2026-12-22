@@ -60,6 +60,14 @@ v0.4：新增 Binance 合约带单公开历史，生产模型已替换为新 59 
 - LOB/order flow：现有 5 分钟 LOB 方向模型平均准确率约 52.8%，meta 模型 top25 胜率约 51.5%，边际过弱，未部署。
 - K 线形态 16 维特征：75 维模型 2026Q2 为 +0.1004%，2026Q4 为 +0.0587%，低于当前生产，未部署。
 - 新数据源包括 [Binance USDT archive](https://huggingface.co/datasets/ismatsamadov/binance-usdt-archive)、[USDT-M perpetual futures](https://huggingface.co/datasets/linxy/USDT-M_Perpetual_Futures)、[LOB sample](https://zenodo.org/records/23287171) 和 [CandleFeed](https://pypi.org/project/candlefeed/0.3.5/)。
+
+## 2026-12-22 SDK 字段回填（top 30 验证）
+
+- 已下载 top 30 币种 2026 年 1–11 月的 `bookDepth` 9,980 个文件，以及 2026Q4 的 daily metrics 1,830 个和 1m K 线 60 个文件。
+- 构建 23,008 行、71 维的增强数据集：59 维基础特征 + 8 个 OI/多空/主动成交特征 + `book_imb` + `taker_delta_1h` + `cvd_4h_usd` + `cvd_4h_ratio`。
+- 训练切分：2026Q1 + 2026Q3 训练，2026Q2 验证，2026Q4 测试。
+- 59 维基线 2026Q4 为 5 笔、平均 +0.5021%；71 维增强模型为 41 笔、平均 +0.5571%、净胜率 65.9%、profit factor 2.00。交易数仍然太少，不能替代生产。
+- 结论：字段回填和特征管线已跑通，但需要扩展到全币种再决定是否部署。
 - 教师方向过滤（高胜率模式候选）在 2026-10/11 干净窗口：
 
 | 教师阈值 | 交易数 | 平均净收益 % | 总净收益 % | 方向命中率 |
