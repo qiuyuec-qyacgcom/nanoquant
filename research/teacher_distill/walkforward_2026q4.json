@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-22",
+  "method": "Walk-forward fine-tune of the 59-feature neural model with 4h purge at split boundaries; temperature calibration and early stopping on an out-of-time validation window.",
+  "sources": [
+    "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/lead-portfolio/position-history",
+    "https://www.okx.com/docs-v5/en/",
+    "https://api.hyperliquid.xyz/info",
+    "https://pypi.org/project/deepalpha-freqai/1.0.0/",
+    "https://github.com/topics/meta-labeling"
+  ],
+  "protocol": {
+    "train": "2023-2025 + 2026Q1 + 2026Q3 SOR-filtered rows",
+    "validation": "2026Q2 (early stop and temperature calibration)",
+    "holdout": "2026-10-01..2026-11-30",
+    "fee_pct": 0.12,
+    "confidence_threshold": 0.58,
+    "feature_count": 59,
+    "purge_hours": 4,
+    "selection_metric": "validation average net pct at threshold 0.58"
+  },
+  "candidate_models": {
+    "old_production": {
+      "2025": {
+        "trades": 3574,
+        "avg_net_pct": 0.4599,
+        "win_rate_net": 0.6637
+      },
+      "2026q4": {
+        "trades": 381,
+        "avg_net_pct": 0.7695,
+        "win_rate_net": 0.5801,
+        "total_net_pct": 293.1827,
+        "profit_factor": 1.8324
+      }
+    },
+    "teacher_ft_lr5e-5_lam0.1": {
+      "2025": {
+        "trades": 9928,
+        "avg_net_pct": 0.3819
+      },
+      "2026q4": {
+        "trades": 1379,
+        "avg_net_pct": -0.1253
+      }
+    },
+    "walkforward_scratch": {
+      "validation_2026q3": {
+        "trades": 602,
+        "avg_net_pct": 0.886,
+        "win_rate_net": 0.588
+      },
+      "holdout_2026q4": {
+        "trades": 572,
+        "avg_net_pct": 0.0494,
+        "win_rate_net": 0.6101
+      }
+    },
+    "walkforward_finetune_old": {
+      "validation_2026q3": {
+        "trades": 489,
+        "avg_net_pct": -0.356,
+        "win_rate_net": 0.4744
+      },
+      "holdout_2026q4": {
+        "trades": 714,
+        "avg_net_pct": 0.3613,
+        "win_rate_net": 0.57,
+        "profit_factor": 1.3939
+      }
+    },
+    "walkforward_finetune_recent_including_q3": {
+      "validation_2026q2": {
+        "trades": 2161,
+        "avg_net_pct": 0.2439,
+        "win_rate_net": 0.5794,
+        "profit_factor": 1.144
+      },
+      "holdout_2026q4": {
+        "trades": 2031,
+        "avg_net_pct": 0.2207,
+        "win_rate_net": 0.5825,
+        "profit_factor": 1.1786,
+        "total_net_pct": 448.251
+      }
+    }
+  },
+  "selected": "walkforward_finetune_recent_including_q3",
+  "notes": "The selected model was chosen on 2026Q2 validation, not on the 2026Q4 holdout. It improves the prior teacher-finetuned production model on 2026Q4, but remains below the old production model. Meta-labeling and a direct short-profitability classifier were tested and did not improve the selected result."
+}

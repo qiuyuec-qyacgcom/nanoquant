@@ -1,37 +1,43 @@
 {
   "protocol": {
     "artifact": "model/nq_godkiller_sor.json",
-    "model_train": "2023-01-01..2024-12-31 SOR-filtered",
-    "early_stop_and_calibration": "2025-01-01..2025-12-31",
-    "holdout": "2026-01-01..2026-11-30",
+    "model_train": "2023-2025 + 2026Q1 + 2026Q3",
+    "early_stop_and_calibration": "2026Q2",
+    "holdout": "2026-10-01..2026-11-30",
     "confidence_threshold": 0.58,
     "fee_pct": 0.12,
-    "note": "current production uses ft_lr5e-5_lam0.1; metrics in percent"
+    "note": "walk-forward fine-tune; 4h purge; metrics in percent"
   },
   "best_val": {
-    "trades": 9928,
-    "precision": 0.6296333601933924,
-    "avg_net_pct": 0.3818715119092912,
-    "profit_factor": 1.4440824878160203,
-    "total_net_pct": 3791.220370235443,
-    "coverage": 0.018271361371014642
+    "trades": 2161,
+    "accuracy": 0.5816751503933364,
+    "win_rate_net": 0.5793614067561315,
+    "avg_gross_pct": 0.36387494052796937,
+    "avg_net_pct": 0.24387494052796935,
+    "profit_factor": 1.1440099510041746,
+    "total_net_pct": 527.0137464809418,
+    "coverage": 0.003977076140487776
   },
   "holdout_2026": {
-    "trades": 6870,
-    "precision": 0.5541484716157206,
-    "avg_net_pct": -0.0026380934833265634,
-    "profit_factor": 0.9979914976262412,
-    "total_net_pct": -18.123702230453492,
-    "coverage": 0.012643458160643694
+    "trades": 2031,
+    "accuracy": 0.5878877400295421,
+    "win_rate_net": 0.5824716888232397,
+    "avg_gross_pct": 0.34070456169556657,
+    "avg_net_pct": 0.22070456169556657,
+    "profit_factor": 1.178603038816327,
+    "total_net_pct": 448.2509648036957,
+    "coverage": 0.0037378258405047077
   },
   "holdout_2026_q4": {
-    "trades": 1379,
-    "precision": 0.5308194343727338,
-    "avg_net_pct": -0.12528165640218955,
-    "profit_factor": 0.910309575230367,
-    "total_net_pct": -172.7634041786194,
-    "coverage": 0.0025378935667434723
+    "trades": 2031,
+    "accuracy": 0.5878877400295421,
+    "win_rate_net": 0.5824716888232397,
+    "avg_gross_pct": 0.34070456169556657,
+    "avg_net_pct": 0.22070456169556657,
+    "profit_factor": 1.178603038816327,
+    "total_net_pct": 448.2509648036957,
+    "coverage": 0.0037378258405047077
   },
-  "temperature": 2.231533462072427,
-  "note": "Production artifact uses 59-dim main model trained with teacher auxiliary loss."
+  "temperature": 1.6303796862983297,
+  "note": "Current production artifact: 59-dim model fine-tuned from old production on recent data."
 }
