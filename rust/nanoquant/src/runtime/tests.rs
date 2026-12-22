@@ -65,9 +65,9 @@ fn build_godkiller_frame_uses_1h_4h_and_regime() {
     let bar = &frame.symbols[0].candles_1h[0];
     assert_eq!(bar.quote_volume, bar.close * bar.volume);
     assert!((bar.taker_buy_quote_volume / bar.quote_volume - 0.55).abs() < 1e-9);
-        // basis_pct=0.05% 直接作为模型特征。
-        assert!((frame.symbols[0].basis_pct.unwrap() - 0.05).abs() < 1e-9);
-        assert!((frame.symbols[0].premium_pct.unwrap() - 0.05).abs() < 1e-9);
+    // basis_pct=0.05% 直接作为模型特征。
+    assert!((frame.symbols[0].basis_pct.unwrap() - 0.05).abs() < 1e-9);
+    assert!((frame.symbols[0].premium_pct.unwrap() - 0.05).abs() < 1e-9);
     assert_eq!(frame.market.regime, "trend_up");
     assert!(frame.as_of > 0);
     frame.validate().expect("valid frame");

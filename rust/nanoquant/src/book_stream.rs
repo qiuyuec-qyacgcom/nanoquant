@@ -465,7 +465,7 @@ pub fn resolve_for_symbol(
 fn spread_pct(bid: f64, ask: f64) -> f64 {
     let mid = (bid + ask) / 2.0;
     if mid > 0.0 {
-    ((ask - bid) / mid * 100.0).max(0.0)
+        ((ask - bid) / mid * 100.0).max(0.0)
     } else {
         0.0
     }

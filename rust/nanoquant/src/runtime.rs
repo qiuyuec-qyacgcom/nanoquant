@@ -8373,9 +8373,7 @@ impl EngineRuntime {
                 // `basis_pct` 是百分比（mark/index - 1）。
                 // 币安 premiumIndex 的定义就是 (mark - index) / index，因此 basis_pct 与
                 // premium_pct 取自同一实时基差，缺失时留 None 由模型按训练口径填 0。
-                let basis_pct = context
-                    .basis_pct
-                    .filter(|value| value.is_finite());
+                let basis_pct = context.basis_pct.filter(|value| value.is_finite());
                 nanoquant_model_sdk::SymbolFeatures {
                     symbol: market.symbol.clone(),
                     candles_1h: h1,

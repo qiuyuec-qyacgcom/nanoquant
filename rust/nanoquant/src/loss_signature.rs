@@ -15,12 +15,12 @@ pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
 /// 共识强度线性缩放值（confidence×50）在特征袋里的键名。
 ///
-/// 历史键名 consensus_confidence_x50 会被误读成「期望边际」——它其实只是共识占比的
+/// 历史键名 expected_edge_bps 会被误读成「期望边际」——它其实只是共识占比的
 /// 读数刻度，不含手续费/滑点/波动。统一改用这个中性键名，并保留旧键的读取别名，
 /// 让历史特征与历史库条目继续可用。
 pub(crate) const CONSENSUS_FEATURE_KEY: &str = "consensus_confidence_x50";
 /// 伪边际历史键名：读取时映射到新键名，不再参与新写入。
-const LEGACY_PSEUDO_EDGE_KEY: &str = "consensus_confidence_x50";
+const LEGACY_PSEUDO_EDGE_KEY: &str = "expected_edge_bps";
 
 /// 判据只有两种比较方向；具体特征键、阈值完全由库数据决定。
 pub(crate) const OPERATOR_GT: &str = "gt";
@@ -382,7 +382,7 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     cleanup_invalid_candidates_v2(conn)
 }
 
-/// v4：把伪边际特征键 consensus_confidence_x50 迁移为 consensus_confidence_x50。
+/// v4：把伪边际特征键 expected_edge_bps 迁移为 consensus_confidence_x50。
 ///
 /// 数值口径完全不变（仍是 confidence×50），只是不再以「期望边际」命名：
 /// - 库条目与候选的 rule_kind 改键，判据方向、阈值、名称与分类一律不动，
@@ -418,9 +418,9 @@ fn migrate_pseudo_edge_key_v4(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// S2（consensus_confidence_x50）整条种子永久移除。
+/// S2（expected_edge_bps）整条种子永久移除。
 ///
-/// 它建立在一个已经失效的前提上：consensus_confidence_x50 曾被当作「期望边际」，
+/// 它建立在一个已经失效的前提上：expected_edge_bps 曾被当作「期望边际」，
 /// 实际只是共识占比的读数刻度。当前模型 consensus≤1.0，缩放值上界 50，
 /// 而 S2 的阈值是 56（小于即命中）——一旦启用会命中**所有**候选。
 /// S2 从未以 active 状态上线（种子一律 pending/禁用），因此移除它不改变

@@ -189,28 +189,28 @@ mod tests {
             let symbol = format!("OK{index}USDT");
             contracts.push(contract(&symbol, "TRADING", 365));
             tickers.insert(symbol.clone(), 100_000_000.0);
-            books.insert(symbol.clone(), 1.5);
+            books.insert(symbol.clone(), 0.015);
             depths.insert(symbol, Some(1_000_000.0));
         }
         for index in 0..10 {
             let symbol = format!("NEW{index}USDT");
             contracts.push(contract(&symbol, "TRADING", 10));
             tickers.insert(symbol.clone(), 100_000_000.0);
-            books.insert(symbol.clone(), 1.5);
+            books.insert(symbol.clone(), 0.015);
             depths.insert(symbol, Some(1_000_000.0));
         }
         for index in 0..10 {
             let symbol = format!("THIN{index}USDT");
             contracts.push(contract(&symbol, "TRADING", 365));
             tickers.insert(symbol.clone(), 100_000.0);
-            books.insert(symbol.clone(), 1.5);
+            books.insert(symbol.clone(), 0.015);
             depths.insert(symbol, Some(1_000_000.0));
         }
         for index in 0..5 {
             let symbol = format!("BREAK{index}USDT");
             contracts.push(contract(&symbol, "SETTLING", 365));
             tickers.insert(symbol.clone(), 100_000_000.0);
-            books.insert(symbol.clone(), 1.5);
+            books.insert(symbol.clone(), 0.015);
             depths.insert(symbol, Some(1_000_000.0));
         }
         for index in 0..5 {

@@ -309,11 +309,11 @@ fn override_by_code_can_only_loosen_or_disable() {
     );
     let spread = signature("S5", "spread_pct", OPERATOR_LT, 0.0636);
     config = LossSignatureOverride::from_strategy(&json!({
-        "loss_signature": {"overrides": {"S5": 5.0}}
+        "loss_signature": {"overrides": {"S5": 0.05}}
     }));
     assert_eq!(
         config.effective_threshold(&spread),
-        Some(5.0),
+        Some(0.05),
         "lt 阈值降低属于放宽，应允许"
     );
     config = LossSignatureOverride::from_strategy(&json!({
@@ -755,7 +755,7 @@ fn pseudo_edge_feature_key_is_migrated_and_blacklisted() {
         .unwrap();
     assert_eq!(candidate_key, CONSENSUS_FEATURE_KEY);
     // 旧键不再允许作为入场判据进入候选；中性键名允许。
-    assert!(!entry_feature_allowed("consensus_confidence_x50"));
+    assert!(!entry_feature_allowed("expected_edge_bps"));
     assert!(entry_feature_allowed("consensus_confidence_x50"));
 }
 
@@ -767,7 +767,7 @@ fn legacy_pseudo_edge_key_in_features_reads_as_consensus_key() {
     let values = parse_entry_features(&features);
     assert_eq!(values.get(CONSENSUS_FEATURE_KEY), Some(&15.4));
     assert!(
-        !values.contains_key("consensus_confidence_x50"),
+        !values.contains_key("expected_edge_bps"),
         "特征袋不得再暴露伪边际键名"
     );
 }

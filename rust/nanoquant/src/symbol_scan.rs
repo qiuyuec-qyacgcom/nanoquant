@@ -1350,7 +1350,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 let Some(symbol) = queue.next() else { break };
                 let provider = provider.clone();
                 tasks.spawn(async move {
-        let depth = provider.depth_usd(&symbol, 1.0).await.ok();
+                    let depth = provider.depth_usd(&symbol, 1.0).await.ok();
                     (symbol, depth)
                 });
             }

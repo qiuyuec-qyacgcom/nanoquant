@@ -504,11 +504,11 @@ mod tests {
         assert_eq!(imbalance_bucket(0.0, 1.0), 0);
         assert_eq!(imbalance_bucket(f64::NAN, 1.0), 0);
 
-        assert_eq!(spread_bucket(1.9), 0);
-        assert_eq!(spread_bucket(2.0), 1);
-        assert_eq!(spread_bucket(4.9), 1);
-        assert_eq!(spread_bucket(5.0), 2);
-        assert_eq!(spread_bucket(10.0), 3);
+        assert_eq!(spread_bucket(0.019), 0);
+        assert_eq!(spread_bucket(0.02), 1);
+        assert_eq!(spread_bucket(0.049), 1);
+        assert_eq!(spread_bucket(0.05), 2);
+        assert_eq!(spread_bucket(0.10), 3);
         assert_eq!(spread_bucket(-1.0), 0);
 
         assert_eq!(vol_bucket(0.4), 0);

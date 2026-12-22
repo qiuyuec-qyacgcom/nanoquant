@@ -73,7 +73,7 @@ pub struct AuditSignal {
     pub p_up: f64,
     pub p_down: f64,
     pub p_flat: f64,
-/// 预期收益（比例）。
+    /// 预期收益（比例）。
     pub expected_return: f64,
     /// 收益分位（比例）。
     pub return_q10: f64,

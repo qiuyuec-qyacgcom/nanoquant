@@ -427,7 +427,7 @@ fn eligible_tickers_filters_untradable_suspended_and_thin() {
     let suspended: HashSet<String> = ["NVDAUSDT"].into_iter().map(String::from).collect();
     let books: HashMap<String, f64> = ["NVDAUSDT", "AAAUSDT", "THINUSDT"]
         .into_iter()
-        .map(|symbol| (symbol.to_string(), 2.0))
+        .map(|symbol| (symbol.to_string(), 0.02))
         .collect();
     let empty = HashSet::new();
     let rules = Eligibility {
@@ -540,7 +540,7 @@ fn load_config_clamps_and_follows_mode() {
 fn load_config_reads_gate_keys() {
     let db = memory_db(&[(
         "strategy",
-            json!({"spread_pct_max": 0.06, "max_spread_pct": 0.02, "atr_pct_min": 1.0}),
+        json!({"spread_pct_max": 0.06, "max_spread_pct": 0.02, "atr_pct_min": 1.0}),
     )]);
     let gates = load_config(&db).unwrap().gates;
     assert_eq!(gates.spread_pct_max, 0.02);
@@ -697,7 +697,7 @@ fn plan_with_listing_never_adds_new_listing_candidate() {
 }
 
 fn gates() -> ScanGates {
-    crate::test_support::scan_gates(0.05, 4.0, 0.8, 3_000_000.0, 8.0, 0.0)
+    crate::test_support::scan_gates(0.05, 4.0, 0.8, 3_000_000.0, 0.08, 0.0)
 }
 
 fn speed_with(score: f64, median: f64) -> crate::symbol_speed::TpSpeed {

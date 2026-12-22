@@ -319,27 +319,33 @@ pub(crate) fn ensure_exit_model(conn: &Connection) -> Result<(), String> {
 /// 旧库的 bps 列统一迁移为百分比列；存在旧列时换算并改名，避免混用单位。
 fn migrate_bps_columns(conn: &Connection) -> Result<(), String> {
     const COLUMNS: &[(&str, &str, &str, bool)] = &[
-        ("positions", "entry_slippage_bps", "entry_slippage_pct", true),
+        (
+            "positions",
+            "entry_slippage_bps",
+            "entry_slippage_pct",
+            true,
+        ),
         ("trades", "slippage_bps", "slippage_pct", true),
         ("trades", "friction_bps", "friction_pct", true),
         ("trades", "venue_sl_gap_bps", "venue_sl_gap_pct", true),
         ("market_metrics", "spread_bps", "spread_pct", true),
-        ("exit_model_decisions", "expected_return_bps", "expected_return_pct", false),
+        (
+            "exit_model_decisions",
+            "expected_return_bps",
+            "expected_return_pct",
+            false,
+        ),
     ];
     for (table, old, new, scale) in COLUMNS {
         if !table_exists(conn, table)? || !column_exists(conn, table, old)? {
             continue;
         }
         if !column_exists(conn, table, new)? {
-            conn.execute_batch(&format!(
-                "ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
-            ))
-            .map_err(|e| format!("迁移列 {table}.{old} 失败: {e}"))?;
+            conn.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"))
+                .map_err(|e| format!("迁移列 {table}.{old} 失败: {e}"))?;
             if *scale {
-                conn.execute_batch(&format!(
-                    "UPDATE {table} SET {new} = {new} / 100.0"
-                ))
-                .map_err(|e| format!("换算列 {table}.{new} 失败: {e}"))?;
+                conn.execute_batch(&format!("UPDATE {table} SET {new} = {new} / 100.0"))
+                    .map_err(|e| format!("换算列 {table}.{new} 失败: {e}"))?;
             }
         } else {
             if *scale {
@@ -367,7 +373,9 @@ fn migrate_settings_bps(conn: &Connection) -> Result<(), String> {
             .prepare("SELECT key, value FROM app_settings")
             .map_err(|e| format!("读取 app_settings 失败: {e}"))?;
         let mapped = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("读取 app_settings 失败: {e}"))?;
         mapped
             .collect::<Result<Vec<_>, _>>()

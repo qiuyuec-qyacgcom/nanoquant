@@ -1786,7 +1786,7 @@ pub fn parse_book_tops(value: &Value) -> Result<Vec<BookTop>, ProviderError> {
             continue;
         }
         let mid = (bid + ask) / 2.0;
-    let spread_pct = (ask - bid) / mid * 100.0;
+        let spread_pct = (ask - bid) / mid * 100.0;
         tops.push(BookTop {
             symbol: symbol.to_string(),
             bid,

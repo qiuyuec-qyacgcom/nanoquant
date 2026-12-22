@@ -80,7 +80,10 @@ impl ExitRegistry {
             ));
         }
         let schema_path = dir.join("feature_schema.json");
-        let schema_hash = sha256_file(&schema_path)?;
+        // manifest 哈希按 LF 规范文本计算：部署副本的换行差异（CRLF/LF）不影响校验。
+        let schema_text = std::fs::read_to_string(&schema_path)
+            .map_err(|error| format!("读取 feature_schema 失败: {error}"))?;
+        let schema_hash = sha256_bytes(schema_text.replace("\r\n", "\n").as_bytes());
         if schema_hash != manifest.feature_schema_hash {
             return Err(format!(
                 "feature_schema_hash 不一致: manifest {} / file {schema_hash}",

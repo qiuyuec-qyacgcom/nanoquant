@@ -71,10 +71,7 @@ pub fn risk_gate(c: &Candidate, g: &ScanGates) -> String {
         return "24h 成交额偏低".to_string();
     }
     if c.spread_pct > g.spread_pct_max {
-        return format!(
-            "盘口点差过大 {:.4}% > {}%",
-            c.spread_pct, g.spread_pct_max
-        );
+        return format!("盘口点差过大 {:.4}% > {}%", c.spread_pct, g.spread_pct_max);
     }
     String::new()
 }
@@ -99,7 +96,7 @@ mod tests {
     use super::*;
 
     fn gates() -> ScanGates {
-        crate::test_support::scan_gates(0.3, 5.0, 0.8, 3e6, 8.0, 5.0)
+        crate::test_support::scan_gates(0.3, 5.0, 0.8, 3e6, 0.08, 0.05)
     }
 
     fn candidate(symbol: &str, atr: f64, vol: f64, quote: f64, strength: f64) -> Candidate {

@@ -32,7 +32,7 @@ impl Default for UniversePolicy {
         Self {
             min_listing_days: DEFAULT_MIN_LISTING_DAYS,
             min_quote_volume_24h: DEFAULT_MIN_QUOTE_VOLUME_24H,
-    max_spread_pct: DEFAULT_MAX_SPREAD_PCT,
+            max_spread_pct: DEFAULT_MAX_SPREAD_PCT,
             min_depth_usd: DEFAULT_MIN_DEPTH_USD,
         }
     }
