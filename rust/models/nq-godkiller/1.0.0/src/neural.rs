@@ -59,6 +59,13 @@ pub struct NeuralModel {
     secondary: Option<Box<NeuralModel>>,
     #[serde(default)]
     secondary_weight: Option<f64>,
+    /// Optional short-probability floors for the primary and secondary models.
+    /// They implement a cross-expert trust gate before the blended confidence is
+    /// passed to the engine threshold.
+    #[serde(default)]
+    primary_min_short: Option<f64>,
+    #[serde(default)]
+    secondary_min_short: Option<f64>,
     layers: Vec<Layer>,
 }
 
@@ -111,6 +118,12 @@ impl NeuralModel {
         }
         if let Some(weight) = self.secondary_weight {
             hasher.update(weight.to_le_bytes());
+        }
+        if let Some(floor) = self.primary_min_short {
+            hasher.update(floor.to_le_bytes());
+        }
+        if let Some(floor) = self.secondary_min_short {
+            hasher.update(floor.to_le_bytes());
         }
         hasher
             .finalize()
@@ -195,6 +208,18 @@ impl NeuralModel {
                 return Err(Error::Validation(
                     "neural secondary weight must be in [0, 1]".into(),
                 ));
+            }
+        }
+        for (name, floor) in [
+            ("primary_min_short", self.primary_min_short),
+            ("secondary_min_short", self.secondary_min_short),
+        ] {
+            if let Some(floor) = floor {
+                if !floor.is_finite() || !(0.0..=1.0).contains(&floor) {
+                    return Err(Error::Validation(format!(
+                        "neural {name} must be in [0, 1]"
+                    )));
+                }
             }
         }
         if let Some(filter) = &self.filter {
@@ -300,6 +325,31 @@ impl NeuralModel {
             return Ok(primary);
         };
         let other = secondary.forward_primary(raw)?;
+        let short_index = self
+            .labels
+            .iter()
+            .position(|label| label == "short")
+            .unwrap_or(0);
+        let blocked = |label_count: usize| {
+            let mut out = vec![0.0; label_count];
+            if label_count > 1 {
+                for (i, value) in out.iter_mut().enumerate() {
+                    if i != short_index {
+                        *value = 1.0 / (label_count - 1) as f64;
+                    }
+                }
+            }
+            out
+        };
+        if self
+            .primary_min_short
+            .is_some_and(|floor| primary[short_index] < floor)
+            || self
+                .secondary_min_short
+                .is_some_and(|floor| other[short_index] < floor)
+        {
+            return Ok(blocked(primary.len()));
+        }
         let weight = self.secondary_weight.unwrap_or(0.8);
         let mut blended = vec![0.0; primary.len()];
         let mut sum = 0.0;

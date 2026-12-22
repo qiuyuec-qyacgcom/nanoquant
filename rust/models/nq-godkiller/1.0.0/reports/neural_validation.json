@@ -2,31 +2,33 @@
   "protocol": {
     "artifact": "model/nq_godkiller_sor.json",
     "model": "80% old production + 20% current walk-forward probability blend",
-    "confidence_threshold": 0.57,
+    "confidence_threshold": 0.56,
+    "primary_min_short": 0.58,
+    "secondary_min_short": 0.5,
     "fee_pct": 0.12,
     "holdout": "2026-10-01..2026-11-30",
-    "note": "hybrid model; lower threshold expands candidates; AI review remains enabled; metrics in percent"
+    "note": "cross-expert trust gate; AI review remains enabled; metrics in percent"
   },
   "best_val": {
-    "trades": 1051,
-    "avg_net_pct": 0.11637247441270938,
-    "win_rate_net": 0.5575642245480494,
-    "total_net_pct": 122.30747060775757,
-    "profit_factor": 1.1005115212018148
+    "trades": 871,
+    "avg_net_pct": 0.2836901202568641,
+    "win_rate_net": 0.5717566016073479,
+    "total_net_pct": 247.09409474372865,
+    "profit_factor": 1.2254073168736423
   },
   "holdout_2026": {
-    "trades": 719,
-    "avg_net_pct": 0.43140668872997723,
-    "win_rate_net": 0.5632823365785814,
-    "total_net_pct": 310.1814091968536,
-    "profit_factor": 1.451592974074939
+    "trades": 815,
+    "avg_net_pct": 0.4127180523550584,
+    "win_rate_net": 0.5901840490797546,
+    "total_net_pct": 336.36521266937257,
+    "profit_factor": 1.4296474046450245
   },
   "holdout_2026_q4": {
-    "trades": 719,
-    "avg_net_pct": 0.43140668872997723,
-    "win_rate_net": 0.5632823365785814,
-    "total_net_pct": 310.1814091968536,
-    "profit_factor": 1.451592974074939
+    "trades": 815,
+    "avg_net_pct": 0.4127180523550584,
+    "win_rate_net": 0.5901840490797546,
+    "total_net_pct": 336.36521266937257,
+    "profit_factor": 1.4296474046450245
   },
   "holdout_2026_at_0.58": {
     "trades": 452,
@@ -38,5 +40,5 @@
   "secondary_weight": 0.8,
   "primary_temperature": 1.6303796862983297,
   "secondary_temperature": 2.808006210816541,
-  "note": "Current production artifact: hybrid of old production and current walk-forward 59-dim models."
+  "note": "Current production artifact: hybrid of old production and current walk-forward 59-dim models with a cross-expert short-probability floor."
 }

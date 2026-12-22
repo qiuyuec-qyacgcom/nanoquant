@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-22",
+  "methods_tested": {
+    "self_supervised_masked_autoencoder": {
+      "data": "1,000,000 unlabeled rows from dataset/train.npz",
+      "pretrain": "masked feature reconstruction, 15% mask, 1 epoch",
+      "fine_tune": "2023-2025 + 2026Q1 + 2026Q3 SOR rows; 2026Q2 validation; 2026Q4 holdout",
+      "validation_2026q2": {
+        "trades": 9898,
+        "avg_net_pct": -0.1093,
+        "win_rate_net": 0.5873
+      },
+      "holdout_2026q4": {
+        "trades": 6052,
+        "avg_net_pct": 0.0324,
+        "win_rate_net": 0.5948
+      },
+      "deployed": false
+    },
+    "all_row_supervised_pretraining": {
+      "data": "3,632,180 two-class rows from dataset/train.npz (neutral class removed)",
+      "pretrain": "1 epoch on all rows, then 4 epochs SOR fine-tune",
+      "validation_2026q2": {
+        "trades": 3666,
+        "avg_net_pct": 0.1814,
+        "win_rate_net": 0.5791
+      },
+      "holdout_2026q4": {
+        "trades": 2614,
+        "avg_net_pct": 0.0103,
+        "win_rate_net": 0.578
+      },
+      "deployed": false
+    },
+    "cross_expert_trust_gate": {
+      "description": "80/20 probability blend of old/current models; blended threshold 0.56; require current model short probability >=0.58 and old model short probability >=0.50; AI review gate remains",
+      "validation_2026q2": {
+        "trades": 871,
+        "avg_net_pct": 0.2837,
+        "win_rate_net": 0.5718,
+        "total_net_pct": 247.0941
+      },
+      "holdout_2026q4": {
+        "trades": 815,
+        "avg_net_pct": 0.4127,
+        "win_rate_net": 0.5902,
+        "total_net_pct": 336.3652,
+        "profit_factor": 1.4296
+      },
+      "deployed": true
+    }
+  },
+  "references": [
+    "https://ar5iv.labs.arxiv.org/html/2603.13252",
+    "https://link.springer.com/article/10.1038/s41598-026-63497-w",
+    "https://ieeexplore.ieee.org/document/11558277",
+    "https://cs231n.stanford.edu/papers/text_file_840597081-LaTeXAuthor_Guidelines_for_CVPR_Proceedings__1_-2.pdf"
+  ],
+  "decision": "SSL and all-row pretraining did not beat the current production; the cross-expert trust gate was deployed to increase candidates while keeping quality."
+}

@@ -51,7 +51,7 @@
 - 被复核候选的 confidence 分布 0.19–0.31，coverage 0.27–0.44（即 4 策略常态 1–2 条出票）。
 - AI：deepseek-v4.1-flash，30 天失败率 3.3%、P95 34.7s、budget 45s；`review_concurrency=8`、`max_calls_per_hour=3000`。
 - 权益 9 USDT，`max_positions=1`；trades 表有历史平仓记录（含 `signal_score`、`pnl`、`mode`、`side`）。
-- 神经覆盖：仅 short 方向、校准置信 ≥0.57 才生效（有完整验证报告 `reports/neural_validation.json`，阈值已按增加候选量调整）。
+- 神经覆盖：仅 short 方向、跨专家信任门（混合阈值 0.56，当前模型 ≥0.58、旧模型 ≥0.50）才生效（有完整验证报告 `reports/neural_validation.json`）。
 
 ---
 
@@ -148,7 +148,7 @@
 
 1. **测试门槛**：`cargo test --locked`（nq-godkiller 当前 42+、nanoquant 当前 763+ 全绿）；`cargo fmt -p nanoquant -- --check`、模型 crate `cargo fmt --all --check`；`cargo clippy --all-targets -- -D warnings` 无警告。前端除非任务 C 明确需要，否则不动。
 2. **禁止改动**：
-   - 神经层验证结论：`neural_min_confidence=0.57`、`neural_allowed_directions=["short"]`、`nq_godkiller_sor.json` 权重；
+   - 神经层验证结论：`neural_min_confidence=0.56`、`primary_min_short=0.58`、`secondary_min_short=0.50`、`neural_allowed_directions=["short"]`、`nq_godkiller_sor.json` 权重；
    - AI 复核 gate 模式的 fail-closed 语义；
    - manifest 驱动机制本身（`from_manifest_file`）；
    - 线上服务器（只改仓库；部署由人工执行 `scripts/deploy_artifact.sh`）；

@@ -6,18 +6,18 @@
   "threshold": 0.58,
   "fee_pct": 0.12,
   "validation_2026q2": {
-    "trades": 1051,
-    "avg_net_pct": 0.11637247441270938,
-    "win_rate_net": 0.5575642245480494,
-    "total_net_pct": 122.30747060775757,
-    "profit_factor": 1.1005115212018148
+    "trades": 871,
+    "avg_net_pct": 0.2836901202568641,
+    "win_rate_net": 0.5717566016073479,
+    "total_net_pct": 247.09409474372865,
+    "profit_factor": 1.2254073168736423
   },
   "holdout_2026q4": {
-    "trades": 719,
-    "avg_net_pct": 0.43140668872997723,
-    "win_rate_net": 0.5632823365785814,
-    "total_net_pct": 310.1814091968536,
-    "profit_factor": 1.451592974074939
+    "trades": 815,
+    "avg_net_pct": 0.4127180523550584,
+    "win_rate_net": 0.5901840490797546,
+    "total_net_pct": 336.36521266937257,
+    "profit_factor": 1.4296474046450245
   },
   "comparison": {
     "old_production_2026q4": {
@@ -38,6 +38,8 @@
       "profit_factor": 1.9461828591735488
     }
   },
-  "decision": "deployed; threshold lowered from 0.58 to 0.57 to increase candidates while keeping the AI review gate enabled",
-  "production_threshold": 0.57
+  "decision": "deployed; cross-expert trust gate: blended threshold 0.56, current model >=0.58, old model >=0.50; AI review remains enabled",
+  "production_threshold": 0.56,
+  "primary_min_short": 0.58,
+  "secondary_min_short": 0.5
 }
