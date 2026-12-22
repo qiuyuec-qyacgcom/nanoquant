@@ -202,7 +202,7 @@ const scalp = computed(() => {
   return {
     count: list.length,
     avgHold,
-    spread: Number(strat.max_spread_bps ?? 8),
+    spread: Number(strat.max_spread_pct ?? 0.08),
   }
 })
 
@@ -538,7 +538,7 @@ useSilentRefresh(load, 3000)
         <div class="grid g3" style="gap: 10px">
           <div class="metric">
             <span>点差闸门</span>
-            <span class="mono" :class="scalp.spread ? 'up' : 'flat'">{{ scalp.spread ? scalp.spread + ' bps' : '关闭' }}</span>
+            <span class="mono" :class="scalp.spread ? 'up' : 'flat'">{{ scalp.spread ? scalp.spread + '%' : '关闭' }}</span>
           </div>
           <div class="metric">
             <span>平均持仓</span>

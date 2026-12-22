@@ -97,7 +97,7 @@ export interface ModelFeatureSummary {
 export function modelFeatureSummary(features: Record<string, any> | null | undefined): ModelFeatureSummary {
   const snapshot = features?.journal_snapshot || {}
   const score = snapshot.model_score ?? features?.quant_score ?? features?.model_score
-  const consensus = snapshot.consensus_confidence_x50 ?? snapshot.expected_edge_bps
+  const consensus = snapshot.consensus_confidence_x50 ?? 0
   const strength = snapshot.direction_strength ?? features?.model_direction_strength
   const horizon = snapshot.horizon_bars ?? features?.model_horizon_bars
   const stopBand = Array.isArray(snapshot.suggested_stop_atr_band)

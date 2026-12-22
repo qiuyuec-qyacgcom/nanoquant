@@ -142,9 +142,9 @@ fn run(args: &[String]) -> nq_godkiller::Result<()> {
                 horizon_bars: arg(args, "--horizon")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(4),
-                fee_bps: arg(args, "--fee")
+                fee_pct: arg(args, "--fee")
                     .and_then(|v| v.parse().ok())
-                    .unwrap_or(6.0),
+                    .unwrap_or(0.06),
                 min_trades: arg(args, "--min-trades")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(1),
@@ -451,7 +451,7 @@ fn run(args: &[String]) -> nq_godkiller::Result<()> {
                 "state_bytes": state_bytes,
                 "state_size_warn": state_bytes > 4 * 1024 * 1024,
                 "closed_trades": state.closed_trades,
-                "cumulative_pnl_bps": state.cumulative_pnl_bps,
+                "cumulative_pnl_pct": state.cumulative_pnl_pct,
                 "inference_scale": state.inference_scale,
                 "inference_scale_by_regime": state.inference_scale_by_regime,
                 "inference_scale_by_family": state.inference_scale_by_family,

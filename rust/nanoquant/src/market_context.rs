@@ -38,7 +38,7 @@ pub struct MacroContext {
     pub stablecoin_change_7d_pct: Option<f64>,
     pub btc_mvrv: Option<f64>,
     pub dxy_change_5d_pct: Option<f64>,
-    pub us10y_change_bp: Option<f64>,
+    pub us10y_change_pct: Option<f64>,
     pub vix: Option<f64>,
     pub updated_ms: i64,
 }
@@ -470,7 +470,7 @@ async fn refresh_macro(now_ms: i64) {
         context.dxy_change_5d_pct = Some(change);
     }
     if let Some((_, change)) = us10y.as_deref().and_then(|series| series_change(series, 5)) {
-        context.us10y_change_bp = Some(change * 100.0);
+        context.us10y_change_pct = Some(change);
     }
     if let Some((last, _)) = vix.as_deref().and_then(|series| series_change(series, 1)) {
         context.vix = Some(last);

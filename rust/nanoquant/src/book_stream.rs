@@ -144,7 +144,7 @@ pub fn quote(symbol: &str) -> Option<BookState> {
 
 /// 新鲜且合法的本地买一/卖一。
 ///
-/// 返回 `Some((bid, ask, spread_bps))` 时调用方不必再打 REST `bookTicker`；
+/// 返回 `Some((bid, ask, spread_pct))` 时调用方不必再打 REST `bookTicker`；
 /// 命中会按 `Local` 计入盘口健康度。
 pub fn fresh_quote(
     enabled: bool,
@@ -164,7 +164,7 @@ pub fn fresh_quote(
         return None;
     }
     record_source(QuoteSource::Local);
-    Some((book.bid, book.ask, spread_bps(book.bid, book.ask)))
+    Some((book.bid, book.ask, spread_pct(book.bid, book.ask)))
 }
 
 pub fn stream_url(env: &str) -> &'static str {
@@ -400,7 +400,7 @@ pub fn parse_agg_trade(raw: &str) -> Option<AggTrade> {
 }
 
 /// 本地盘口在 `stale_ms` 内且价格合法时优先，否则回退 REST。
-/// 返回 `(bid, ask, spread_bps)`。生产路径走 `resolve_quote_source`，此函数仅供测试与旧调用。
+/// 返回 `(bid, ask, spread_pct)`。生产路径走 `resolve_quote_source`，此函数仅供测试与旧调用。
 #[cfg(test)]
 pub fn resolve_quote(
     enabled: bool,
@@ -431,7 +431,7 @@ pub fn resolve_quote_source(
     });
     match usable {
         Some(book) => (
-            (book.bid, book.ask, spread_bps(book.bid, book.ask)),
+            (book.bid, book.ask, spread_pct(book.bid, book.ask)),
             QuoteSource::Local,
         ),
         None => {
@@ -441,7 +441,7 @@ pub fn resolve_quote_source(
             } else {
                 QuoteSource::Rest
             };
-            ((rest_bid, rest_ask, spread_bps(rest_bid, rest_ask)), source)
+            ((rest_bid, rest_ask, spread_pct(rest_bid, rest_ask)), source)
         }
     }
 }
@@ -462,10 +462,10 @@ pub fn resolve_for_symbol(
     quote
 }
 
-fn spread_bps(bid: f64, ask: f64) -> f64 {
+fn spread_pct(bid: f64, ask: f64) -> f64 {
     let mid = (bid + ask) / 2.0;
     if mid > 0.0 {
-        ((ask - bid) / mid * 10_000.0).max(0.0)
+    ((ask - bid) / mid * 100.0).max(0.0)
     } else {
         0.0
     }
@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(bid, 99.5, "新鲜本地盘口应覆盖 REST 买一");
         assert_eq!(ask, 100.5, "新鲜本地盘口应覆盖 REST 卖一");
         assert!(
-            (spread - 100.0).abs() < 1e-6,
+            (spread - 1.0).abs() < 1e-6,
             "spread 应按本地盘口重算: {spread}"
         );
     }
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(bid, 90.0);
         assert_eq!(ask, 110.0);
         assert!(
-            (spread - 2_000.0).abs() < 1e-6,
+            (spread - 20.0).abs() < 1e-6,
             "回退 REST 后按 REST 重算: {spread}"
         );
     }

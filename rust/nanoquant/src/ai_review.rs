@@ -267,9 +267,9 @@ mod tests {
 
     #[test]
     fn claim_check_flags_unknown_and_deviating_numbers() {
-        let facts = serde_json::json!({"rsi": 42.0, "price": 100.0, "spread_bps": 10.0});
+        let facts = serde_json::json!({"rsi": 42.0, "price": 100.0, "spread_pct": 0.1});
         let facts = facts.as_object().unwrap().clone();
-        let ok = r#"{"claims":[{"k":"rsi","v":43.0},{"k":"spread_bps","v":11.0}]}"#;
+        let ok = r#"{"claims":[{"k":"rsi","v":43.0},{"k":"spread_pct","v":0.11}]}"#;
         assert!(claim_violations(ok, &facts).is_empty());
         let bad = r#"{"claims":[{"k":"rsi","v":60.0},{"k":"magic","v":1.0}]}"#;
         let violations = claim_violations(bad, &facts);
@@ -332,7 +332,7 @@ mod tests {
                 ("consensus_confidence_x50".to_string(), 20.0),
                 ("chase_distance_pct".to_string(), 0.2),
                 ("trend_consistency".to_string(), 0.2),
-                ("spread_bps".to_string(), 10.0),
+                ("spread_pct".to_string(), 0.1),
                 ("volume_impact".to_string(), 0.5),
                 ("vol_ratio".to_string(), 0.9),
             ]),

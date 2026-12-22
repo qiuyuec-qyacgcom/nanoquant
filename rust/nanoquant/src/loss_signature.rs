@@ -15,12 +15,12 @@ pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
 /// 共识强度线性缩放值（confidence×50）在特征袋里的键名。
 ///
-/// 历史键名 expected_edge_bps 会被误读成「期望边际」——它其实只是共识占比的
+/// 历史键名 consensus_confidence_x50 会被误读成「期望边际」——它其实只是共识占比的
 /// 读数刻度，不含手续费/滑点/波动。统一改用这个中性键名，并保留旧键的读取别名，
 /// 让历史特征与历史库条目继续可用。
 pub(crate) const CONSENSUS_FEATURE_KEY: &str = "consensus_confidence_x50";
 /// 伪边际历史键名：读取时映射到新键名，不再参与新写入。
-const LEGACY_PSEUDO_EDGE_KEY: &str = "expected_edge_bps";
+const LEGACY_PSEUDO_EDGE_KEY: &str = "consensus_confidence_x50";
 
 /// 判据只有两种比较方向；具体特征键、阈值完全由库数据决定。
 pub(crate) const OPERATOR_GT: &str = "gt";
@@ -68,10 +68,10 @@ const ENTRY_FEATURE_BLACKLIST: &[&str] = &[
     "margin",
     "fees",
     "fee",
-    "slippage_bps",
-    "adverse_slippage_bps",
-    "entry_mark_deviation_bps",
-    "mark_entry_deviation_bps",
+    "slippage_pct",
+    "adverse_slippage_pct",
+    "entry_mark_deviation_pct",
+    "mark_entry_deviation_pct",
     "unrealized",
     "venue_unrealized",
     "exit_reason",
@@ -124,7 +124,7 @@ fn loss_operator_for(feature_key: &str, proposed: &str) -> String {
         | "trend_consistency"
         | "consensus_confidence_x50"
         | "volume_impact" => OPERATOR_LT.to_string(),
-        "spread_bps" => OPERATOR_GT.to_string(),
+        "spread_pct" => OPERATOR_GT.to_string(),
         _ => proposed.to_string(),
     }
 }
@@ -136,7 +136,7 @@ fn loss_direction_is_valid(feature_key: &str, operator: &str) -> bool {
         | "trend_consistency"
         | "consensus_confidence_x50"
         | "volume_impact" => operator == OPERATOR_LT,
-        "spread_bps" => operator == OPERATOR_GT,
+        "spread_pct" => operator == OPERATOR_GT,
         _ => true,
     }
 }
@@ -248,10 +248,10 @@ fn ensure_column(
 fn migrate_legacy_feature_keys(conn: &Connection) -> Result<(), String> {
     for (old, feature_key, operator) in [
         ("atr_pct_min", "atr_pct", OPERATOR_LT),
-        ("edge_bps_min", CONSENSUS_FEATURE_KEY, OPERATOR_GT),
+        ("edge_pct_min", CONSENSUS_FEATURE_KEY, OPERATOR_GT),
         ("chase_distance_min", "chase_distance_pct", OPERATOR_GT),
         ("trend_agreement_min", "trend_consistency", OPERATOR_GT),
-        ("spread_bps_max", "spread_bps", OPERATOR_LT),
+        ("spread_pct_max", "spread_pct", OPERATOR_LT),
         ("volume_shock_min", "volume_impact", OPERATOR_GT),
         ("vol_ratio_min", "vol_ratio", OPERATOR_GT),
     ] {
@@ -382,7 +382,7 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     cleanup_invalid_candidates_v2(conn)
 }
 
-/// v4：把伪边际特征键 expected_edge_bps 迁移为 consensus_confidence_x50。
+/// v4：把伪边际特征键 consensus_confidence_x50 迁移为 consensus_confidence_x50。
 ///
 /// 数值口径完全不变（仍是 confidence×50），只是不再以「期望边际」命名：
 /// - 库条目与候选的 rule_kind 改键，判据方向、阈值、名称与分类一律不动，
@@ -418,9 +418,9 @@ fn migrate_pseudo_edge_key_v4(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// S2（expected_edge_bps）整条种子永久移除。
+/// S2（consensus_confidence_x50）整条种子永久移除。
 ///
-/// 它建立在一个已经失效的前提上：expected_edge_bps 曾被当作「期望边际」，
+/// 它建立在一个已经失效的前提上：consensus_confidence_x50 曾被当作「期望边际」，
 /// 实际只是共识占比的读数刻度。当前模型 consensus≤1.0，缩放值上界 50，
 /// 而 S2 的阈值是 56（小于即命中）——一旦启用会命中**所有**候选。
 /// S2 从未以 active 状态上线（种子一律 pending/禁用），因此移除它不改变
@@ -505,15 +505,15 @@ fn seed_rows() -> [(
         (
             "S5",
             "流动性差",
-            "spread_bps",
+            "spread_pct",
             OPERATOR_GT,
             "liquidity",
-            "bps",
-            6.36,
+            "%",
+            0.0636,
             52.9,
             8.3,
             70,
-            "spread_bps 不低于 6.36；三种 TP/SL 结构下复算为负提升，转 active 前必须重标",
+            "spread_pct 不低于 0.0636%；三种 TP/SL 结构下复算为负提升，转 active 前必须重标",
         ),
         (
             "S6",

@@ -1162,7 +1162,7 @@ mod tests {
     fn effects_are_computed_per_change_window() {
         let conn = test_conn();
         conn.execute_batch(
-            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note) VALUES
+            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_pct,mode,reviewed,review_note) VALUES
                ('BTCUSDT','LONG',1,1,1,1,1,10,0,0,0,0,150,0,'tp','',0,0,'demo',0,''),
                ('BTCUSDT','LONG',1,1,1,1,1,-5,0,0,0,0,250,0,'sl','',0,0,'demo',0,''),
                ('BTCUSDT','LONG',1,1,1,1,1,7,0,0,0,0,350,0,'tp','',0,0,'demo',0,''),

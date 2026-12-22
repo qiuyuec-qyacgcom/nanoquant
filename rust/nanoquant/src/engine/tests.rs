@@ -12,7 +12,7 @@ fn model_status_thresholds_expose_only_confidence_and_coverage() {
     assert_eq!(
         keys,
         vec!["min_analysis_coverage", "min_confidence"],
-        "伪边际门槛 min_edge_bps 必须从生效阈值里消失: {thresholds}"
+        "伪边际门槛 min_edge_pct 必须从生效阈值里消失: {thresholds}"
     );
 }
 

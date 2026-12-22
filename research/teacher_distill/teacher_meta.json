@@ -65,8 +65,8 @@
     "4h_range_pos",
     "4h_atr",
     "4h_taker_buy",
-    "basis_bps",
-    "premium_bps",
+    "basis_%",
+    "premium_%",
     "funding_rate"
   ],
   "time_min": 1735699811553,

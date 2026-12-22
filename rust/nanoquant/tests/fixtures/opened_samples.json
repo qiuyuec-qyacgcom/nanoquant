@@ -2,7 +2,7 @@
   {
     "values": {
       "atr_pct": 1.722,
-      "spread_bps": 5.851598376816284,
+      "spread_pct": 0.05851598376816284,
       "vol_ratio": 1.1877
     },
     "expected": []
@@ -10,7 +10,7 @@
   {
     "values": {
       "atr_pct": 1.3769,
-      "spread_bps": 4.4179368235032435,
+      "spread_pct": 0.044179368235032435,
       "vol_ratio": 4.5338
     },
     "expected": [
@@ -20,7 +20,7 @@
   {
     "values": {
       "atr_pct": 1.6223,
-      "spread_bps": 4.502476361998604,
+      "spread_pct": 0.045024763619986044,
       "vol_ratio": 1.2828
     },
     "expected": []
@@ -28,7 +28,7 @@
   {
     "values": {
       "atr_pct": 0.8943,
-      "spread_bps": 2.7536830510799915,
+      "spread_pct": 0.027536830510799915,
       "vol_ratio": 4.1635
     },
     "expected": [
@@ -38,7 +38,7 @@
   {
     "values": {
       "atr_pct": 2.4117,
-      "spread_bps": 2.054442732409463,
+      "spread_pct": 0.02054442732409463,
       "vol_ratio": 9.0421
     },
     "expected": []
@@ -46,7 +46,7 @@
   {
     "values": {
       "atr_pct": 2.1889,
-      "spread_bps": 2.3060071486209113,
+      "spread_pct": 0.023060071486209113,
       "vol_ratio": 3.2285
     },
     "expected": []
@@ -54,7 +54,7 @@
   {
     "values": {
       "atr_pct": 2.1889,
-      "spread_bps": 3.0367446097778426,
+      "spread_pct": 0.030367446097778427,
       "vol_ratio": 3.2285
     },
     "expected": []
@@ -62,7 +62,7 @@
   {
     "values": {
       "atr_pct": 2.6861,
-      "spread_bps": 6.351222610351958,
+      "spread_pct": 0.06351222610351959,
       "vol_ratio": 13.177
     },
     "expected": []
@@ -70,7 +70,7 @@
   {
     "values": {
       "atr_pct": 3.5556,
-      "spread_bps": 6.482982171799888,
+      "spread_pct": 0.06482982171799888,
       "vol_ratio": 1.8732
     },
     "expected": [
@@ -80,7 +80,7 @@
   {
     "values": {
       "atr_pct": 0.4794,
-      "spread_bps": 2.9099374363447987,
+      "spread_pct": 0.029099374363447988,
       "vol_ratio": 7.6128
     },
     "expected": [
@@ -90,7 +90,7 @@
   {
     "values": {
       "atr_pct": 3.884,
-      "spread_bps": 6.70465973851916,
+      "spread_pct": 0.0670465973851916,
       "vol_ratio": 1.1566
     },
     "expected": [
@@ -100,7 +100,7 @@
   {
     "values": {
       "atr_pct": 0.6022,
-      "spread_bps": 2.9235491887147784,
+      "spread_pct": 0.029235491887147785,
       "vol_ratio": 4.5542
     },
     "expected": [
@@ -110,7 +110,7 @@
   {
     "values": {
       "atr_pct": 1.0247,
-      "spread_bps": 1.315443304393071,
+      "spread_pct": 0.013154433043930708,
       "vol_ratio": 1.8577
     },
     "expected": [
@@ -120,7 +120,7 @@
   {
     "values": {
       "atr_pct": 1.7455,
-      "spread_bps": 2.6326181387403227,
+      "spread_pct": 0.026326181387403228,
       "vol_ratio": 14.2217
     },
     "expected": []
@@ -128,7 +128,7 @@
   {
     "values": {
       "atr_pct": 1.7041,
-      "spread_bps": 2.447281478158106,
+      "spread_pct": 0.02447281478158106,
       "vol_ratio": 7.0268
     },
     "expected": []
@@ -136,7 +136,7 @@
   {
     "values": {
       "atr_pct": 1.2451,
-      "spread_bps": 3.7814331631680886,
+      "spread_pct": 0.03781433163168089,
       "vol_ratio": 6.1902
     },
     "expected": [
@@ -146,7 +146,7 @@
   {
     "values": {
       "atr_pct": 2.0225,
-      "spread_bps": 2.579979360164605,
+      "spread_pct": 0.02579979360164605,
       "vol_ratio": 4.5881
     },
     "expected": []
@@ -154,7 +154,7 @@
   {
     "values": {
       "atr_pct": 1.9657,
-      "spread_bps": 3.535442814212336,
+      "spread_pct": 0.03535442814212336,
       "vol_ratio": 2.4767
     },
     "expected": []
@@ -162,7 +162,7 @@
   {
     "values": {
       "atr_pct": 1.5026,
-      "spread_bps": 2.354048964219176,
+      "spread_pct": 0.023540489642191763,
       "vol_ratio": 2.4404
     },
     "expected": []
@@ -170,7 +170,7 @@
   {
     "values": {
       "atr_pct": 1.5217,
-      "spread_bps": 2.381235861412251,
+      "spread_pct": 0.023812358614122512,
       "vol_ratio": 2.465
     },
     "expected": []
@@ -178,7 +178,7 @@
   {
     "values": {
       "atr_pct": 1.7995,
-      "spread_bps": 5.217845030003483,
+      "spread_pct": 0.05217845030003483,
       "vol_ratio": 9.1253
     },
     "expected": []
@@ -186,7 +186,7 @@
   {
     "values": {
       "atr_pct": 2.0082,
-      "spread_bps": 2.3850220614542477,
+      "spread_pct": 0.023850220614542478,
       "vol_ratio": 2.2351
     },
     "expected": []

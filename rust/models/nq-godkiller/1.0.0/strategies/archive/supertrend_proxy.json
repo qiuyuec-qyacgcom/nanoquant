@@ -18,9 +18,9 @@
   "long_when": "close > ema(20) and atr_pct(14) > 0.008 and ret(8) > 0",
   "short_when": "close < ema(20) and atr_pct(14) > 0.008 and ret(8) < 0",
   "score": "clamp(atr_pct(14)*40,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

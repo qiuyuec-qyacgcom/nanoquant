@@ -11,14 +11,14 @@ use crate::types::Direction;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReplayConfig {
     pub horizon_bars: usize,
-    pub fee_bps: f64,
+    pub fee_pct: f64,
     pub min_trades: u32,
 }
 impl Default for ReplayConfig {
     fn default() -> Self {
         Self {
             horizon_bars: 4,
-            fee_bps: 6.0,
+            fee_pct: 0.06,
             min_trades: 1,
         }
     }
@@ -33,10 +33,10 @@ pub struct StrategyMetric {
     pub wins: u32,
     pub losses: u32,
     pub win_rate: f64,
-    pub gross_win_bps: f64,
-    pub gross_loss_bps: f64,
-    pub net_bps: f64,
-    pub avg_pnl_bps: f64,
+    pub gross_win_pct: f64,
+    pub gross_loss_pct: f64,
+    pub net_pct: f64,
+    pub avg_pnl_pct: f64,
     pub profit_factor: f64,
     pub score: f64,
     pub symbols: Vec<String>,
@@ -51,24 +51,24 @@ impl StrategyMetric {
         } else {
             self.wins as f64 / total as f64
         };
-        self.avg_pnl_bps = if total == 0 {
+        self.avg_pnl_pct = if total == 0 {
             0.0
         } else {
-            self.net_bps / total as f64
+            self.net_pct / total as f64
         };
-        self.profit_factor = if self.gross_loss_bps <= 1e-9 {
-            if self.gross_win_bps > 0.0 {
+        self.profit_factor = if self.gross_loss_pct <= 1e-9 {
+            if self.gross_win_pct > 0.0 {
                 99.0
             } else {
                 0.0
             }
         } else {
-            self.gross_win_bps / self.gross_loss_bps
+            self.gross_win_pct / self.gross_loss_pct
         };
         self.score = if total < min_trades {
             -1_000_000.0
         } else {
-            self.avg_pnl_bps * self.win_rate.sqrt()
+            self.avg_pnl_pct * self.win_rate.sqrt()
         };
     }
 }
@@ -130,23 +130,23 @@ pub fn replay(
                 if !vote.direction.is_directional() {
                     continue;
                 }
-                let raw = (exit_price / entry_price - 1.0) * 10_000.0;
+                let raw = (exit_price / entry_price - 1.0) * 100.0;
                 let pnl = match vote.direction {
                     Direction::Long => raw,
                     Direction::Short => -raw,
                     Direction::Flat => continue,
-                } - config.fee_bps;
+                } - config.fee_pct;
                 let Some(metric) = metrics.get_mut(&strategy.id) else {
                     continue;
                 };
                 if pnl >= 0.0 {
                     metric.wins += 1;
-                    metric.gross_win_bps += pnl;
+                    metric.gross_win_pct += pnl;
                 } else {
                     metric.losses += 1;
-                    metric.gross_loss_bps += -pnl;
+                    metric.gross_loss_pct += -pnl;
                 }
-                metric.net_bps += pnl;
+                metric.net_pct += pnl;
                 if !metric.symbols.contains(&symbol.symbol) {
                     metric.symbols.push(symbol.symbol.clone());
                 }
@@ -174,8 +174,8 @@ pub struct InferenceReplayMetric {
     pub trades: usize,
     pub wins: usize,
     pub win_rate: f64,
-    pub net_bps: f64,
-    pub avg_net_bps: f64,
+    pub net_pct: f64,
+    pub avg_net_pct: f64,
     pub avg_coverage: f64,
     pub avg_confidence: f64,
     pub status_counts: BTreeMap<String, usize>,
@@ -240,13 +240,13 @@ pub fn replay_inference(
             if entry <= 0.0 || exit <= 0.0 {
                 continue;
             }
-            let raw_bps = (exit / entry - 1.0) * 10_000.0;
+            let raw_pct = (exit / entry - 1.0) * 100.0;
             let signed = match decision.direction {
-                Direction::Long => raw_bps,
-                Direction::Short => -raw_bps,
+                Direction::Long => raw_pct,
+                Direction::Short => -raw_pct,
                 Direction::Flat => 0.0,
             };
-            let net = signed - config.fee_bps;
+            let net = signed - config.fee_pct;
             metric.trades += 1;
             if net > 0.0 {
                 metric.wins += 1;
@@ -259,9 +259,9 @@ pub fn replay_inference(
         metric.avg_coverage = coverage_sum / metric.decisions as f64;
         metric.avg_confidence = confidence_sum / metric.decisions as f64;
     }
-    metric.net_bps = pnl_sum;
+    metric.net_pct = pnl_sum;
     if pnl_count > 0 {
-        metric.avg_net_bps = pnl_sum / pnl_count as f64;
+        metric.avg_net_pct = pnl_sum / pnl_count as f64;
     }
     if metric.trades > 0 {
         metric.win_rate = metric.wins as f64 / metric.trades as f64;
@@ -293,7 +293,7 @@ pub fn calibrate_inference(
         trial.inference_scale_by_family = engine.inference_scale_by_family.clone();
         let metric = replay_inference(&trial, frames, extras, news, config);
         let score = if metric.trades > 0 {
-            metric.avg_net_bps
+            metric.avg_net_pct
         } else {
             f64::NEG_INFINITY
         };

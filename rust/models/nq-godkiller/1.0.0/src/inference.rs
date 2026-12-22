@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn consensus_scaling_is_diagnostic_only() {
         // 共识线性缩放值只是 confidence×50 的读数刻度：不参与门槛，也不能反过来把
-        // 已过 confidence/覆盖率闸门的方向打回 flat（旧的 min_edge_bps 门槛已删除）。
+        // 已过 confidence/覆盖率闸门的方向打回 flat（旧的 min_edge_pct 门槛已删除）。
         let items = vec![
             item("voted", Direction::Long, 0.9, 1.0),
             item("voted", Direction::Long, 0.9, 1.0),

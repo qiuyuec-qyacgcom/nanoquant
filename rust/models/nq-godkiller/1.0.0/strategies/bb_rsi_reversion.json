@@ -11,7 +11,7 @@
     "4h"
   ],
   "direction": "both",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [],
   "risk": {
     "stop_atr": 2.0,

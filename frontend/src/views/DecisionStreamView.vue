@@ -93,7 +93,7 @@ function modelRows(row: StreamSignal): [string, string][] {
     ['持仓周期', summaryValue.horizonBars != null ? `${summaryValue.horizonBars} 根` : ''],
     ['止损区间', stopBand ? `${stopBand} ATR` : ''],
     ['ATR / 量比', `${fmt(Number(features.atr_pct || 0), 2)}% / ${fmt(Number(features.vol_ratio || 0), 2)}`],
-    ['点差 / 趋势', `${fmt(Number(features.spread_bps || 0), 2)}bp / ${fmt(Number(features.trend_consistency || 0), 2)}`],
+    ['点差 / 趋势', `${fmt(Number(features.spread_pct || 0), 2)}% / ${fmt(Number(features.trend_consistency || 0), 2)}`],
     ['Regime', [row.regime, row.sub_regime].filter(Boolean).join(' / ')],
     ['信号原因', summaryValue.signalReason || features.signal_reason],
   ]

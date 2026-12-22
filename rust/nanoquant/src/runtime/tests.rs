@@ -34,7 +34,7 @@ fn build_godkiller_frame_uses_1h_4h_and_regime() {
         timestamp: 40 * 3_600_000,
         quote_volume: 50_000_000.0,
         funding_rate: 0.00001,
-        spread_bps: 2.0,
+        spread_pct: 0.02,
         candles: h1.clone(),
         ..Default::default()
     };
@@ -65,9 +65,9 @@ fn build_godkiller_frame_uses_1h_4h_and_regime() {
     let bar = &frame.symbols[0].candles_1h[0];
     assert_eq!(bar.quote_volume, bar.close * bar.volume);
     assert!((bar.taker_buy_quote_volume / bar.quote_volume - 0.55).abs() < 1e-9);
-    // basis_pct=0.05% 应换算为 5 bp，而不是放大 100 倍的 500 bp。
-    assert!((frame.symbols[0].basis_bps.unwrap() - 5.0).abs() < 1e-9);
-    assert!((frame.symbols[0].premium_bps.unwrap() - 5.0).abs() < 1e-9);
+        // basis_pct=0.05% 直接作为模型特征。
+        assert!((frame.symbols[0].basis_pct.unwrap() - 0.05).abs() < 1e-9);
+        assert!((frame.symbols[0].premium_pct.unwrap() - 0.05).abs() < 1e-9);
     assert_eq!(frame.market.regime, "trend_up");
     assert!(frame.as_of > 0);
     frame.validate().expect("valid frame");
@@ -96,7 +96,7 @@ fn godkiller_drafts_use_model_direction_and_risk_terms() {
         mark_price: 140.0,
         timestamp: 40 * 3_600_000,
         quote_volume: 50_000_000.0,
-        spread_bps: 2.0,
+        spread_pct: 0.02,
         candles: h1,
         ..Default::default()
     };
@@ -124,8 +124,8 @@ fn godkiller_drafts_use_model_direction_and_risk_terms() {
         atr_pct_max: 100.0,
         volume_ratio_min: 0.0,
         min_24h_quote_volume: 0.0,
-        spread_bps_max: 100.0,
-        funding_veto_bps: 0.0,
+        spread_pct_max: 1.0,
+        funding_veto_pct: 0.0,
     };
     let state = ModelSignalState {
         as_of: 40 * 3_600_000,
@@ -142,7 +142,7 @@ fn godkiller_drafts_use_model_direction_and_risk_terms() {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 0.8,
-            expected_edge_bps: 20.0,
+            consensus_confidence_x50: 20.0,
             horizon_bars: 24,
             max_hold_minutes: 1440,
             direction_probs: [0.8, 0.1, 0.1],

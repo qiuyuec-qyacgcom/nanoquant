@@ -18,9 +18,9 @@
   "long_when": "rsi(14) < 30 and close < sma(20) * 0.98",
   "short_when": "rsi(14) > 70 and close > sma(20) * 1.02",
   "score": "clamp(abs(rsi(14)-50)/50,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

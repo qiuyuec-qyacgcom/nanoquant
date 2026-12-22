@@ -28,7 +28,7 @@ pub struct MarketSnapshot {
     pub top_position_ratio_pct: Option<f64>,
     pub bid: f64,
     pub ask: f64,
-    pub spread_bps: f64,
+    pub spread_pct: f64,
     pub candles: Vec<CandleSnapshot>,
 }
 
@@ -58,7 +58,7 @@ pub struct BookTop {
     pub symbol: String,
     pub bid: f64,
     pub ask: f64,
-    pub spread_bps: f64,
+    pub spread_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -315,7 +315,7 @@ impl SnapshotProvider for DemoProvider {
                     open_interest_change_pct: 0.0,
                     bid: self.mark_price * 0.9999,
                     ask: self.mark_price * 1.0001,
-                    spread_bps: (0.0002 / self.mark_price * 10000.0).max(2.0),
+                    spread_pct: (0.0002 / self.mark_price * 100.0).max(0.02),
                     candles,
                     ..Default::default()
                 }],
@@ -690,9 +690,9 @@ impl BinanceProvider {
         parse_book_tops(&value)
     }
 
-    /// 盘口 ±`band_bps` 范围内的名义深度合计（USD），供 universe 流动性闸门使用。
+    /// 盘口 ±`band_pct` 范围内的名义深度合计（USD），供 universe 流动性闸门使用。
     /// 缺失或异常返回错误，由调用方记录为缺失，不得填 0 冒充有效深度。
-    pub async fn depth_usd(&self, symbol: &str, band_bps: f64) -> Result<f64, ProviderError> {
+    pub async fn depth_usd(&self, symbol: &str, band_pct: f64) -> Result<f64, ProviderError> {
         let value = self
             .get_json(
                 "/fapi/v1/depth",
@@ -703,7 +703,7 @@ impl BinanceProvider {
                 false,
             )
             .await?;
-        parse_depth_usd(&value, band_bps)
+        parse_depth_usd(&value, band_pct)
     }
 
     /// 结算周期（ms）：按 `/fapi/v1/fundingRate` 历史相邻两期时间差推断，
@@ -1094,8 +1094,8 @@ impl BinanceProvider {
                 number(quote, "quoteVolume")?
             }
         };
-        let (bid, ask, spread_bps) = match (local_book, book) {
-            (Some((bid, ask, spread_bps)), _) => (bid, ask, spread_bps),
+        let (bid, ask, spread_pct) = match (local_book, book) {
+            (Some((bid, ask, spread_pct)), _) => (bid, ask, spread_pct),
             (None, Some(book)) => {
                 let bid = number(&book, "bidPrice")?;
                 let ask = number(&book, "askPrice")?;
@@ -1152,7 +1152,7 @@ impl BinanceProvider {
             top_position_ratio_pct,
             bid,
             ask,
-            spread_bps,
+            spread_pct,
             candles,
         })
     }
@@ -1678,10 +1678,10 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
     Some(crate::funding::interval_ms(Some(prev), last.ts))
 }
 
-/// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_bps` 范围内的名义深度。
+/// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_pct` 范围内的名义深度。
 /// 只统计有效价位；空盘口或没有落在带宽内的档位视为缺失。
-pub fn parse_depth_usd(value: &Value, band_bps: f64) -> Result<f64, ProviderError> {
-    if !band_bps.is_finite() || band_bps <= 0.0 {
+pub fn parse_depth_usd(value: &Value, band_pct: f64) -> Result<f64, ProviderError> {
+    if !band_pct.is_finite() || band_pct <= 0.0 {
         return Err(ProviderError::InvalidData("深度带宽必须为正".into()));
     }
     let bids = value["bids"]
@@ -1704,7 +1704,7 @@ pub fn parse_depth_usd(value: &Value, band_bps: f64) -> Result<f64, ProviderErro
         return Err(ProviderError::InvalidData("盘口买卖价无效".into()));
     }
     let mid = (best_bid + best_ask) / 2.0;
-    let band = mid * band_bps / 10_000.0;
+    let band = mid * band_pct / 100.0;
     let mut depth = 0.0;
     for (rows, is_bid) in [(bids, true), (asks, false)] {
         for row in rows {
@@ -1786,12 +1786,12 @@ pub fn parse_book_tops(value: &Value) -> Result<Vec<BookTop>, ProviderError> {
             continue;
         }
         let mid = (bid + ask) / 2.0;
-        let spread_bps = (ask - bid) / mid * 10_000.0;
+    let spread_pct = (ask - bid) / mid * 100.0;
         tops.push(BookTop {
             symbol: symbol.to_string(),
             bid,
             ask,
-            spread_bps,
+            spread_pct,
         });
     }
     if tops.is_empty() {

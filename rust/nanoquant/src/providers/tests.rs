@@ -99,9 +99,9 @@ fn depth_parser_counts_only_levels_inside_the_band() {
         "asks": [["100.2","1.0"],["101.0","2.0"],["120.0","100.0"]],
         "lastUpdateId": 1
     });
-    let depth = parse_depth_usd(&value, 100.0).unwrap();
+    let depth = parse_depth_usd(&value, 1.0).unwrap();
     assert!((depth - 800.7).abs() < 1e-6, "{depth}");
-    assert!(parse_depth_usd(&serde_json::json!({"bids": [], "asks": []}), 100.0).is_err());
+    assert!(parse_depth_usd(&serde_json::json!({"bids": [], "asks": []}), 1.0).is_err());
     assert!(parse_depth_usd(&value, 0.0).is_err());
 }
 
@@ -561,8 +561,8 @@ fn parses_full_market_tickers_and_book_tops() {
     .unwrap();
     assert_eq!(tops[0].symbol, "BTCUSDT");
     assert!(
-        (tops[0].spread_bps - 99.0).abs() < 1.0,
-        "spread 应为约 99bp"
+        (tops[0].spread_pct - 0.99).abs() < 0.01,
+        "spread 应为约 0.99%"
     );
 }
 
@@ -615,8 +615,8 @@ fn full_market_parsers_skip_invalid_rows_and_keep_valid_ones() {
     assert_eq!(tops.len(), 1, "非法盘口应跳过，仅保留合法行");
     assert_eq!(tops[0].symbol, "BTCUSDT");
     assert!(
-        (tops[0].spread_bps - 99.0).abs() < 1.0,
-        "spread 应为约 99bp"
+        (tops[0].spread_pct - 0.99).abs() < 0.01,
+        "spread 应为约 0.99%"
     );
 }
 

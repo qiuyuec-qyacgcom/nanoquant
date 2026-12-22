@@ -524,7 +524,7 @@ mod tests {
                 ("consensus_confidence_x50".to_string(), 20.0),
                 ("chase_distance_pct".to_string(), 0.2),
                 ("trend_consistency".to_string(), 0.2),
-                ("spread_bps".to_string(), 10.0),
+                ("spread_pct".to_string(), 0.1),
                 ("volume_impact".to_string(), 0.5),
                 ("vol_ratio".to_string(), 0.9),
             ]),

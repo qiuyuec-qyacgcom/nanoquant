@@ -18,9 +18,9 @@
   "long_when": "close < ema(24) and rsi(14) < 38 and ret(8) < -0.01",
   "short_when": "rsi(14) > 55 and ret(8) > 0.025 and close > ema(24) and (ema(24)-ema(48))/close > 0.01",
   "score": "clamp((rsi(14)-50)/50,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

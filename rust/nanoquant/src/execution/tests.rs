@@ -17,7 +17,7 @@ fn closing_fill_satisfies_production_trades_schema() {
                notional REAL NOT NULL, pnl REAL NOT NULL, pnl_pct REAL NOT NULL, roi_pct REAL NOT NULL,
                fees REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
                hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
-               ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
+               ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_pct REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
                features JSON, ai_tuning_set_id INTEGER
              );",
@@ -71,7 +71,7 @@ fn closing_fill_carries_decision_id_into_trade() {
     conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
-             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_pct,initial_sl_price,\
              partial_taken_at,mode,status,trade_id,decision_id) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0,0,95,0,'demo','open',0,'demo:BTCUSDT:1:long');",
         )
@@ -303,7 +303,7 @@ fn seed_quality_position(conn: &Connection, side: &str, entry: f64, peak: f64, t
     conn.execute_batch(&format!(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,trough_price,opened_at,closed_at,exit_price,\
-             exit_reason,realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,\
+             exit_reason,realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_pct,\
              initial_sl_price,partial_taken_at,mode,status,trade_id,features) \
              VALUES('BTCUSDT','{side}',1,{entry},{entry},0,0,5,20,95,110,{peak},{trough},1,0,0,'',0,0,\
              0,'',0,0,95,0,'demo','open',0,'{{\"rsi_1h\":55}}');"
@@ -457,7 +457,7 @@ fn production_trades_table(conn: &Connection) {
                notional REAL NOT NULL, pnl REAL NOT NULL, pnl_pct REAL NOT NULL, roi_pct REAL NOT NULL,
                fees REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
                hold_seconds INTEGER NOT NULL, exit_reason TEXT NOT NULL, ai_confidence REAL NOT NULL DEFAULT 0,
-               ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_bps REAL NOT NULL,
+               ai_reason TEXT NOT NULL, signal_score REAL NOT NULL, slippage_pct REAL NOT NULL,
                mode TEXT NOT NULL, reviewed BOOLEAN NOT NULL, review_note TEXT NOT NULL,
                features JSON, ai_tuning_set_id INTEGER
              );",
@@ -484,7 +484,7 @@ fn closing_trade_inherits_ai_metadata_and_keeps_exit_reason_separate() {
     conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
-             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_pct,initial_sl_price,\
              partial_taken_at,mode,status,trade_id,ai_action,ai_scale,ai_reviewed,ai_provider,ai_model,\
              ai_prompt_profile,ai_latency_ms,entry_fee) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0.8,'AI 同意',0.7,0,95,0,\
@@ -557,7 +557,7 @@ fn closing_trade_inherits_strategy_context() {
     conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
-             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_pct,initial_sl_price,\
              partial_taken_at,mode,status,trade_id,regime,sub_regime,strategy_type,regime_metrics) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
              'demo','open',0,'range','volatile_range','nq_godkiller','{\"adx\":18.5,\"touch_count\":4}');",
@@ -602,7 +602,7 @@ fn empty_ai_reason_is_not_replaced_by_exit_reason() {
     conn.execute_batch(
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
-             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             realized_pnl,fees,ai_confidence,ai_reason,signal_score,entry_slippage_pct,initial_sl_price,\
              partial_taken_at,mode,status,trade_id) \
              VALUES('BTCUSDT','long',1,100,100,0,0,5,20,95,0,100,1,0,0,'',0,0,0,'',0.7,0,95,0,\
              'demo','open',0);",
@@ -710,7 +710,7 @@ fn strategy_cooldown_locks_strategy_after_stop_loss_streak() {
                 .prepare(
                     "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,\
                      pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,\
-                     signal_score,slippage_bps,mode,reviewed,review_note,strategy_type) \
+                     signal_score,slippage_pct,mode,reviewed,review_note,strategy_type) \
                      VALUES('BTCUSDT','long',1,100000,99000,5,100,-1,-1,-5,0,?1,?2,1,'stop_loss','',\
                      0.5,0,'demo',0,'','trend')",
                 )

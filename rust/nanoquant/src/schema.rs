@@ -66,6 +66,10 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
     // 旧 RSS 资讯模块已移除；旧表与历史数据不再保留。
     conn.execute_batch("DROP TABLE IF EXISTS news_items;")
         .map_err(|e| format!("删除旧资讯表失败: {e}"))?;
+    migrate_bps_columns(conn)?;
+    if table_exists(conn, "app_settings")? {
+        migrate_settings_bps(conn)?;
+    }
     let outcome = (|| -> Result<(), String> {
         for table in &snapshot.tables {
             if table_exists(conn, &table.name)? {
@@ -249,7 +253,7 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS universe_snapshots(\
          id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, symbol TEXT NOT NULL, \
          trading INTEGER NOT NULL, listing_age_days INTEGER, quote_volume_24h REAL, \
-         spread_bps REAL, depth_usd REAL, admitted INTEGER NOT NULL, \
+         spread_pct REAL, depth_usd REAL, admitted INTEGER NOT NULL, \
          reject_reasons TEXT NOT NULL DEFAULT '[]', UNIQUE(as_of, mode, symbol)); \
          CREATE INDEX IF NOT EXISTS ix_universe_snapshots_symbol_ts ON universe_snapshots(symbol, as_of); \
          CREATE INDEX IF NOT EXISTS ix_universe_snapshots_ts ON universe_snapshots(as_of); \
@@ -293,7 +297,7 @@ pub(crate) fn ensure_exit_model(conn: &Connection) -> Result<(), String> {
          model_version TEXT NOT NULL, feature_schema_hash TEXT NOT NULL, \
          price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, r_multiple REAL NOT NULL DEFAULT 0, \
          p_hold REAL NOT NULL DEFAULT 0, p_reduce REAL NOT NULL DEFAULT 0, p_close REAL NOT NULL DEFAULT 0, \
-         expected_return_bps TEXT NOT NULL DEFAULT '{}', \
+         expected_return_pct TEXT NOT NULL DEFAULT '{}', \
          return_q10 REAL NOT NULL DEFAULT 0, return_q50 REAL NOT NULL DEFAULT 0, return_q90 REAL NOT NULL DEFAULT 0, \
          mae_q90 REAL NOT NULL DEFAULT 0, tail_risk REAL NOT NULL DEFAULT 0, \
          adverse_hazard_30 REAL NOT NULL DEFAULT 0, adverse_hazard_60 REAL NOT NULL DEFAULT 0, \
@@ -310,6 +314,123 @@ pub(crate) fn ensure_exit_model(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS ix_exit_model_decisions_action ON exit_model_decisions(action);",
     )
     .map_err(|e| format!("建表 exit_model_decisions 失败: {e}"))
+}
+
+/// 旧库的 bps 列统一迁移为百分比列；存在旧列时换算并改名，避免混用单位。
+fn migrate_bps_columns(conn: &Connection) -> Result<(), String> {
+    const COLUMNS: &[(&str, &str, &str, bool)] = &[
+        ("positions", "entry_slippage_bps", "entry_slippage_pct", true),
+        ("trades", "slippage_bps", "slippage_pct", true),
+        ("trades", "friction_bps", "friction_pct", true),
+        ("trades", "venue_sl_gap_bps", "venue_sl_gap_pct", true),
+        ("market_metrics", "spread_bps", "spread_pct", true),
+        ("exit_model_decisions", "expected_return_bps", "expected_return_pct", false),
+    ];
+    for (table, old, new, scale) in COLUMNS {
+        if !table_exists(conn, table)? || !column_exists(conn, table, old)? {
+            continue;
+        }
+        if !column_exists(conn, table, new)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
+            ))
+            .map_err(|e| format!("迁移列 {table}.{old} 失败: {e}"))?;
+            if *scale {
+                conn.execute_batch(&format!(
+                    "UPDATE {table} SET {new} = {new} / 100.0"
+                ))
+                .map_err(|e| format!("换算列 {table}.{new} 失败: {e}"))?;
+            }
+        } else {
+            if *scale {
+                conn.execute_batch(&format!(
+                    "UPDATE {table} SET {new} = {old} / 100.0 \
+                     WHERE {new} = 0 AND {old} IS NOT NULL AND {old} <> 0"
+                ))
+            } else {
+                conn.execute_batch(&format!(
+                    "UPDATE {table} SET {new} = {old} \
+                     WHERE {new} = '{{}}' AND {old} IS NOT NULL AND {old} <> '{{}}'"
+                ))
+            }
+            .map_err(|e| format!("复制列 {table}.{old} 失败: {e}"))?;
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {old}"))
+                .map_err(|e| format!("删除旧列 {table}.{old} 失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_settings_bps(conn: &Connection) -> Result<(), String> {
+    let rows: Vec<(String, String)> = {
+        let mut statement = conn
+            .prepare("SELECT key, value FROM app_settings")
+            .map_err(|e| format!("读取 app_settings 失败: {e}"))?;
+        let mapped = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| format!("读取 app_settings 失败: {e}"))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取 app_settings 失败: {e}"))?
+    };
+    for (key, text) in rows {
+        let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if convert_bps_json(&mut value) {
+            conn.execute(
+                "UPDATE app_settings SET value=?1 WHERE key=?2",
+                params![value.to_string(), key],
+            )
+            .map_err(|e| format!("迁移设置 {key} 失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn convert_bps_json(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let old = std::mem::take(map);
+            let mut changed = false;
+            for (key, mut item) in old {
+                let bps_key = key.contains("bps")
+                    || key.ends_with("_bp")
+                    || key.eq_ignore_ascii_case("spread_max");
+                let new_key = if key == "spread_max" {
+                    "spread_max_pct".to_string()
+                } else if key.contains("bps") {
+                    key.replace("bps", "pct")
+                } else if key.ends_with("_bp") {
+                    key.clone().replace("_bp", "_pct")
+                } else {
+                    key.clone()
+                };
+                if bps_key {
+                    if let Some(number) = item.as_f64() {
+                        item = Value::from(number / 100.0);
+                    }
+                    if new_key != key {
+                        changed = true;
+                    }
+                } else if convert_bps_json(&mut item) {
+                    changed = true;
+                }
+                map.insert(new_key, item);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                if convert_bps_json(item) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
 }
 
 /// 区间/策略上下文：signals、positions、trades 三张表统一列名，
@@ -522,9 +643,9 @@ fn drop_legacy_removed_params(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("清理已退役 ai 参数失败: {e}"))?;
-    // 点差参数已退役：旧键直接清理，不再迁移到 max_spread_bps。
+    // 点差参数已退役：旧键直接清理，不再迁移到 max_spread_pct。
     conn.execute(
-        "UPDATE app_settings SET value = json_remove(value, '$.spread_bps_max') \
+        "UPDATE app_settings SET value = json_remove(value, '$.spread_pct_max') \
          WHERE key='strategy' AND json_valid(value)",
         [],
     )
@@ -569,7 +690,7 @@ mod tests {
         migrate(&conn).unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO app_settings(key,value,updated_at) \
-             VALUES('strategy','{\"spread_bps_max\":6.0,\"max_spread_bps\":8.0,\"ema_fast\":9}',0)",
+             VALUES('strategy','{\"spread_pct_max\":0.06,\"max_spread_pct\":0.08,\"ema_fast\":9}',0)",
             [],
         )
         .unwrap();
@@ -582,8 +703,8 @@ mod tests {
             )
             .unwrap();
         let value: Value = serde_json::from_str(&raw).unwrap();
-        assert!(value.get("spread_bps_max").is_none(), "旧键必须被删除");
-        assert_eq!(value["max_spread_bps"], 8.0, "恢复后的参数不能被迁移删除");
+        assert!(value.get("spread_pct_max").is_none(), "旧键必须被删除");
+        assert_eq!(value["max_spread_pct"], 0.08, "恢复后的参数不能被迁移删除");
         assert_eq!(value["ema_fast"], 9, "恢复后的参数不能被迁移删除");
     }
 

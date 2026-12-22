@@ -18,9 +18,9 @@
   "long_when": "ret(24) > 0 and ret4(6) > 0 and vol(24) < 0.035",
   "short_when": "ret(24) < 0 and ret4(6) < 0 and vol(24) < 0.035",
   "score": "clamp(abs(ret(24))*8,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

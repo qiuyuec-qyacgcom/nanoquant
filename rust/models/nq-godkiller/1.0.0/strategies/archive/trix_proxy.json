@@ -18,9 +18,9 @@
   "long_when": "ema(12) > ema(24) and ema(24) > ema(48)",
   "short_when": "ema(12) < ema(24) and ema(24) < ema(48)",
   "score": "clamp(abs(ema(12)-ema(48))/close*80,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

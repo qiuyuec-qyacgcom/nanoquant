@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
   "model_type": "utility",
-  "feature_schema_hash": "bef9a73d060121404086df057ed959e89976bddac4e638302f61b7ce8c11080e",
-  "label_spec_hash": "147545eabd45efadd030a4f5f5f97a75579ff5a2020ceec34f6ca0d2b7d8ed73",
+  "feature_schema_hash": "432cfa9d4187731b61a4740f79ca01ee28c305dc5ac8da3976992f6cbb582efa",
+  "label_spec_hash": "e767e9f2f1cf277b8fa3961b538dc4ff8d1bb815e6774c49e7ea708f8b25c3fc",
   "seq_len": 120,
   "channels": 36,
   "weights_file": "weights.json",

@@ -16,7 +16,7 @@
     10,
     20
   ],
-  "fee_bps": 12.0,
+  "fee_pct": 0.12,
   "pattern_count": 197,
   "seq_categories": [
     "A",

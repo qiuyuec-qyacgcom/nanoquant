@@ -251,7 +251,7 @@ pub(crate) fn feature_snapshot(
         "oi_regime": oi_regime,
         "change_24h": round4(change_24h),
         "quote_volume": market.quote_volume,
-        "spread_bps": round4(market.spread_bps),
+        "spread_pct": round4(market.spread_pct),
     });
     if let (Some(fast), Some(slow)) = (
         ema(&closes, ema_periods.fast),

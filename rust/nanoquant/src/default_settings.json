@@ -77,8 +77,6 @@
     "atr_pct_max": 4,
     "volume_ratio_min": 0.8,
     "min_24h_quote_volume": 3000000,
-    "max_spread_bps": 8,
-    "funding_veto_bps": 5,
     "max_data_gaps": 1,
     "data_stale_mult": 1,
     "take_profit_atr_mult": 2.5,
@@ -122,7 +120,9 @@
     "loss_hedge_stop_r": 0.5,
     "loss_signature": {
       "enabled": true
-    }
+    },
+    "max_spread_pct": 0.08,
+    "funding_veto_pct": 0.05
   },
   "rl_exec": {
     "enabled": false,

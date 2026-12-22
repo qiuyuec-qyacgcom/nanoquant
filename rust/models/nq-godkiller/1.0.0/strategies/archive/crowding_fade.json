@@ -18,9 +18,9 @@
   "long_when": "funding_percentile < 0.1 and oi_change_pct > 5",
   "short_when": "funding_percentile > 0.9 and oi_change_pct > 5",
   "score": "clamp(abs(funding_percentile-0.5)*2,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

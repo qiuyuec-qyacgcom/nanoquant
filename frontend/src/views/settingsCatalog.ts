@@ -57,7 +57,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '行情准入闸门',
       hint: '波动、量能、点差、资金费与数据完整性，任一项不达标都不开仓',
-      fields: ['atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume', 'max_spread_bps', 'funding_veto_bps', 'max_data_gaps', 'data_stale_mult'],
+      fields: ['atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume', 'max_spread_pct', 'funding_veto_pct', 'max_data_gaps', 'data_stale_mult'],
     },
     {
       title: '开仓保护',

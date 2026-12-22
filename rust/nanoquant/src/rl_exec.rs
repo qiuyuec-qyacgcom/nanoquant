@@ -19,7 +19,7 @@ pub(crate) const Q_TABLE_KEY: &str = "rl_exec.q_table";
 pub(crate) struct RlState {
     /// 买一量/卖一量比：-2..2。
     pub imbalance_bucket: i8,
-    /// 买卖价差 bps：0..3。
+    /// 买卖价差（%）：0..3。
     pub spread_bucket: i8,
     /// 波动率（ATR%）：0..3。
     pub vol_bucket: i8,
@@ -51,7 +51,7 @@ impl RlState {
     }
 }
 
-/// 执行动作。价格偏移单位 bps；等待单位毫秒。
+/// 执行动作。价格偏移单位 0.01%；等待单位毫秒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RlAction {
     Market,
@@ -184,16 +184,16 @@ pub(crate) fn imbalance_bucket(bid_qty: f64, ask_qty: f64) -> i8 {
     }
 }
 
-/// 价差分桶：0=<2bps、1=2–5、2=5–10、3=>=10。
-pub(crate) fn spread_bucket(spread_bps: f64) -> i8 {
-    if !spread_bps.is_finite() || spread_bps < 0.0 {
+/// 价差分桶：0=<0.02%、1=0.02–0.05%、2=0.05–0.10%、3=>=0.10%。
+pub(crate) fn spread_bucket(spread_pct: f64) -> i8 {
+    if !spread_pct.is_finite() || spread_pct < 0.0 {
         return 0;
     }
-    if spread_bps < 2.0 {
+    if spread_pct < 0.02 {
         0
-    } else if spread_bps < 5.0 {
+    } else if spread_pct < 0.05 {
         1
-    } else if spread_bps < 10.0 {
+    } else if spread_pct < 0.10 {
         2
     } else {
         3
@@ -236,14 +236,14 @@ pub(crate) fn size_bucket(notional: f64, equity: f64) -> i8 {
 pub(crate) fn state_from_market(
     bid_qty: f64,
     ask_qty: f64,
-    spread_bps: f64,
+    spread_pct: f64,
     atr_pct: f64,
     notional: f64,
     equity: f64,
 ) -> RlState {
     RlState::new(
         imbalance_bucket(bid_qty, ask_qty),
-        spread_bucket(spread_bps),
+        spread_bucket(spread_pct),
         vol_bucket(atr_pct),
         size_bucket(notional, equity),
     )
@@ -360,7 +360,7 @@ pub(crate) struct ResolvedExecution {
 ///
 /// - 关闭时原样返回默认执行方式（市场/限价与价格都不动）。
 /// - `Market` 保持默认。
-/// - `Limit(offset)` 在默认限价上按 bps 偏移：买单下移、卖单上移。
+/// - `Limit(offset)` 在默认限价上按 0.01% 偏移：买单下移、卖单上移。
 /// - `Wait(ms)` 在 `max_wait_ms` 内本轮不下单，候选留待下一轮；超上限才退化为 `Limit(0)`。
 /// - `Split(n)` 返回拆单笔数，由调用方按 `n` 笔真实下单。
 pub(crate) fn resolve_execution(

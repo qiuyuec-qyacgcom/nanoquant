@@ -490,7 +490,7 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     assert_eq!(cfg.speed.stale_bars, 2, "8h 时间止损 = 2 根");
     assert_eq!(cfg.floors.min_resolved, 20);
     assert_eq!(cfg.floors.min_tp_hits, 5);
-    assert_eq!(cfg.gates.spread_bps_max, 8.0);
+    assert_eq!(cfg.gates.spread_pct_max, 0.08);
     assert_eq!(cfg.base_url, "https://testnet.binancefuture.com");
 }
 
@@ -513,7 +513,7 @@ fn load_config_clamps_and_follows_mode() {
         ),
         (
             "strategy",
-            json!({"atr_period": 20, "max_spread_bps": 5.0, "entry_threshold": 0.5}),
+            json!({"atr_period": 20, "max_spread_pct": 0.05, "entry_threshold": 0.5}),
         ),
         (
             "data",
@@ -531,7 +531,7 @@ fn load_config_clamps_and_follows_mode() {
     assert_eq!(cfg.kline_limit, 500);
     assert_eq!(cfg.atr_period, 20);
     assert_eq!(cfg.timeframe, "4h", "缺省周期回退 4h");
-    assert_eq!(cfg.gates.spread_bps_max, 5.0);
+    assert_eq!(cfg.gates.spread_pct_max, 0.05);
 
     assert_eq!(cfg.base_url, "https://example.test");
 }
@@ -540,10 +540,10 @@ fn load_config_clamps_and_follows_mode() {
 fn load_config_reads_gate_keys() {
     let db = memory_db(&[(
         "strategy",
-        json!({"spread_bps_max": 6.0, "max_spread_bps": 2.0, "atr_pct_min": 1.0}),
+            json!({"spread_pct_max": 0.06, "max_spread_pct": 0.02, "atr_pct_min": 1.0}),
     )]);
     let gates = load_config(&db).unwrap().gates;
-    assert_eq!(gates.spread_bps_max, 2.0);
+    assert_eq!(gates.spread_pct_max, 0.02);
     assert_eq!(gates.atr_pct_min, 1.0);
 }
 
@@ -723,7 +723,7 @@ fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
         vol_ratio: vol,
         atr_pct: 1.0,
         quote_volume: 1e8,
-        spread_bps: 2.0,
+        spread_pct: 0.02,
         speed: Some(speed_with(vol, 1.0)),
     }
 }
@@ -937,9 +937,9 @@ fn full_gate_applies_to_pool_and_candidates() {
     let mut thin = scanned("BBBUSDT", 1.0);
     thin.quote_volume = 2_000_000.0;
     let mut wide = scanned("CCCUSDT", 1.0);
-    wide.spread_bps = 9.0;
+    wide.spread_pct = 0.09;
     let mut bad_candidate = scanned("EEEUSDT", 5.0);
-    bad_candidate.spread_bps = 9.0;
+    bad_candidate.spread_pct = 0.09;
     let rows = vec![high_atr, thin, wide, scanned("DDDUSDT", 1.0), bad_candidate];
     let plan = plan(
         &current,
@@ -990,7 +990,7 @@ fn delete_reasons_capture_all_gate_failures() {
     let mut thin = scanned("BBBUSDT", 1.0);
     thin.quote_volume = 2_000_000.0;
     let mut wide = scanned("CCCUSDT", 1.0);
-    wide.spread_bps = 9.0;
+    wide.spread_pct = 0.09;
     let rows = vec![
         high_atr,
         thin,

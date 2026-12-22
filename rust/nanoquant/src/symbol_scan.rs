@@ -42,7 +42,7 @@ pub struct ScannedSymbol {
     pub vol_ratio: f64,
     pub atr_pct: f64,
     pub quote_volume: f64,
-    pub spread_bps: f64,
+    pub spread_pct: f64,
     /// 按当前 TP/SL 几何回放得到的持仓速度；缺失表示无法回放。
     pub speed: Option<TpSpeed>,
 }
@@ -161,7 +161,7 @@ fn as_candidate(row: &ScannedSymbol) -> Candidate {
         atr_pct: row.atr_pct,
         vol_ratio: row.vol_ratio,
         quote_volume: row.quote_volume,
-        spread_bps: row.spread_bps,
+        spread_pct: row.spread_pct,
         // 换池只判断「能不能做」，不带方向；资金费率否决依赖 preview_side，这里恒为空。
         funding_rate: 0.0,
         strength: row.vol_ratio,
@@ -609,7 +609,7 @@ pub(crate) fn eligible_tickers<'a>(
                 && ticker.quote_volume > 0.0
                 && ticker.quote_volume >= rules.gates.min_24h_quote_volume
                 && spread.is_finite()
-                && spread <= rules.gates.spread_bps_max
+                && spread <= rules.gates.spread_pct_max
         })
         .collect();
     if rules.max_scan > 0 {
@@ -666,8 +666,8 @@ impl Clone for ScanGates {
             atr_pct_max: self.atr_pct_max,
             volume_ratio_min: self.volume_ratio_min,
             min_24h_quote_volume: self.min_24h_quote_volume,
-            spread_bps_max: self.spread_bps_max,
-            funding_veto_bps: self.funding_veto_bps,
+            spread_pct_max: self.spread_pct_max,
+            funding_veto_pct: self.funding_veto_pct,
         }
     }
 }
@@ -679,8 +679,8 @@ impl std::fmt::Debug for ScanGates {
             .field("atr_pct_max", &self.atr_pct_max)
             .field("volume_ratio_min", &self.volume_ratio_min)
             .field("min_24h_quote_volume", &self.min_24h_quote_volume)
-            .field("spread_bps_max", &self.spread_bps_max)
-            .field("funding_veto_bps", &self.funding_veto_bps)
+            .field("spread_pct_max", &self.spread_pct_max)
+            .field("funding_veto_pct", &self.funding_veto_pct)
             .finish()
     }
 }
@@ -718,12 +718,12 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
         min_24h_quote_volume: strategy["min_24h_quote_volume"]
             .as_f64()
             .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
-        spread_bps_max: strategy["max_spread_bps"]
+        spread_pct_max: strategy["max_spread_pct"]
             .as_f64()
-            .unwrap_or(crate::scan::SPREAD_BPS_MAX),
-        funding_veto_bps: strategy["funding_veto_bps"]
+            .unwrap_or(crate::scan::SPREAD_PCT_MAX),
+        funding_veto_pct: strategy["funding_veto_pct"]
             .as_f64()
-            .unwrap_or(crate::scan::FUNDING_VETO_BPS),
+            .unwrap_or(crate::scan::FUNDING_VETO_PCT),
     };
     let (endpoint, fallback) = if mode == "live" {
         ("live_base_url", "https://fapi.binance.com")
@@ -1212,7 +1212,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         .collect();
     let book_map: HashMap<String, f64> = books
         .iter()
-        .map(|book| (book.symbol.clone(), book.spread_bps))
+        .map(|book| (book.symbol.clone(), book.spread_pct))
         .collect();
 
     // 全市场资格过滤：不再按成交额截 TopN，成交额/点差只做便宜门槛。
@@ -1268,14 +1268,14 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
             let atr_period = cfg.atr_period;
             let speed_params = cfg.speed.clone();
             let quote_volume = ticker_map.get(&symbol).copied().unwrap_or(0.0);
-            let spread_bps = book_map.get(&symbol).copied().unwrap_or(f64::INFINITY);
+            let spread_pct = book_map.get(&symbol).copied().unwrap_or(f64::INFINITY);
             set.spawn(async move {
                 let klines = provider.klines(&symbol, kline_limit).await;
                 (
                     symbol,
                     klines,
                     quote_volume,
-                    spread_bps,
+                    spread_pct,
                     atr_period,
                     speed_params,
                 )
@@ -1284,7 +1284,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
         let Some(joined) = set.join_next().await else {
             break;
         };
-        let (symbol, klines, quote_volume, spread_bps, atr_period, speed_params) = match joined {
+        let (symbol, klines, quote_volume, spread_pct, atr_period, speed_params) = match joined {
             Ok(value) => value,
             Err(error) => {
                 tracing::warn!(%error, "扫描任务异常退出");
@@ -1306,7 +1306,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 vol_ratio: metrics.vol_ratio,
                 atr_pct: metrics.atr_pct,
                 quote_volume,
-                spread_bps,
+                spread_pct,
                 speed,
             },
             None => ScannedSymbol {
@@ -1315,7 +1315,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 vol_ratio: 0.0,
                 atr_pct: 0.0,
                 quote_volume,
-                spread_bps,
+                spread_pct,
                 speed: None,
             },
         });
@@ -1350,7 +1350,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
                 let Some(symbol) = queue.next() else { break };
                 let provider = provider.clone();
                 tasks.spawn(async move {
-                    let depth = provider.depth_usd(&symbol, 100.0).await.ok();
+        let depth = provider.depth_usd(&symbol, 1.0).await.ok();
                     (symbol, depth)
                 });
             }
@@ -1406,7 +1406,7 @@ pub async fn run(db: &crate::db::Db, apply: bool) -> Result<Value, String> {
     let universe_policy = crate::signal_model::policy::UniversePolicy {
         min_listing_days: cfg.min_listing_days,
         min_quote_volume_24h: cfg.gates.min_24h_quote_volume,
-        max_spread_bps: cfg.gates.spread_bps_max,
+        max_spread_pct: cfg.gates.spread_pct_max,
         min_depth_usd: cfg.min_depth_usd,
     };
     let universe_rows = crate::signal_model::universe::build_rows(

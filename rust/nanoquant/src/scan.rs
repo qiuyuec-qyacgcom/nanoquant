@@ -11,8 +11,8 @@ pub const ATR_PCT_MIN: f64 = 0.05;
 pub const ATR_PCT_MAX: f64 = 4.0;
 pub const VOLUME_RATIO_MIN: f64 = 0.8;
 pub const MIN_24H_QUOTE_VOLUME: f64 = 3_000_000.0;
-pub const SPREAD_BPS_MAX: f64 = 8.0;
-pub const FUNDING_VETO_BPS: f64 = 5.0;
+pub const SPREAD_PCT_MAX: f64 = 0.08;
+pub const FUNDING_VETO_PCT: f64 = 0.05;
 
 /// 一个标的本轮的特征，只保留筛选要看的字段。
 pub struct Candidate {
@@ -21,9 +21,9 @@ pub struct Candidate {
     pub atr_pct: f64,
     pub vol_ratio: f64,
     pub quote_volume: f64,
-    /// 盘口点差（bp）。
-    pub spread_bps: f64,
-    /// 当期资金费率（小数，0.001 = 10bps）。
+    /// 盘口点差（%）。
+    pub spread_pct: f64,
+    /// 当期资金费率（小数，0.001 = 0.1%）。
     pub funding_rate: f64,
     /// 方向分的绝对值。均值回归模式下改传 |z|。
     pub strength: f64,
@@ -37,10 +37,10 @@ pub struct ScanGates {
     pub atr_pct_max: f64,
     pub volume_ratio_min: f64,
     pub min_24h_quote_volume: f64,
-    /// 盘口点差上限（bp）。
-    pub spread_bps_max: f64,
-    /// 资金费率否决阈值（bp）。费率绝对值超过它且方向不利时拒绝开仓；0 表示关闭。
-    pub funding_veto_bps: f64,
+    /// 盘口点差上限（%）。
+    pub spread_pct_max: f64,
+    /// 资金费率否决阈值（%）。费率绝对值超过它且方向不利时拒绝开仓；0 表示关闭。
+    pub funding_veto_pct: f64,
 }
 
 /// 风险闸门。返回拒绝原因，空串表示可交易。
@@ -57,23 +57,23 @@ pub fn risk_gate(c: &Candidate, g: &ScanGates) -> String {
     if c.vol_ratio < g.volume_ratio_min {
         return format!("量能不足 {:.2} < {}", c.vol_ratio, g.volume_ratio_min);
     }
-    if g.funding_veto_bps > 0.0 && c.funding_rate.abs() * 10000.0 > g.funding_veto_bps {
+    if g.funding_veto_pct > 0.0 && c.funding_rate.abs() * 100.0 > g.funding_veto_pct {
         let adverse = match c.preview_side {
             Some("long") => c.funding_rate > 0.0,
             Some("short") => c.funding_rate < 0.0,
             _ => false,
         };
         if adverse {
-            return format!("资金费率不利 {:.2}bps", c.funding_rate * 10000.0);
+            return format!("资金费率不利 {:.4}%", c.funding_rate * 100.0);
         }
     }
     if c.quote_volume < g.min_24h_quote_volume {
         return "24h 成交额偏低".to_string();
     }
-    if c.spread_bps > g.spread_bps_max {
+    if c.spread_pct > g.spread_pct_max {
         return format!(
-            "盘口点差过大 {:.2}bp > {}bp",
-            c.spread_bps, g.spread_bps_max
+            "盘口点差过大 {:.4}% > {}%",
+            c.spread_pct, g.spread_pct_max
         );
     }
     String::new()
@@ -109,7 +109,7 @@ mod tests {
             atr_pct: atr,
             vol_ratio: vol,
             quote_volume: quote,
-            spread_bps: 2.0,
+            spread_pct: 0.02,
             funding_rate: 0.0,
             strength,
             preview_side: None,
@@ -132,7 +132,7 @@ mod tests {
         assert!(risk_gate(&thin, &gates()).contains("量能不足"));
 
         let mut wide = candidate("ADAUSDT", 1.0, 1.0, 1e8, 0.4);
-        wide.spread_bps = 9.0;
+        wide.spread_pct = 0.09;
         assert!(risk_gate(&wide, &gates()).contains("盘口点差过大"));
     }
 
@@ -162,7 +162,7 @@ mod tests {
         c.funding_rate = 0.001;
         assert!(
             risk_gate(&c, &gates()).contains("资金费率不利"),
-            "正费率 10bps 超过 5bps 阈值，禁止开多"
+            "正费率 0.1% 超过 0.05% 阈值，禁止开多"
         );
     }
 
@@ -173,7 +173,7 @@ mod tests {
         c.funding_rate = -0.001;
         assert!(
             risk_gate(&c, &gates()).contains("资金费率不利"),
-            "负费率 -10bps 超过 5bps 阈值，禁止开空"
+            "负费率 -0.1% 超过 0.05% 阈值，禁止开空"
         );
     }
 
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn funding_veto_zero_disables_filter() {
         let mut g = gates();
-        g.funding_veto_bps = 0.0;
+        g.funding_veto_pct = 0.0;
         let mut c = candidate("BTCUSDT", 1.0, 1.0, 1e8, 0.9);
         c.preview_side = Some("long");
         c.funding_rate = 0.01;

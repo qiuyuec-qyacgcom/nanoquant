@@ -15,12 +15,12 @@
     "4h"
   ],
   "direction": "both",
-  "long_when": "xz(\"ret24\") < -1 and xz(\"spread_bps\") < 0",
-  "short_when": "xz(\"ret24\") > 1 and xz(\"spread_bps\") < 0",
+  "long_when": "xz(\"ret24\") < -1 and xz(\"spread_pct\") < 0",
+  "short_when": "xz(\"ret24\") > 1 and xz(\"spread_pct\") < 0",
   "score": "clamp(abs(xz(\"ret24\"))/2.5,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {
@@ -39,7 +39,7 @@
     "url": "https://www.investopedia.com/terms/s/statisticalarbitrage.asp",
     "kind": "public_research"
   },
-  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy) | 2026-12-22 经运营确认启用，真实 spread_bps 历史数据验证仍待补",
+  "notes": "| weight calibrated from 2025-2026 replay accuracy | PZ-only replay 2025-2026: 52.59% (4162 signals, spread proxy) | 2026-12-22 经运营确认启用，真实 spread_pct 历史数据验证仍待补",
   "compact": "PZ:g1",
   "tags": [
     "stat_arb",

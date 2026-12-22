@@ -87,8 +87,8 @@ function statText(item: StrategyCatalogItem): string {
   const wins = Number(stat.wins || 0)
   const losses = Number(stat.losses || 0)
   const total = wins + losses
-  const pnl = Number(stat.pnl_bps_sum || 0)
-  return `平仓 ${total} 笔 · 胜 ${wins} / 负 ${losses} · 累计 ${pnl >= 0 ? '+' : ''}${pnl.toFixed(1)}bps`
+  const pnl = Number(stat.pnl_pct_sum || 0)
+  return `平仓 ${total} 笔 · 胜 ${wins} / 负 ${losses} · 累计 ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}%`
 }
 
 function snapshotOf(row: FactorSignalRow): Record<string, any> {

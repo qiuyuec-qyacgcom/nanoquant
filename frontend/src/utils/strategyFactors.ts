@@ -193,8 +193,8 @@ const FEATURE_LABELS: Record<string, string> = {
   range_pos: '区间位置',
   atr: 'ATR',
   taker_buy: '主动买占比',
-  basis_bps: '基差(bp)',
-  premium_bps: '溢价(bp)',
+  basis_pct: '基差(%)',
+  premium_pct: '溢价(%)',
   funding_rate: '资金费率',
 }
 

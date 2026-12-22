@@ -253,11 +253,11 @@ impl GodkillerModel {
             let total = stat.wins + stat.losses;
             if total > 0 {
                 observations.push(format!(
-                    "{}: 胜{} / 负{}，pnl {:+.1}bps，AI 分歧{}次（反向{}，不值得{}），patch{}次",
+                    "{}: 胜{} / 负{}，pnl {:+.1}%，AI 分歧{}次（反向{}，不值得{}），patch{}次",
                     id,
                     stat.wins,
                     stat.losses,
-                    stat.pnl_bps_sum,
+                    stat.pnl_pct_sum,
                     stat.review_disagreements,
                     stat.ai_opposite,
                     stat.ai_not_worth,
@@ -268,11 +268,11 @@ impl GodkillerModel {
         let neural = &self.state.neural_stat;
         if neural.trades > 0 {
             observations.push(format!(
-                "神经模型：{} 笔，胜{} / 负{}，pnl {:+.1}bps，scale {:.3}，AI 否决 反向{} / 不值得{}，暂停至 {}",
+                "神经模型：{} 笔，胜{} / 负{}，pnl {:+.1}%，scale {:.3}，AI 否决 反向{} / 不值得{}，暂停至 {}",
                 neural.trades,
                 neural.wins,
                 neural.losses,
-                neural.pnl_bps_sum,
+                neural.pnl_pct_sum,
                 self.state.neural_scale,
                 neural.ai_opposite,
                 neural.ai_not_worth,
@@ -455,7 +455,7 @@ pub fn to_signal_batch(result: &RoundResult) -> SignalBatch {
                 action,
                 score: d.score.clamp(0.0, 1.0),
                 // 协议字段保留：值是共识线性缩放（confidence×50），不是期望边际。
-                expected_edge_bps: d.confidence * 50.0,
+                consensus_confidence_x50: d.confidence * 50.0,
                 horizon_bars: 24,
                 max_hold_minutes: 1440,
                 direction_probs: [long, short, flat],
@@ -520,7 +520,7 @@ pub fn intent_json(intent: &TradeIntent) -> serde_json::Value {
         "direction": intent.direction.as_str(),
         "confidence": intent.confidence,
         // 协议字段的直传镜像：共识线性缩放值，不是期望边际。
-        "expected_edge_bps": intent.expected_edge_bps,
+        "consensus_confidence_x50": intent.consensus_confidence_x50,
         "stop_atr": intent.stop_atr,
         "take_profit_atr": intent.take_profit_atr,
         "max_hold_hours": intent.max_hold_hours,

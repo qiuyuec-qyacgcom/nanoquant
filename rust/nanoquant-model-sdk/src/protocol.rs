@@ -92,7 +92,7 @@ mod tests {
                 symbol: "BTCUSDT".into(),
                 action: Action::Long,
                 score: 0.7,
-                expected_edge_bps: 12.0,
+                consensus_confidence_x50: 12.0,
                 horizon_bars: 8,
                 max_hold_minutes: 480,
                 direction_probs: [0.6, 0.3, 0.1],

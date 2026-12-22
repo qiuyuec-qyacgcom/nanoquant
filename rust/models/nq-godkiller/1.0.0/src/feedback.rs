@@ -20,7 +20,8 @@ use crate::types::{ClosedTrade, Reflection, WeightChange};
 pub struct StrategyStat {
     pub wins: u64,
     pub losses: u64,
-    pub pnl_bps_sum: f64,
+    #[serde(default)]
+    pub pnl_pct_sum: f64,
     pub last_closed_at: i64,
     pub review_disagreements: u64,
     pub ai_opposite: u64,
@@ -34,7 +35,8 @@ pub struct NeuralStat {
     pub trades: u64,
     pub wins: u64,
     pub losses: u64,
-    pub pnl_bps_sum: f64,
+    #[serde(default)]
+    pub pnl_pct_sum: f64,
     pub consecutive_losses: u64,
     pub pauses: u64,
     pub ai_opposite: u64,
@@ -47,7 +49,7 @@ impl ModelState {
     pub fn neural_retrain_suggested(&self) -> bool {
         let stat = &self.neural_stat;
         stat.pauses >= 2
-            || (stat.trades >= 20 && (stat.losses >= stat.wins || stat.pnl_bps_sum <= 0.0))
+            || (stat.trades >= 20 && (stat.losses >= stat.wins || stat.pnl_pct_sum <= 0.0))
     }
 }
 
@@ -90,7 +92,8 @@ pub struct ModelState {
     pub dynamic_weights: BTreeMap<String, f64>,
     pub stats: BTreeMap<String, StrategyStat>,
     pub closed_trades: u64,
-    pub cumulative_pnl_bps: f64,
+    #[serde(default)]
+    pub cumulative_pnl_pct: f64,
     #[serde(default)]
     pub review_feedback: Vec<ReviewFeedback>,
     #[serde(default)]
@@ -145,7 +148,7 @@ impl Default for ModelState {
             dynamic_weights: BTreeMap::new(),
             stats: BTreeMap::new(),
             closed_trades: 0,
-            cumulative_pnl_bps: 0.0,
+            cumulative_pnl_pct: 0.0,
             review_feedback: Vec::new(),
             applied_closes: Vec::new(),
             feedback_cursor: StreamCursor::default(),
@@ -248,8 +251,8 @@ impl Evolver {
         let mut changes = Vec::new();
         let mut observations = Vec::new();
         state.closed_trades += 1;
-        state.cumulative_pnl_bps += trade.pnl_bps;
-        let outcome = (trade.pnl_bps / 100.0).clamp(-1.0, 1.0);
+        state.cumulative_pnl_pct += trade.pnl_pct;
+        let outcome = (trade.pnl_pct / 100.0).clamp(-1.0, 1.0);
         let from_scale = state.inference_scale;
         let regime = trade
             .market_snapshot
@@ -276,8 +279,8 @@ impl Evolver {
         );
         if (state.inference_scale - from_scale).abs() > 1e-9 {
             observations.push(format!(
-                "inference confidence scale {:.3} -> {:.3} ({:+.1}bps)",
-                from_scale, state.inference_scale, trade.pnl_bps
+                "inference confidence scale {:.3} -> {:.3} ({:+.1}%)",
+                from_scale, state.inference_scale, trade.pnl_pct
             ));
         }
         for id in &trade.contributors {
@@ -290,33 +293,33 @@ impl Evolver {
             engine.set_dynamic_weight(id, to);
             state.dynamic_weights.insert(id.clone(), to);
             let stat = state.stats.entry(id.clone()).or_default();
-            if trade.pnl_bps > 0.0 {
+            if trade.pnl_pct > 0.0 {
                 stat.wins += 1;
             } else {
                 stat.losses += 1;
             }
-            stat.pnl_bps_sum += trade.pnl_bps;
+            stat.pnl_pct_sum += trade.pnl_pct;
             stat.last_closed_at = trade.closed_at;
             changes.push(WeightChange {
                 strategy_id: id.clone(),
                 from,
                 to,
-                reason: format!("close {} {:+.1}bps", strategy.code, trade.pnl_bps),
+                reason: format!("close {} {:+.1}%", strategy.code, trade.pnl_pct),
             });
         }
-        if trade.pnl_bps > 0.0 {
+        if trade.pnl_pct > 0.0 {
             observations.push(format!(
-                "{} {} 盈利 {:+.1}bps，提升贡献策略权重",
+                "{} {} 盈利 {:+.1}%，提升贡献策略权重",
                 trade.symbol,
                 trade.direction.as_str(),
-                trade.pnl_bps
+                trade.pnl_pct
             ));
         } else {
             observations.push(format!(
-                "{} {} 亏损 {:+.1}bps，降低贡献策略权重",
+                "{} {} 亏损 {:+.1}%，降低贡献策略权重",
                 trade.symbol,
                 trade.direction.as_str(),
-                trade.pnl_bps
+                trade.pnl_pct
             ));
         }
         self.feedback_neural_close(engine, state, trade, &mut observations);
@@ -342,15 +345,15 @@ impl Evolver {
         if !neural_driven(trade) {
             return;
         }
-        let outcome = (trade.pnl_bps / 100.0).clamp(-1.0, 1.0);
+        let outcome = (trade.pnl_pct / 100.0).clamp(-1.0, 1.0);
         let from_scale = state.neural_scale;
         let from_pause = state.neural_paused_until;
         let stat = &mut state.neural_stat;
         stat.trades += 1;
-        stat.pnl_bps_sum += trade.pnl_bps;
+        stat.pnl_pct_sum += trade.pnl_pct;
         stat.last_closed_at = trade.closed_at;
         let mut delta = self.learning_rate * 0.25 * outcome;
-        if trade.pnl_bps > 0.0 {
+        if trade.pnl_pct > 0.0 {
             stat.wins += 1;
             stat.consecutive_losses = 0;
         } else {
@@ -367,10 +370,10 @@ impl Evolver {
         engine.neural_scale = state.neural_scale;
         engine.neural_paused_until = state.neural_paused_until;
         observations.push(format!(
-            "神经反馈 {} {} {:+.1}bps: scale {:.3} -> {:.3}{}",
+            "神经反馈 {} {} {:+.1}%: scale {:.3} -> {:.3}{}",
             trade.symbol,
             trade.direction.as_str(),
-            trade.pnl_bps,
+            trade.pnl_pct,
             from_scale,
             state.neural_scale,
             if state.neural_paused_until != from_pause {

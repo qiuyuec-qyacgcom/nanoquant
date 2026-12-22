@@ -18,9 +18,9 @@
   "long_when": "xrank(\"ret24\") < 0.2 and ret(3) < -0.02",
   "short_when": "xrank(\"ret24\") > 0.8 and ret(3) > 0.02",
   "score": "clamp(abs(xrank(\"ret24\")-0.5)*2,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

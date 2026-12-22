@@ -555,7 +555,7 @@ fn record_trade(
         "fees",
         "ai_reason",
         "signal_score",
-        "slippage_bps",
+        "slippage_pct",
         "reviewed",
         "review_note",
         "features",
@@ -577,21 +577,21 @@ fn record_trade(
         };
         let roi_pct = pnl_pct * leverage;
         let ai_reason = ai.reason.clone();
-        let entry_slippage_bps = features
+        let entry_slippage_pct = features
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
             .and_then(|value| {
                 value
-                    .get("entry_slippage_bps")
+                    .get("entry_slippage_pct")
                     .and_then(serde_json::Value::as_f64)
             })
             .filter(|value| value.is_finite())
             .unwrap_or(0.0);
-        let friction_bps = if notional.is_finite() && notional > 0.0 {
-            total_fees / notional * 10_000.0 + entry_slippage_bps
+        let friction_pct = if notional.is_finite() && notional > 0.0 {
+            total_fees / notional * 100.0 + entry_slippage_pct
         } else {
             0.0
         };
-        let venue_sl_gap_bps = if reason.contains("stop")
+        let venue_sl_gap_pct = if reason.contains("stop")
             && entry_price.is_finite()
             && entry_price > 0.0
             && exit_price.is_finite()
@@ -604,7 +604,7 @@ fn record_trade(
             )
             .ok()
             .filter(|sl| sl.is_finite() && *sl > 0.0)
-            .map(|sl| (exit_price - sl).abs() / entry_price * 10_000.0)
+            .map(|sl| (exit_price - sl).abs() / entry_price * 100.0)
             .unwrap_or(0.0)
         } else {
             0.0
@@ -616,7 +616,7 @@ fn record_trade(
             .map(|value| value.to_string())
             .unwrap_or_default();
         tx.execute(
-            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_bps,mode,reviewed,review_note,features) \
+            "INSERT INTO trades(symbol,side,qty,entry_price,exit_price,leverage,notional,pnl,pnl_pct,roi_pct,fees,opened_at,closed_at,hold_seconds,exit_reason,ai_reason,signal_score,slippage_pct,mode,reviewed,review_note,features) \
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,0,'',?20)",
             rusqlite::params![
                 symbol,
@@ -644,8 +644,8 @@ fn record_trade(
         .map_err(|error| error.to_string())?;
         let trade_id = tx.last_insert_rowid();
         let friction_full = [
-            "friction_bps",
-            "venue_sl_gap_bps",
+            "friction_pct",
+            "venue_sl_gap_pct",
             "funding_paid",
             "ai_gate",
         ]
@@ -653,8 +653,8 @@ fn record_trade(
         .all(|column| columns.iter().any(|name| name == column));
         if friction_full {
             let _ = tx.execute(
-                "UPDATE trades SET friction_bps=?1, venue_sl_gap_bps=?2, funding_paid=?3, ai_gate=?4 WHERE id=?5",
-                (friction_bps, venue_sl_gap_bps, funding_paid, &ai_gate, trade_id),
+                "UPDATE trades SET friction_pct=?1, venue_sl_gap_pct=?2, funding_paid=?3, ai_gate=?4 WHERE id=?5",
+                (friction_pct, venue_sl_gap_pct, funding_paid, &ai_gate, trade_id),
             );
         }
         let ai_full = [
@@ -862,8 +862,8 @@ fn record_nq_close_feedback(
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("{symbol}-{now}"));
-    let pnl_bps = if entry_price > 0.0 && qty_before > 0.0 {
-        pnl / (entry_price * qty_before) * 10_000.0
+    let pnl_pct = if entry_price > 0.0 && qty_before > 0.0 {
+        pnl / (entry_price * qty_before) * 100.0
     } else {
         0.0
     };
@@ -873,7 +873,7 @@ fn record_nq_close_feedback(
         direction,
         entry_price,
         exit_price,
-        pnl_bps,
+        pnl_pct,
         closed_at: now.saturating_mul(1000),
         contributors,
         market_snapshot: value,

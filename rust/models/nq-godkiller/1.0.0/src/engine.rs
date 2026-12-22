@@ -550,7 +550,7 @@ impl GodkillerEngine {
             direction: decision.direction,
             confidence: decision.confidence,
             // 协议字段保留：值是共识线性缩放（confidence×50），不是期望边际。
-            expected_edge_bps: decision.confidence * 50.0,
+            consensus_confidence_x50: decision.confidence * 50.0,
             stop_atr: 2.0,
             take_profit_atr: 3.0,
             max_hold_hours: 24,
@@ -617,7 +617,7 @@ fn indicators(
         "funding_percentile": symbol.funding_percentile,
         "open_interest": symbol.open_interest,
         "oi_change_pct": symbol.oi_change_pct,
-        "spread_bps": symbol.spread_bps,
+        "spread_pct": symbol.spread_pct,
         "depth_usd": symbol.depth_usd,
         "book_imbalance": symbol.book_imbalance,
         "taker_delta": symbol.taker_buy_sell_delta,
@@ -631,7 +631,7 @@ fn indicators(
             "regime": market.regime,
             "btc_return_24h": market.btc_return_24h,
             "universe_size": market.universe_size,
-            "median_spread_bps": market.median_spread_bps,
+            "median_spread_pct": market.median_spread_pct,
         },
         "extras": extra_values,
     })
@@ -653,7 +653,7 @@ pub(crate) fn build_cross_section(
         "atr_pct",
         "book_imbalance",
         "taker_delta",
-        "spread_bps",
+        "spread_pct",
         "news_sentiment",
     ];
     for symbol in &frame.symbols {
@@ -672,7 +672,7 @@ pub(crate) fn build_cross_section(
                 "taker_delta",
                 symbol.taker_buy_sell_delta.unwrap_or(f64::NAN),
             ),
-            ("spread_bps", symbol.spread_bps.unwrap_or(f64::NAN)),
+            ("spread_pct", symbol.spread_pct.unwrap_or(f64::NAN)),
             ("news_sentiment", news.sentiment(&symbol.symbol)),
         ];
         for (name, value) in values {

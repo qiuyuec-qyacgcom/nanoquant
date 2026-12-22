@@ -20,7 +20,7 @@
     "long_when": {"type": "string"},
     "short_when": {"type": "string"},
     "score": {"type": ["string", "null"]},
-    "edge_bps": {"type": ["string", "null"]},
+    "edge_pct": {"type": ["string", "null"]},
     "filters": {"type": "array", "items": {"type": "string"}},
     "risk": {
       "type": "object",

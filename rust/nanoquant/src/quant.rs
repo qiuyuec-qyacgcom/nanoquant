@@ -38,7 +38,7 @@ pub(crate) struct EntryFeatureInput<'a> {
     pub(crate) atr_pct: f64,
     pub(crate) vol_ratio: f64,
     pub(crate) quote_volume: f64,
-    pub(crate) spread_bps: f64,
+    pub(crate) spread_pct: f64,
     pub(crate) trend_consistency: f64,
     pub(crate) volume_impact: f64,
     pub(crate) chase_distance_pct: f64,
@@ -228,7 +228,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
         reason: Some(format!(
             "nq_godkiller:{version}:score={score:.3}:consensus_x50={consensus:.1}",
             version = input.model_version,
-            consensus = input.signal.expected_edge_bps
+            consensus = input.signal.consensus_confidence_x50
         )),
         leverage,
         margin_pct,
@@ -241,7 +241,7 @@ pub(crate) fn evaluate_model_entry(input: &ModelEntryInput<'_>) -> EntrySignal {
             "factor_scores": votes,
             // 共识线性缩放值（confidence×50）：特征袋用这个中性名字，
             // 避免把它当成「期望边际」参与败率学习或喂给 AI。
-            "consensus_confidence_x50": input.signal.expected_edge_bps,
+            "consensus_confidence_x50": input.signal.consensus_confidence_x50,
             "horizon_bars": input.signal.horizon_bars,
             "max_hold_minutes": input.signal.max_hold_minutes,
             "suggested_stop_atr_band": input.signal.stop_atr_band,
@@ -260,7 +260,7 @@ pub(crate) fn entry_features(input: EntryFeatureInput<'_>) -> EntryFeatures {
         "atr_pct": input.atr_pct,
         "vol_ratio": input.vol_ratio,
         "quote_volume": input.quote_volume,
-        "spread_bps": input.spread_bps,
+        "spread_pct": input.spread_pct,
         "trend_consistency": input.trend_consistency,
         "volume_impact": input.volume_impact,
         "chase_distance_pct": input.chase_distance_pct,
@@ -332,7 +332,7 @@ mod tests {
             symbol: "BTCUSDT".into(),
             action,
             score: 0.8,
-            expected_edge_bps: 18.0,
+            consensus_confidence_x50: 18.0,
             horizon_bars: 8,
             max_hold_minutes: 480,
             direction_probs: [0.6, 0.3, 0.1],
@@ -620,7 +620,7 @@ mod tests {
             atr_pct: 0.5,
             vol_ratio: 1.2,
             quote_volume: 1000.0,
-            spread_bps: 2.0,
+            spread_pct: 0.02,
             trend_consistency: 0.2,
             volume_impact: 0.5,
             chase_distance_pct: 0.2,

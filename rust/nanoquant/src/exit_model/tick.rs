@@ -144,7 +144,7 @@ fn market_snapshot(symbol: &str, interval: &str, now_ms: i64) -> Option<MarketSn
         top_position_ratio_pct: None,
         bid: mark,
         ask: mark,
-        spread_bps: 0.0,
+        spread_pct: 0.0,
         candles,
     })
 }

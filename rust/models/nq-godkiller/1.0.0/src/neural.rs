@@ -492,8 +492,8 @@ pub fn build_features(symbol: &SymbolFeatures) -> Result<Vec<f64>> {
     tf_features(&symbol.candles_15m, "15m", &mut out)?;
     tf_features(&symbol.candles_30m, "30m", &mut out)?;
     tf_features(&symbol.candles_4h, "4h", &mut out)?;
-    out.push(symbol.basis_bps.unwrap_or(0.0).clamp(-500.0, 500.0));
-    out.push(symbol.premium_bps.unwrap_or(0.0).clamp(-500.0, 500.0));
+    out.push(symbol.basis_pct.unwrap_or(0.0).clamp(-5.0, 5.0));
+    out.push(symbol.premium_pct.unwrap_or(0.0).clamp(-5.0, 5.0));
     out.push(symbol.funding_rate.unwrap_or(0.0).clamp(-0.01, 0.01));
     if out.len() != FEATURE_COUNT || out.iter().any(|value| !value.is_finite()) {
         return Err(Error::Validation(
@@ -584,14 +584,14 @@ mod tests {
             book_imbalance: None,
             taker_buy_sell_delta: None,
             cvd_usd: None,
-            spread_bps: None,
+            spread_pct: None,
             depth_usd: None,
             quote_volume_24h: None,
             listing_age_days: None,
             cross_section_rank: None,
             cross_section_zscore: None,
-            basis_bps: Some(1.0),
-            premium_bps: Some(0.5),
+            basis_pct: Some(0.01),
+            premium_pct: Some(0.005),
         }
     }
 

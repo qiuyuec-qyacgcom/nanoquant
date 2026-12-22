@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Build NQ-Godkiller replay frames from Binance USDT-M public klines.
 
 Example:
@@ -65,7 +65,7 @@ def main():
                     "symbol": symbol, "candles_1h": h1, "candles_4h": h4, "candles_1d": [],
                     "funding_rate": None, "funding_percentile": None, "open_interest": None,
                     "oi_change_pct": None, "book_imbalance": None, "taker_buy_sell_delta": None,
-                    "cvd_usd": None, "spread_bps": 2.0, "depth_usd": None,
+        "cvd_usd": None, "spread_pct": 0.02, "depth_usd": None,
                     "quote_volume_24h": sum(data[symbol]["qv"][max(0, i - 23):i + 1]),
                     "listing_age_days": None, "cross_section_rank": None,
                     "cross_section_zscore": None,
@@ -75,7 +75,7 @@ def main():
             frame = {
                 "as_of": as_of, "mode": "replay", "symbols": rows,
                 "market": {"regime": regime, "btc_return_24h": btc_ret,
-                           "universe_size": len(rows), "median_spread_bps": 2.0},
+    "universe_size": len(rows), "median_spread_pct": 0.02},
                 "extras": {}, "footprints": {},
             }
             handle.write(json.dumps(frame, separators=(",", ":")) + "\n")

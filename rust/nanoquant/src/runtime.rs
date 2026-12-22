@@ -363,7 +363,7 @@ fn model_signal_summary(signal: &nanoquant_model_sdk::Signal) -> Value {
     // 协议字段的宿主侧镜像：共识线性缩放值，不是期望边际。
     out.insert(
         "model_consensus_confidence_x50".into(),
-        json!(signal.expected_edge_bps),
+        json!(signal.consensus_confidence_x50),
     );
     out.insert("model_horizon_bars".into(), json!(signal.horizon_bars));
     let probs = signal.direction_probs;
@@ -3293,12 +3293,12 @@ impl EngineRuntime {
             min_24h_quote_volume: strategy["min_24h_quote_volume"]
                 .as_f64()
                 .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
-            spread_bps_max: strategy["max_spread_bps"]
+            spread_pct_max: strategy["max_spread_pct"]
                 .as_f64()
-                .unwrap_or(crate::scan::SPREAD_BPS_MAX),
-            funding_veto_bps: strategy["funding_veto_bps"]
+                .unwrap_or(crate::scan::SPREAD_PCT_MAX),
+            funding_veto_pct: strategy["funding_veto_pct"]
                 .as_f64()
-                .unwrap_or(crate::scan::FUNDING_VETO_BPS),
+                .unwrap_or(crate::scan::FUNDING_VETO_PCT),
         }
     }
 
@@ -3896,7 +3896,7 @@ impl EngineRuntime {
                     "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,\
                      sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,\
                      opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,\
-                     venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,\
+                     venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_pct,\
                      trade_id,invalidation_price,features) \
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?4,?4,?8,?10,?11,0,0,'',0,0,'open','live',\
                      0,0,0,'',0,0,NULL,?12)",
@@ -4263,7 +4263,7 @@ impl EngineRuntime {
                 atr_pct: metric.atr_pct,
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
-                spread_bps: market.spread_bps,
+                spread_pct: market.spread_pct,
                 funding_rate: market.funding_rate,
                 strength,
                 preview_side,
@@ -4473,7 +4473,7 @@ impl EngineRuntime {
                             "atr_pct": candidate.atr_pct,
                             "vol_ratio": candidate.vol_ratio,
                             "quote_volume": candidate.quote_volume,
-                            "spread_bps": candidate.spread_bps,
+                            "spread_pct": candidate.spread_pct,
                         }))
                         .with_decision("rejected")
                         .with_reject_reason(&reason),
@@ -4538,7 +4538,7 @@ impl EngineRuntime {
         let _tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
         let _regime = current_regime(tx, mode)?;
         let _filters = crate::live::load_filters(tx, scanned);
-        // 结算窗口回避：结算前后盘口顶部深度收缩，市价单滑点从 1–2bp 扩大到 6–8bp，
+        // 结算窗口回避：结算前后盘口顶部深度收缩，市价单滑点从 0.01–0.02% 扩大到 0.06–0.08%，
         // 结算后深度才回流 → 窗口内不开新仓，等下一轮再评估。
         let settlement_avoid_minutes = crate::settings_api::group_value_public(tx, "risk")
             ["settlement_avoid_minutes"]
@@ -4649,7 +4649,7 @@ impl EngineRuntime {
                 atr_pct: metric.atr_pct,
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
-                spread_bps: market.spread_bps,
+                spread_pct: market.spread_pct,
                 funding_rate: market.funding_rate,
                 strength: signal.score,
                 preview_side: Some(signal.action.as_str()),
@@ -4683,7 +4683,7 @@ impl EngineRuntime {
                 atr_pct: metric.atr_pct,
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
-                spread_bps: market.spread_bps,
+                spread_pct: market.spread_pct,
                 trend_consistency,
                 volume_impact,
                 chase_distance_pct,
@@ -4869,9 +4869,9 @@ impl EngineRuntime {
                 .as_f64()
                 .or_else(|| draft.regime_metrics["range_high"].as_f64())
                 .unwrap_or(0.0);
-            let spread_bps = serde_json::from_str::<Value>(&draft.features_text)
+            let spread_pct = serde_json::from_str::<Value>(&draft.features_text)
                 .ok()
-                .and_then(|value| value["spread_bps"].as_f64())
+                .and_then(|value| value["spread_pct"].as_f64())
                 .unwrap_or(0.0);
             let mut reason = None;
             if matches!(
@@ -4897,7 +4897,7 @@ impl EngineRuntime {
                 ));
             } else if range_high > range_low && draft.mark_price > 0.0 {
                 let width_pct = (range_high - range_low) / draft.mark_price * 100.0;
-                let cost_pct = spread_bps / 100.0 + 2.0 * fee_pct;
+                let cost_pct = spread_pct + 2.0 * fee_pct;
                 if width_pct < cost_pct * 3.0 {
                     reason = Some(format!(
                         "区间宽度 {width_pct:.3}% 不足 3 倍交易成本 {:.3}%",
@@ -5566,7 +5566,7 @@ impl EngineRuntime {
                     let (bid_qty, ask_qty) = crate::book_stream::quote(&draft.symbol)
                         .map(|book| (book.bid_qty, book.ask_qty))
                         .unwrap_or((0.0, 0.0));
-                    let spread_bps = book.map(|market| market.spread_bps).unwrap_or(0.0);
+                    let spread_pct = book.map(|market| market.spread_pct).unwrap_or(0.0);
                     let atr_pct = features_value
                         .get("atr_pct")
                         .and_then(Value::as_f64)
@@ -5574,7 +5574,7 @@ impl EngineRuntime {
                     let state = crate::rl_exec::state_from_market(
                         bid_qty,
                         ask_qty,
-                        spread_bps,
+                        spread_pct,
                         atr_pct,
                         qty * draft.mark_price,
                         snapshot.account.equity,
@@ -5798,7 +5798,7 @@ impl EngineRuntime {
             .map_err(|error| error.to_string())?;
             id
         } else {
-            tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
+            tx.execute("INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_pct,trade_id,invalidation_price) VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,0,0,0,'',0,0,?13)", (symbol, side, qty, price, entry.leverage, qty * price / entry.leverage, entry.stop, entry.take_profit, entry.score, now, qty * price * fee_rate, mode, entry.invalidation_price)).map_err(|e| e.to_string())?;
             tx.last_insert_rowid()
         };
         // 开仓费单独存一列：部分平仓要按比例分摊，不能从累计 fees 反推。
@@ -6361,7 +6361,7 @@ impl EngineRuntime {
             "INSERT INTO positions(symbol,side,qty,entry_price,mark_price,leverage,margin,\
              sl_price,tp_price,peak_price,trough_price,initial_sl_price,signal_score,\
              opened_at,closed_at,exit_price,exit_reason,realized_pnl,fees,status,mode,\
-             venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_bps,\
+             venue_unrealized,venue_ts,partial_taken_at,ai_reason,entry_slippage_pct,\
              trade_id,invalidation_price,features) \
              VALUES(?1,?2,?3,?4,?4,?5,?6,?7,?8,?4,?4,?7,?9,?10,0,0,'',0,?11,'open',?12,\
              0,0,0,'',0,0,0,?13)",
@@ -8095,12 +8095,12 @@ impl EngineRuntime {
             let context =
                 crate::market_context::symbol_snapshot(&market.symbol, crate::now_millis());
             if let Some(basis) = context.basis_pct.filter(|value| value.is_finite()) {
-                // `basis_pct` 单位是百分比，转 bp 需要 ×100。
+                // `basis_pct` 单位是百分比，直接作为模型特征。
                 extras
                     .values
-                    .entry("basis_bps".into())
+                    .entry("basis_pct".into())
                     .or_default()
-                    .insert(market.symbol.clone(), basis * 100.0);
+                    .insert(market.symbol.clone(), basis);
             }
             if let Some(ratio) = context
                 .global_long_short_ratio
@@ -8144,7 +8144,7 @@ impl EngineRuntime {
                 if retrain_suggested {
                     tracing::warn!(
                         neural_trades = model.state.neural_stat.trades,
-                        neural_pnl_bps = model.state.neural_stat.pnl_bps_sum,
+                        neural_pnl_pct = model.state.neural_stat.pnl_pct_sum,
                         "NQ-Godkiller neural feedback suggests offline recalibration/retraining"
                     );
                 }
@@ -8368,13 +8368,12 @@ impl EngineRuntime {
                     .unwrap_or_default();
                 let context =
                     crate::market_context::symbol_snapshot(&market.symbol, crate::now_millis());
-                // `basis_pct` 是百分比（mark/index - 1），乘以 100 得到 bp。
-                // 币安 premiumIndex 的定义就是 (mark - index) / index，因此 basis_bps 与
-                // premium_bps 取自同一实时基差，缺失时留 None 由模型按训练口径填 0。
-                let basis_bps = context
+                // `basis_pct` 是百分比（mark/index - 1）。
+                // 币安 premiumIndex 的定义就是 (mark - index) / index，因此 basis_pct 与
+                // premium_pct 取自同一实时基差，缺失时留 None 由模型按训练口径填 0。
+                let basis_pct = context
                     .basis_pct
-                    .filter(|value| value.is_finite())
-                    .map(|value| value * 100.0);
+                    .filter(|value| value.is_finite());
                 nanoquant_model_sdk::SymbolFeatures {
                     symbol: market.symbol.clone(),
                     candles_1h: h1,
@@ -8398,7 +8397,7 @@ impl EngineRuntime {
                     book_imbalance: crate::book_stream::imbalance(&market.symbol),
                     taker_buy_sell_delta: crate::book_stream::taker_delta(&market.symbol),
                     cvd_usd: crate::book_stream::cvd_usd(&market.symbol),
-                    spread_bps: market.spread_bps.is_finite().then_some(market.spread_bps),
+                    spread_pct: market.spread_pct.is_finite().then_some(market.spread_pct),
                     depth_usd: None,
                     quote_volume_24h: market
                         .quote_volume
@@ -8407,8 +8406,8 @@ impl EngineRuntime {
                     listing_age_days: None,
                     cross_section_rank: None,
                     cross_section_zscore: None,
-                    basis_bps,
-                    premium_bps: basis_bps,
+                    basis_pct,
+                    premium_pct: basis_pct,
                 }
             })
             .collect::<Vec<_>>();
@@ -8427,11 +8426,11 @@ impl EngineRuntime {
                 regime: regime.into(),
                 btc_return_24h: Some(btc_return),
                 universe_size: snapshot.markets.len() as i64,
-                median_spread_bps: Some(
+                median_spread_pct: Some(
                     snapshot
                         .markets
                         .iter()
-                        .map(|market| market.spread_bps)
+                        .map(|market| market.spread_pct)
                         .sum::<f64>()
                         / snapshot.markets.len().max(1) as f64,
                 ),

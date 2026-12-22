@@ -18,9 +18,9 @@
   "long_when": "funding_rate < -0.0003 and funding_percentile < 0.1",
   "short_when": "funding_rate > 0.0003 and funding_percentile > 0.9",
   "score": "clamp(abs(funding_rate)*10000/10,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

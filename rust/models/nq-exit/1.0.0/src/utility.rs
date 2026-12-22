@@ -1,5 +1,5 @@
 //! Direct expected-utility regression exit model (Python parity forward).
-//! Outputs 3 utility values in scaled bps (`U * 1e4`) for CLOSE / REDUCE / HOLD.
+//! Outputs 3 utility values scaled by 1e4 for CLOSE / REDUCE / HOLD.
 
 use crate::nn::{gelu, layer_norm, linear};
 use crate::tcn::tcn_trunk;

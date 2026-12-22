@@ -25,7 +25,7 @@
     "bollinger_z",
     "donchian_pos",
     "vwap_dist_atr",
-    "spread_bps",
+    "spread_%",
     "book_imbalance",
     "depth_imbalance_0_1pct",
     "funding_rate",

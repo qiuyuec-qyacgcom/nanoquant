@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MIN_LISTING_DAYS: i64 = 30;
 /// 默认 24 小时最低成交额（USDT）。
 pub const DEFAULT_MIN_QUOTE_VOLUME_24H: f64 = 3_000_000.0;
-/// 默认最大盘口点差（bp）。
-pub const DEFAULT_MAX_SPREAD_BPS: f64 = 8.0;
+/// 默认最大盘口点差（%）。
+pub const DEFAULT_MAX_SPREAD_PCT: f64 = 0.08;
 /// 默认盘口 ±1% 最低名义深度（USD）。
 pub const DEFAULT_MIN_DEPTH_USD: f64 = 50_000.0;
 
@@ -21,8 +21,8 @@ pub struct UniversePolicy {
     pub min_listing_days: i64,
     /// 最低 24 小时成交额（USDT）。
     pub min_quote_volume_24h: f64,
-    /// 最大点差（bp）。
-    pub max_spread_bps: f64,
+    /// 最大点差（%）。
+    pub max_spread_pct: f64,
     /// 最低盘口深度（USD）。
     pub min_depth_usd: f64,
 }
@@ -32,7 +32,7 @@ impl Default for UniversePolicy {
         Self {
             min_listing_days: DEFAULT_MIN_LISTING_DAYS,
             min_quote_volume_24h: DEFAULT_MIN_QUOTE_VOLUME_24H,
-            max_spread_bps: DEFAULT_MAX_SPREAD_BPS,
+    max_spread_pct: DEFAULT_MAX_SPREAD_PCT,
             min_depth_usd: DEFAULT_MIN_DEPTH_USD,
         }
     }
@@ -51,8 +51,8 @@ pub struct UniverseCandidate {
     pub listing_age_days: i64,
     /// 24 小时成交额，USDT。
     pub quote_volume_24h: f64,
-    /// 盘口点差，bp。
-    pub spread_bps: f64,
+    /// 盘口点差（%）。
+    pub spread_pct: f64,
     /// 盘口 ±1% 名义深度，USD。
     pub depth_usd: f64,
 }
@@ -105,10 +105,10 @@ pub fn admit(policy: &UniversePolicy, candidate: &UniverseCandidate) -> Admissio
     {
         reasons.push(RejectReason::LowVolume);
     }
-    if policy.max_spread_bps > 0.0
-        && (!candidate.spread_bps.is_finite()
-            || candidate.spread_bps <= 0.0
-            || candidate.spread_bps > policy.max_spread_bps)
+    if policy.max_spread_pct > 0.0
+        && (!candidate.spread_pct.is_finite()
+            || candidate.spread_pct <= 0.0
+            || candidate.spread_pct > policy.max_spread_pct)
     {
         reasons.push(RejectReason::WideSpread);
     }

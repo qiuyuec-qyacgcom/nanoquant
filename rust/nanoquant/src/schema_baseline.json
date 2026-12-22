@@ -1194,7 +1194,7 @@
     },
     {
       "name": "positions",
-      "sql": "CREATE TABLE positions (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\tmark_price FLOAT NOT NULL, \n\tvenue_unrealized FLOAT NOT NULL, \n\tvenue_ts INTEGER NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tmargin FLOAT NOT NULL, \n\tsl_price FLOAT NOT NULL, \n\ttp_price FLOAT NOT NULL, \n\tpeak_price FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\texit_price FLOAT NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\trealized_pnl FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tfeatures JSON, \n\tentry_slippage_bps FLOAT NOT NULL, \n\tinitial_sl_price FLOAT NOT NULL, \n\tpartial_taken_at INTEGER NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\ttrade_id INTEGER NOT NULL, \n\tinvalidation_price FLOAT, \n\tdecision_id TEXT, \n\tentry_fee REAL NOT NULL DEFAULT 0, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\ttrough_price FLOAT, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE positions (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\tmark_price FLOAT NOT NULL, \n\tvenue_unrealized FLOAT NOT NULL, \n\tvenue_ts INTEGER NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tmargin FLOAT NOT NULL, \n\tsl_price FLOAT NOT NULL, \n\ttp_price FLOAT NOT NULL, \n\tpeak_price FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\texit_price FLOAT NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\trealized_pnl FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tfeatures JSON, \n\tentry_slippage_pct FLOAT NOT NULL, \n\tinitial_sl_price FLOAT NOT NULL, \n\tpartial_taken_at INTEGER NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\ttrade_id INTEGER NOT NULL, \n\tinvalidation_price FLOAT, \n\tdecision_id TEXT, \n\tentry_fee REAL NOT NULL DEFAULT 0, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\ttrough_price FLOAT, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -1375,7 +1375,7 @@
         },
         {
           "cid": 22,
-          "name": "entry_slippage_bps",
+          "name": "entry_slippage_pct",
           "type": "FLOAT",
           "notnull": true,
           "default": null,
@@ -2017,7 +2017,7 @@
     },
     {
       "name": "trades",
-      "sql": "CREATE TABLE trades (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\texit_price FLOAT NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tnotional FLOAT NOT NULL, \n\tpnl FLOAT NOT NULL, \n\tpnl_pct FLOAT NOT NULL, \n\troi_pct FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\thold_seconds INTEGER NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tslippage_bps FLOAT NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\treviewed BOOLEAN NOT NULL, \n\treview_note TEXT NOT NULL, \n\tfeatures JSON, \n\tdecision_id TEXT, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_gate TEXT NOT NULL DEFAULT '', \n\tfriction_bps REAL NOT NULL DEFAULT 0, \n\tvenue_sl_gap_bps REAL NOT NULL DEFAULT 0, \n\tfunding_paid REAL NOT NULL DEFAULT 0, \n\tPRIMARY KEY (id)\n)",
+      "sql": "CREATE TABLE trades (\n\tid INTEGER NOT NULL, \n\tsymbol VARCHAR(32) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty FLOAT NOT NULL, \n\tentry_price FLOAT NOT NULL, \n\texit_price FLOAT NOT NULL, \n\tleverage FLOAT NOT NULL, \n\tnotional FLOAT NOT NULL, \n\tpnl FLOAT NOT NULL, \n\tpnl_pct FLOAT NOT NULL, \n\troi_pct FLOAT NOT NULL, \n\tfees FLOAT NOT NULL, \n\topened_at INTEGER NOT NULL, \n\tclosed_at INTEGER NOT NULL, \n\thold_seconds INTEGER NOT NULL, \n\texit_reason VARCHAR(32) NOT NULL, \n\tai_reason TEXT NOT NULL, \n\tsignal_score FLOAT NOT NULL, \n\tslippage_pct FLOAT NOT NULL, \n\tmode VARCHAR(8) NOT NULL, \n\treviewed BOOLEAN NOT NULL, \n\treview_note TEXT NOT NULL, \n\tfeatures JSON, \n\tdecision_id TEXT, \n\tai_action TEXT NOT NULL DEFAULT '', \n\tai_scale REAL NOT NULL DEFAULT 0, \n\tai_reviewed BOOLEAN NOT NULL DEFAULT 0, \n\tai_provider TEXT NOT NULL DEFAULT '', \n\tai_model TEXT NOT NULL DEFAULT '', \n\tai_prompt_profile TEXT NOT NULL DEFAULT '', \n\tai_latency_ms INTEGER NOT NULL DEFAULT 0, \n\tregime TEXT NOT NULL DEFAULT 'unknown', \n\tsub_regime TEXT NOT NULL DEFAULT 'unknown', \n\tstrategy_type TEXT NOT NULL DEFAULT 'unknown', \n\tregime_metrics JSON, \n\tai_gate TEXT NOT NULL DEFAULT '', \n\tfriction_pct REAL NOT NULL DEFAULT 0, \n\tvenue_sl_gap_pct REAL NOT NULL DEFAULT 0, \n\tfunding_paid REAL NOT NULL DEFAULT 0, \n\tPRIMARY KEY (id)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -2166,7 +2166,7 @@
         },
         {
           "cid": 18,
-          "name": "slippage_bps",
+          "name": "slippage_pct",
           "type": "FLOAT",
           "notnull": true,
           "default": null,
@@ -2310,7 +2310,7 @@
         },
         {
           "cid": 36,
-          "name": "friction_bps",
+          "name": "friction_pct",
           "type": "REAL",
           "notnull": true,
           "default": "0",
@@ -2318,7 +2318,7 @@
         },
         {
           "cid": 37,
-          "name": "venue_sl_gap_bps",
+          "name": "venue_sl_gap_pct",
           "type": "REAL",
           "notnull": true,
           "default": "0",
@@ -2799,7 +2799,7 @@
     },
     {
       "name": "market_metrics",
-      "sql": "CREATE TABLE market_metrics (\n\tsymbol TEXT NOT NULL, \n\tts INTEGER NOT NULL, \n\tfunding_rate FLOAT NOT NULL, \n\topen_interest FLOAT NOT NULL, \n\topen_interest_change_pct FLOAT NOT NULL, \n\tbid FLOAT NOT NULL, \n\task FLOAT NOT NULL, \n\tspread_bps FLOAT NOT NULL, \n\tsource_ts INTEGER, \n\treceived_at INTEGER, \n\tavailable_at INTEGER, \n\tPRIMARY KEY (symbol, ts)\n)",
+      "sql": "CREATE TABLE market_metrics (\n\tsymbol TEXT NOT NULL, \n\tts INTEGER NOT NULL, \n\tfunding_rate FLOAT NOT NULL, \n\topen_interest FLOAT NOT NULL, \n\topen_interest_change_pct FLOAT NOT NULL, \n\tbid FLOAT NOT NULL, \n\task FLOAT NOT NULL, \n\tspread_pct FLOAT NOT NULL, \n\tsource_ts INTEGER, \n\treceived_at INTEGER, \n\tavailable_at INTEGER, \n\tPRIMARY KEY (symbol, ts)\n)",
       "row_count": 0,
       "columns": [
         {
@@ -2860,7 +2860,7 @@
         },
         {
           "cid": 7,
-          "name": "spread_bps",
+          "name": "spread_pct",
           "type": "FLOAT",
           "notnull": true,
           "default": null,
@@ -4273,7 +4273,7 @@
     },
     {
       "name": "exit_model_decisions",
-      "sql": "CREATE TABLE exit_model_decisions(\n         id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL UNIQUE, ts_ms INTEGER NOT NULL,\n         mode TEXT NOT NULL, position_id INTEGER NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,\n         model_version TEXT NOT NULL, feature_schema_hash TEXT NOT NULL,\n         price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, r_multiple REAL NOT NULL DEFAULT 0,\n         p_hold REAL NOT NULL DEFAULT 0, p_reduce REAL NOT NULL DEFAULT 0, p_close REAL NOT NULL DEFAULT 0,\n         expected_return_bps TEXT NOT NULL DEFAULT '{}',\n         return_q10 REAL NOT NULL DEFAULT 0, return_q50 REAL NOT NULL DEFAULT 0, return_q90 REAL NOT NULL DEFAULT 0,\n         mae_q90 REAL NOT NULL DEFAULT 0, tail_risk REAL NOT NULL DEFAULT 0,\n         adverse_hazard_30 REAL NOT NULL DEFAULT 0, adverse_hazard_60 REAL NOT NULL DEFAULT 0,\n         consensus REAL NOT NULL DEFAULT 0, dispersion REAL NOT NULL DEFAULT 0,\n         expert_weights TEXT NOT NULL DEFAULT '{}', meta_confidence REAL NOT NULL DEFAULT 0,\n         action TEXT NOT NULL, reduce_fraction REAL NOT NULL DEFAULT 0,\n         thresholds_json TEXT NOT NULL DEFAULT '{}', inputs_hash TEXT NOT NULL DEFAULT '',\n         inputs_json TEXT NOT NULL DEFAULT '', latency_ms REAL NOT NULL DEFAULT 0,\n         execution_status TEXT NOT NULL DEFAULT 'recorded', order_id TEXT NOT NULL DEFAULT '',\n         error TEXT NOT NULL DEFAULT '')",
+      "sql": "CREATE TABLE exit_model_decisions(\n         id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL UNIQUE, ts_ms INTEGER NOT NULL,\n         mode TEXT NOT NULL, position_id INTEGER NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,\n         model_version TEXT NOT NULL, feature_schema_hash TEXT NOT NULL,\n         price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, r_multiple REAL NOT NULL DEFAULT 0,\n         p_hold REAL NOT NULL DEFAULT 0, p_reduce REAL NOT NULL DEFAULT 0, p_close REAL NOT NULL DEFAULT 0,\n         expected_return_pct TEXT NOT NULL DEFAULT '{}',\n         return_q10 REAL NOT NULL DEFAULT 0, return_q50 REAL NOT NULL DEFAULT 0, return_q90 REAL NOT NULL DEFAULT 0,\n         mae_q90 REAL NOT NULL DEFAULT 0, tail_risk REAL NOT NULL DEFAULT 0,\n         adverse_hazard_30 REAL NOT NULL DEFAULT 0, adverse_hazard_60 REAL NOT NULL DEFAULT 0,\n         consensus REAL NOT NULL DEFAULT 0, dispersion REAL NOT NULL DEFAULT 0,\n         expert_weights TEXT NOT NULL DEFAULT '{}', meta_confidence REAL NOT NULL DEFAULT 0,\n         action TEXT NOT NULL, reduce_fraction REAL NOT NULL DEFAULT 0,\n         thresholds_json TEXT NOT NULL DEFAULT '{}', inputs_hash TEXT NOT NULL DEFAULT '',\n         inputs_json TEXT NOT NULL DEFAULT '', latency_ms REAL NOT NULL DEFAULT 0,\n         execution_status TEXT NOT NULL DEFAULT 'recorded', order_id TEXT NOT NULL DEFAULT '',\n         error TEXT NOT NULL DEFAULT '')",
       "row_count": 0,
       "columns": [
         {
@@ -4398,7 +4398,7 @@
         },
         {
           "cid": 15,
-          "name": "expected_return_bps",
+          "name": "expected_return_pct",
           "type": "TEXT",
           "notnull": true,
           "default": "'{}'",

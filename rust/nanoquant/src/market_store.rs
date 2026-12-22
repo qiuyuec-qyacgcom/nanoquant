@@ -29,7 +29,7 @@ pub(crate) const CREATE_METRICS_TABLE: &str = "CREATE TABLE IF NOT EXISTS market
     open_interest_change_pct FLOAT NOT NULL,\
     bid FLOAT NOT NULL,\
     ask FLOAT NOT NULL,\
-    spread_bps FLOAT NOT NULL,\
+    spread_pct FLOAT NOT NULL,\
     source_ts INTEGER,\
     received_at INTEGER,\
     available_at INTEGER,\
@@ -105,12 +105,12 @@ pub(crate) fn upsert_metrics(
     let mut stmt = conn
         .prepare(
             "INSERT INTO market_metrics(symbol, ts, funding_rate, open_interest, \
-             open_interest_change_pct, bid, ask, spread_bps, source_ts, received_at, available_at) \
+             open_interest_change_pct, bid, ask, spread_pct, source_ts, received_at, available_at) \
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?2,?9,?9) \
              ON CONFLICT(symbol, ts) DO UPDATE SET \
                funding_rate=excluded.funding_rate, open_interest=excluded.open_interest, \
                open_interest_change_pct=excluded.open_interest_change_pct, \
-               bid=excluded.bid, ask=excluded.ask, spread_bps=excluded.spread_bps, \
+               bid=excluded.bid, ask=excluded.ask, spread_pct=excluded.spread_pct, \
                source_ts=excluded.source_ts, received_at=excluded.received_at, \
                available_at=excluded.available_at",
         )
@@ -124,7 +124,7 @@ pub(crate) fn upsert_metrics(
             market.open_interest_change_pct,
             market.bid,
             market.ask,
-            market.spread_bps,
+            market.spread_pct,
             now_ms,
         ])
         .map_err(|e| format!("写入 {} 资金费快照失败: {e}", market.symbol))?;
@@ -292,7 +292,7 @@ mod tests {
             open_interest_change_pct: 0.0,
             bid: 100.0,
             ask: 100.01,
-            spread_bps: 1.0,
+            spread_pct: 0.01,
             candles,
             ..Default::default()
         }

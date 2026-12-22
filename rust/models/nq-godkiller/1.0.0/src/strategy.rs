@@ -132,7 +132,7 @@ pub struct Strategy {
     #[serde(default)]
     pub score: Option<String>,
     #[serde(default)]
-    pub edge_bps: Option<String>,
+    pub edge_pct: Option<String>,
     #[serde(default)]
     pub filters: Vec<String>,
     #[serde(default)]
@@ -187,7 +187,7 @@ impl Strategy {
             ("long_when", &self.long_when),
             ("short_when", &self.short_when),
             ("score", self.score.as_ref().unwrap_or(&String::new())),
-            ("edge_bps", self.edge_bps.as_ref().unwrap_or(&String::new())),
+            ("edge_pct", self.edge_pct.as_ref().unwrap_or(&String::new())),
         ] {
             if !text.trim().is_empty() {
                 Expr::parse(text)

@@ -8,7 +8,7 @@
     "expected_direction": "bullish",
     "n": 5119629,
     "win_rate_net": 0.3604118579686145,
-    "avg_net_bps": -13.027478962762354,
+    "avg_net_pct": -0.13027478962762354,
     "t_stat": -375.4120713304387,
     "direction_net": "bearish"
   },
@@ -21,7 +21,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.18734209560892834,
-    "avg_net_bps": -12.161295809714028,
+    "avg_net_pct": -0.12161295809714029,
     "t_stat": -330.1334333117743,
     "direction_net": "bearish"
   },
@@ -34,7 +34,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.18734209560892834,
-    "avg_net_bps": -12.161295809714028,
+    "avg_net_pct": -0.12161295809714029,
     "t_stat": -330.1334333117743,
     "direction_net": "bearish"
   },
@@ -47,7 +47,7 @@
     "expected_direction": "bearish",
     "n": 5328008,
     "win_rate_net": 0.39186333804303597,
-    "avg_net_bps": -11.616013629353397,
+    "avg_net_pct": -0.11616013629353397,
     "t_stat": -310.8323904523822,
     "direction_net": "bearish"
   },
@@ -60,7 +60,7 @@
     "expected_direction": "neutral",
     "n": 3023292,
     "win_rate_net": 0.37169515878717635,
-    "avg_net_bps": -12.528546223103852,
+    "avg_net_pct": -0.12528546223103854,
     "t_stat": -286.0326869295807,
     "direction_net": "bearish"
   },
@@ -73,7 +73,7 @@
     "expected_direction": "neutral",
     "n": 1775698,
     "win_rate_net": 0.03919698056764157,
-    "avg_net_bps": -11.945693458015024,
+    "avg_net_pct": -0.11945693458015023,
     "t_stat": -267.04764917484795,
     "direction_net": "bearish"
   },
@@ -86,7 +86,7 @@
     "expected_direction": "neutral",
     "n": 1608784,
     "win_rate_net": 0.006164904673343345,
-    "avg_net_bps": -11.930194754042224,
+    "avg_net_pct": -0.11930194754042224,
     "t_stat": -258.08870551155024,
     "direction_net": "bearish"
   },
@@ -99,7 +99,7 @@
     "expected_direction": "bullish",
     "n": 1421307,
     "win_rate_net": 0.3545532386739811,
-    "avg_net_bps": -13.82009752033055,
+    "avg_net_pct": -0.13820097520330551,
     "t_stat": -226.7913208062736,
     "direction_net": "bearish"
   },
@@ -112,7 +112,7 @@
     "expected_direction": "neutral",
     "n": 1837184,
     "win_rate_net": 0.3675685179056643,
-    "avg_net_bps": -12.229854445516683,
+    "avg_net_pct": -0.12229854445516683,
     "t_stat": -220.65894463696088,
     "direction_net": "bearish"
   },
@@ -125,7 +125,7 @@
     "expected_direction": "neutral",
     "n": 1823343,
     "win_rate_net": 0.3816955997856684,
-    "avg_net_bps": -12.202118912206748,
+    "avg_net_pct": -0.12202118912206748,
     "t_stat": -220.12952221463965,
     "direction_net": "bearish"
   },
@@ -138,7 +138,7 @@
     "expected_direction": "bullish",
     "n": 1667140,
     "win_rate_net": 0.3519776383507084,
-    "avg_net_bps": -14.04114239924304,
+    "avg_net_pct": -0.1404114239924304,
     "t_stat": -219.2538358179048,
     "direction_net": "bearish"
   },
@@ -151,7 +151,7 @@
     "expected_direction": "bearish",
     "n": 1231765,
     "win_rate_net": 0.37302732258182364,
-    "avg_net_bps": -12.623694388429746,
+    "avg_net_pct": -0.12623694388429746,
     "t_stat": -185.8198407558685,
     "direction_net": "bearish"
   },
@@ -164,7 +164,7 @@
     "expected_direction": "bullish",
     "n": 5119628,
     "win_rate_net": 0.40096174956461683,
-    "avg_net_bps": -14.571873964991296,
+    "avg_net_pct": -0.14571873964991297,
     "t_stat": -236.6219335716478,
     "direction_net": "bearish"
   },
@@ -177,7 +177,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.20976463543254367,
-    "avg_net_bps": -12.270949283159622,
+    "avg_net_pct": -0.12270949283159621,
     "t_stat": -189.10042284432888,
     "direction_net": "bearish"
   },
@@ -190,7 +190,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.20976463543254367,
-    "avg_net_bps": -12.270949283159622,
+    "avg_net_pct": -0.12270949283159621,
     "t_stat": -189.10042284432888,
     "direction_net": "bearish"
   },
@@ -203,7 +203,7 @@
     "expected_direction": "bearish",
     "n": 5328007,
     "win_rate_net": 0.43609571083521476,
-    "avg_net_bps": -10.91484666348543,
+    "avg_net_pct": -0.10914846663485431,
     "t_stat": -179.41076997985533,
     "direction_net": "bearish"
   },
@@ -216,7 +216,7 @@
     "expected_direction": "neutral",
     "n": 3023291,
     "win_rate_net": 0.41579325311390797,
-    "avg_net_bps": -12.979349305589315,
+    "avg_net_pct": -0.12979349305589316,
     "t_stat": -164.32013837251907,
     "direction_net": "bearish"
   },
@@ -229,7 +229,7 @@
     "expected_direction": "neutral",
     "n": 1775698,
     "win_rate_net": 0.044369031220398966,
-    "avg_net_bps": -11.894817832754631,
+    "avg_net_pct": -0.11894817832754631,
     "t_stat": -154.86118161941855,
     "direction_net": "bearish"
   },
@@ -242,7 +242,7 @@
     "expected_direction": "neutral",
     "n": 1608784,
     "win_rate_net": 0.0070829893882584614,
-    "avg_net_bps": -11.82927483216691,
+    "avg_net_pct": -0.1182927483216691,
     "t_stat": -150.25790336266112,
     "direction_net": "bearish"
   },
@@ -255,7 +255,7 @@
     "expected_direction": "neutral",
     "n": 1837183,
     "win_rate_net": 0.4056607316745256,
-    "avg_net_bps": -14.105293135159986,
+    "avg_net_pct": -0.14105293135159985,
     "t_stat": -145.6722462582611,
     "direction_net": "bearish"
   },
@@ -268,7 +268,7 @@
     "expected_direction": "bullish",
     "n": 1667140,
     "win_rate_net": 0.39472689756109264,
-    "avg_net_bps": -15.278076122883732,
+    "avg_net_pct": -0.15278076122883733,
     "t_stat": -131.17091152614498,
     "direction_net": "bearish"
   },
@@ -281,7 +281,7 @@
     "expected_direction": "bullish",
     "n": 1421307,
     "win_rate_net": 0.4094914047422548,
-    "avg_net_bps": -13.319821371746466,
+    "avg_net_pct": -0.13319821371746465,
     "t_stat": -122.00087221711628,
     "direction_net": "bearish"
   },
@@ -294,7 +294,7 @@
     "expected_direction": "bullish",
     "n": 1619102,
     "win_rate_net": 0.39383930104465315,
-    "avg_net_bps": -13.718300061879624,
+    "avg_net_pct": -0.13718300061879624,
     "t_stat": -117.92374514826099,
     "direction_net": "bearish"
   },
@@ -307,7 +307,7 @@
     "expected_direction": "bullish",
     "n": 1251898,
     "win_rate_net": 0.414209464349332,
-    "avg_net_bps": -13.556596276486973,
+    "avg_net_pct": -0.13556596276486974,
     "t_stat": -117.27887955118372,
     "direction_net": "bearish"
   },
@@ -320,7 +320,7 @@
     "expected_direction": "bullish",
     "n": 5119628,
     "win_rate_net": 0.41941680137697507,
-    "avg_net_bps": -14.807418342691705,
+    "avg_net_pct": -0.14807418342691706,
     "t_stat": -182.4655657026464,
     "direction_net": "bearish"
   },
@@ -333,7 +333,7 @@
     "expected_direction": "bearish",
     "n": 5328005,
     "win_rate_net": 0.4470142201443129,
-    "avg_net_bps": -11.599548654217202,
+    "avg_net_pct": -0.11599548654217201,
     "t_stat": -151.06904673595594,
     "direction_net": "bearish"
   },
@@ -346,7 +346,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.21748886780826612,
-    "avg_net_bps": -12.573630133411074,
+    "avg_net_pct": -0.12573630133411073,
     "t_stat": -149.0553065626082,
     "direction_net": "bearish"
   },
@@ -359,7 +359,7 @@
     "expected_direction": "neutral",
     "n": 3224657,
     "win_rate_net": 0.21748886780826612,
-    "avg_net_bps": -12.573630133411074,
+    "avg_net_pct": -0.12573630133411073,
     "t_stat": -149.0553065626082,
     "direction_net": "bearish"
   },
@@ -372,7 +372,7 @@
     "expected_direction": "neutral",
     "n": 3023291,
     "win_rate_net": 0.4306151806094749,
-    "avg_net_bps": -13.816634142444274,
+    "avg_net_pct": -0.13816634142444273,
     "t_stat": -136.4754177229457,
     "direction_net": "bearish"
   },
@@ -385,7 +385,7 @@
     "expected_direction": "neutral",
     "n": 1775698,
     "win_rate_net": 0.04580001779581888,
-    "avg_net_bps": -11.858958134065878,
+    "avg_net_pct": -0.11858958134065878,
     "t_stat": -120.20490716731294,
     "direction_net": "bearish"
   },
@@ -398,7 +398,7 @@
     "expected_direction": "neutral",
     "n": 1608784,
     "win_rate_net": 0.007275059921033526,
-    "avg_net_bps": -11.734693876108848,
+    "avg_net_pct": -0.11734693876108848,
     "t_stat": -116.08952399932896,
     "direction_net": "bearish"
   },
@@ -411,7 +411,7 @@
     "expected_direction": "neutral",
     "n": 1837183,
     "win_rate_net": 0.42566363829841664,
-    "avg_net_bps": -14.540834581656407,
+    "avg_net_pct": -0.14540834581656406,
     "t_stat": -109.35433632468096,
     "direction_net": "bearish"
   },
@@ -424,7 +424,7 @@
     "expected_direction": "bullish",
     "n": 1667140,
     "win_rate_net": 0.41171167388461677,
-    "avg_net_bps": -15.419042871542883,
+    "avg_net_pct": -0.15419042871542885,
     "t_stat": -102.41985160767281,
     "direction_net": "bearish"
   },
@@ -437,7 +437,7 @@
     "expected_direction": "bullish",
     "n": 1421307,
     "win_rate_net": 0.42654472256873427,
-    "avg_net_bps": -13.647689003527308,
+    "avg_net_pct": -0.13647689003527308,
     "t_stat": -97.70287946721199,
     "direction_net": "bearish"
   },
@@ -450,7 +450,7 @@
     "expected_direction": "neutral",
     "n": 1823342,
     "win_rate_net": 0.4384032178274838,
-    "avg_net_bps": -12.368728974804961,
+    "avg_net_pct": -0.12368728974804961,
     "t_stat": -96.7127912029193,
     "direction_net": "bearish"
   },
@@ -463,7 +463,7 @@
     "expected_direction": "bullish",
     "n": 1619102,
     "win_rate_net": 0.41327353063611805,
-    "avg_net_bps": -13.149662338559992,
+    "avg_net_pct": -0.13149662338559992,
     "t_stat": -87.83993998559777,
     "direction_net": "bearish"
   },
@@ -476,7 +476,7 @@
     "expected_direction": "bullish",
     "n": 5119627,
     "win_rate_net": 0.43771098949200793,
-    "avg_net_bps": -15.378403651237523,
+    "avg_net_pct": -0.15378403651237524,
     "t_stat": -136.94905994320175,
     "direction_net": "bearish"
   },
@@ -489,7 +489,7 @@
     "expected_direction": "bearish",
     "n": 5328005,
     "win_rate_net": 0.4589851173187713,
-    "avg_net_bps": -13.15068148094284,
+    "avg_net_pct": -0.13150681480942839,
     "t_stat": -119.14058736620872,
     "direction_net": "bearish"
   },
@@ -502,7 +502,7 @@
     "expected_direction": "neutral",
     "n": 3224656,
     "win_rate_net": 0.2255843724105765,
-    "avg_net_bps": -12.8484343878203,
+    "avg_net_pct": -0.12848434387820298,
     "t_stat": -109.47665441161519,
     "direction_net": "bearish"
   },
@@ -515,7 +515,7 @@
     "expected_direction": "neutral",
     "n": 3224656,
     "win_rate_net": 0.2255843724105765,
-    "avg_net_bps": -12.8484343878203,
+    "avg_net_pct": -0.12848434387820298,
     "t_stat": -109.47665441161519,
     "direction_net": "bearish"
   },
@@ -528,7 +528,7 @@
     "expected_direction": "neutral",
     "n": 3023290,
     "win_rate_net": 0.44586129679918235,
-    "avg_net_bps": -15.04931602581327,
+    "avg_net_pct": -0.1504931602581327,
     "t_stat": -104.2342478197847,
     "direction_net": "bearish"
   },
@@ -541,7 +541,7 @@
     "expected_direction": "neutral",
     "n": 1775698,
     "win_rate_net": 0.04761169973723009,
-    "avg_net_bps": -11.865332259991341,
+    "avg_net_pct": -0.1186533225999134,
     "t_stat": -88.64174526751289,
     "direction_net": "bearish"
   },
@@ -554,7 +554,7 @@
     "expected_direction": "neutral",
     "n": 1608784,
     "win_rate_net": 0.007720738147569841,
-    "avg_net_bps": -11.543602711927567,
+    "avg_net_pct": -0.11543602711927567,
     "t_stat": -85.30746013875171,
     "direction_net": "bearish"
   },
@@ -567,7 +567,7 @@
     "expected_direction": "neutral",
     "n": 1837183,
     "win_rate_net": 0.44409021855743275,
-    "avg_net_bps": -14.69985111665672,
+    "avg_net_pct": -0.1469985111665672,
     "t_stat": -80.45227506137766,
     "direction_net": "bearish"
   },
@@ -580,7 +580,7 @@
     "expected_direction": "bullish",
     "n": 1667140,
     "win_rate_net": 0.4297281572033542,
-    "avg_net_bps": -16.571882962167653,
+    "avg_net_pct": -0.16571882962167653,
     "t_stat": -80.25708656506448,
     "direction_net": "bearish"
   },
@@ -593,7 +593,7 @@
     "expected_direction": "bullish",
     "n": 1421306,
     "win_rate_net": 0.44118859696645196,
-    "avg_net_bps": -14.818427993787724,
+    "avg_net_pct": -0.14818427993787725,
     "t_stat": -73.8776152557982,
     "direction_net": "bearish"
   },
@@ -606,7 +606,7 @@
     "expected_direction": "neutral",
     "n": 1823342,
     "win_rate_net": 0.453223257074098,
-    "avg_net_bps": -13.55306981927929,
+    "avg_net_pct": -0.1355306981927929,
     "t_stat": -73.18586773146413,
     "direction_net": "bearish"
   },
@@ -619,7 +619,7 @@
     "expected_direction": "bullish",
     "n": 1619100,
     "win_rate_net": 0.43281699709715277,
-    "avg_net_bps": -14.491189849178499,
+    "avg_net_pct": -0.14491189849178499,
     "t_stat": -68.32613573767068,
     "direction_net": "bearish"
   },
@@ -632,7 +632,7 @@
     "expected_direction": "bullish",
     "n": 5119622,
     "win_rate_net": 0.4502062847608671,
-    "avg_net_bps": -16.81524726557206,
+    "avg_net_pct": -0.16815247265572061,
     "t_stat": -103.43626644711561,
     "direction_net": "bearish"
   },
@@ -645,7 +645,7 @@
     "expected_direction": "bearish",
     "n": 5328002,
     "win_rate_net": 0.4633406669141641,
-    "avg_net_bps": -15.591906647666876,
+    "avg_net_pct": -0.15591906647666876,
     "t_stat": -98.87090065844174,
     "direction_net": "bearish"
   },
@@ -658,7 +658,7 @@
     "expected_direction": "neutral",
     "n": 3023287,
     "win_rate_net": 0.45492108423712335,
-    "avg_net_bps": -17.691577922362995,
+    "avg_net_pct": -0.17691577922362994,
     "t_stat": -84.52804688102513,
     "direction_net": "bearish"
   },
@@ -671,7 +671,7 @@
     "expected_direction": "neutral",
     "n": 3224655,
     "win_rate_net": 0.23077972682348966,
-    "avg_net_bps": -13.559657859347608,
+    "avg_net_pct": -0.13559657859347607,
     "t_stat": -81.20156118634979,
     "direction_net": "bearish"
   },
@@ -684,7 +684,7 @@
     "expected_direction": "neutral",
     "n": 3224655,
     "win_rate_net": 0.23077972682348966,
-    "avg_net_bps": -13.559657859347608,
+    "avg_net_pct": -0.13559657859347607,
     "t_stat": -81.20156118634979,
     "direction_net": "bearish"
   },
@@ -697,7 +697,7 @@
     "expected_direction": "neutral",
     "n": 1837182,
     "win_rate_net": 0.4538733778145007,
-    "avg_net_bps": -17.28123835052906,
+    "avg_net_pct": -0.17281238350529057,
     "t_stat": -65.83842420796064,
     "direction_net": "bearish"
   },
@@ -710,7 +710,7 @@
     "expected_direction": "neutral",
     "n": 1775698,
     "win_rate_net": 0.04873069632336129,
-    "avg_net_bps": -11.807902583621695,
+    "avg_net_pct": -0.11807902583621695,
     "t_stat": -65.19330088641166,
     "direction_net": "bearish"
   },
@@ -723,7 +723,7 @@
     "expected_direction": "neutral",
     "n": 1608784,
     "win_rate_net": 0.007961914091636914,
-    "avg_net_bps": -11.20357378355918,
+    "avg_net_pct": -0.1120357378355918,
     "t_stat": -61.96232180301165,
     "direction_net": "bearish"
   },
@@ -736,7 +736,7 @@
     "expected_direction": "bullish",
     "n": 1619099,
     "win_rate_net": 0.44678182124749627,
-    "avg_net_bps": -17.181332766081006,
+    "avg_net_pct": -0.17181332766081006,
     "t_stat": -61.07510190065292,
     "direction_net": "bearish"
   },
@@ -749,7 +749,7 @@
     "expected_direction": "neutral",
     "n": 1823340,
     "win_rate_net": 0.4573628615617493,
-    "avg_net_bps": -15.580504510836201,
+    "avg_net_pct": -0.15580504510836202,
     "t_stat": -57.824711555749225,
     "direction_net": "bearish"
   },
@@ -762,7 +762,7 @@
     "expected_direction": "bearish",
     "n": 1177780,
     "win_rate_net": 0.45718979775509855,
-    "avg_net_bps": -18.47935111570654,
+    "avg_net_pct": -0.18479351115706538,
     "t_stat": -57.1633750980222,
     "direction_net": "bearish"
   },
@@ -775,7 +775,7 @@
     "expected_direction": "bullish",
     "n": 1251896,
     "win_rate_net": 0.45840628934032857,
-    "avg_net_bps": -18.02903265205594,
+    "avg_net_pct": -0.1802903265205594,
     "t_stat": -56.99019206163744,
     "direction_net": "bearish"
   },
@@ -788,7 +788,7 @@
     "expected_direction": "neutral",
     "n": 539587,
     "win_rate_net": 0.008156238011664476,
-    "avg_net_bps": -11.979497327759226,
+    "avg_net_pct": -0.11979497327759227,
     "t_stat": -1053.1366043852665,
     "direction_net": "bearish"
   },
@@ -801,7 +801,7 @@
     "expected_direction": "neutral",
     "n": 628819,
     "win_rate_net": 0.05847469621624028,
-    "avg_net_bps": -12.002751450666262,
+    "avg_net_pct": -0.12002751450666262,
     "t_stat": -402.1635578861103,
     "direction_net": "bearish"
   },
@@ -814,7 +814,7 @@
     "expected_direction": "bullish",
     "n": 3193443,
     "win_rate_net": 0.3680785910379487,
-    "avg_net_bps": -12.73008282639245,
+    "avg_net_pct": -0.1273008282639245,
     "t_stat": -351.5449784538541,
     "direction_net": "bearish"
   },
@@ -827,7 +827,7 @@
     "expected_direction": "bearish",
     "n": 3232146,
     "win_rate_net": 0.3974962764677091,
-    "avg_net_bps": -11.577759841818704,
+    "avg_net_pct": -0.11577759841818704,
     "t_stat": -305.77850300468924,
     "direction_net": "bearish"
   },
@@ -840,7 +840,7 @@
     "expected_direction": "neutral",
     "n": 1480139,
     "win_rate_net": 0.24161717244123693,
-    "avg_net_bps": -12.148495843836603,
+    "avg_net_pct": -0.12148495843836603,
     "t_stat": -294.71960769299494,
     "direction_net": "bearish"
   },
@@ -853,7 +853,7 @@
     "expected_direction": "neutral",
     "n": 1480139,
     "win_rate_net": 0.24161717244123693,
-    "avg_net_bps": -12.148495843836603,
+    "avg_net_pct": -0.12148495843836603,
     "t_stat": -294.71960769299494,
     "direction_net": "bearish"
   },
@@ -866,7 +866,7 @@
     "expected_direction": "neutral",
     "n": 1760495,
     "win_rate_net": 0.3804248237001525,
-    "avg_net_bps": -12.199258163815006,
+    "avg_net_pct": -0.12199258163815006,
     "t_stat": -255.54523613772008,
     "direction_net": "bearish"
   },
@@ -879,7 +879,7 @@
     "expected_direction": "bullish",
     "n": 889365,
     "win_rate_net": 0.3596240013942532,
-    "avg_net_bps": -13.91896554101546,
+    "avg_net_pct": -0.1391896554101546,
     "t_stat": -209.33948244474539,
     "direction_net": "bearish"
   },
@@ -892,7 +892,7 @@
     "expected_direction": "bullish",
     "n": 1054207,
     "win_rate_net": 0.35699345574446006,
-    "avg_net_bps": -13.297367429236319,
+    "avg_net_pct": -0.13297367429236318,
     "t_stat": -206.7835947989193,
     "direction_net": "bearish"
   },
@@ -905,7 +905,7 @@
     "expected_direction": "neutral",
     "n": 1121643,
     "win_rate_net": 0.3784983278993405,
-    "avg_net_bps": -12.220275793711656,
+    "avg_net_pct": -0.12220275793711656,
     "t_stat": -204.87212981751156,
     "direction_net": "bearish"
   },
@@ -918,7 +918,7 @@
     "expected_direction": "neutral",
     "n": 1113268,
     "win_rate_net": 0.38116787691732806,
-    "avg_net_bps": -12.675922791766212,
+    "avg_net_pct": -0.12675922791766212,
     "t_stat": -201.94235265179452,
     "direction_net": "bearish"
   },
@@ -931,7 +931,7 @@
     "expected_direction": "bearish",
     "n": 787421,
     "win_rate_net": 0.3765241211499312,
-    "avg_net_bps": -12.175538492563788,
+    "avg_net_pct": -0.12175538492563788,
     "t_stat": -171.01647376949106,
     "direction_net": "bearish"
   },
@@ -944,7 +944,7 @@
     "expected_direction": "neutral",
     "n": 539585,
     "win_rate_net": 0.009933560050779765,
-    "avg_net_bps": -11.83070370953019,
+    "avg_net_pct": -0.11830703709530191,
     "t_stat": -584.2438905469149,
     "direction_net": "bearish"
   },
@@ -957,7 +957,7 @@
     "expected_direction": "neutral",
     "n": 628817,
     "win_rate_net": 0.06629432728440866,
-    "avg_net_bps": -11.709908918904453,
+    "avg_net_pct": -0.11709908918904453,
     "t_stat": -224.0841262623047,
     "direction_net": "bearish"
   },
@@ -970,7 +970,7 @@
     "expected_direction": "bullish",
     "n": 3193443,
     "win_rate_net": 0.4090381447234223,
-    "avg_net_bps": -13.491265137203426,
+    "avg_net_pct": -0.13491265137203426,
     "t_stat": -212.91709619639832,
     "direction_net": "bearish"
   },
@@ -983,7 +983,7 @@
     "expected_direction": "neutral",
     "n": 1480137,
     "win_rate_net": 0.2695709924148913,
-    "avg_net_bps": -11.814184917860326,
+    "avg_net_pct": -0.11814184917860325,
     "t_stat": -164.4728293296966,
     "direction_net": "bearish"
   },
@@ -996,7 +996,7 @@
     "expected_direction": "neutral",
     "n": 1480137,
     "win_rate_net": 0.2695709924148913,
-    "avg_net_bps": -11.814184917860326,
+    "avg_net_pct": -0.11814184917860325,
     "t_stat": -164.4728293296966,
     "direction_net": "bearish"
   },
@@ -1009,7 +1009,7 @@
     "expected_direction": "bearish",
     "n": 3232146,
     "win_rate_net": 0.44026847797098273,
-    "avg_net_bps": -10.486671100805363,
+    "avg_net_pct": -0.10486671100805363,
     "t_stat": -164.05289288803107,
     "direction_net": "bearish"
   },
@@ -1022,7 +1022,7 @@
     "expected_direction": "neutral",
     "n": 1760495,
     "win_rate_net": 0.4210003436533475,
-    "avg_net_bps": -12.029391292008,
+    "avg_net_pct": -0.12029391292008,
     "t_stat": -143.29330234400354,
     "direction_net": "bearish"
   },
@@ -1035,7 +1035,7 @@
     "expected_direction": "neutral",
     "n": 1121643,
     "win_rate_net": 0.4155011888809541,
-    "avg_net_bps": -13.6659134663794,
+    "avg_net_pct": -0.136659134663794,
     "t_stat": -128.03149583845945,
     "direction_net": "bearish"
   },
@@ -1048,7 +1048,7 @@
     "expected_direction": "bullish",
     "n": 1054207,
     "win_rate_net": 0.39897762014481025,
-    "avg_net_bps": -14.068453716173844,
+    "avg_net_pct": -0.14068453716173843,
     "t_stat": -127.84083770405584,
     "direction_net": "bearish"
   },
@@ -1061,7 +1061,7 @@
     "expected_direction": "neutral",
     "n": 1113268,
     "win_rate_net": 0.42690798621715526,
-    "avg_net_bps": -11.791537941169256,
+    "avg_net_pct": -0.11791537941169256,
     "t_stat": -111.95636260261257,
     "direction_net": "bearish"
   },
@@ -1074,7 +1074,7 @@
     "expected_direction": "bullish",
     "n": 889365,
     "win_rate_net": 0.4169784059413177,
-    "avg_net_bps": -12.364564521510136,
+    "avg_net_pct": -0.12364564521510137,
     "t_stat": -110.29888174650986,
     "direction_net": "bearish"
   },
@@ -1087,7 +1087,7 @@
     "expected_direction": "bullish",
     "n": 745145,
     "win_rate_net": 0.4094035389085346,
-    "avg_net_bps": -13.728875317231118,
+    "avg_net_pct": -0.13728875317231118,
     "t_stat": -105.51402610388557,
     "direction_net": "bearish"
   },
@@ -1100,7 +1100,7 @@
     "expected_direction": "neutral",
     "n": 539583,
     "win_rate_net": 0.010476608788638634,
-    "avg_net_bps": -11.641407221629967,
+    "avg_net_pct": -0.11641407221629967,
     "t_stat": -417.91909131864486,
     "direction_net": "bearish"
   },
@@ -1113,7 +1113,7 @@
     "expected_direction": "neutral",
     "n": 628815,
     "win_rate_net": 0.06882787465311738,
-    "avg_net_bps": -11.435895348348472,
+    "avg_net_pct": -0.11435895348348472,
     "t_stat": -167.65649644866733,
     "direction_net": "bearish"
   },
@@ -1126,7 +1126,7 @@
     "expected_direction": "bullish",
     "n": 3193443,
     "win_rate_net": 0.42563214687094775,
-    "avg_net_bps": -13.446226652245924,
+    "avg_net_pct": -0.13446226652245924,
     "t_stat": -164.59090563847226,
     "direction_net": "bearish"
   },
@@ -1139,7 +1139,7 @@
     "expected_direction": "neutral",
     "n": 1480135,
     "win_rate_net": 0.2791056221223064,
-    "avg_net_bps": -11.408603805270621,
+    "avg_net_pct": -0.11408603805270622,
     "t_stat": -123.13228847771116,
     "direction_net": "bearish"
   },
@@ -1152,7 +1152,7 @@
     "expected_direction": "neutral",
     "n": 1480135,
     "win_rate_net": 0.2791056221223064,
-    "avg_net_bps": -11.408603805270621,
+    "avg_net_pct": -0.11408603805270622,
     "t_stat": -123.13228847771116,
     "direction_net": "bearish"
   },
@@ -1165,7 +1165,7 @@
     "expected_direction": "bearish",
     "n": 3232146,
     "win_rate_net": 0.45523593303025295,
-    "avg_net_bps": -9.964275472908609,
+    "avg_net_pct": -0.09964275472908608,
     "t_stat": -121.31547900903146,
     "direction_net": "bearish"
   },
@@ -1178,7 +1178,7 @@
     "expected_direction": "neutral",
     "n": 1760495,
     "win_rate_net": 0.4366022056296667,
-    "avg_net_bps": -11.442665149861911,
+    "avg_net_pct": -0.11442665149861911,
     "t_stat": -105.73375679216949,
     "direction_net": "bearish"
   },
@@ -1191,7 +1191,7 @@
     "expected_direction": "bullish",
     "n": 1054207,
     "win_rate_net": 0.41428391198313047,
-    "avg_net_bps": -14.611716870070316,
+    "avg_net_pct": -0.14611716870070315,
     "t_stat": -101.92139649377276,
     "direction_net": "bearish"
   },
@@ -1204,7 +1204,7 @@
     "expected_direction": "neutral",
     "n": 1121643,
     "win_rate_net": 0.4337128658583881,
-    "avg_net_bps": -12.992348875051936,
+    "avg_net_pct": -0.12992348875051937,
     "t_stat": -94.94556157564264,
     "direction_net": "bearish"
   },
@@ -1217,7 +1217,7 @@
     "expected_direction": "neutral",
     "n": 1113268,
     "win_rate_net": 0.4424038057323124,
-    "avg_net_bps": -11.430670394464254,
+    "avg_net_pct": -0.11430670394464254,
     "t_stat": -84.25374278209873,
     "direction_net": "bearish"
   },
@@ -1230,7 +1230,7 @@
     "expected_direction": "bullish",
     "n": 889365,
     "win_rate_net": 0.43463932131352145,
-    "avg_net_bps": -12.131253216101292,
+    "avg_net_pct": -0.12131253216101293,
     "t_stat": -83.76365651241963,
     "direction_net": "bearish"
   },
@@ -1243,7 +1243,7 @@
     "expected_direction": "bullish",
     "n": 745145,
     "win_rate_net": 0.4271584725120614,
-    "avg_net_bps": -13.372409971692855,
+    "avg_net_pct": -0.13372409971692856,
     "t_stat": -78.83827260536658,
     "direction_net": "bearish"
   },
@@ -1256,7 +1256,7 @@
     "expected_direction": "neutral",
     "n": 539578,
     "win_rate_net": 0.01086589890618224,
-    "avg_net_bps": -11.71320673873316,
+    "avg_net_pct": -0.11713206738733159,
     "t_stat": -306.6850602854331,
     "direction_net": "bearish"
   },
@@ -1269,7 +1269,7 @@
     "expected_direction": "neutral",
     "n": 628810,
     "win_rate_net": 0.07189135032839808,
-    "avg_net_bps": -11.358485599821902,
+    "avg_net_pct": -0.11358485599821902,
     "t_stat": -114.61075149476154,
     "direction_net": "bearish"
   },
@@ -1282,7 +1282,7 @@
     "expected_direction": "bullish",
     "n": 3193443,
     "win_rate_net": 0.44467147213837854,
-    "avg_net_bps": -12.569924831743641,
+    "avg_net_pct": -0.12569924831743642,
     "t_stat": -108.87790108917352,
     "direction_net": "bearish"
   },
@@ -1295,7 +1295,7 @@
     "expected_direction": "bearish",
     "n": 3232146,
     "win_rate_net": 0.4648639015688029,
-    "avg_net_bps": -9.777762293021317,
+    "avg_net_pct": -0.09777762293021316,
     "t_stat": -85.43306394268595,
     "direction_net": "bearish"
   },
@@ -1308,7 +1308,7 @@
     "expected_direction": "neutral",
     "n": 1480130,
     "win_rate_net": 0.2896042915149345,
-    "avg_net_bps": -11.260187371872613,
+    "avg_net_pct": -0.11260187371872613,
     "t_stat": -84.987128092947,
     "direction_net": "bearish"
   },
@@ -1321,7 +1321,7 @@
     "expected_direction": "neutral",
     "n": 1480130,
     "win_rate_net": 0.2896042915149345,
-    "avg_net_bps": -11.260187371872613,
+    "avg_net_pct": -0.11260187371872613,
     "t_stat": -84.987128092947,
     "direction_net": "bearish"
   },
@@ -1334,7 +1334,7 @@
     "expected_direction": "neutral",
     "n": 1760495,
     "win_rate_net": 0.45314982433917733,
-    "avg_net_bps": -11.176039391261853,
+    "avg_net_pct": -0.11176039391261852,
     "t_stat": -72.93786136119904,
     "direction_net": "bearish"
   },
@@ -1347,7 +1347,7 @@
     "expected_direction": "neutral",
     "n": 1121643,
     "win_rate_net": 0.4459859331355877,
-    "avg_net_bps": -13.140814501011963,
+    "avg_net_pct": -0.13140814501011963,
     "t_stat": -68.72148316799336,
     "direction_net": "bearish"
   },
@@ -1360,7 +1360,7 @@
     "expected_direction": "bullish",
     "n": 1054207,
     "win_rate_net": 0.439428878768591,
-    "avg_net_bps": -13.502817608509348,
+    "avg_net_pct": -0.1350281760850935,
     "t_stat": -66.21813934454437,
     "direction_net": "bearish"
   },
@@ -1373,7 +1373,7 @@
     "expected_direction": "bullish",
     "n": 745145,
     "win_rate_net": 0.4403371155949513,
-    "avg_net_bps": -14.2070490429914,
+    "avg_net_pct": -0.14207049042991401,
     "t_stat": -59.820326510709805,
     "direction_net": "bearish"
   },
@@ -1386,7 +1386,7 @@
     "expected_direction": "neutral",
     "n": 1113268,
     "win_rate_net": 0.4567525519461621,
-    "avg_net_bps": -10.892367357879149,
+    "avg_net_pct": -0.10892367357879149,
     "t_stat": -57.19661675466867,
     "direction_net": "bearish"
   },
@@ -1399,7 +1399,7 @@
     "expected_direction": "bullish",
     "n": 889365,
     "win_rate_net": 0.452049495988711,
-    "avg_net_bps": -11.731131979519054,
+    "avg_net_pct": -0.11731131979519054,
     "t_stat": -56.19433722759364,
     "direction_net": "bearish"
   },
@@ -1412,7 +1412,7 @@
     "expected_direction": "neutral",
     "n": 539568,
     "win_rate_net": 0.011216380511816861,
-    "avg_net_bps": -11.463105503893342,
+    "avg_net_pct": -0.11463105503893342,
     "t_stat": -207.56823735052507,
     "direction_net": "bearish"
   },
@@ -1425,7 +1425,7 @@
     "expected_direction": "neutral",
     "n": 628800,
     "win_rate_net": 0.07380725190839695,
-    "avg_net_bps": -11.023755755424864,
+    "avg_net_pct": -0.11023755755424863,
     "t_stat": -80.12122959956322,
     "direction_net": "bearish"
   },
@@ -1438,7 +1438,7 @@
     "expected_direction": "bullish",
     "n": 3193443,
     "win_rate_net": 0.4587669170860416,
-    "avg_net_bps": -11.734397587013358,
+    "avg_net_pct": -0.11734397587013358,
     "t_stat": -72.51079376811592,
     "direction_net": "bearish"
   },
@@ -1451,7 +1451,7 @@
     "expected_direction": "bearish",
     "n": 3232146,
     "win_rate_net": 0.47245730854979945,
-    "avg_net_bps": -9.040097749016752,
+    "avg_net_pct": -0.09040097749016753,
     "t_stat": -55.945667008149684,
     "direction_net": "bearish"
   },
@@ -1464,7 +1464,7 @@
     "expected_direction": "neutral",
     "n": 1480120,
     "win_rate_net": 0.2968880901548523,
-    "avg_net_bps": -10.171832611415105,
+    "avg_net_pct": -0.10171832611415105,
     "t_stat": -54.55556498860841,
     "direction_net": "bearish"
   },
@@ -1477,7 +1477,7 @@
     "expected_direction": "neutral",
     "n": 1480120,
     "win_rate_net": 0.2968880901548523,
-    "avg_net_bps": -10.171832611415105,
+    "avg_net_pct": -0.10171832611415105,
     "t_stat": -54.55556498860841,
     "direction_net": "bearish"
   },
@@ -1490,7 +1490,7 @@
     "expected_direction": "neutral",
     "n": 1121643,
     "win_rate_net": 0.45863880040262367,
-    "avg_net_bps": -13.55597748545948,
+    "avg_net_pct": -0.1355597748545948,
     "t_stat": -49.718490878731885,
     "direction_net": "bearish"
   },
@@ -1503,7 +1503,7 @@
     "expected_direction": "bullish",
     "n": 1054207,
     "win_rate_net": 0.45364050893230645,
-    "avg_net_bps": -12.927940249255833,
+    "avg_net_pct": -0.12927940249255834,
     "t_stat": -45.835533703235065,
     "direction_net": "bearish"
   },
@@ -1516,7 +1516,7 @@
     "expected_direction": "neutral",
     "n": 1760495,
     "win_rate_net": 0.4646619274692629,
-    "avg_net_bps": -9.548284346484664,
+    "avg_net_pct": -0.09548284346484665,
     "t_stat": -44.15924945826195,
     "direction_net": "bearish"
   },
@@ -1529,7 +1529,7 @@
     "expected_direction": "neutral",
     "n": 1113268,
     "win_rate_net": 0.46681212430430047,
-    "avg_net_bps": -10.38004487366177,
+    "avg_net_pct": -0.1038004487366177,
     "t_stat": -38.214059138535276,
     "direction_net": "bearish"
   },
@@ -1542,7 +1542,7 @@
     "expected_direction": "bullish",
     "n": 889365,
     "win_rate_net": 0.4631191917829013,
-    "avg_net_bps": -11.0614301844196,
+    "avg_net_pct": -0.11061430184419599,
     "t_stat": -37.780612279841186,
     "direction_net": "bearish"
   },
@@ -1555,7 +1555,7 @@
     "expected_direction": "bullish",
     "n": 480817,
     "win_rate_net": 0.4511113375774983,
-    "avg_net_bps": -15.185942121632683,
+    "avg_net_pct": -0.15185942121632684,
     "t_stat": -36.839392535755685,
     "direction_net": "bearish"
   },
@@ -1568,7 +1568,7 @@
     "expected_direction": "bullish",
     "n": 1326598,
     "win_rate_net": 0.41315455021038777,
-    "avg_net_bps": -13.510711944285854,
+    "avg_net_pct": -0.13510711944285853,
     "t_stat": -100.69540502673028,
     "direction_net": "bearish"
   },
@@ -1581,7 +1581,7 @@
     "expected_direction": "bearish",
     "n": 1379379,
     "win_rate_net": 0.4454714766572494,
-    "avg_net_bps": -12.719832711918595,
+    "avg_net_pct": -0.12719832711918597,
     "t_stat": -98.3005887807013,
     "direction_net": "bearish"
   },
@@ -1594,7 +1594,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.22116281543297192,
-    "avg_net_bps": -11.737195131506025,
+    "avg_net_pct": -0.11737195131506026,
     "t_stat": -81.1664393201362,
     "direction_net": "bearish"
   },
@@ -1607,7 +1607,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.22116281543297192,
-    "avg_net_bps": -11.737195131506025,
+    "avg_net_pct": -0.11737195131506026,
     "t_stat": -81.1664393201362,
     "direction_net": "bearish"
   },
@@ -1620,7 +1620,7 @@
     "expected_direction": "neutral",
     "n": 827584,
     "win_rate_net": 0.42803509976026605,
-    "avg_net_bps": -12.702519451433492,
+    "avg_net_pct": -0.12702519451433492,
     "t_stat": -79.77301938198208,
     "direction_net": "bearish"
   },
@@ -1633,7 +1633,7 @@
     "expected_direction": "neutral",
     "n": 442812,
     "win_rate_net": 0.046491513328455414,
-    "avg_net_bps": -11.60445629947309,
+    "avg_net_pct": -0.11604456299473091,
     "t_stat": -64.36175423955868,
     "direction_net": "bearish"
   },
@@ -1646,7 +1646,7 @@
     "expected_direction": "bullish",
     "n": 351976,
     "win_rate_net": 0.4055873127713253,
-    "avg_net_bps": -14.775299190040517,
+    "avg_net_pct": -0.14775299190040517,
     "t_stat": -64.00936423048428,
     "direction_net": "bearish"
   },
@@ -1659,7 +1659,7 @@
     "expected_direction": "neutral",
     "n": 490411,
     "win_rate_net": 0.43260041067594324,
-    "avg_net_bps": -13.363970321108598,
+    "avg_net_pct": -0.13363970321108598,
     "t_stat": -63.55748245270976,
     "direction_net": "bearish"
   },
@@ -1672,7 +1672,7 @@
     "expected_direction": "neutral",
     "n": 400024,
     "win_rate_net": 0.00583215007099574,
-    "avg_net_bps": -11.753640413287336,
+    "avg_net_pct": -0.11753640413287336,
     "t_stat": -63.2301804515277,
     "direction_net": "bearish"
   },
@@ -1685,7 +1685,7 @@
     "expected_direction": "bullish",
     "n": 445459,
     "win_rate_net": 0.40032864977472676,
-    "avg_net_bps": -14.777770066466521,
+    "avg_net_pct": -0.14777770066466522,
     "t_stat": -60.290344901881184,
     "direction_net": "bearish"
   },
@@ -1698,7 +1698,7 @@
     "expected_direction": "neutral",
     "n": 491676,
     "win_rate_net": 0.42338857296268273,
-    "avg_net_bps": -12.387062891384927,
+    "avg_net_pct": -0.12387062891384927,
     "t_stat": -60.190013941701366,
     "direction_net": "bearish"
   },
@@ -1711,7 +1711,7 @@
     "expected_direction": "bearish",
     "n": 321033,
     "win_rate_net": 0.4262458999542103,
-    "avg_net_bps": -14.268095700349182,
+    "avg_net_pct": -0.14268095700349182,
     "t_stat": -58.23516862695592,
     "direction_net": "bearish"
   },
@@ -1724,7 +1724,7 @@
     "expected_direction": "bullish",
     "n": 1326598,
     "win_rate_net": 0.4390772487219188,
-    "avg_net_bps": -16.202517016974856,
+    "avg_net_pct": -0.16202517016974854,
     "t_stat": -65.73301531872369,
     "direction_net": "bearish"
   },
@@ -1737,7 +1737,7 @@
     "expected_direction": "bearish",
     "n": 1379379,
     "win_rate_net": 0.467693070577412,
-    "avg_net_bps": -12.460710231520853,
+    "avg_net_pct": -0.12460710231520852,
     "t_stat": -55.158790285967484,
     "direction_net": "bearish"
   },
@@ -1750,7 +1750,7 @@
     "expected_direction": "neutral",
     "n": 827584,
     "win_rate_net": 0.4502793674116464,
-    "avg_net_bps": -15.783078245993138,
+    "avg_net_pct": -0.15783078245993137,
     "t_stat": -53.83582192043634,
     "direction_net": "bearish"
   },
@@ -1763,7 +1763,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.234323557422524,
-    "avg_net_bps": -12.620121324998287,
+    "avg_net_pct": -0.12620121324998287,
     "t_stat": -49.251999664054075,
     "direction_net": "bearish"
   },
@@ -1776,7 +1776,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.234323557422524,
-    "avg_net_bps": -12.620121324998287,
+    "avg_net_pct": -0.12620121324998287,
     "t_stat": -49.251999664054075,
     "direction_net": "bearish"
   },
@@ -1789,7 +1789,7 @@
     "expected_direction": "neutral",
     "n": 491676,
     "win_rate_net": 0.4426573597246968,
-    "avg_net_bps": -16.758306463047372,
+    "avg_net_pct": -0.16758306463047373,
     "t_stat": -44.635700523007564,
     "direction_net": "bearish"
   },
@@ -1802,7 +1802,7 @@
     "expected_direction": "neutral",
     "n": 442812,
     "win_rate_net": 0.049251149472010695,
-    "avg_net_bps": -11.478110107844532,
+    "avg_net_pct": -0.11478110107844533,
     "t_stat": -39.935724094258006,
     "direction_net": "bearish"
   },
@@ -1815,7 +1815,7 @@
     "expected_direction": "neutral",
     "n": 400024,
     "win_rate_net": 0.00615713057216567,
-    "avg_net_bps": -11.444567019347334,
+    "avg_net_pct": -0.11444567019347333,
     "t_stat": -39.581030396348964,
     "direction_net": "bearish"
   },
@@ -1828,7 +1828,7 @@
     "expected_direction": "bullish",
     "n": 331748,
     "win_rate_net": 0.44835839251480036,
-    "avg_net_bps": -17.61163997488489,
+    "avg_net_pct": -0.1761163997488489,
     "t_stat": -38.92424276796361,
     "direction_net": "bearish"
   },
@@ -1841,7 +1841,7 @@
     "expected_direction": "bullish",
     "n": 314615,
     "win_rate_net": 0.4386917343419735,
-    "avg_net_bps": -17.43010513882762,
+    "avg_net_pct": -0.1743010513882762,
     "t_stat": -37.047655951705366,
     "direction_net": "bearish"
   },
@@ -1854,7 +1854,7 @@
     "expected_direction": "bearish",
     "n": 364793,
     "win_rate_net": 0.4623882585466278,
-    "avg_net_bps": -15.827298381928907,
+    "avg_net_pct": -0.15827298381928906,
     "t_stat": -36.10713459316074,
     "direction_net": "bearish"
   },
@@ -1867,7 +1867,7 @@
     "expected_direction": "bullish",
     "n": 445459,
     "win_rate_net": 0.435063608547588,
-    "avg_net_bps": -15.2207581223388,
+    "avg_net_pct": -0.152207581223388,
     "t_stat": -35.79375625211763,
     "direction_net": "bearish"
   },
@@ -1880,7 +1880,7 @@
     "expected_direction": "bearish",
     "n": 1379379,
     "win_rate_net": 0.46766407202081517,
-    "avg_net_bps": -15.67318458947709,
+    "avg_net_pct": -0.1567318458947709,
     "t_stat": -52.093836523152696,
     "direction_net": "bearish"
   },
@@ -1893,7 +1893,7 @@
     "expected_direction": "bullish",
     "n": 1326598,
     "win_rate_net": 0.44987931536154885,
-    "avg_net_bps": -16.14543420033717,
+    "avg_net_pct": -0.16145434200337172,
     "t_stat": -51.64622268999313,
     "direction_net": "bearish"
   },
@@ -1906,7 +1906,7 @@
     "expected_direction": "neutral",
     "n": 827584,
     "win_rate_net": 0.4549314631505684,
-    "avg_net_bps": -18.8282190361149,
+    "avg_net_pct": -0.188282190361149,
     "t_stat": -48.898114526899874,
     "direction_net": "bearish"
   },
@@ -1919,7 +1919,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.2361219272754391,
-    "avg_net_bps": -13.819456569644153,
+    "avg_net_pct": -0.13819456569644153,
     "t_stat": -42.16067274113363,
     "direction_net": "bearish"
   },
@@ -1932,7 +1932,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.2361219272754391,
-    "avg_net_bps": -13.819456569644153,
+    "avg_net_pct": -0.13819456569644153,
     "t_stat": -42.16067274113363,
     "direction_net": "bearish"
   },
@@ -1945,7 +1945,7 @@
     "expected_direction": "bearish",
     "n": 364793,
     "win_rate_net": 0.46962523951939866,
-    "avg_net_bps": -20.02476207409856,
+    "avg_net_pct": -0.20024762074098562,
     "t_stat": -34.73674605370834,
     "direction_net": "bearish"
   },
@@ -1958,7 +1958,7 @@
     "expected_direction": "bearish",
     "n": 321033,
     "win_rate_net": 0.4597813931901082,
-    "avg_net_bps": -18.936800812152256,
+    "avg_net_pct": -0.18936800812152257,
     "t_stat": -34.01816162446358,
     "direction_net": "bearish"
   },
@@ -1971,7 +1971,7 @@
     "expected_direction": "neutral",
     "n": 491676,
     "win_rate_net": 0.4534957980458676,
-    "avg_net_bps": -16.295140546062843,
+    "avg_net_pct": -0.16295140546062842,
     "t_stat": -33.097900689473676,
     "direction_net": "bearish"
   },
@@ -1984,7 +1984,7 @@
     "expected_direction": "neutral",
     "n": 442812,
     "win_rate_net": 0.04966893399456203,
-    "avg_net_bps": -11.352259276104029,
+    "avg_net_pct": -0.11352259276104029,
     "t_stat": -31.74512443412021,
     "direction_net": "bearish"
   },
@@ -1997,7 +1997,7 @@
     "expected_direction": "bearish",
     "n": 483362,
     "win_rate_net": 0.4697535180672043,
-    "avg_net_bps": -15.58679015716033,
+    "avg_net_pct": -0.1558679015716033,
     "t_stat": -31.10433842108204,
     "direction_net": "bearish"
   },
@@ -2010,7 +2010,7 @@
     "expected_direction": "neutral",
     "n": 400024,
     "win_rate_net": 0.006184628922264664,
-    "avg_net_bps": -11.137962682088874,
+    "avg_net_pct": -0.11137962682088874,
     "t_stat": -30.905624555101962,
     "direction_net": "bearish"
   },
@@ -2023,7 +2023,7 @@
     "expected_direction": "bearish",
     "n": 321496,
     "win_rate_net": 0.4551378555254187,
-    "avg_net_bps": -18.088374833957715,
+    "avg_net_pct": -0.18088374833957716,
     "t_stat": -30.40718256027088,
     "direction_net": "bearish"
   },
@@ -2036,7 +2036,7 @@
     "expected_direction": "bearish",
     "n": 1379379,
     "win_rate_net": 0.46911472481457234,
-    "avg_net_bps": -18.289963254650164,
+    "avg_net_pct": -0.18289963254650166,
     "t_stat": -42.891842867376646,
     "direction_net": "bearish"
   },
@@ -2049,7 +2049,7 @@
     "expected_direction": "bullish",
     "n": 1326598,
     "win_rate_net": 0.4606866586562018,
-    "avg_net_bps": -19.33011072123446,
+    "avg_net_pct": -0.1933011072123446,
     "t_stat": -41.63973259461567,
     "direction_net": "bearish"
   },
@@ -2062,7 +2062,7 @@
     "expected_direction": "bearish",
     "n": 364793,
     "win_rate_net": 0.4633641544656833,
-    "avg_net_bps": -29.464078619362457,
+    "avg_net_pct": -0.29464078619362455,
     "t_stat": -35.06389547770962,
     "direction_net": "bearish"
   },
@@ -2075,7 +2075,7 @@
     "expected_direction": "bearish",
     "n": 321033,
     "win_rate_net": 0.45586590786616954,
-    "avg_net_bps": -28.49723736452913,
+    "avg_net_pct": -0.2849723736452913,
     "t_stat": -33.25255750160263,
     "direction_net": "bearish"
   },
@@ -2088,7 +2088,7 @@
     "expected_direction": "neutral",
     "n": 827584,
     "win_rate_net": 0.46586932565153505,
-    "avg_net_bps": -18.57484656384235,
+    "avg_net_pct": -0.1857484656384235,
     "t_stat": -32.60618180439083,
     "direction_net": "bearish"
   },
@@ -2101,7 +2101,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.24095344165934157,
-    "avg_net_bps": -13.92085444824536,
+    "avg_net_pct": -0.1392085444824536,
     "t_stat": -30.045832544216168,
     "direction_net": "bearish"
   },
@@ -2114,7 +2114,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.24095344165934157,
-    "avg_net_bps": -13.92085444824536,
+    "avg_net_pct": -0.1392085444824536,
     "t_stat": -30.045832544216168,
     "direction_net": "bearish"
   },
@@ -2127,7 +2127,7 @@
     "expected_direction": "bullish",
     "n": 348640,
     "win_rate_net": 0.4436008490133089,
-    "avg_net_bps": -26.801554261813493,
+    "avg_net_pct": -0.2680155426181349,
     "t_stat": -29.215630609542615,
     "direction_net": "bearish"
   },
@@ -2140,7 +2140,7 @@
     "expected_direction": "bearish",
     "n": 321496,
     "win_rate_net": 0.45774753029586684,
-    "avg_net_bps": -24.674607404807336,
+    "avg_net_pct": -0.24674607404807336,
     "t_stat": -28.028604435803484,
     "direction_net": "bearish"
   },
@@ -2153,7 +2153,7 @@
     "expected_direction": "bullish",
     "n": 351976,
     "win_rate_net": 0.46176159738163963,
-    "avg_net_bps": -19.738405634971897,
+    "avg_net_pct": -0.19738405634971898,
     "t_stat": -25.302342252885023,
     "direction_net": "bearish"
   },
@@ -2166,7 +2166,7 @@
     "expected_direction": "neutral",
     "n": 491676,
     "win_rate_net": 0.46226580105598,
-    "avg_net_bps": -17.796657927267425,
+    "avg_net_pct": -0.17796657927267426,
     "t_stat": -24.727715459490273,
     "direction_net": "bearish"
   },
@@ -2179,7 +2179,7 @@
     "expected_direction": "bullish",
     "n": 299400,
     "win_rate_net": 0.45472945891783567,
-    "avg_net_bps": -21.61456080054213,
+    "avg_net_pct": -0.2161456080054213,
     "t_stat": -23.619306265682336,
     "direction_net": "bearish"
   },
@@ -2192,7 +2192,7 @@
     "expected_direction": "bearish",
     "n": 1379379,
     "win_rate_net": 0.46163019735692656,
-    "avg_net_bps": -27.815100431212088,
+    "avg_net_pct": -0.27815100431212086,
     "t_stat": -44.84330513578985,
     "direction_net": "bearish"
   },
@@ -2205,7 +2205,7 @@
     "expected_direction": "bullish",
     "n": 1326598,
     "win_rate_net": 0.45714225409656883,
-    "avg_net_bps": -24.895191276067,
+    "avg_net_pct": -0.24895191276067,
     "t_stat": -37.155514306453,
     "direction_net": "bearish"
   },
@@ -2218,7 +2218,7 @@
     "expected_direction": "bearish",
     "n": 364793,
     "win_rate_net": 0.45754715688075154,
-    "avg_net_bps": -43.647225493393044,
+    "avg_net_pct": -0.43647225493393044,
     "t_stat": -36.55381424298452,
     "direction_net": "bearish"
   },
@@ -2231,7 +2231,7 @@
     "expected_direction": "neutral",
     "n": 827584,
     "win_rate_net": 0.4571535940762509,
-    "avg_net_bps": -28.501073406440938,
+    "avg_net_pct": -0.28501073406440935,
     "t_stat": -33.878665953736245,
     "direction_net": "bearish"
   },
@@ -2244,7 +2244,7 @@
     "expected_direction": "bearish",
     "n": 321033,
     "win_rate_net": 0.45041163992486755,
-    "avg_net_bps": -40.31243805690561,
+    "avg_net_pct": -0.40312438056905614,
     "t_stat": -32.735007490837376,
     "direction_net": "bearish"
   },
@@ -2257,7 +2257,7 @@
     "expected_direction": "neutral",
     "n": 491676,
     "win_rate_net": 0.45583270283682753,
-    "avg_net_bps": -29.321795652033195,
+    "avg_net_pct": -0.29321795652033195,
     "t_stat": -27.77802078998736,
     "direction_net": "bearish"
   },
@@ -2270,7 +2270,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.23599478216007325,
-    "avg_net_bps": -17.84120906233965,
+    "avg_net_pct": -0.1784120906233965,
     "t_stat": -27.137468102052665,
     "direction_net": "bearish"
   },
@@ -2283,7 +2283,7 @@
     "expected_direction": "neutral",
     "n": 817963,
     "win_rate_net": 0.23599478216007325,
-    "avg_net_bps": -17.84120906233965,
+    "avg_net_pct": -0.1784120906233965,
     "t_stat": -27.137468102052665,
     "direction_net": "bearish"
   },
@@ -2296,7 +2296,7 @@
     "expected_direction": "bearish",
     "n": 321496,
     "win_rate_net": 0.45072411476348073,
-    "avg_net_bps": -34.9312605755331,
+    "avg_net_pct": -0.349312605755331,
     "t_stat": -26.827528412545117,
     "direction_net": "bearish"
   },
@@ -2309,7 +2309,7 @@
     "expected_direction": "bullish",
     "n": 348640,
     "win_rate_net": 0.4476910279944929,
-    "avg_net_bps": -33.67754203390047,
+    "avg_net_pct": -0.3367754203390047,
     "t_stat": -26.5698813604457,
     "direction_net": "bearish"
   },
@@ -2322,7 +2322,7 @@
     "expected_direction": "bullish",
     "n": 299400,
     "win_rate_net": 0.45193386773547095,
-    "avg_net_bps": -33.97975843089567,
+    "avg_net_pct": -0.33979758430895673,
     "t_stat": -25.05921558529428,
     "direction_net": "bearish"
   },
@@ -2335,7 +2335,7 @@
     "expected_direction": "bullish",
     "n": 331748,
     "win_rate_net": 0.45745264477856684,
-    "avg_net_bps": -30.66080640986215,
+    "avg_net_pct": -0.3066080640986215,
     "t_stat": -24.073082936107536,
     "direction_net": "bearish"
   },
@@ -2348,7 +2348,7 @@
     "expected_direction": "neutral",
     "n": 134223,
     "win_rate_net": 0.009700274915625489,
-    "avg_net_bps": -11.942131720861003,
+    "avg_net_pct": -0.11942131720861003,
     "t_stat": -247.8882405792935,
     "direction_net": "bearish"
   },
@@ -2361,7 +2361,7 @@
     "expected_direction": "neutral",
     "n": 158657,
     "win_rate_net": 0.07334060268377696,
-    "avg_net_bps": -12.095459349886479,
+    "avg_net_pct": -0.12095459349886478,
     "t_stat": -96.81197871874201,
     "direction_net": "bearish"
   },
@@ -2374,7 +2374,7 @@
     "expected_direction": "bullish",
     "n": 825218,
     "win_rate_net": 0.4183440012214954,
-    "avg_net_bps": -12.99446382281256,
+    "avg_net_pct": -0.1299446382281256,
     "t_stat": -91.71680765072018,
     "direction_net": "bearish"
   },
@@ -2387,7 +2387,7 @@
     "expected_direction": "bearish",
     "n": 833936,
     "win_rate_net": 0.454448542813837,
-    "avg_net_bps": -10.38618616449157,
+    "avg_net_pct": -0.10386186164491569,
     "t_stat": -72.82867197761047,
     "direction_net": "bearish"
   },
@@ -2400,7 +2400,7 @@
     "expected_direction": "neutral",
     "n": 387495,
     "win_rate_net": 0.2890308262042091,
-    "avg_net_bps": -11.344783663657944,
+    "avg_net_pct": -0.11344783663657944,
     "t_stat": -69.64612760218317,
     "direction_net": "bearish"
   },
@@ -2413,7 +2413,7 @@
     "expected_direction": "neutral",
     "n": 387495,
     "win_rate_net": 0.2890308262042091,
-    "avg_net_bps": -11.344783663657944,
+    "avg_net_pct": -0.11344783663657944,
     "t_stat": -69.64612760218317,
     "direction_net": "bearish"
   },
@@ -2426,7 +2426,7 @@
     "expected_direction": "neutral",
     "n": 489969,
     "win_rate_net": 0.4374399196683872,
-    "avg_net_bps": -11.624184329045068,
+    "avg_net_pct": -0.11624184329045067,
     "t_stat": -66.1266510252155,
     "direction_net": "bearish"
   },
@@ -2439,7 +2439,7 @@
     "expected_direction": "bullish",
     "n": 279264,
     "win_rate_net": 0.40320986593331043,
-    "avg_net_bps": -15.562119541734978,
+    "avg_net_pct": -0.15562119541734978,
     "t_stat": -63.86499321405094,
     "direction_net": "bearish"
   },
@@ -2452,7 +2452,7 @@
     "expected_direction": "neutral",
     "n": 299290,
     "win_rate_net": 0.42504594206288215,
-    "avg_net_bps": -12.809680959470478,
+    "avg_net_pct": -0.1280968095947048,
     "t_stat": -55.89149909568722,
     "direction_net": "bearish"
   },
@@ -2465,7 +2465,7 @@
     "expected_direction": "neutral",
     "n": 299680,
     "win_rate_net": 0.4422884410037373,
-    "avg_net_bps": -12.448362674449035,
+    "avg_net_pct": -0.12448362674449034,
     "t_stat": -53.311922196664476,
     "direction_net": "bearish"
   },
@@ -2478,7 +2478,7 @@
     "expected_direction": "bullish",
     "n": 231295,
     "win_rate_net": 0.4245530599450918,
-    "avg_net_bps": -12.488422651868367,
+    "avg_net_pct": -0.12488422651868367,
     "t_stat": -46.96917046974655,
     "direction_net": "bearish"
   },
@@ -2491,7 +2491,7 @@
     "expected_direction": "bullish",
     "n": 194305,
     "win_rate_net": 0.41265021486837705,
-    "avg_net_bps": -12.808824637547733,
+    "avg_net_pct": -0.12808824637547733,
     "t_stat": -46.12174756639292,
     "direction_net": "bearish"
   },
@@ -2504,7 +2504,7 @@
     "expected_direction": "neutral",
     "n": 134221,
     "win_rate_net": 0.010177244991469294,
-    "avg_net_bps": -12.039770056052317,
+    "avg_net_pct": -0.12039770056052318,
     "t_stat": -139.12161268764982,
     "direction_net": "bearish"
   },
@@ -2517,7 +2517,7 @@
     "expected_direction": "neutral",
     "n": 158655,
     "win_rate_net": 0.0757555702625193,
-    "avg_net_bps": -12.989426899449107,
+    "avg_net_pct": -0.12989426899449108,
     "t_stat": -58.278764837084246,
     "direction_net": "bearish"
   },
@@ -2530,7 +2530,7 @@
     "expected_direction": "bullish",
     "n": 825218,
     "win_rate_net": 0.4415378724167432,
-    "avg_net_bps": -14.327358043445667,
+    "avg_net_pct": -0.14327358043445668,
     "t_stat": -58.20032398128115,
     "direction_net": "bearish"
   },
@@ -2543,7 +2543,7 @@
     "expected_direction": "neutral",
     "n": 489969,
     "win_rate_net": 0.4497427388263339,
-    "avg_net_bps": -13.820415229928036,
+    "avg_net_pct": -0.13820415229928038,
     "t_stat": -44.58648012345544,
     "direction_net": "bearish"
   },
@@ -2556,7 +2556,7 @@
     "expected_direction": "neutral",
     "n": 387493,
     "win_rate_net": 0.2986582983434539,
-    "avg_net_bps": -12.176295490619538,
+    "avg_net_pct": -0.12176295490619538,
     "t_stat": -42.91338784202821,
     "direction_net": "bearish"
   },
@@ -2569,7 +2569,7 @@
     "expected_direction": "neutral",
     "n": 387493,
     "win_rate_net": 0.2986582983434539,
-    "avg_net_bps": -12.176295490619538,
+    "avg_net_pct": -0.12176295490619538,
     "t_stat": -42.91338784202821,
     "direction_net": "bearish"
   },
@@ -2582,7 +2582,7 @@
     "expected_direction": "bullish",
     "n": 279264,
     "win_rate_net": 0.4279427351896413,
-    "avg_net_bps": -16.76128262568088,
+    "avg_net_pct": -0.16761282625680882,
     "t_stat": -39.665463595859215,
     "direction_net": "bearish"
   },
@@ -2595,7 +2595,7 @@
     "expected_direction": "neutral",
     "n": 299290,
     "win_rate_net": 0.4464866851548665,
-    "avg_net_bps": -15.704265231329849,
+    "avg_net_pct": -0.1570426523132985,
     "t_stat": -38.98738731324744,
     "direction_net": "bearish"
   },
@@ -2608,7 +2608,7 @@
     "expected_direction": "bearish",
     "n": 201881,
     "win_rate_net": 0.44699104918243915,
-    "avg_net_bps": -17.83539885929706,
+    "avg_net_pct": -0.1783539885929706,
     "t_stat": -35.61489350568817,
     "direction_net": "bearish"
   },
@@ -2621,7 +2621,7 @@
     "expected_direction": "bullish",
     "n": 132397,
     "win_rate_net": 0.43083302491748304,
-    "avg_net_bps": -17.43218062621747,
+    "avg_net_pct": -0.1743218062621747,
     "t_stat": -28.670878829636724,
     "direction_net": "bearish"
   },
@@ -2634,7 +2634,7 @@
     "expected_direction": "bearish",
     "n": 833936,
     "win_rate_net": 0.4749920857236047,
-    "avg_net_bps": -6.858914275174114,
+    "avg_net_pct": -0.06858914275174115,
     "t_stat": -28.111524572610165,
     "direction_net": "bearish"
   },
@@ -2647,7 +2647,7 @@
     "expected_direction": "bullish",
     "n": 194305,
     "win_rate_net": 0.4448676050539101,
-    "avg_net_bps": -13.63144141199491,
+    "avg_net_pct": -0.1363144141199491,
     "t_stat": -27.03908570055607,
     "direction_net": "bearish"
   },
@@ -2660,7 +2660,7 @@
     "expected_direction": "neutral",
     "n": 134219,
     "win_rate_net": 0.009871925733316446,
-    "avg_net_bps": -12.092193538561693,
+    "avg_net_pct": -0.12092193538561694,
     "t_stat": -116.50073448588468,
     "direction_net": "bearish"
   },
@@ -2673,7 +2673,7 @@
     "expected_direction": "neutral",
     "n": 158653,
     "win_rate_net": 0.0777987179567988,
-    "avg_net_bps": -12.473049468011679,
+    "avg_net_pct": -0.1247304946801168,
     "t_stat": -44.22176732313954,
     "direction_net": "bearish"
   },
@@ -2686,7 +2686,7 @@
     "expected_direction": "bullish",
     "n": 825218,
     "win_rate_net": 0.45150251206347897,
-    "avg_net_bps": -12.905593201906845,
+    "avg_net_pct": -0.12905593201906845,
     "t_stat": -41.015070688484684,
     "direction_net": "bearish"
   },
@@ -2699,7 +2699,7 @@
     "expected_direction": "neutral",
     "n": 489969,
     "win_rate_net": 0.4588473964679398,
-    "avg_net_bps": -13.644370875328198,
+    "avg_net_pct": -0.136443708753282,
     "t_stat": -33.86386720734647,
     "direction_net": "bearish"
   },
@@ -2712,7 +2712,7 @@
     "expected_direction": "neutral",
     "n": 387491,
     "win_rate_net": 0.30476836881372726,
-    "avg_net_bps": -11.813751376760505,
+    "avg_net_pct": -0.11813751376760505,
     "t_stat": -32.04959770194007,
     "direction_net": "bearish"
   },
@@ -2725,7 +2725,7 @@
     "expected_direction": "neutral",
     "n": 387491,
     "win_rate_net": 0.30476836881372726,
-    "avg_net_bps": -11.813751376760505,
+    "avg_net_pct": -0.11813751376760505,
     "t_stat": -32.04959770194007,
     "direction_net": "bearish"
   },
@@ -2738,7 +2738,7 @@
     "expected_direction": "bearish",
     "n": 201881,
     "win_rate_net": 0.4471049776848738,
-    "avg_net_bps": -20.949691461421065,
+    "avg_net_pct": -0.20949691461421063,
     "t_stat": -31.86099773802607,
     "direction_net": "bearish"
   },
@@ -2751,7 +2751,7 @@
     "expected_direction": "bullish",
     "n": 279264,
     "win_rate_net": 0.43926893548756735,
-    "avg_net_bps": -17.01077764367778,
+    "avg_net_pct": -0.1701077764367778,
     "t_stat": -31.177833791396427,
     "direction_net": "bearish"
   },
@@ -2764,7 +2764,7 @@
     "expected_direction": "neutral",
     "n": 299290,
     "win_rate_net": 0.4603929299341776,
-    "avg_net_bps": -12.099130792724521,
+    "avg_net_pct": -0.12099130792724522,
     "t_stat": -23.750112902438037,
     "direction_net": "bearish"
   },
@@ -2777,7 +2777,7 @@
     "expected_direction": "bullish",
     "n": 132397,
     "win_rate_net": 0.44559922052614487,
-    "avg_net_bps": -17.501009939840948,
+    "avg_net_pct": -0.17501009939840947,
     "t_stat": -22.382867583139546,
     "direction_net": "bearish"
   },
@@ -2790,7 +2790,7 @@
     "expected_direction": "bullish",
     "n": 103309,
     "win_rate_net": 0.443591555430795,
-    "avg_net_bps": -18.53842044228427,
+    "avg_net_pct": -0.1853842044228427,
     "t_stat": -21.193227395052293,
     "direction_net": "bearish"
   },
@@ -2803,7 +2803,7 @@
     "expected_direction": "bullish",
     "n": 101616,
     "win_rate_net": 0.44937805070067705,
-    "avg_net_bps": -17.055860758716875,
+    "avg_net_pct": -0.17055860758716876,
     "t_stat": -19.59727970997319,
     "direction_net": "bearish"
   },
@@ -2816,7 +2816,7 @@
     "expected_direction": "neutral",
     "n": 134214,
     "win_rate_net": 0.010051112402580952,
-    "avg_net_bps": -12.104786537300251,
+    "avg_net_pct": -0.12104786537300251,
     "t_stat": -77.35854764922053,
     "direction_net": "bearish"
   },
@@ -2829,7 +2829,7 @@
     "expected_direction": "neutral",
     "n": 158648,
     "win_rate_net": 0.07759316222076547,
-    "avg_net_bps": -12.86057811084638,
+    "avg_net_pct": -0.1286057811084638,
     "t_stat": -33.16860809719203,
     "direction_net": "bearish"
   },
@@ -2842,7 +2842,7 @@
     "expected_direction": "bullish",
     "n": 825218,
     "win_rate_net": 0.4653255261034054,
-    "avg_net_bps": -11.312419110654726,
+    "avg_net_pct": -0.11312419110654727,
     "t_stat": -25.26104000078052,
     "direction_net": "bearish"
   },
@@ -2855,7 +2855,7 @@
     "expected_direction": "bullish",
     "n": 279264,
     "win_rate_net": 0.45844792024750775,
-    "avg_net_bps": -17.31437343403407,
+    "avg_net_pct": -0.1731437343403407,
     "t_stat": -22.09419548010825,
     "direction_net": "bearish"
   },
@@ -2868,7 +2868,7 @@
     "expected_direction": "bullish",
     "n": 132397,
     "win_rate_net": 0.4530918374283405,
-    "avg_net_bps": -23.13032822732838,
+    "avg_net_pct": -0.2313032822732838,
     "t_stat": -20.64608330652756,
     "direction_net": "bearish"
   },
@@ -2881,7 +2881,7 @@
     "expected_direction": "neutral",
     "n": 387486,
     "win_rate_net": 0.3096473162901369,
-    "avg_net_bps": -10.225645930553226,
+    "avg_net_pct": -0.10225645930553226,
     "t_stat": -19.85509000030082,
     "direction_net": "bearish"
   },
@@ -2894,7 +2894,7 @@
     "expected_direction": "neutral",
     "n": 387486,
     "win_rate_net": 0.3096473162901369,
-    "avg_net_bps": -10.225645930553226,
+    "avg_net_pct": -0.10225645930553226,
     "t_stat": -19.85509000030082,
     "direction_net": "bearish"
   },
@@ -2907,7 +2907,7 @@
     "expected_direction": "neutral",
     "n": 489969,
     "win_rate_net": 0.46804797854558144,
-    "avg_net_bps": -11.033423024378411,
+    "avg_net_pct": -0.11033423024378411,
     "t_stat": -19.30939399615615,
     "direction_net": "bearish"
   },
@@ -2920,7 +2920,7 @@
     "expected_direction": "bearish",
     "n": 8027,
     "win_rate_net": 0.5390556870561853,
-    "avg_net_bps": 79.496381093822,
+    "avg_net_pct": 0.79496381093822,
     "t_stat": 16.719780871351166,
     "direction_net": "bullish"
   },
@@ -2933,7 +2933,7 @@
     "expected_direction": "bullish",
     "n": 103309,
     "win_rate_net": 0.4548877638927877,
-    "avg_net_bps": -19.664244855811653,
+    "avg_net_pct": -0.19664244855811652,
     "t_stat": -15.490502686405355,
     "direction_net": "bearish"
   },
@@ -2946,7 +2946,7 @@
     "expected_direction": "bearish",
     "n": 201881,
     "win_rate_net": 0.4659527147180765,
-    "avg_net_bps": -13.243770398263214,
+    "avg_net_pct": -0.13243770398263213,
     "t_stat": -14.562255314571495,
     "direction_net": "bearish"
   },
@@ -2959,7 +2959,7 @@
     "expected_direction": "bullish",
     "n": 89330,
     "win_rate_net": 0.45401320944811374,
-    "avg_net_bps": -19.13276274224877,
+    "avg_net_pct": -0.19132762742248768,
     "t_stat": -14.427759819966807,
     "direction_net": "bearish"
   },
@@ -2972,7 +2972,7 @@
     "expected_direction": "neutral",
     "n": 134204,
     "win_rate_net": 0.009932639861703079,
-    "avg_net_bps": -11.752759849797217,
+    "avg_net_pct": -0.11752759849797217,
     "t_stat": -52.121402532043746,
     "direction_net": "bearish"
   },
@@ -2985,7 +2985,7 @@
     "expected_direction": "neutral",
     "n": 158638,
     "win_rate_net": 0.07779346688687452,
-    "avg_net_bps": -12.708109362797883,
+    "avg_net_pct": -0.12708109362797881,
     "t_stat": -22.786870353475173,
     "direction_net": "bearish"
   },
@@ -2998,7 +2998,7 @@
     "expected_direction": "bearish",
     "n": 8027,
     "win_rate_net": 0.5327021303102031,
-    "avg_net_bps": 108.16841408207715,
+    "avg_net_pct": 1.0816841408207716,
     "t_stat": 15.956124198934369,
     "direction_net": "bullish"
   },
@@ -3011,7 +3011,7 @@
     "expected_direction": "bullish",
     "n": 74315,
     "win_rate_net": 0.4994011976047904,
-    "avg_net_bps": 30.511796552063387,
+    "avg_net_pct": 0.30511796552063386,
     "t_stat": 13.943250874843757,
     "direction_net": "bullish"
   },
@@ -3024,7 +3024,7 @@
     "expected_direction": "bullish",
     "n": 132397,
     "win_rate_net": 0.4521023890269417,
-    "avg_net_bps": -21.11508976909184,
+    "avg_net_pct": -0.21115089769091838,
     "t_stat": -13.63847519230429,
     "direction_net": "bearish"
   },
@@ -3037,7 +3037,7 @@
     "expected_direction": "bullish",
     "n": 231783,
     "win_rate_net": 0.4801775798915365,
-    "avg_net_bps": 16.424552238467808,
+    "avg_net_pct": 0.16424552238467807,
     "t_stat": 13.437769532454851,
     "direction_net": "bullish"
   },
@@ -3050,7 +3050,7 @@
     "expected_direction": "bearish",
     "n": 27187,
     "win_rate_net": 0.43781954610659507,
-    "avg_net_bps": -45.09435617611338,
+    "avg_net_pct": -0.4509435617611338,
     "t_stat": -13.225136694763084,
     "direction_net": "bearish"
   },
@@ -3063,7 +3063,7 @@
     "expected_direction": "neutral",
     "n": 25817,
     "win_rate_net": 0.49207886276484486,
-    "avg_net_bps": 47.42796316609706,
+    "avg_net_pct": 0.4742796316609706,
     "t_stat": 13.088710997760597,
     "direction_net": "bullish"
   },
@@ -3076,7 +3076,7 @@
     "expected_direction": "bullish",
     "n": 65800,
     "win_rate_net": 0.45396656534954405,
-    "avg_net_bps": -28.6647769176409,
+    "avg_net_pct": -0.286647769176409,
     "t_stat": -12.900762098747254,
     "direction_net": "bearish"
   },
@@ -3089,7 +3089,7 @@
     "expected_direction": "neutral",
     "n": 299290,
     "win_rate_net": 0.4620468441979351,
-    "avg_net_bps": -13.06140577214517,
+    "avg_net_pct": -0.1306140577214517,
     "t_stat": -12.734735514161313,
     "direction_net": "bearish"
   },
@@ -3102,7 +3102,7 @@
     "expected_direction": "neutral",
     "n": 489969,
     "win_rate_net": 0.46448448779412577,
-    "avg_net_bps": -9.838229973709668,
+    "avg_net_pct": -0.09838229973709668,
     "t_stat": -12.2866419543764,
     "direction_net": "bearish"
   },
@@ -3115,7 +3115,7 @@
     "expected_direction": "bearish",
     "n": 1450,
     "win_rate_net": 0.29172413793103447,
-    "avg_net_bps": -254.51856531572759,
+    "avg_net_pct": -2.545185653157276,
     "t_stat": -12.277547233980863,
     "direction_net": "bearish"
   },
@@ -3128,7 +3128,7 @@
     "expected_direction": "bullish",
     "n": 2619615,
     "win_rate_net": 0.3914334740028592,
-    "avg_net_bps": -13.306310095016036,
+    "avg_net_pct": -0.13306310095016036,
     "t_stat": -195.36198953500627,
     "direction_net": "bearish"
   },
@@ -3141,7 +3141,7 @@
     "expected_direction": "bearish",
     "n": 2712156,
     "win_rate_net": 0.41871706494759153,
-    "avg_net_bps": -11.850474806968844,
+    "avg_net_pct": -0.11850474806968844,
     "t_stat": -170.45872644052085,
     "direction_net": "bearish"
   },
@@ -3154,7 +3154,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.20675646847659776,
-    "avg_net_bps": -11.862711799876953,
+    "avg_net_pct": -0.11862711799876953,
     "t_stat": -162.0160337892879,
     "direction_net": "bearish"
   },
@@ -3167,7 +3167,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.20675646847659776,
-    "avg_net_bps": -11.862711799876953,
+    "avg_net_pct": -0.11862711799876953,
     "t_stat": -162.0160337892879,
     "direction_net": "bearish"
   },
@@ -3180,7 +3180,7 @@
     "expected_direction": "neutral",
     "n": 1585883,
     "win_rate_net": 0.4030524319889929,
-    "avg_net_bps": -12.222837268904302,
+    "avg_net_pct": -0.12222837268904302,
     "t_stat": -148.42372192668466,
     "direction_net": "bearish"
   },
@@ -3193,7 +3193,7 @@
     "expected_direction": "neutral",
     "n": 886851,
     "win_rate_net": 0.042312631997934266,
-    "avg_net_bps": -11.948674010294004,
+    "avg_net_pct": -0.11948674010294004,
     "t_stat": -134.6893392400962,
     "direction_net": "bearish"
   },
@@ -3206,7 +3206,7 @@
     "expected_direction": "neutral",
     "n": 802018,
     "win_rate_net": 0.005878920423232396,
-    "avg_net_bps": -11.898771175806546,
+    "avg_net_pct": -0.11898771175806547,
     "t_stat": -129.92014627249685,
     "direction_net": "bearish"
   },
@@ -3219,7 +3219,7 @@
     "expected_direction": "neutral",
     "n": 951027,
     "win_rate_net": 0.3945734453385656,
-    "avg_net_bps": -13.383898006514915,
+    "avg_net_pct": -0.13383898006514916,
     "t_stat": -125.82486281711795,
     "direction_net": "bearish"
   },
@@ -3232,7 +3232,7 @@
     "expected_direction": "bearish",
     "n": 947261,
     "win_rate_net": 0.4195981888835284,
-    "avg_net_bps": -12.750204096296377,
+    "avg_net_pct": -0.12750204096296378,
     "t_stat": -114.05178945745219,
     "direction_net": "bearish"
   },
@@ -3245,7 +3245,7 @@
     "expected_direction": "bullish",
     "n": 875653,
     "win_rate_net": 0.38417729397375444,
-    "avg_net_bps": -13.707321216329865,
+    "avg_net_pct": -0.13707321216329865,
     "t_stat": -112.74141314165296,
     "direction_net": "bearish"
   },
@@ -3258,7 +3258,7 @@
     "expected_direction": "neutral",
     "n": 944308,
     "win_rate_net": 0.4148688775272475,
-    "avg_net_bps": -12.108261285498365,
+    "avg_net_pct": -0.12108261285498365,
     "t_stat": -107.75016111560714,
     "direction_net": "bearish"
   },
@@ -3271,7 +3271,7 @@
     "expected_direction": "bullish",
     "n": 733452,
     "win_rate_net": 0.40216674029111654,
-    "avg_net_bps": -11.583935244772288,
+    "avg_net_pct": -0.11583935244772288,
     "t_stat": -99.06553546190665,
     "direction_net": "bearish"
   },
@@ -3284,7 +3284,7 @@
     "expected_direction": "bullish",
     "n": 2619615,
     "win_rate_net": 0.4260519198431831,
-    "avg_net_bps": -14.419352600345613,
+    "avg_net_pct": -0.14419352600345614,
     "t_stat": -115.75127884082346,
     "direction_net": "bearish"
   },
@@ -3297,7 +3297,7 @@
     "expected_direction": "bearish",
     "n": 2712155,
     "win_rate_net": 0.4492162136751034,
-    "avg_net_bps": -12.894450255074029,
+    "avg_net_pct": -0.12894450255074028,
     "t_stat": -112.82865940294171,
     "direction_net": "bearish"
   },
@@ -3310,7 +3310,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.22411628545647141,
-    "avg_net_bps": -12.35049883917262,
+    "avg_net_pct": -0.12350498839172619,
     "t_stat": -95.51254531964543,
     "direction_net": "bearish"
   },
@@ -3323,7 +3323,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.22411628545647141,
-    "avg_net_bps": -12.35049883917262,
+    "avg_net_pct": -0.12350498839172619,
     "t_stat": -95.51254531964543,
     "direction_net": "bearish"
   },
@@ -3336,7 +3336,7 @@
     "expected_direction": "neutral",
     "n": 1585883,
     "win_rate_net": 0.43617404310406255,
-    "avg_net_bps": -13.650609203580554,
+    "avg_net_pct": -0.13650609203580555,
     "t_stat": -93.12498328528054,
     "direction_net": "bearish"
   },
@@ -3349,7 +3349,7 @@
     "expected_direction": "neutral",
     "n": 886851,
     "win_rate_net": 0.046789144963471876,
-    "avg_net_bps": -11.809602001717277,
+    "avg_net_pct": -0.11809602001717277,
     "t_stat": -77.62951902074688,
     "direction_net": "bearish"
   },
@@ -3362,7 +3362,7 @@
     "expected_direction": "neutral",
     "n": 802018,
     "win_rate_net": 0.006587133954599523,
-    "avg_net_bps": -11.694858322532722,
+    "avg_net_pct": -0.11694858322532722,
     "t_stat": -74.96348787554095,
     "direction_net": "bearish"
   },
@@ -3375,7 +3375,7 @@
     "expected_direction": "bearish",
     "n": 947261,
     "win_rate_net": 0.45264504714117865,
-    "avg_net_bps": -14.366352406301502,
+    "avg_net_pct": -0.14366352406301502,
     "t_stat": -74.80577410175391,
     "direction_net": "bearish"
   },
@@ -3388,7 +3388,7 @@
     "expected_direction": "neutral",
     "n": 951027,
     "win_rate_net": 0.43075222890622455,
-    "avg_net_bps": -13.732735016493507,
+    "avg_net_pct": -0.13732735016493508,
     "t_stat": -71.76000678578953,
     "direction_net": "bearish"
   },
@@ -3401,7 +3401,7 @@
     "expected_direction": "bullish",
     "n": 875653,
     "win_rate_net": 0.4181782052936494,
-    "avg_net_bps": -14.716814943873883,
+    "avg_net_pct": -0.14716814943873882,
     "t_stat": -67.90781643280833,
     "direction_net": "bearish"
   },
@@ -3414,7 +3414,7 @@
     "expected_direction": "neutral",
     "n": 944308,
     "win_rate_net": 0.445014762132694,
-    "avg_net_bps": -12.43829465965996,
+    "avg_net_pct": -0.1243829465965996,
     "t_stat": -66.4463342564626,
     "direction_net": "bearish"
   },
@@ -3427,7 +3427,7 @@
     "expected_direction": "bullish",
     "n": 733452,
     "win_rate_net": 0.43574357967528893,
-    "avg_net_bps": -12.804240794436799,
+    "avg_net_pct": -0.128042407944368,
     "t_stat": -63.05594446825061,
     "direction_net": "bearish"
   },
@@ -3440,7 +3440,7 @@
     "expected_direction": "bullish",
     "n": 2619615,
     "win_rate_net": 0.43878699732594295,
-    "avg_net_bps": -14.855305390587656,
+    "avg_net_pct": -0.14855305390587656,
     "t_stat": -93.52899195656227,
     "direction_net": "bearish"
   },
@@ -3453,7 +3453,7 @@
     "expected_direction": "bearish",
     "n": 2712154,
     "win_rate_net": 0.4586918736915382,
-    "avg_net_bps": -13.67062021799747,
+    "avg_net_pct": -0.1367062021799747,
     "t_stat": -90.25202902201433,
     "direction_net": "bearish"
   },
@@ -3466,7 +3466,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.22929192494801678,
-    "avg_net_bps": -12.777301717759698,
+    "avg_net_pct": -0.12777301717759698,
     "t_stat": -77.7579271267094,
     "direction_net": "bearish"
   },
@@ -3479,7 +3479,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.22929192494801678,
-    "avg_net_bps": -12.777301717759698,
+    "avg_net_pct": -0.12777301717759698,
     "t_stat": -77.7579271267094,
     "direction_net": "bearish"
   },
@@ -3492,7 +3492,7 @@
     "expected_direction": "neutral",
     "n": 1585883,
     "win_rate_net": 0.44602218448649744,
-    "avg_net_bps": -14.956714431222146,
+    "avg_net_pct": -0.14956714431222146,
     "t_stat": -77.17736406698747,
     "direction_net": "bearish"
   },
@@ -3505,7 +3505,7 @@
     "expected_direction": "neutral",
     "n": 886851,
     "win_rate_net": 0.04773293371716331,
-    "avg_net_bps": -11.85039087952878,
+    "avg_net_pct": -0.1185039087952878,
     "t_stat": -62.9729851760017,
     "direction_net": "bearish"
   },
@@ -3518,7 +3518,7 @@
     "expected_direction": "neutral",
     "n": 802018,
     "win_rate_net": 0.006710572580665272,
-    "avg_net_bps": -11.579657937783445,
+    "avg_net_pct": -0.11579657937783444,
     "t_stat": -60.78798271432532,
     "direction_net": "bearish"
   },
@@ -3531,7 +3531,7 @@
     "expected_direction": "bearish",
     "n": 947261,
     "win_rate_net": 0.460486602953146,
-    "avg_net_bps": -14.970212896949759,
+    "avg_net_pct": -0.14970212896949758,
     "t_stat": -58.977553652281806,
     "direction_net": "bearish"
   },
@@ -3544,7 +3544,7 @@
     "expected_direction": "bullish",
     "n": 875653,
     "win_rate_net": 0.4326919453253743,
-    "avg_net_bps": -15.802996393718692,
+    "avg_net_pct": -0.1580299639371869,
     "t_stat": -55.72175073776569,
     "direction_net": "bearish"
   },
@@ -3557,7 +3557,7 @@
     "expected_direction": "neutral",
     "n": 951027,
     "win_rate_net": 0.44372977843951855,
-    "avg_net_bps": -13.625739152683682,
+    "avg_net_pct": -0.13625739152683683,
     "t_stat": -54.59032267305065,
     "direction_net": "bearish"
   },
@@ -3570,7 +3570,7 @@
     "expected_direction": "bullish",
     "n": 733452,
     "win_rate_net": 0.44565015842890876,
-    "avg_net_bps": -14.242888887070697,
+    "avg_net_pct": -0.14242888887070695,
     "t_stat": -53.60459204414942,
     "direction_net": "bearish"
   },
@@ -3583,7 +3583,7 @@
     "expected_direction": "neutral",
     "n": 944307,
     "win_rate_net": 0.45711934783920904,
-    "avg_net_bps": -13.43725110125311,
+    "avg_net_pct": -0.13437251101253112,
     "t_stat": -53.16150815118633,
     "direction_net": "bearish"
   },
@@ -3596,7 +3596,7 @@
     "expected_direction": "bullish",
     "n": 2619613,
     "win_rate_net": 0.45022337268901935,
-    "avg_net_bps": -16.776566197938006,
+    "avg_net_pct": -0.16776566197938006,
     "t_stat": -74.17501145978623,
     "direction_net": "bearish"
   },
@@ -3609,7 +3609,7 @@
     "expected_direction": "bearish",
     "n": 2712153,
     "win_rate_net": 0.46306126534896813,
-    "avg_net_bps": -16.246107023410225,
+    "avg_net_pct": -0.16246107023410225,
     "t_stat": -74.02020343869228,
     "direction_net": "bearish"
   },
@@ -3622,7 +3622,7 @@
     "expected_direction": "neutral",
     "n": 1585882,
     "win_rate_net": 0.4540980980930485,
-    "avg_net_bps": -18.351026327236344,
+    "avg_net_pct": -0.18351026327236344,
     "t_stat": -64.00399700197796,
     "direction_net": "bearish"
   },
@@ -3635,7 +3635,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.23362161128329867,
-    "avg_net_bps": -14.17036500865003,
+    "avg_net_pct": -0.1417036500865003,
     "t_stat": -60.47156771392704,
     "direction_net": "bearish"
   },
@@ -3648,7 +3648,7 @@
     "expected_direction": "neutral",
     "n": 1631296,
     "win_rate_net": 0.23362161128329867,
-    "avg_net_bps": -14.17036500865003,
+    "avg_net_pct": -0.1417036500865003,
     "t_stat": -60.47156771392704,
     "direction_net": "bearish"
   },
@@ -3661,7 +3661,7 @@
     "expected_direction": "bullish",
     "n": 733452,
     "win_rate_net": 0.45084340897563846,
-    "avg_net_bps": -18.920724936589682,
+    "avg_net_pct": -0.18920724936589683,
     "t_stat": -47.97148542061577,
     "direction_net": "bearish"
   },
@@ -3674,7 +3674,7 @@
     "expected_direction": "neutral",
     "n": 951027,
     "win_rate_net": 0.4539261240742902,
-    "avg_net_bps": -17.3974325066911,
+    "avg_net_pct": -0.173974325066911,
     "t_stat": -47.21984309764175,
     "direction_net": "bearish"
   },
@@ -3687,7 +3687,7 @@
     "expected_direction": "neutral",
     "n": 886851,
     "win_rate_net": 0.04872971897195809,
-    "avg_net_bps": -11.938890216828309,
+    "avg_net_pct": -0.11938890216828309,
     "t_stat": -46.66116054471957,
     "direction_net": "bearish"
   },
@@ -3700,7 +3700,7 @@
     "expected_direction": "bearish",
     "n": 947261,
     "win_rate_net": 0.46424797389526223,
-    "avg_net_bps": -17.16649493507247,
+    "avg_net_pct": -0.1716649493507247,
     "t_stat": -46.571052185962344,
     "direction_net": "bearish"
   },
@@ -3713,7 +3713,7 @@
     "expected_direction": "neutral",
     "n": 944306,
     "win_rate_net": 0.4605233896639437,
-    "avg_net_bps": -16.365681651704225,
+    "avg_net_pct": -0.16365681651704225,
     "t_stat": -44.861436589222315,
     "direction_net": "bearish"
   },
@@ -3726,7 +3726,7 @@
     "expected_direction": "neutral",
     "n": 802018,
     "win_rate_net": 0.00695495612317928,
-    "avg_net_bps": -11.271320961828396,
+    "avg_net_pct": -0.11271320961828396,
     "t_stat": -44.086743360476945,
     "direction_net": "bearish"
   },
@@ -3739,7 +3739,7 @@
     "expected_direction": "bearish",
     "n": 603714,
     "win_rate_net": 0.45598081210639474,
-    "avg_net_bps": -19.29589505413767,
+    "avg_net_pct": -0.1929589505413767,
     "t_stat": -44.06168415510977,
     "direction_net": "bearish"
   },
@@ -3752,7 +3752,7 @@
     "expected_direction": "bullish",
     "n": 2619610,
     "win_rate_net": 0.4591393375349766,
-    "avg_net_bps": -21.123752409235678,
+    "avg_net_pct": -0.21123752409235677,
     "t_stat": -64.6707780400889,
     "direction_net": "bearish"
   },
@@ -3765,7 +3765,7 @@
     "expected_direction": "bearish",
     "n": 2712151,
     "win_rate_net": 0.4652159853931437,
-    "avg_net_bps": -19.631956072437593,
+    "avg_net_pct": -0.19631956072437592,
     "t_stat": -62.76801913941964,
     "direction_net": "bearish"
   },
@@ -3778,7 +3778,7 @@
     "expected_direction": "neutral",
     "n": 1585880,
     "win_rate_net": 0.4622146694579666,
-    "avg_net_bps": -20.76551603936069,
+    "avg_net_pct": -0.2076551603936069,
     "t_stat": -49.64675622400212,
     "direction_net": "bearish"
   },
@@ -3791,7 +3791,7 @@
     "expected_direction": "neutral",
     "n": 1631294,
     "win_rate_net": 0.23713076858003523,
-    "avg_net_bps": -15.240521548958835,
+    "avg_net_pct": -0.15240521548958835,
     "t_stat": -45.32144887584358,
     "direction_net": "bearish"
   },
@@ -3804,7 +3804,7 @@
     "expected_direction": "neutral",
     "n": 1631294,
     "win_rate_net": 0.23713076858003523,
-    "avg_net_bps": -15.240521548958835,
+    "avg_net_pct": -0.15240521548958835,
     "t_stat": -45.32144887584358,
     "direction_net": "bearish"
   },
@@ -3817,7 +3817,7 @@
     "expected_direction": "bullish",
     "n": 733450,
     "win_rate_net": 0.45541891062785467,
-    "avg_net_bps": -23.704893163980366,
+    "avg_net_pct": -0.23704893163980365,
     "t_stat": -41.721243322503675,
     "direction_net": "bearish"
   },
@@ -3830,7 +3830,7 @@
     "expected_direction": "bearish",
     "n": 947261,
     "win_rate_net": 0.46503550763728263,
-    "avg_net_bps": -20.32678952558848,
+    "avg_net_pct": -0.20326789525588482,
     "t_stat": -38.99568755709019,
     "direction_net": "bearish"
   },
@@ -3843,7 +3843,7 @@
     "expected_direction": "bullish",
     "n": 875653,
     "win_rate_net": 0.45537901428990707,
-    "avg_net_bps": -21.990966473307772,
+    "avg_net_pct": -0.21990966473307771,
     "t_stat": -38.19995371441846,
     "direction_net": "bearish"
   },
@@ -3856,7 +3856,7 @@
     "expected_direction": "bearish",
     "n": 603712,
     "win_rate_net": 0.4597307987914767,
-    "avg_net_bps": -24.355663839562354,
+    "avg_net_pct": -0.24355663839562353,
     "t_stat": -37.76601954383737,
     "direction_net": "bearish"
   },
@@ -3869,7 +3869,7 @@
     "expected_direction": "neutral",
     "n": 951026,
     "win_rate_net": 0.46185172645122213,
-    "avg_net_bps": -19.854012504167173,
+    "avg_net_pct": -0.19854012504167173,
     "t_stat": -37.37638776185031,
     "direction_net": "bearish"
   },
@@ -3882,7 +3882,7 @@
     "expected_direction": "bullish",
     "n": 738798,
     "win_rate_net": 0.4511327859577313,
-    "avg_net_bps": -21.51546668985985,
+    "avg_net_pct": -0.2151546668985985,
     "t_stat": -35.258108479786685,
     "direction_net": "bearish"
   },
@@ -3895,7 +3895,7 @@
     "expected_direction": "neutral",
     "n": 944305,
     "win_rate_net": 0.4664255722462552,
-    "avg_net_bps": -18.540878531429986,
+    "avg_net_pct": -0.18540878531429986,
     "t_stat": -34.38217924013866,
     "direction_net": "bearish"
   },
@@ -3908,7 +3908,7 @@
     "expected_direction": "neutral",
     "n": 268862,
     "win_rate_net": 0.008881879923529543,
-    "avg_net_bps": -12.001559931634842,
+    "avg_net_pct": -0.12001559931634842,
     "t_stat": -541.6859207673141,
     "direction_net": "bearish"
   },
@@ -3921,7 +3921,7 @@
     "expected_direction": "neutral",
     "n": 315926,
     "win_rate_net": 0.06675613909586423,
-    "avg_net_bps": -11.9486844415661,
+    "avg_net_pct": -0.11948684441566099,
     "t_stat": -200.04085058846266,
     "direction_net": "bearish"
   },
@@ -3934,7 +3934,7 @@
     "expected_direction": "bullish",
     "n": 1607501,
     "win_rate_net": 0.3950579190930519,
-    "avg_net_bps": -12.535397498898329,
+    "avg_net_pct": -0.1253539749889833,
     "t_stat": -177.89838979436738,
     "direction_net": "bearish"
   },
@@ -3947,7 +3947,7 @@
     "expected_direction": "neutral",
     "n": 756606,
     "win_rate_net": 0.26267568589199664,
-    "avg_net_bps": -12.119373100368884,
+    "avg_net_pct": -0.12119373100368884,
     "t_stat": -145.71028844557918,
     "direction_net": "bearish"
   },
@@ -3960,7 +3960,7 @@
     "expected_direction": "neutral",
     "n": 756606,
     "win_rate_net": 0.26267568589199664,
-    "avg_net_bps": -12.119373100368884,
+    "avg_net_pct": -0.12119373100368884,
     "t_stat": -145.71028844557918,
     "direction_net": "bearish"
   },
@@ -3973,7 +3973,7 @@
     "expected_direction": "bearish",
     "n": 1644608,
     "win_rate_net": 0.4303961795151185,
-    "avg_net_bps": -10.916646790409686,
+    "avg_net_pct": -0.10916646790409686,
     "t_stat": -145.69742749498783,
     "direction_net": "bearish"
   },
@@ -3986,7 +3986,7 @@
     "expected_direction": "neutral",
     "n": 930751,
     "win_rate_net": 0.4065920960600633,
-    "avg_net_bps": -12.07935646413631,
+    "avg_net_pct": -0.12079356464136311,
     "t_stat": -131.4708399398624,
     "direction_net": "bearish"
   },
@@ -3999,7 +3999,7 @@
     "expected_direction": "bullish",
     "n": 535021,
     "win_rate_net": 0.3847923726358405,
-    "avg_net_bps": -13.520734145273442,
+    "avg_net_pct": -0.13520734145273441,
     "t_stat": -108.75791054113945,
     "direction_net": "bearish"
   },
@@ -4012,7 +4012,7 @@
     "expected_direction": "neutral",
     "n": 575518,
     "win_rate_net": 0.4027415302388457,
-    "avg_net_bps": -12.014428766384892,
+    "avg_net_pct": -0.12014428766384892,
     "t_stat": -104.76502042017931,
     "direction_net": "bearish"
   },
@@ -4025,7 +4025,7 @@
     "expected_direction": "neutral",
     "n": 575293,
     "win_rate_net": 0.41668158660021937,
-    "avg_net_bps": -11.533768463182158,
+    "avg_net_pct": -0.11533768463182158,
     "t_stat": -96.8091037255913,
     "direction_net": "bearish"
   },
@@ -4038,7 +4038,7 @@
     "expected_direction": "bullish",
     "n": 376485,
     "win_rate_net": 0.389157602560527,
-    "avg_net_bps": -13.404025930451702,
+    "avg_net_pct": -0.13404025930451702,
     "t_stat": -95.19148494177377,
     "direction_net": "bearish"
   },
@@ -4051,7 +4051,7 @@
     "expected_direction": "bullish",
     "n": 456430,
     "win_rate_net": 0.40215805271345,
-    "avg_net_bps": -12.287943142673303,
+    "avg_net_pct": -0.12287943142673302,
     "t_stat": -94.44381134895444,
     "direction_net": "bearish"
   },
@@ -4064,7 +4064,7 @@
     "expected_direction": "neutral",
     "n": 268860,
     "win_rate_net": 0.009893624934910363,
-    "avg_net_bps": -11.85306658878549,
+    "avg_net_pct": -0.1185306658878549,
     "t_stat": -284.6595859564589,
     "direction_net": "bearish"
   },
@@ -4077,7 +4077,7 @@
     "expected_direction": "bullish",
     "n": 1607500,
     "win_rate_net": 0.42722550544323484,
-    "avg_net_bps": -13.923642956207688,
+    "avg_net_pct": -0.13923642956207688,
     "t_stat": -111.27317847410247,
     "direction_net": "bearish"
   },
@@ -4090,7 +4090,7 @@
     "expected_direction": "neutral",
     "n": 315924,
     "win_rate_net": 0.07388802370190299,
-    "avg_net_bps": -11.424108398198994,
+    "avg_net_pct": -0.11424108398198994,
     "t_stat": -108.20566929647237,
     "direction_net": "bearish"
   },
@@ -4103,7 +4103,7 @@
     "expected_direction": "neutral",
     "n": 756604,
     "win_rate_net": 0.28720308113623505,
-    "avg_net_bps": -11.348813285777824,
+    "avg_net_pct": -0.11348813285777824,
     "t_stat": -79.82989180363923,
     "direction_net": "bearish"
   },
@@ -4116,7 +4116,7 @@
     "expected_direction": "neutral",
     "n": 756604,
     "win_rate_net": 0.28720308113623505,
-    "avg_net_bps": -11.348813285777824,
+    "avg_net_pct": -0.11348813285777824,
     "t_stat": -79.82989180363923,
     "direction_net": "bearish"
   },
@@ -4129,7 +4129,7 @@
     "expected_direction": "neutral",
     "n": 930751,
     "win_rate_net": 0.44185931575684584,
-    "avg_net_bps": -11.386757128670155,
+    "avg_net_pct": -0.11386757128670155,
     "t_stat": -71.78041957394188,
     "direction_net": "bearish"
   },
@@ -4142,7 +4142,7 @@
     "expected_direction": "bearish",
     "n": 1644608,
     "win_rate_net": 0.4626543224890065,
-    "avg_net_bps": -8.883897289446846,
+    "avg_net_pct": -0.08883897289446846,
     "t_stat": -69.91157201254293,
     "direction_net": "bearish"
   },
@@ -4155,7 +4155,7 @@
     "expected_direction": "bullish",
     "n": 535021,
     "win_rate_net": 0.41737614037579834,
-    "avg_net_bps": -15.409125822400773,
+    "avg_net_pct": -0.15409125822400774,
     "t_stat": -68.97180811579956,
     "direction_net": "bearish"
   },
@@ -4168,7 +4168,7 @@
     "expected_direction": "neutral",
     "n": 575518,
     "win_rate_net": 0.43372057867868596,
-    "avg_net_bps": -13.167184394669226,
+    "avg_net_pct": -0.13167184394669226,
     "t_stat": -64.89963053960889,
     "direction_net": "bearish"
   },
@@ -4181,7 +4181,7 @@
     "expected_direction": "bullish",
     "n": 376485,
     "win_rate_net": 0.42217883846633997,
-    "avg_net_bps": -15.386193505967126,
+    "avg_net_pct": -0.15386193505967127,
     "t_stat": -61.799346050198416,
     "direction_net": "bearish"
   },
@@ -4194,7 +4194,7 @@
     "expected_direction": "neutral",
     "n": 575293,
     "win_rate_net": 0.44925976850057275,
-    "avg_net_bps": -11.32300870737081,
+    "avg_net_pct": -0.1132300870737081,
     "t_stat": -54.999965401752,
     "direction_net": "bearish"
   },
@@ -4207,7 +4207,7 @@
     "expected_direction": "bullish",
     "n": 456430,
     "win_rate_net": 0.44208531428696624,
-    "avg_net_bps": -11.997086777722318,
+    "avg_net_pct": -0.11997086777722318,
     "t_stat": -52.73693327528924,
     "direction_net": "bearish"
   },
@@ -4220,7 +4220,7 @@
     "expected_direction": "neutral",
     "n": 268858,
     "win_rate_net": 0.009927173452156901,
-    "avg_net_bps": -11.966815315046256,
+    "avg_net_pct": -0.11966815315046256,
     "t_stat": -230.2998226817174,
     "direction_net": "bearish"
   },
@@ -4233,7 +4233,7 @@
     "expected_direction": "neutral",
     "n": 315922,
     "win_rate_net": 0.07481277024075562,
-    "avg_net_bps": -11.381070917947154,
+    "avg_net_pct": -0.11381070917947154,
     "t_stat": -83.93883370448609,
     "direction_net": "bearish"
   },
@@ -4246,7 +4246,7 @@
     "expected_direction": "bullish",
     "n": 1607499,
     "win_rate_net": 0.4435449104478448,
-    "avg_net_bps": -12.520929692976154,
+    "avg_net_pct": -0.12520929692976154,
     "t_stat": -77.44292899083523,
     "direction_net": "bearish"
   },
@@ -4259,7 +4259,7 @@
     "expected_direction": "neutral",
     "n": 756602,
     "win_rate_net": 0.2945617378753955,
-    "avg_net_bps": -10.507459438574594,
+    "avg_net_pct": -0.10507459438574594,
     "t_stat": -57.0175621025388,
     "direction_net": "bearish"
   },
@@ -4272,7 +4272,7 @@
     "expected_direction": "neutral",
     "n": 756602,
     "win_rate_net": 0.2945617378753955,
-    "avg_net_bps": -10.507459438574594,
+    "avg_net_pct": -0.10507459438574594,
     "t_stat": -57.0175621025388,
     "direction_net": "bearish"
   },
@@ -4285,7 +4285,7 @@
     "expected_direction": "bearish",
     "n": 1644608,
     "win_rate_net": 0.46672945771879987,
-    "avg_net_bps": -8.898299498495291,
+    "avg_net_pct": -0.0889829949849529,
     "t_stat": -55.150151965770185,
     "direction_net": "bearish"
   },
@@ -4298,7 +4298,7 @@
     "expected_direction": "neutral",
     "n": 930751,
     "win_rate_net": 0.452079020060145,
-    "avg_net_bps": -10.74798977960374,
+    "avg_net_pct": -0.10747989779603741,
     "t_stat": -52.201132137518655,
     "direction_net": "bearish"
   },
@@ -4311,7 +4311,7 @@
     "expected_direction": "bullish",
     "n": 535021,
     "win_rate_net": 0.4339082017341375,
-    "avg_net_bps": -14.353582018618733,
+    "avg_net_pct": -0.14353582018618732,
     "t_stat": -50.39929719073326,
     "direction_net": "bearish"
   },
@@ -4324,7 +4324,7 @@
     "expected_direction": "bullish",
     "n": 376485,
     "win_rate_net": 0.4357358194881602,
-    "avg_net_bps": -15.004218475845278,
+    "avg_net_pct": -0.15004218475845277,
     "t_stat": -46.05064704834217,
     "direction_net": "bearish"
   },
@@ -4337,7 +4337,7 @@
     "expected_direction": "neutral",
     "n": 575518,
     "win_rate_net": 0.4479164856703005,
-    "avg_net_bps": -12.053066985636324,
+    "avg_net_pct": -0.12053066985636324,
     "t_stat": -45.49113452492947,
     "direction_net": "bearish"
   },
@@ -4350,7 +4350,7 @@
     "expected_direction": "neutral",
     "n": 575293,
     "win_rate_net": 0.45537317506036057,
-    "avg_net_bps": -11.504150771931402,
+    "avg_net_pct": -0.11504150771931401,
     "t_stat": -44.03304982070198,
     "direction_net": "bearish"
   },
@@ -4363,7 +4363,7 @@
     "expected_direction": "bearish",
     "n": 402252,
     "win_rate_net": 0.4467995187096646,
-    "avg_net_bps": -12.886959667116063,
+    "avg_net_pct": -0.12886959667116063,
     "t_stat": -40.35534024461332,
     "direction_net": "bearish"
   },
@@ -4376,7 +4376,7 @@
     "expected_direction": "neutral",
     "n": 268853,
     "win_rate_net": 0.010314186562917282,
-    "avg_net_bps": -11.908626988615799,
+    "avg_net_pct": -0.11908626988615799,
     "t_stat": -151.0641966352229,
     "direction_net": "bearish"
   },
@@ -4389,7 +4389,7 @@
     "expected_direction": "neutral",
     "n": 315917,
     "win_rate_net": 0.07644729470082332,
-    "avg_net_bps": -11.345938834106368,
+    "avg_net_pct": -0.11345938834106369,
     "t_stat": -57.26803860264236,
     "direction_net": "bearish"
   },
@@ -4402,7 +4402,7 @@
     "expected_direction": "bullish",
     "n": 1607496,
     "win_rate_net": 0.45746863444761293,
-    "avg_net_bps": -11.845927772378008,
+    "avg_net_pct": -0.11845927772378008,
     "t_stat": -52.23565206109325,
     "direction_net": "bearish"
   },
@@ -4415,7 +4415,7 @@
     "expected_direction": "neutral",
     "n": 756597,
     "win_rate_net": 0.30180135527896623,
-    "avg_net_bps": -10.063978265307872,
+    "avg_net_pct": -0.10063978265307873,
     "t_stat": -38.40932651953596,
     "direction_net": "bearish"
   },
@@ -4428,7 +4428,7 @@
     "expected_direction": "neutral",
     "n": 756597,
     "win_rate_net": 0.30180135527896623,
-    "avg_net_bps": -10.063978265307872,
+    "avg_net_pct": -0.10063978265307873,
     "t_stat": -38.40932651953596,
     "direction_net": "bearish"
   },
@@ -4441,7 +4441,7 @@
     "expected_direction": "neutral",
     "n": 930750,
     "win_rate_net": 0.4639065269943594,
-    "avg_net_bps": -10.24022089023809,
+    "avg_net_pct": -0.1024022089023809,
     "t_stat": -34.84063886984348,
     "direction_net": "bearish"
   },
@@ -4454,7 +4454,7 @@
     "expected_direction": "neutral",
     "n": 575518,
     "win_rate_net": 0.45880233111735863,
-    "avg_net_bps": -13.069881474784758,
+    "avg_net_pct": -0.13069881474784759,
     "t_stat": -34.787945984547,
     "direction_net": "bearish"
   },
@@ -4467,7 +4467,7 @@
     "expected_direction": "bearish",
     "n": 1644607,
     "win_rate_net": 0.47445255918283213,
-    "avg_net_bps": -7.015568631800924,
+    "avg_net_pct": -0.07015568631800924,
     "t_stat": -31.086467911198486,
     "direction_net": "bearish"
   },
@@ -4480,7 +4480,7 @@
     "expected_direction": "bullish",
     "n": 535019,
     "win_rate_net": 0.4524026249535063,
-    "avg_net_bps": -11.941765677726123,
+    "avg_net_pct": -0.11941765677726122,
     "t_stat": -30.07738949121182,
     "direction_net": "bearish"
   },
@@ -4493,7 +4493,7 @@
     "expected_direction": "bearish",
     "n": 402251,
     "win_rate_net": 0.4546489629609373,
-    "avg_net_bps": -13.60007269219383,
+    "avg_net_pct": -0.1360007269219383,
     "t_stat": -29.98687204332404,
     "direction_net": "bearish"
   },
@@ -4506,7 +4506,7 @@
     "expected_direction": "neutral",
     "n": 575292,
     "win_rate_net": 0.4621201059635802,
-    "avg_net_bps": -10.347784251588019,
+    "avg_net_pct": -0.10347784251588019,
     "t_stat": -27.68950241223179,
     "direction_net": "bearish"
   },
@@ -4519,7 +4519,7 @@
     "expected_direction": "bullish",
     "n": 376485,
     "win_rate_net": 0.45576317781584924,
-    "avg_net_bps": -12.635090633645856,
+    "avg_net_pct": -0.12635090633645857,
     "t_stat": -27.08280358724432,
     "direction_net": "bearish"
   },
@@ -4532,7 +4532,7 @@
     "expected_direction": "neutral",
     "n": 268843,
     "win_rate_net": 0.010786964882849841,
-    "avg_net_bps": -11.780908898763634,
+    "avg_net_pct": -0.11780908898763634,
     "t_stat": -106.60624208783842,
     "direction_net": "bearish"
   },
@@ -4545,7 +4545,7 @@
     "expected_direction": "neutral",
     "n": 315907,
     "win_rate_net": 0.07865289468102954,
-    "avg_net_bps": -10.731887628310737,
+    "avg_net_pct": -0.10731887628310738,
     "t_stat": -37.457246225718265,
     "direction_net": "bearish"
   },
@@ -4558,7 +4558,7 @@
     "expected_direction": "bullish",
     "n": 1607494,
     "win_rate_net": 0.46774917977920916,
-    "avg_net_bps": -10.696434842865933,
+    "avg_net_pct": -0.10696434842865933,
     "t_stat": -33.42124533072186,
     "direction_net": "bearish"
   },
@@ -4571,7 +4571,7 @@
     "expected_direction": "neutral",
     "n": 756585,
     "win_rate_net": 0.3066397034041119,
-    "avg_net_bps": -9.068221774380659,
+    "avg_net_pct": -0.09068221774380658,
     "t_stat": -24.449488831480156,
     "direction_net": "bearish"
   },
@@ -4584,7 +4584,7 @@
     "expected_direction": "neutral",
     "n": 756585,
     "win_rate_net": 0.3066397034041119,
-    "avg_net_bps": -9.068221774380659,
+    "avg_net_pct": -0.09068221774380658,
     "t_stat": -24.449488831480156,
     "direction_net": "bearish"
   },
@@ -4597,7 +4597,7 @@
     "expected_direction": "neutral",
     "n": 575517,
     "win_rate_net": 0.46662392249056067,
-    "avg_net_bps": -12.753315834641954,
+    "avg_net_pct": -0.12753315834641954,
     "t_stat": -23.930911061258936,
     "direction_net": "bearish"
   },
@@ -4610,7 +4610,7 @@
     "expected_direction": "neutral",
     "n": 930748,
     "win_rate_net": 0.4702776691435276,
-    "avg_net_bps": -9.80083680043133,
+    "avg_net_pct": -0.0980083680043133,
     "t_stat": -23.504004806960943,
     "direction_net": "bearish"
   },
@@ -4623,7 +4623,7 @@
     "expected_direction": "bullish",
     "n": 535018,
     "win_rate_net": 0.46537873492106807,
-    "avg_net_bps": -11.72924753104608,
+    "avg_net_pct": -0.1172924753104608,
     "t_stat": -21.074240037743355,
     "direction_net": "bearish"
   },
@@ -4636,7 +4636,7 @@
     "expected_direction": "bullish",
     "n": 247203,
     "win_rate_net": 0.4630000444978419,
-    "avg_net_bps": -15.82202304161183,
+    "avg_net_pct": -0.1582202304161183,
     "t_stat": -19.620460630925397,
     "direction_net": "bearish"
   },
@@ -4649,7 +4649,7 @@
     "expected_direction": "bearish",
     "n": 402251,
     "win_rate_net": 0.46759113091079946,
-    "avg_net_bps": -11.480583008375094,
+    "avg_net_pct": -0.11480583008375093,
     "t_stat": -17.96069826498517,
     "direction_net": "bearish"
   },
@@ -4662,7 +4662,7 @@
     "expected_direction": "bullish",
     "n": 194689,
     "win_rate_net": 0.4601544000945097,
-    "avg_net_bps": -15.652397218839683,
+    "avg_net_pct": -0.15652397218839684,
     "t_stat": -17.282713650696742,
     "direction_net": "bearish"
   },
@@ -4675,7 +4675,7 @@
     "expected_direction": "neutral",
     "n": 56689,
     "win_rate_net": 0.45290973557480285,
-    "avg_net_bps": -26.671686378990923,
+    "avg_net_pct": -0.2667168637899092,
     "t_stat": -16.206356803451843,
     "direction_net": "bearish"
   },
@@ -4688,7 +4688,7 @@
     "expected_direction": "bearish",
     "n": 352544,
     "win_rate_net": 0.4584590859580648,
-    "avg_net_bps": -19.80663234456847,
+    "avg_net_pct": -0.1980663234456847,
     "t_stat": -39.64388448539169,
     "direction_net": "bearish"
   },
@@ -4701,7 +4701,7 @@
     "expected_direction": "bearish",
     "n": 130915,
     "win_rate_net": 0.46146736432036056,
-    "avg_net_bps": -22.008298136985445,
+    "avg_net_pct": -0.22008298136985446,
     "t_stat": -26.973303083066398,
     "direction_net": "bearish"
   },
@@ -4714,7 +4714,7 @@
     "expected_direction": "neutral",
     "n": 221150,
     "win_rate_net": 0.4646755595749491,
-    "avg_net_bps": -12.153245648294268,
+    "avg_net_pct": -0.12153245648294268,
     "t_stat": -20.068542165320693,
     "direction_net": "bearish"
   },
@@ -4727,7 +4727,7 @@
     "expected_direction": "bullish",
     "n": 332276,
     "win_rate_net": 0.45511863631438926,
-    "avg_net_bps": -10.767052371366667,
+    "avg_net_pct": -0.10767052371366667,
     "t_stat": -19.674920200813425,
     "direction_net": "bearish"
   },
@@ -4740,7 +4740,7 @@
     "expected_direction": "bearish",
     "n": 40922,
     "win_rate_net": 0.47201994037437073,
-    "avg_net_bps": -34.102761472134716,
+    "avg_net_pct": -0.3410276147213472,
     "t_stat": -19.646802857137708,
     "direction_net": "bearish"
   },
@@ -4753,7 +4753,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24280180637985752,
-    "avg_net_bps": -11.692557614393717,
+    "avg_net_pct": -0.11692557614393717,
     "t_stat": -19.478469587182765,
     "direction_net": "bearish"
   },
@@ -4766,7 +4766,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24280180637985752,
-    "avg_net_bps": -11.692557614393717,
+    "avg_net_pct": -0.11692557614393717,
     "t_stat": -19.478469587182765,
     "direction_net": "bearish"
   },
@@ -4779,7 +4779,7 @@
     "expected_direction": "bearish",
     "n": 84410,
     "win_rate_net": 0.4504916479090155,
-    "avg_net_bps": -20.23637550095951,
+    "avg_net_pct": -0.2023637550095951,
     "t_stat": -18.798652036561347,
     "direction_net": "bearish"
   },
@@ -4792,7 +4792,7 @@
     "expected_direction": "bearish",
     "n": 48690,
     "win_rate_net": 0.45302936948038613,
-    "avg_net_bps": -23.26493629087413,
+    "avg_net_pct": -0.23264936290874128,
     "t_stat": -18.510125719795663,
     "direction_net": "bearish"
   },
@@ -4805,7 +4805,7 @@
     "expected_direction": "bullish",
     "n": 55292,
     "win_rate_net": 0.4278195760688707,
-    "avg_net_bps": -24.044976934646602,
+    "avg_net_pct": -0.24044976934646603,
     "t_stat": -18.27518265971967,
     "direction_net": "bearish"
   },
@@ -4818,7 +4818,7 @@
     "expected_direction": "neutral",
     "n": 120237,
     "win_rate_net": 0.45785407154203783,
-    "avg_net_bps": -14.608692836190373,
+    "avg_net_pct": -0.14608692836190373,
     "t_stat": -17.601704396168945,
     "direction_net": "bearish"
   },
@@ -4831,7 +4831,7 @@
     "expected_direction": "bearish",
     "n": 76789,
     "win_rate_net": 0.442250843219732,
-    "avg_net_bps": -18.233948507398193,
+    "avg_net_pct": -0.18233948507398193,
     "t_stat": -17.539062157644143,
     "direction_net": "bearish"
   },
@@ -4844,7 +4844,7 @@
     "expected_direction": "bearish",
     "n": 352544,
     "win_rate_net": 0.4675728419714986,
-    "avg_net_bps": -25.55900010693894,
+    "avg_net_pct": -0.2555900010693894,
     "t_stat": -28.176237126145605,
     "direction_net": "bearish"
   },
@@ -4857,7 +4857,7 @@
     "expected_direction": "bearish",
     "n": 130915,
     "win_rate_net": 0.46883092082649047,
-    "avg_net_bps": -31.524718885400866,
+    "avg_net_pct": -0.31524718885400865,
     "t_stat": -21.680024366636996,
     "direction_net": "bearish"
   },
@@ -4870,7 +4870,7 @@
     "expected_direction": "bearish",
     "n": 40922,
     "win_rate_net": 0.4713845853086359,
-    "avg_net_bps": -50.74645116015665,
+    "avg_net_pct": -0.5074645116015666,
     "t_stat": -20.196671862000755,
     "direction_net": "bearish"
   },
@@ -4883,7 +4883,7 @@
     "expected_direction": "bullish",
     "n": 332276,
     "win_rate_net": 0.459973034465324,
-    "avg_net_bps": -17.151668632192877,
+    "avg_net_pct": -0.17151668632192876,
     "t_stat": -17.61020174942881,
     "direction_net": "bearish"
   },
@@ -4896,7 +4896,7 @@
     "expected_direction": "bearish",
     "n": 32015,
     "win_rate_net": 0.4733718569420584,
-    "avg_net_bps": -49.55561929319831,
+    "avg_net_pct": -0.4955561929319831,
     "t_stat": -17.269412767249758,
     "direction_net": "bearish"
   },
@@ -4909,7 +4909,7 @@
     "expected_direction": "bearish",
     "n": 84410,
     "win_rate_net": 0.4532164435493425,
-    "avg_net_bps": -29.710919648106962,
+    "avg_net_pct": -0.29710919648106965,
     "t_stat": -15.2070124283682,
     "direction_net": "bearish"
   },
@@ -4922,7 +4922,7 @@
     "expected_direction": "bearish",
     "n": 3270,
     "win_rate_net": 0.44311926605504587,
-    "avg_net_bps": -157.22018090311695,
+    "avg_net_pct": -1.5722018090311696,
     "t_stat": -14.506242711407245,
     "direction_net": "bearish"
   },
@@ -4935,7 +4935,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24442697297141816,
-    "avg_net_bps": -14.618341052278724,
+    "avg_net_pct": -0.14618341052278724,
     "t_stat": -14.500531228529992,
     "direction_net": "bearish"
   },
@@ -4948,7 +4948,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24442697297141816,
-    "avg_net_bps": -14.618341052278724,
+    "avg_net_pct": -0.14618341052278724,
     "t_stat": -14.500531228529992,
     "direction_net": "bearish"
   },
@@ -4961,7 +4961,7 @@
     "expected_direction": "bearish",
     "n": 825,
     "win_rate_net": 0.30424242424242426,
-    "avg_net_bps": -289.63021930070886,
+    "avg_net_pct": -2.8963021930070885,
     "t_stat": -13.976444872419178,
     "direction_net": "bearish"
   },
@@ -4974,7 +4974,7 @@
     "expected_direction": "bearish",
     "n": 44329,
     "win_rate_net": 0.4641656703286787,
-    "avg_net_bps": -33.57601560093816,
+    "avg_net_pct": -0.33576015600938164,
     "t_stat": -13.952234862002388,
     "direction_net": "bearish"
   },
@@ -4987,7 +4987,7 @@
     "expected_direction": "bullish",
     "n": 87858,
     "win_rate_net": 0.46130119055749047,
-    "avg_net_bps": -21.78059186161814,
+    "avg_net_pct": -0.21780591861618143,
     "t_stat": -13.709507325328305,
     "direction_net": "bearish"
   },
@@ -5000,7 +5000,7 @@
     "expected_direction": "bearish",
     "n": 352544,
     "win_rate_net": 0.45885336298447854,
-    "avg_net_bps": -34.187499151208186,
+    "avg_net_pct": -0.34187499151208184,
     "t_stat": -28.194653940152616,
     "direction_net": "bearish"
   },
@@ -5013,7 +5013,7 @@
     "expected_direction": "bullish",
     "n": 332276,
     "win_rate_net": 0.45312631667649783,
-    "avg_net_bps": -27.065978573647932,
+    "avg_net_pct": -0.2706597857364793,
     "t_stat": -20.683449964226085,
     "direction_net": "bearish"
   },
@@ -5026,7 +5026,7 @@
     "expected_direction": "neutral",
     "n": 120237,
     "win_rate_net": 0.4506100451608074,
-    "avg_net_bps": -40.37055171968481,
+    "avg_net_pct": -0.4037055171968481,
     "t_stat": -19.26456341529615,
     "direction_net": "bearish"
   },
@@ -5039,7 +5039,7 @@
     "expected_direction": "neutral",
     "n": 221150,
     "win_rate_net": 0.45428894415555054,
-    "avg_net_bps": -24.97065306951299,
+    "avg_net_pct": -0.2497065306951299,
     "t_stat": -16.04879915782759,
     "direction_net": "bearish"
   },
@@ -5052,7 +5052,7 @@
     "expected_direction": "bullish",
     "n": 114669,
     "win_rate_net": 0.4439822445473493,
-    "avg_net_bps": -35.14308123973291,
+    "avg_net_pct": -0.3514308123973291,
     "t_stat": -15.62883921106781,
     "direction_net": "bearish"
   },
@@ -5065,7 +5065,7 @@
     "expected_direction": "bearish",
     "n": 83166,
     "win_rate_net": 0.4468051848111007,
-    "avg_net_bps": -41.858948645835966,
+    "avg_net_pct": -0.41858948645835964,
     "t_stat": -15.066033956995588,
     "direction_net": "bearish"
   },
@@ -5078,7 +5078,7 @@
     "expected_direction": "bullish",
     "n": 43108,
     "win_rate_net": 0.44019671522687204,
-    "avg_net_bps": -50.0126229777646,
+    "avg_net_pct": -0.500126229777646,
     "t_stat": -13.782888016125051,
     "direction_net": "bearish"
   },
@@ -5091,7 +5091,7 @@
     "expected_direction": "bearish",
     "n": 82048,
     "win_rate_net": 0.46640990639625585,
-    "avg_net_bps": -33.627542645412525,
+    "avg_net_pct": -0.3362754264541252,
     "t_stat": -13.572389429348368,
     "direction_net": "bearish"
   },
@@ -5104,7 +5104,7 @@
     "expected_direction": "bearish",
     "n": 130915,
     "win_rate_net": 0.4671657182141084,
-    "avg_net_bps": -27.706445221939205,
+    "avg_net_pct": -0.2770644522193921,
     "t_stat": -13.534280911952163,
     "direction_net": "bearish"
   },
@@ -5117,7 +5117,7 @@
     "expected_direction": "bullish",
     "n": 55292,
     "win_rate_net": 0.43765825074151776,
-    "avg_net_bps": -41.48414550047401,
+    "avg_net_pct": -0.41484145500474007,
     "t_stat": -13.298919041458939,
     "direction_net": "bearish"
   },
@@ -5130,7 +5130,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24001169736425784,
-    "avg_net_bps": -16.862524436488886,
+    "avg_net_pct": -0.16862524436488888,
     "t_stat": -13.06067714368576,
     "direction_net": "bearish"
   },
@@ -5143,7 +5143,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.24001169736425784,
-    "avg_net_bps": -16.862524436488886,
+    "avg_net_pct": -0.16862524436488888,
     "t_stat": -13.06067714368576,
     "direction_net": "bearish"
   },
@@ -5156,7 +5156,7 @@
     "expected_direction": "bearish",
     "n": 352544,
     "win_rate_net": 0.4525165653081601,
-    "avg_net_bps": -50.39876441622746,
+    "avg_net_pct": -0.5039876441622746,
     "t_stat": -28.5241903901594,
     "direction_net": "bearish"
   },
@@ -5169,7 +5169,7 @@
     "expected_direction": "bearish",
     "n": 84410,
     "win_rate_net": 0.4484658215851203,
-    "avg_net_bps": -71.87715941844381,
+    "avg_net_pct": -0.7187715941844381,
     "t_stat": -19.74602458919015,
     "direction_net": "bearish"
   },
@@ -5182,7 +5182,7 @@
     "expected_direction": "bullish",
     "n": 332276,
     "win_rate_net": 0.44455813841505254,
-    "avg_net_bps": -36.96971044858824,
+    "avg_net_pct": -0.3696971044858824,
     "t_stat": -19.389187706613818,
     "direction_net": "bearish"
   },
@@ -5195,7 +5195,7 @@
     "expected_direction": "bearish",
     "n": 81914,
     "win_rate_net": 0.44761579217227826,
-    "avg_net_bps": -57.80832762513386,
+    "avg_net_pct": -0.5780832762513386,
     "t_stat": -18.408117057897215,
     "direction_net": "bearish"
   },
@@ -5208,7 +5208,7 @@
     "expected_direction": "neutral",
     "n": 221150,
     "win_rate_net": 0.4471173411711508,
-    "avg_net_bps": -38.17709394083397,
+    "avg_net_pct": -0.3817709394083397,
     "t_stat": -17.810988314376225,
     "direction_net": "bearish"
   },
@@ -5221,7 +5221,7 @@
     "expected_direction": "bearish",
     "n": 130915,
     "win_rate_net": 0.45965702937020203,
-    "avg_net_bps": -52.473232969969104,
+    "avg_net_pct": -0.5247323296996911,
     "t_stat": -17.44173562037954,
     "direction_net": "bearish"
   },
@@ -5234,7 +5234,7 @@
     "expected_direction": "bullish",
     "n": 55292,
     "win_rate_net": 0.42047674166244664,
-    "avg_net_bps": -70.75578677215768,
+    "avg_net_pct": -0.7075578677215768,
     "t_stat": -16.695147798545495,
     "direction_net": "bearish"
   },
@@ -5247,7 +5247,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.23428765928070797,
-    "avg_net_bps": -25.310063456050006,
+    "avg_net_pct": -0.2531006345605001,
     "t_stat": -14.149449326283497,
     "direction_net": "bearish"
   },
@@ -5260,7 +5260,7 @@
     "expected_direction": "neutral",
     "n": 208594,
     "win_rate_net": 0.23428765928070797,
-    "avg_net_bps": -25.310063456050006,
+    "avg_net_pct": -0.2531006345605001,
     "t_stat": -14.149449326283497,
     "direction_net": "bearish"
   },
@@ -5273,7 +5273,7 @@
     "expected_direction": "neutral",
     "n": 120237,
     "win_rate_net": 0.4472832821843526,
-    "avg_net_bps": -42.93705598737907,
+    "avg_net_pct": -0.4293705598737907,
     "t_stat": -14.022857565250753,
     "direction_net": "bearish"
   },
@@ -5286,7 +5286,7 @@
     "expected_direction": "bullish",
     "n": 44792,
     "win_rate_net": 0.42768797999642794,
-    "avg_net_bps": -66.06797391635065,
+    "avg_net_pct": -0.6606797391635065,
     "t_stat": -13.431255977425188,
     "direction_net": "bearish"
   },
@@ -5299,7 +5299,7 @@
     "expected_direction": "neutral",
     "n": 123642,
     "win_rate_net": 0.45258083822649264,
-    "avg_net_bps": -39.20343575404973,
+    "avg_net_pct": -0.39203435754049726,
     "t_stat": -13.372628644925621,
     "direction_net": "bearish"
   },
@@ -5312,7 +5312,7 @@
     "expected_direction": "bearish",
     "n": 352544,
     "win_rate_net": 0.42573976581646544,
-    "avg_net_bps": -92.23893623216799,
+    "avg_net_pct": -0.9223893623216799,
     "t_stat": -35.63841226994425,
     "direction_net": "bearish"
   },
@@ -5325,7 +5325,7 @@
     "expected_direction": "neutral",
     "n": 221150,
     "win_rate_net": 0.42172733438842414,
-    "avg_net_bps": -85.38180139755279,
+    "avg_net_pct": -0.8538180139755279,
     "t_stat": -26.07387762465022,
     "direction_net": "bearish"
   },
@@ -5338,7 +5338,7 @@
     "expected_direction": "bullish",
     "n": 332276,
     "win_rate_net": 0.4208970855553817,
-    "avg_net_bps": -76.13408665899416,
+    "avg_net_pct": -0.7613408665899416,
     "t_stat": -25.05668551356229,
     "direction_net": "bearish"
   },
@@ -5351,7 +5351,7 @@
     "expected_direction": "neutral",
     "n": 120237,
     "win_rate_net": 0.4132005954905728,
-    "avg_net_bps": -106.17773801252025,
+    "avg_net_pct": -1.0617773801252026,
     "t_stat": -23.13007216443048,
     "direction_net": "bearish"
   },
@@ -5364,7 +5364,7 @@
     "expected_direction": "bearish",
     "n": 81914,
     "win_rate_net": 0.40859926264130675,
-    "avg_net_bps": -113.6010742328594,
+    "avg_net_pct": -1.1360107423285941,
     "t_stat": -22.470447814458836,
     "direction_net": "bearish"
   },
@@ -5377,7 +5377,7 @@
     "expected_direction": "bearish",
     "n": 130915,
     "win_rate_net": 0.4391475384791659,
-    "avg_net_bps": -84.87428061146598,
+    "avg_net_pct": -0.8487428061146598,
     "t_stat": -20.560426371816046,
     "direction_net": "bearish"
   },
@@ -5390,7 +5390,7 @@
     "expected_direction": "bullish",
     "n": 78621,
     "win_rate_net": 0.4062146245913942,
-    "avg_net_bps": -114.4691160643736,
+    "avg_net_pct": -1.144691160643736,
     "t_stat": -20.244166575126123,
     "direction_net": "bearish"
   },
@@ -5403,7 +5403,7 @@
     "expected_direction": "neutral",
     "n": 123642,
     "win_rate_net": 0.42384464825868234,
-    "avg_net_bps": -81.34480047886179,
+    "avg_net_pct": -0.8134480047886179,
     "t_stat": -18.283290784053,
     "direction_net": "bearish"
   },
@@ -5416,7 +5416,7 @@
     "expected_direction": "bearish",
     "n": 76789,
     "win_rate_net": 0.4157236062456862,
-    "avg_net_bps": -94.73573326267318,
+    "avg_net_pct": -0.9473573326267318,
     "t_stat": -17.83664299734354,
     "direction_net": "bearish"
   },
@@ -5429,7 +5429,7 @@
     "expected_direction": "bearish",
     "n": 83166,
     "win_rate_net": 0.4221556886227545,
-    "avg_net_bps": -93.39125420091642,
+    "avg_net_pct": -0.9339125420091642,
     "t_stat": -17.034932403105167,
     "direction_net": "bearish"
   },
@@ -5442,7 +5442,7 @@
     "expected_direction": "bearish",
     "n": 42784,
     "win_rate_net": 0.4130282348541511,
-    "avg_net_bps": -116.15278476689335,
+    "avg_net_pct": -1.1615278476689335,
     "t_stat": -16.97531027556343,
     "direction_net": "bearish"
   },
@@ -5455,7 +5455,7 @@
     "expected_direction": "bullish",
     "n": 29243,
     "win_rate_net": 0.3959922032623192,
-    "avg_net_bps": -129.13784350845893,
+    "avg_net_pct": -1.2913784350845894,
     "t_stat": -16.749603195005683,
     "direction_net": "bearish"
   },
@@ -5468,7 +5468,7 @@
     "expected_direction": "neutral",
     "n": 33534,
     "win_rate_net": 0.011033577861275123,
-    "avg_net_bps": -11.922811717710756,
+    "avg_net_pct": -0.11922811717710756,
     "t_stat": -61.289292194571594,
     "direction_net": "bearish"
   },
@@ -5481,7 +5481,7 @@
     "expected_direction": "bullish",
     "n": 208797,
     "win_rate_net": 0.43799479877584446,
-    "avg_net_bps": -15.733301678921185,
+    "avg_net_pct": -0.15733301678921185,
     "t_stat": -28.590033690734565,
     "direction_net": "bearish"
   },
@@ -5494,7 +5494,7 @@
     "expected_direction": "bullish",
     "n": 70936,
     "win_rate_net": 0.4298381639787978,
-    "avg_net_bps": -21.146059738231163,
+    "avg_net_pct": -0.21146059738231163,
     "t_stat": -22.019214274665025,
     "direction_net": "bearish"
   },
@@ -5507,7 +5507,7 @@
     "expected_direction": "neutral",
     "n": 98860,
     "win_rate_net": 0.3055128464495246,
-    "avg_net_bps": -12.412844577978058,
+    "avg_net_pct": -0.12412844577978058,
     "t_stat": -19.64018063971588,
     "direction_net": "bearish"
   },
@@ -5520,7 +5520,7 @@
     "expected_direction": "neutral",
     "n": 98860,
     "win_rate_net": 0.3055128464495246,
-    "avg_net_bps": -12.412844577978058,
+    "avg_net_pct": -0.12412844577978058,
     "t_stat": -19.64018063971588,
     "direction_net": "bearish"
   },
@@ -5533,7 +5533,7 @@
     "expected_direction": "neutral",
     "n": 40233,
     "win_rate_net": 0.0877637760047722,
-    "avg_net_bps": -10.460242746941796,
+    "avg_net_pct": -0.10460242746941796,
     "t_stat": -19.241715415078744,
     "direction_net": "bearish"
   },
@@ -5546,7 +5546,7 @@
     "expected_direction": "neutral",
     "n": 80800,
     "win_rate_net": 0.475,
-    "avg_net_bps": -18.134766106428664,
+    "avg_net_pct": -0.18134766106428665,
     "t_stat": -18.040159970515425,
     "direction_net": "bearish"
   },
@@ -5559,7 +5559,7 @@
     "expected_direction": "bullish",
     "n": 27102,
     "win_rate_net": 0.43480185964135487,
-    "avg_net_bps": -26.511831466518164,
+    "avg_net_pct": -0.26511831466518165,
     "t_stat": -17.636291755566834,
     "direction_net": "bearish"
   },
@@ -5572,7 +5572,7 @@
     "expected_direction": "neutral",
     "n": 128763,
     "win_rate_net": 0.4594953519256308,
-    "avg_net_bps": -11.39657801172517,
+    "avg_net_pct": -0.1139657801172517,
     "t_stat": -16.131729805825913,
     "direction_net": "bearish"
   },
@@ -5585,7 +5585,7 @@
     "expected_direction": "bullish",
     "n": 59277,
     "win_rate_net": 0.4426337365251278,
-    "avg_net_bps": -14.556994083025065,
+    "avg_net_pct": -0.14556994083025065,
     "t_stat": -14.453381591848824,
     "direction_net": "bearish"
   },
@@ -5598,7 +5598,7 @@
     "expected_direction": "bearish",
     "n": 30264,
     "win_rate_net": 0.4656026962727994,
-    "avg_net_bps": -20.249598880299843,
+    "avg_net_pct": -0.20249598880299843,
     "t_stat": -13.807206364535777,
     "direction_net": "bearish"
   },
@@ -5611,7 +5611,7 @@
     "expected_direction": "bearish",
     "n": 6311,
     "win_rate_net": 0.5357312628743464,
-    "avg_net_bps": 61.24453018893494,
+    "avg_net_pct": 0.6124453018893494,
     "t_stat": 13.693733111881853,
     "direction_net": "bullish"
   },
@@ -5624,7 +5624,7 @@
     "expected_direction": "neutral",
     "n": 33532,
     "win_rate_net": 0.010825480138375284,
-    "avg_net_bps": -12.107827955927986,
+    "avg_net_pct": -0.12107827955927986,
     "t_stat": -35.502291328359455,
     "direction_net": "bearish"
   },
@@ -5637,7 +5637,7 @@
     "expected_direction": "bullish",
     "n": 208797,
     "win_rate_net": 0.45821060647423095,
-    "avg_net_bps": -22.23729636082867,
+    "avg_net_pct": -0.22237296360828668,
     "t_stat": -22.88278278224366,
     "direction_net": "bearish"
   },
@@ -5650,7 +5650,7 @@
     "expected_direction": "bearish",
     "n": 28282,
     "win_rate_net": 0.44148221483629163,
-    "avg_net_bps": -50.5091744132938,
+    "avg_net_pct": -0.505091744132938,
     "t_stat": -18.65493067590128,
     "direction_net": "bearish"
   },
@@ -5663,7 +5663,7 @@
     "expected_direction": "bearish",
     "n": 6311,
     "win_rate_net": 0.5471399144351133,
-    "avg_net_bps": 134.06021597835925,
+    "avg_net_pct": 1.3406021597835924,
     "t_stat": 18.27257178628117,
     "direction_net": "bullish"
   },
@@ -5676,7 +5676,7 @@
     "expected_direction": "neutral",
     "n": 79009,
     "win_rate_net": 0.45097393967775823,
-    "avg_net_bps": -28.790858591170217,
+    "avg_net_pct": -0.28790858591170215,
     "t_stat": -18.168118219188475,
     "direction_net": "bearish"
   },
@@ -5689,7 +5689,7 @@
     "expected_direction": "bearish",
     "n": 18257,
     "win_rate_net": 0.45730404776250205,
-    "avg_net_bps": -48.79474370588716,
+    "avg_net_pct": -0.48794743705887156,
     "t_stat": -14.58414976912335,
     "direction_net": "bearish"
   },
@@ -5702,7 +5702,7 @@
     "expected_direction": "bullish",
     "n": 52202,
     "win_rate_net": 0.46061453584153866,
-    "avg_net_bps": -26.60232422882023,
+    "avg_net_pct": -0.2660232422882023,
     "t_stat": -14.118313967300777,
     "direction_net": "bearish"
   },
@@ -5715,7 +5715,7 @@
     "expected_direction": "bullish",
     "n": 27102,
     "win_rate_net": 0.44553907460704006,
-    "avg_net_bps": -35.17084828257322,
+    "avg_net_pct": -0.3517084828257322,
     "t_stat": -13.250222165245708,
     "direction_net": "bearish"
   },
@@ -5728,7 +5728,7 @@
     "expected_direction": "bullish",
     "n": 517,
     "win_rate_net": 0.6789168278529981,
-    "avg_net_bps": 252.1008049258998,
+    "avg_net_pct": 2.521008049258998,
     "t_stat": 13.062851773796114,
     "direction_net": "bullish"
   },
@@ -5741,7 +5741,7 @@
     "expected_direction": "neutral",
     "n": 128763,
     "win_rate_net": 0.4687992668701413,
-    "avg_net_bps": -14.87530042629767,
+    "avg_net_pct": -0.1487530042629767,
     "t_stat": -12.633634309312825,
     "direction_net": "bearish"
   },
@@ -5754,7 +5754,7 @@
     "expected_direction": "bullish",
     "n": 70936,
     "win_rate_net": 0.45316905379497013,
-    "avg_net_bps": -20.668122751659382,
+    "avg_net_pct": -0.20668122751659382,
     "t_stat": -12.55806045845742,
     "direction_net": "bearish"
   },
@@ -5767,7 +5767,7 @@
     "expected_direction": "neutral",
     "n": 40231,
     "win_rate_net": 0.0869975889239641,
-    "avg_net_bps": -10.857142328633735,
+    "avg_net_pct": -0.10857142328633734,
     "t_stat": -11.996955012729714,
     "direction_net": "bearish"
   },
@@ -5780,7 +5780,7 @@
     "expected_direction": "neutral",
     "n": 33530,
     "win_rate_net": 0.010587533552042947,
-    "avg_net_bps": -12.351823821988692,
+    "avg_net_pct": -0.12351823821988692,
     "t_stat": -28.235569623206402,
     "direction_net": "bearish"
   },
@@ -5793,7 +5793,7 @@
     "expected_direction": "bearish",
     "n": 6311,
     "win_rate_net": 0.5198859134843923,
-    "avg_net_bps": 136.7117863452232,
+    "avg_net_pct": 1.367117863452232,
     "t_stat": 14.071577177800147,
     "direction_net": "bullish"
   },
@@ -5806,7 +5806,7 @@
     "expected_direction": "bullish",
     "n": 6937,
     "win_rate_net": 0.5289029839988467,
-    "avg_net_bps": 100.91905226903225,
+    "avg_net_pct": 1.0091905226903224,
     "t_stat": 13.487226103641891,
     "direction_net": "bullish"
   },
@@ -5819,7 +5819,7 @@
     "expected_direction": "bullish",
     "n": 51558,
     "win_rate_net": 0.4989914271306102,
-    "avg_net_bps": 35.17425306773177,
+    "avg_net_pct": 0.3517425306773177,
     "t_stat": 13.36195772774995,
     "direction_net": "bullish"
   },
@@ -5832,7 +5832,7 @@
     "expected_direction": "bullish",
     "n": 7222,
     "win_rate_net": 0.5231237884242592,
-    "avg_net_bps": 87.18105140271949,
+    "avg_net_pct": 0.8718105140271949,
     "t_stat": 11.860585410035375,
     "direction_net": "bullish"
   },
@@ -5845,7 +5845,7 @@
     "expected_direction": "bearish",
     "n": 5341,
     "win_rate_net": 0.49560007489234226,
-    "avg_net_bps": 129.48121232982768,
+    "avg_net_pct": 1.2948121232982768,
     "t_stat": 11.085983975867446,
     "direction_net": "bullish"
   },
@@ -5858,7 +5858,7 @@
     "expected_direction": "neutral",
     "n": 40229,
     "win_rate_net": 0.08439185662084565,
-    "avg_net_bps": -11.928313401278405,
+    "avg_net_pct": -0.11928313401278405,
     "t_stat": -10.271310482678983,
     "direction_net": "bearish"
   },
@@ -5871,7 +5871,7 @@
     "expected_direction": "neutral",
     "n": 4712,
     "win_rate_net": 0.504881154499151,
-    "avg_net_bps": 84.86737297830564,
+    "avg_net_pct": 0.8486737297830564,
     "t_stat": 9.862317975722148,
     "direction_net": "bullish"
   },
@@ -5884,7 +5884,7 @@
     "expected_direction": "bearish",
     "n": 5800,
     "win_rate_net": 0.491551724137931,
-    "avg_net_bps": 103.38655395910051,
+    "avg_net_pct": 1.033865539591005,
     "t_stat": 9.414141656751665,
     "direction_net": "bullish"
   },
@@ -5897,7 +5897,7 @@
     "expected_direction": "bearish",
     "n": 1799,
     "win_rate_net": 0.5158421345191774,
-    "avg_net_bps": 122.98687450365426,
+    "avg_net_pct": 1.2298687450365426,
     "t_stat": 8.807502540673246,
     "direction_net": "bullish"
   },
@@ -5910,7 +5910,7 @@
     "expected_direction": "bullish",
     "n": 6382,
     "win_rate_net": 0.530397994359135,
-    "avg_net_bps": 61.35935615113613,
+    "avg_net_pct": 0.6135935615113614,
     "t_stat": 8.720275825249983,
     "direction_net": "bullish"
   },
@@ -5923,7 +5923,7 @@
     "expected_direction": "bullish",
     "n": 21234,
     "win_rate_net": 0.5063577281717999,
-    "avg_net_bps": 34.320818732847556,
+    "avg_net_pct": 0.3432081873284756,
     "t_stat": 8.404489921984279,
     "direction_net": "bullish"
   },
@@ -5936,7 +5936,7 @@
     "expected_direction": "neutral",
     "n": 33525,
     "win_rate_net": 0.010917225950782998,
-    "avg_net_bps": -11.786350237076478,
+    "avg_net_pct": -0.11786350237076477,
     "t_stat": -16.318127258875226,
     "direction_net": "bearish"
   },
@@ -5949,7 +5949,7 @@
     "expected_direction": "bullish",
     "n": 17348,
     "win_rate_net": 0.5215586811159788,
-    "avg_net_bps": 86.26005836196283,
+    "avg_net_pct": 0.8626005836196283,
     "t_stat": 13.998608731582747,
     "direction_net": "bullish"
   },
@@ -5962,7 +5962,7 @@
     "expected_direction": "bullish",
     "n": 51558,
     "win_rate_net": 0.5002327475852438,
-    "avg_net_bps": 43.29327979456207,
+    "avg_net_pct": 0.4329327979456207,
     "t_stat": 11.884303073625672,
     "direction_net": "bullish"
   },
@@ -5975,7 +5975,7 @@
     "expected_direction": "bullish",
     "n": 6937,
     "win_rate_net": 0.5157849214357791,
-    "avg_net_bps": 105.6207073504211,
+    "avg_net_pct": 1.056207073504211,
     "t_stat": 10.868929586952628,
     "direction_net": "bullish"
   },
@@ -5988,7 +5988,7 @@
     "expected_direction": "bullish",
     "n": 7184,
     "win_rate_net": 0.545935412026726,
-    "avg_net_bps": 103.1922298900811,
+    "avg_net_pct": 1.031922298900811,
     "t_stat": 10.691318598998954,
     "direction_net": "bullish"
   },
@@ -6001,7 +6001,7 @@
     "expected_direction": "bullish",
     "n": 6267,
     "win_rate_net": 0.5378969203765757,
-    "avg_net_bps": 110.15484195581149,
+    "avg_net_pct": 1.1015484195581149,
     "t_stat": 10.31089636919362,
     "direction_net": "bullish"
   },
@@ -6014,7 +6014,7 @@
     "expected_direction": "bullish",
     "n": 7222,
     "win_rate_net": 0.5167543616726669,
-    "avg_net_bps": 97.3694833437203,
+    "avg_net_pct": 0.9736948334372031,
     "t_stat": 10.163987386202455,
     "direction_net": "bullish"
   },
@@ -6027,7 +6027,7 @@
     "expected_direction": "bullish",
     "n": 21234,
     "win_rate_net": 0.5170010360742205,
-    "avg_net_bps": 58.22757329482748,
+    "avg_net_pct": 0.5822757329482748,
     "t_stat": 10.0245349342653,
     "direction_net": "bullish"
   },
@@ -6040,7 +6040,7 @@
     "expected_direction": "bearish",
     "n": 6311,
     "win_rate_net": 0.5322452860085565,
-    "avg_net_bps": 112.59487658657987,
+    "avg_net_pct": 1.1259487658657987,
     "t_stat": 10.021344606514244,
     "direction_net": "bullish"
   },
@@ -6053,7 +6053,7 @@
     "expected_direction": "bearish",
     "n": 34469,
     "win_rate_net": 0.49470538744959236,
-    "avg_net_bps": 43.50564499519145,
+    "avg_net_pct": 0.4350564499519145,
     "t_stat": 9.8681354020532,
     "direction_net": "bullish"
   },
@@ -6066,7 +6066,7 @@
     "expected_direction": "bullish",
     "n": 22779,
     "win_rate_net": 0.5037973572149788,
-    "avg_net_bps": 48.56045668109693,
+    "avg_net_pct": 0.4856045668109693,
     "t_stat": 9.182128398081279,
     "direction_net": "bullish"
   },
@@ -6079,7 +6079,7 @@
     "expected_direction": "bearish",
     "n": 12608,
     "win_rate_net": 0.4902442893401015,
-    "avg_net_bps": 69.5196706029533,
+    "avg_net_pct": 0.695196706029533,
     "t_stat": 9.009171642260275,
     "direction_net": "bullish"
   },
@@ -6092,7 +6092,7 @@
     "expected_direction": "bullish",
     "n": 51558,
     "win_rate_net": 0.517688816478529,
-    "avg_net_bps": 102.28175542204617,
+    "avg_net_pct": 1.0228175542204618,
     "t_stat": 19.747975567618962,
     "direction_net": "bullish"
   },
@@ -6105,7 +6105,7 @@
     "expected_direction": "bullish",
     "n": 21234,
     "win_rate_net": 0.5311764151831968,
-    "avg_net_bps": 140.16367838534092,
+    "avg_net_pct": 1.4016367838534092,
     "t_stat": 17.319337947797607,
     "direction_net": "bullish"
   },
@@ -6118,7 +6118,7 @@
     "expected_direction": "bearish",
     "n": 34469,
     "win_rate_net": 0.5109808813716673,
-    "avg_net_bps": 94.096479320975,
+    "avg_net_pct": 0.94096479320975,
     "t_stat": 15.007914076146841,
     "direction_net": "bullish"
   },
@@ -6131,7 +6131,7 @@
     "expected_direction": "bearish",
     "n": 217862,
     "win_rate_net": 0.48902057265608506,
-    "avg_net_bps": 37.29779452761541,
+    "avg_net_pct": 0.3729779452761541,
     "t_stat": 14.916629053375306,
     "direction_net": "bullish"
   },
@@ -6144,7 +6144,7 @@
     "expected_direction": "bullish",
     "n": 6937,
     "win_rate_net": 0.541444428427274,
-    "avg_net_bps": 191.66047496515873,
+    "avg_net_pct": 1.9166047496515872,
     "t_stat": 13.73336475541443,
     "direction_net": "bullish"
   },
@@ -6157,7 +6157,7 @@
     "expected_direction": "bullish",
     "n": 6267,
     "win_rate_net": 0.5645444391255784,
-    "avg_net_bps": 197.26507437480373,
+    "avg_net_pct": 1.9726507437480374,
     "t_stat": 13.57962670709991,
     "direction_net": "bullish"
   },
@@ -6170,7 +6170,7 @@
     "expected_direction": "bullish",
     "n": 48769,
     "win_rate_net": 0.5071869425249647,
-    "avg_net_bps": 68.65646203403641,
+    "avg_net_pct": 0.6865646203403641,
     "t_stat": 12.859121976181829,
     "direction_net": "bullish"
   },
@@ -6183,7 +6183,7 @@
     "expected_direction": "bullish",
     "n": 7222,
     "win_rate_net": 0.533785654943229,
-    "avg_net_bps": 172.75462472399408,
+    "avg_net_pct": 1.7275462472399408,
     "t_stat": 12.724769391430648,
     "direction_net": "bullish"
   },
@@ -6196,7 +6196,7 @@
     "expected_direction": "bullish",
     "n": 17348,
     "win_rate_net": 0.5281876873414802,
-    "avg_net_bps": 112.13802705614336,
+    "avg_net_pct": 1.1213802705614335,
     "t_stat": 12.717325237164301,
     "direction_net": "bullish"
   },
@@ -6209,7 +6209,7 @@
     "expected_direction": "bearish",
     "n": 24790,
     "win_rate_net": 0.5126663977410246,
-    "avg_net_bps": 91.23889461454205,
+    "avg_net_pct": 0.9123889461454204,
     "t_stat": 12.316580645246798,
     "direction_net": "bullish"
   },
@@ -6222,7 +6222,7 @@
     "expected_direction": "bearish",
     "n": 51389,
     "win_rate_net": 0.49699352001401076,
-    "avg_net_bps": 61.53527340170585,
+    "avg_net_pct": 0.6153527340170585,
     "t_stat": 12.072807341251547,
     "direction_net": "bullish"
   },
@@ -6235,7 +6235,7 @@
     "expected_direction": "bullish",
     "n": 7184,
     "win_rate_net": 0.5442650334075724,
-    "avg_net_bps": 161.27708369842713,
+    "avg_net_pct": 1.6127708369842713,
     "t_stat": 11.977355968420897,
     "direction_net": "bullish"
   }

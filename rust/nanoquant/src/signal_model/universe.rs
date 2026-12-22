@@ -20,8 +20,8 @@ pub struct UniverseRow {
     pub listing_age_days: i64,
     /// 24 小时成交额（USDT）；`None` = 行情缺失。
     pub quote_volume_24h: Option<f64>,
-    /// 盘口点差（bp）；`None` = 盘口缺失。
-    pub spread_bps: Option<f64>,
+    /// 盘口点差（%）；`None` = 盘口缺失。
+    pub spread_pct: Option<f64>,
     /// 盘口 ±1% 名义深度（USD）；`None` = 未采集或采集失败。
     pub depth_usd: Option<f64>,
     /// 是否进入 NQ-Godkiller 可交易 universe。
@@ -73,7 +73,7 @@ pub fn build_rows(
                 .get(symbol)
                 .copied()
                 .filter(|value| value.is_finite());
-            let spread_bps = books.get(symbol).copied().filter(|value| value.is_finite());
+            let spread_pct = books.get(symbol).copied().filter(|value| value.is_finite());
             let depth_usd = depths
                 .get(symbol)
                 .copied()
@@ -84,7 +84,7 @@ pub fn build_rows(
                 trading,
                 listing_age_days: listing_age_days(row, as_of_sec),
                 quote_volume_24h: quote_volume_24h.unwrap_or(f64::NAN),
-                spread_bps: spread_bps.unwrap_or(f64::NAN),
+                spread_pct: spread_pct.unwrap_or(f64::NAN),
                 depth_usd: depth_usd.unwrap_or(f64::NAN),
             };
             let admission = admit(policy, &candidate);
@@ -93,7 +93,7 @@ pub fn build_rows(
                 trading,
                 listing_age_days: candidate.listing_age_days,
                 quote_volume_24h,
-                spread_bps,
+                spread_pct,
                 depth_usd,
                 admitted: admission.admitted(),
                 reasons: admission.reasons,
@@ -117,7 +117,7 @@ pub fn persist(
     let mut stmt = conn
         .prepare(
             "INSERT OR REPLACE INTO universe_snapshots(\
-             as_of, mode, symbol, trading, listing_age_days, quote_volume_24h, spread_bps, \
+             as_of, mode, symbol, trading, listing_age_days, quote_volume_24h, spread_pct, \
              depth_usd, admitted, reject_reasons) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
@@ -132,7 +132,7 @@ pub fn persist(
             row.trading,
             row.listing_age_days,
             row.quote_volume_24h,
-            row.spread_bps,
+            row.spread_pct,
             row.depth_usd,
             row.admitted,
             reasons

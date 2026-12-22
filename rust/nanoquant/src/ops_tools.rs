@@ -145,7 +145,7 @@ pub fn p99_bench(orders: usize) -> Result<Value, String> {
              symbol TEXT, side TEXT, qty REAL, entry_price REAL, mark_price REAL,
              leverage REAL, margin REAL, sl_price REAL, tp_price REAL, peak_price REAL,
              trough_price REAL,
-             opened_at INTEGER, mode TEXT, status TEXT, entry_slippage_bps REAL
+             opened_at INTEGER, mode TEXT, status TEXT, entry_slippage_pct REAL
          );",
     )
     .map_err(|error| format!("建基准表失败: {error}"))?;
@@ -176,7 +176,7 @@ pub fn p99_bench(orders: usize) -> Result<Value, String> {
         .map_err(|error| format!("插入订单基准失败: {error}"))?;
         conn.execute(
             "INSERT INTO positions (symbol,side,qty,entry_price,mark_price,leverage,margin,\
-             sl_price,tp_price,peak_price,opened_at,mode,status,entry_slippage_bps) \
+             sl_price,tp_price,peak_price,opened_at,mode,status,entry_slippage_pct) \
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             rusqlite::params![
                 "BTCUSDT",

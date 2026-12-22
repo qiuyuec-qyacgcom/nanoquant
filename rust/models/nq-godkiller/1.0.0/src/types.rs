@@ -107,7 +107,7 @@ pub struct TradeIntent {
     pub confidence: f64,
     /// 共识线性缩放值（confidence×50），**不是期望边际**（不含手续费/滑点/波动）。
     /// 字段保留仅为协议兼容，主服务不得据此做门槛或决策判断。
-    pub expected_edge_bps: f64,
+    pub consensus_confidence_x50: f64,
     pub stop_atr: f64,
     pub take_profit_atr: f64,
     pub max_hold_hours: i64,
@@ -122,7 +122,8 @@ pub struct ClosedTrade {
     pub direction: Direction,
     pub entry_price: f64,
     pub exit_price: f64,
-    pub pnl_bps: f64,
+    #[serde(default)]
+    pub pnl_pct: f64,
     pub closed_at: i64,
     pub contributors: Vec<String>,
     pub market_snapshot: serde_json::Value,

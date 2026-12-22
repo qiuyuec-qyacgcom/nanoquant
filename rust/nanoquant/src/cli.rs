@@ -695,7 +695,7 @@ fn model_status(options: &Options) -> Result<(i32, Value), (i32, String)> {
             "schema": state.schema,
             "updated_at": state.updated_at,
             "closed_trades": state.closed_trades,
-            "cumulative_pnl_bps": state.cumulative_pnl_bps,
+            "cumulative_pnl_pct": state.cumulative_pnl_pct,
             "dynamic_weights": state.dynamic_weights,
             "strategy_stats": state.stats,
             "neural_stat": state.neural_stat,
@@ -1163,8 +1163,8 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
     };
     let mut matched = 0usize;
     let mut unmatched = 0usize;
-    let mut bps_sum = 0.0;
-    let mut bps_count = 0usize;
+    let mut pct_sum = 0.0;
+    let mut pct_count = 0usize;
     let mut reason_mismatch = 0usize;
     for row in &backtest {
         match live
@@ -1176,8 +1176,8 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
                 for (backtest_price, live_price) in [(row.entry, live.entry), (row.exit, live.exit)]
                 {
                     if live_price.abs() > 0.0 {
-                        bps_sum += ((backtest_price - live_price) / live_price * 10_000.0).abs();
-                        bps_count += 1;
+                        pct_sum += ((backtest_price - live_price) / live_price * 100.0).abs();
+                        pct_count += 1;
                     }
                 }
                 if row.pnl.signum() != live.pnl.signum() {
@@ -1196,8 +1196,8 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
         })
         .count();
     unmatched += live_only;
-    let spread_bps = if bps_count > 0 {
-        bps_sum / bps_count as f64
+    let spread_pct = if pct_count > 0 {
+        pct_sum / pct_count as f64
     } else {
         0.0
     };
@@ -1206,13 +1206,13 @@ fn reconcile(options: &Options) -> Result<(i32, Value), (i32, String)> {
     } else {
         matched as f64 / backtest.len() as f64 * 100.0
     };
-    let ok = unmatched == 0 && reason_mismatch == 0 && spread_bps <= 5.0;
+    let ok = unmatched == 0 && reason_mismatch == 0 && spread_pct <= 0.05;
     Ok((
         if ok { 0 } else { 1 },
         json!({
             "ok": ok,
             "match_rate_pct": round2(match_rate),
-            "spread_bps": round2(spread_bps),
+            "spread_pct": round2(spread_pct),
             "reason_mismatch": reason_mismatch,
             "unmatched": unmatched,
             "backtest_rows": backtest.len(),

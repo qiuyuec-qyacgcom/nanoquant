@@ -38,16 +38,16 @@ pub(crate) fn scan_gates(
     atr_pct_max: f64,
     volume_ratio_min: f64,
     min_24h_quote_volume: f64,
-    spread_bps_max: f64,
-    funding_veto_bps: f64,
+    spread_pct_max: f64,
+    funding_veto_pct: f64,
 ) -> crate::scan::ScanGates {
     crate::scan::ScanGates {
         atr_pct_min,
         atr_pct_max,
         volume_ratio_min,
         min_24h_quote_volume,
-        spread_bps_max,
-        funding_veto_bps,
+        spread_pct_max,
+        funding_veto_pct,
     }
 }
 
@@ -102,7 +102,7 @@ pub(crate) fn market_snapshot(
         open_interest_change_pct: 1.5,
         bid: 100.0,
         ask: 100.01,
-        spread_bps: 1.0,
+        spread_pct: 0.01,
         candles,
         ..Default::default()
     }

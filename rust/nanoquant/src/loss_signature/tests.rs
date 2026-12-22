@@ -6,7 +6,7 @@ fn values() -> BTreeMap<String, f64> {
         ("consensus_confidence_x50".to_string(), 88.2),
         ("chase_distance_pct".to_string(), 5.0),
         ("trend_consistency".to_string(), 0.8),
-        ("spread_bps".to_string(), 2.0),
+        ("spread_pct".to_string(), 0.02),
         ("volume_impact".to_string(), 1.5),
         ("vol_ratio".to_string(), 0.9),
     ])
@@ -307,7 +307,7 @@ fn override_by_code_can_only_loosen_or_disable() {
         Some(1.47),
         "lt 阈值提高属于收紧，必须回退到库值"
     );
-    let spread = signature("S5", "spread_bps", OPERATOR_LT, 6.36);
+    let spread = signature("S5", "spread_pct", OPERATOR_LT, 0.0636);
     config = LossSignatureOverride::from_strategy(&json!({
         "loss_signature": {"overrides": {"S5": 5.0}}
     }));
@@ -344,7 +344,7 @@ fn all_seeded_rules_fire_with_extreme_values() {
         ("consensus_confidence_x50".to_string(), 30.0),
         ("chase_distance_pct".to_string(), 0.3),
         ("trend_consistency".to_string(), 0.1),
-        ("spread_bps".to_string(), 20.0),
+        ("spread_pct".to_string(), 0.20),
         ("volume_impact".to_string(), 0.3),
         ("vol_ratio".to_string(), 1.5),
     ]);
@@ -374,7 +374,7 @@ fn seed_rows_match_forensics_and_are_pending() {
     assert_eq!(s1.evidence["loss_rate"], 83.3);
     assert_eq!(s1.evidence["lift_pp"], 38.8);
     let s5 = all.iter().find(|row| row.code == "S5").unwrap();
-    assert_eq!(s5.feature_key, "spread_bps");
+    assert_eq!(s5.feature_key, "spread_pct");
     assert_eq!(s5.operator, OPERATOR_GT, "点差高才应命中");
     for (code, operator) in [
         ("S3", OPERATOR_LT),
@@ -416,7 +416,7 @@ fn historical_opened_medians_are_not_blocked_by_corrected_rules() {
         ("consensus_confidence_x50".to_string(), 88.2),
         ("chase_distance_pct".to_string(), 5.0),
         ("trend_consistency".to_string(), 0.8),
-        ("spread_bps".to_string(), 2.37),
+        ("spread_pct".to_string(), 0.0237),
         ("volume_impact".to_string(), 1.5),
         ("vol_ratio".to_string(), 3.41),
     ]);
@@ -479,7 +479,7 @@ fn candidate_rows_never_enter_active_gate_until_approved() {
     conn.execute(
         "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,threshold,\
              source_observation_ids,sample_n,loss_rate,status,note,created_at) \
-             VALUES(1,'S8','新特征','spread_bps_max',3.0,'[1]',1,100.0,'pending','',1)",
+             VALUES(1,'S8','新特征','spread_pct_max',0.03,'[1]',1,100.0,'pending','',1)",
         [],
     )
     .unwrap();
@@ -562,7 +562,7 @@ fn leaky_feature_keys_are_rejected() {
         "qty",
         "notional_usdt",
         "direction_short",
-        "adverse_slippage_bps",
+        "adverse_slippage_pct",
         "mae_pct",
         "mfe_pct",
     ] {
@@ -573,7 +573,7 @@ fn leaky_feature_keys_are_rejected() {
         "consensus_confidence_x50",
         "trend_consistency",
         "chase_distance_pct",
-        "spread_bps",
+        "spread_pct",
         "vol_ratio",
         "range_pos_24h",
     ] {
@@ -637,7 +637,7 @@ fn known_feature_loss_directions_are_forced() {
         loss_operator_for("consensus_confidence_x50", OPERATOR_GT),
         OPERATOR_LT
     );
-    assert_eq!(loss_operator_for("spread_bps", OPERATOR_LT), OPERATOR_GT);
+    assert_eq!(loss_operator_for("spread_pct", OPERATOR_LT), OPERATOR_GT);
     assert!(!loss_direction_is_valid("chase_distance_pct", OPERATOR_GT));
     assert!(loss_direction_is_valid("chase_distance_pct", OPERATOR_LT));
     assert!(loss_direction_is_valid("vol_ratio", OPERATOR_GT));
@@ -720,14 +720,14 @@ fn pseudo_edge_feature_key_is_migrated_and_blacklisted() {
     conn.execute(
         "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
          description,evidence_json,status,enabled,version,source,created_at,updated_at) \
-         VALUES('L1','人工条目','custom','expected_edge_bps','lt',30,'','手动','{}','active',1,1,'',1,1)",
+         VALUES('L1','人工条目','custom','consensus_confidence_x50','lt',30,'','手动','{}','active',1,1,'',1,1)",
         [],
     )
     .unwrap();
     conn.execute(
         "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,operator,threshold,\
          source_observation_ids,sample_n,loss_rate,status,note,created_at) \
-         VALUES(1,'L2','人工候选','expected_edge_bps','lt',30,'[1]',20,80.0,'watching','',1)",
+         VALUES(1,'L2','人工候选','consensus_confidence_x50','lt',30,'[1]',20,80.0,'watching','',1)",
         [],
     )
     .unwrap();
@@ -755,19 +755,19 @@ fn pseudo_edge_feature_key_is_migrated_and_blacklisted() {
         .unwrap();
     assert_eq!(candidate_key, CONSENSUS_FEATURE_KEY);
     // 旧键不再允许作为入场判据进入候选；中性键名允许。
-    assert!(!entry_feature_allowed("expected_edge_bps"));
+    assert!(!entry_feature_allowed("consensus_confidence_x50"));
     assert!(entry_feature_allowed("consensus_confidence_x50"));
 }
 
 #[test]
 fn legacy_pseudo_edge_key_in_features_reads_as_consensus_key() {
     let features = json!({
-        "journal_snapshot": { "expected_edge_bps": 15.4 }
+        "journal_snapshot": { "consensus_confidence_x50": 15.4 }
     });
     let values = parse_entry_features(&features);
     assert_eq!(values.get(CONSENSUS_FEATURE_KEY), Some(&15.4));
     assert!(
-        !values.contains_key("expected_edge_bps"),
+        !values.contains_key("consensus_confidence_x50"),
         "特征袋不得再暴露伪边际键名"
     );
 }

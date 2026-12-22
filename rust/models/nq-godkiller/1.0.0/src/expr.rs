@@ -450,7 +450,7 @@ impl<'a> EvalContext<'a> {
             "book_imbalance" => self.symbol.book_imbalance,
             "taker_delta" => self.symbol.taker_buy_sell_delta,
             "cvd_usd" => self.symbol.cvd_usd,
-            "spread_bps" => self.symbol.spread_bps,
+            "spread_pct" => self.symbol.spread_pct,
             "depth_usd" => self.symbol.depth_usd,
             "cross_section_rank" => self.symbol.cross_section_rank,
             "cross_section_zscore" => self.symbol.cross_section_zscore,

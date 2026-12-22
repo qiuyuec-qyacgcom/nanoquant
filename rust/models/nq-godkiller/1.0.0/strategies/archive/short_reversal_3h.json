@@ -18,9 +18,9 @@
   "long_when": "ret(3) < -0.025 and rsi(14) < 35",
   "short_when": "ret(3) > 0.025 and rsi(14) > 65",
   "score": "clamp(abs(ret(3))*20,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

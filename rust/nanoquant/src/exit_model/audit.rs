@@ -19,7 +19,7 @@ pub struct ExitDecisionRecord {
     pub p_hold: f32,
     pub p_reduce: f32,
     pub p_close: f32,
-    pub expected_return_bps: Value,
+    pub expected_return_pct: Value,
     pub return_q10: f64,
     pub return_q50: f64,
     pub return_q90: f64,
@@ -65,7 +65,7 @@ impl ExitDecisionRecord {
             p_hold: 0.0,
             p_reduce: 0.0,
             p_close: 0.0,
-            expected_return_bps: serde_json::json!({}),
+            expected_return_pct: serde_json::json!({}),
             return_q10: 0.0,
             return_q50: 0.0,
             return_q90: 0.0,
@@ -91,7 +91,7 @@ pub fn insert_decision(conn: &Connection, r: &ExitDecisionRecord) -> Result<i64,
     conn.execute(
         "INSERT INTO exit_model_decisions(\
          decision_id, ts_ms, mode, position_id, symbol, side, model_version, feature_schema_hash, \
-         price, qty, r_multiple, p_hold, p_reduce, p_close, expected_return_bps, \
+         price, qty, r_multiple, p_hold, p_reduce, p_close, expected_return_pct, \
          return_q10, return_q50, return_q90, mae_q90, tail_risk, adverse_hazard_30, adverse_hazard_60, \
          consensus, dispersion, expert_weights, meta_confidence, action, reduce_fraction, \
          thresholds_json, inputs_hash, inputs_json, latency_ms, execution_status, order_id, error) \
@@ -112,7 +112,7 @@ pub fn insert_decision(conn: &Connection, r: &ExitDecisionRecord) -> Result<i64,
             r.p_hold as f64,
             r.p_reduce as f64,
             r.p_close as f64,
-            r.expected_return_bps.to_string(),
+            r.expected_return_pct.to_string(),
             r.return_q10,
             r.return_q50,
             r.return_q90,
@@ -196,7 +196,7 @@ mod tests {
         conn.execute(
             "INSERT INTO positions(id,symbol,side,qty,entry_price,mark_price,venue_unrealized,venue_ts,\
              leverage,margin,sl_price,tp_price,peak_price,opened_at,closed_at,exit_price,exit_reason,\
-             realized_pnl,fees,ai_reason,signal_score,entry_slippage_bps,initial_sl_price,\
+             realized_pnl,fees,ai_reason,signal_score,entry_slippage_pct,initial_sl_price,\
              partial_taken_at,mode,status,trade_id) \
              VALUES(1,'BTCUSDT','long',2.0,100,100,0,0,1,0,0,0,0,0,0,0,'',0,0,'',0,0,0,0,'demo','open',0)",
             [],

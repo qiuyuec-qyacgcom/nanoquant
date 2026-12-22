@@ -18,9 +18,9 @@
   "long_when": "low < lowest_prev(20) and close > lowest_prev(20)",
   "short_when": "high > highest_prev(20) and close < highest_prev(20)",
   "score": "clamp(abs(ret(1))*20,0,1)",
-  "edge_bps": null,
+  "edge_pct": null,
   "filters": [
-    "spread_bps < 15",
+    "spread_pct < 0.15",
     "quote_volume > 3000000"
   ],
   "risk": {

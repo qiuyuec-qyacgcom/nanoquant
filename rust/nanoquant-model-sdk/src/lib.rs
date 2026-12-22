@@ -145,7 +145,7 @@ pub struct SymbolFeatures {
     pub candles_30m: Vec<Bar>,
     /// 1 天已收盘 K 线，按时间升序。
     pub candles_1d: Vec<Bar>,
-    /// 最近一次资金费结算费率，小数；`0.0001` = 1 bp。
+    /// 最近一次资金费结算费率，小数；`0.0001` = 0.01%。
     pub funding_rate: Option<f64>,
     /// 资金费率历史分位，`[0,1]`；1 表示历史极高水平。
     pub funding_percentile: Option<f64>,
@@ -159,8 +159,8 @@ pub struct SymbolFeatures {
     pub taker_buy_sell_delta: Option<f64>,
     /// 进程内累计主动买卖差（USD）；缺失表示本地订单流未接入。
     pub cvd_usd: Option<f64>,
-    /// 最优买卖点差，bp。
-    pub spread_bps: Option<f64>,
+    /// 最优买卖点差（%）。
+    pub spread_pct: Option<f64>,
     /// 盘口 ±1% 范围内买卖名义深度合计，USD。
     pub depth_usd: Option<f64>,
     /// 24 小时成交额，USDT。
@@ -171,12 +171,12 @@ pub struct SymbolFeatures {
     pub cross_section_rank: Option<f64>,
     /// 全市场截面 24h 收益 z-score；样本不足或标准差近零时为 None。
     pub cross_section_zscore: Option<f64>,
-    /// 标记价相对指数价的基差，bp（例如 `5.0` = 5 bp）。
+    /// 标记价相对指数价的基差（%）。
     #[serde(default)]
-    pub basis_bps: Option<f64>,
-    /// 溢价指数，bp（例如 `5.0` = 5 bp）；缺失为 None。
+    pub basis_pct: Option<f64>,
+    /// 溢价指数（%）；缺失为 None。
     #[serde(default)]
-    pub premium_bps: Option<f64>,
+    pub premium_pct: Option<f64>,
 }
 
 impl SymbolFeatures {
@@ -240,8 +240,8 @@ impl SymbolFeatures {
         )?;
         check_optional_range(
             &self.symbol,
-            "spread_bps",
-            self.spread_bps,
+            "spread_pct",
+            self.spread_pct,
             Some((0.0, f64::MAX)),
         )?;
         check_optional_range(
@@ -320,8 +320,8 @@ pub struct MarketContext {
     pub btc_return_24h: Option<f64>,
     /// 本帧进入特征面的标的数量。
     pub universe_size: i64,
-    /// 全市场点差中位数，bp；`None` = 数据缺失。
-    pub median_spread_bps: Option<f64>,
+    /// 全市场点差中位数（%）；`None` = 数据缺失。
+    pub median_spread_pct: Option<f64>,
 }
 
 impl MarketContext {
@@ -337,8 +337,8 @@ impl MarketContext {
         check_optional_range("market", "btc_return_24h", self.btc_return_24h, None)?;
         check_optional_range(
             "market",
-            "median_spread_bps",
-            self.median_spread_bps,
+            "median_spread_pct",
+            self.median_spread_pct,
             Some((0.0, f64::MAX)),
         )?;
         if self.universe_size < 0 {
@@ -480,7 +480,7 @@ pub struct Signal {
     pub score: f64,
     /// 共识线性缩放值（confidence×50），**不是期望边际**（不含手续费/滑点/波动）。
     /// 字段保留仅为协议兼容：宿主不得据此做门槛、仓位或 AI 语义判断。
-    pub expected_edge_bps: f64,
+    pub consensus_confidence_x50: f64,
     /// 预期持有周期数，以输入主周期 bar 计；1h 周期下即 1h bar。
     pub horizon_bars: i64,
     /// 最长持有分钟数。
@@ -512,9 +512,9 @@ impl Signal {
                 self.symbol, self.score
             )));
         }
-        if !self.expected_edge_bps.is_finite() {
+        if !self.consensus_confidence_x50.is_finite() {
             return Err(ModelError::invalid_output(format!(
-                "{} expected_edge_bps 非有限值",
+                "{} consensus_confidence_x50 非有限值",
                 self.symbol
             )));
         }
@@ -906,7 +906,7 @@ mod tests {
                 book_imbalance: Some(0.1),
                 taker_buy_sell_delta: Some(0.2),
                 cvd_usd: Some(12_345.0),
-                spread_bps: Some(1.5),
+                spread_pct: Some(0.015),
                 depth_usd: Some(50_000.0),
                 quote_volume_24h: Some(1e9),
                 listing_age_days: Some(365),
@@ -919,7 +919,7 @@ mod tests {
 
                 btc_return_24h: Some(1.2),
                 universe_size: 1,
-                median_spread_bps: Some(2.0),
+                median_spread_pct: Some(0.02),
             },
             ..Default::default()
         }
@@ -951,7 +951,7 @@ mod tests {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 1.5,
-            expected_edge_bps: 10.0,
+            consensus_confidence_x50: 10.0,
             horizon_bars: 8,
             max_hold_minutes: 480,
             direction_probs: [0.6, 0.3, 0.1],
@@ -972,7 +972,7 @@ mod tests {
             symbol: "BTCUSDT".into(),
             action: Action::Flat,
             score: 0.9,
-            expected_edge_bps: 0.0,
+            consensus_confidence_x50: 0.0,
             horizon_bars: 0,
             max_hold_minutes: 0,
             direction_probs: [0.2, 0.2, 0.6],
@@ -990,7 +990,7 @@ mod tests {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 0.7,
-            expected_edge_bps: 10.0,
+            consensus_confidence_x50: 10.0,
             horizon_bars: 8,
             max_hold_minutes: 480,
             direction_probs: [0.6, 0.3, 0.1],
@@ -1123,7 +1123,7 @@ mod tests {
             symbol: "BTCUSDT".into(),
             action: Action::Long,
             score: 0.7,
-            expected_edge_bps: 12.0,
+            consensus_confidence_x50: 12.0,
             horizon_bars: 8,
             max_hold_minutes: 480,
             direction_probs: [0.6, 0.3, 0.1],
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn plan_is_optional_and_backward_compatible() {
         // 旧 JSON 带精确价格字段、没有 plan_band 时必须照常反序列化（未知字段忽略）。
-        let json = r#"{"symbol":"BTCUSDT","action":"long","score":0.7,"expected_edge_bps":12.0,
+        let json = r#"{"symbol":"BTCUSDT","action":"long","score":0.7,"consensus_confidence_x50":12.0,
             "horizon_bars":8,"stop_distance_pct":1.5,"invalidation_price":98.5,
             "max_hold_minutes":480,"factor_scores":[["trend",0.8]]}"#;
         let signal: Signal = serde_json::from_str(json).unwrap();
