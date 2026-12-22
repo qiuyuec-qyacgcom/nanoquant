@@ -1345,6 +1345,7 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
         "model_dir": crate::signal_model::model_dir().map(|path| path.display().to_string()),
         "unvalidated_strategies": crate::signal_model::unvalidated_strategies(),
         "thresholds": thresholds_json(),
+        "temp_recal": temp_recal_json(),
     }))
 }
 
@@ -1498,6 +1499,41 @@ fn archived_strategies(root: &std::path::Path) -> Vec<Value> {
             serde_json::to_value(strategy).ok()
         })
         .collect()
+}
+
+/// 运行时温度重校准状态：生效温度、制品温度、样本数与下次触发时间。
+fn temp_recal_json() -> Value {
+    let state = godkiller_state_value();
+    let (artifact_primary, artifact_secondary) = crate::signal_model::neural_artifact_temps();
+    let primary_effective = state
+        .get("temp_primary")
+        .and_then(Value::as_f64)
+        .or(artifact_primary);
+    let secondary_effective = state
+        .get("temp_secondary")
+        .and_then(Value::as_f64)
+        .or(artifact_secondary);
+    let last_recal_at = state
+        .get("temp_recal_at")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let samples = state
+        .get("temp_samples")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let interval = nq_godkiller::feedback::TEMP_RECAL_INTERVAL_MS;
+    json!({
+        "primary_effective": primary_effective,
+        "secondary_effective": secondary_effective,
+        "artifact_primary": artifact_primary,
+        "artifact_secondary": artifact_secondary,
+        "last_recal_at": last_recal_at,
+        "next_trigger_at": if last_recal_at > 0 { Some(last_recal_at + interval) } else { None },
+        "samples": samples,
+        "min_samples": nq_godkiller::feedback::TEMP_RECAL_MIN_SAMPLES,
+        "ce_improvement": state.get("temp_ce_improvement").and_then(Value::as_f64),
+    })
 }
 
 /// 当前生效的量化闸门（来自模型 manifest），用于诊断面板核对复核包数量。

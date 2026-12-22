@@ -4,33 +4,107 @@
     "train": "2023-2025 + 2026Q1 + 2026Q3（4h purge）",
     "validate": "2026Q2（早停 + 温度校准）",
     "test": "2026Q4（2026-10-01..2026-12-01）",
-    "fee_bps": 12,
+    "fee_pct": 0.12,
     "threshold": "0.58 short-only（另报 0.55-0.65）",
     "data": "dataset_patterns/train_sor_pattern.npz + val_sor_pattern.npz（59 维基础 + 16 形态列未用）"
   },
   "baseline_59d_finetune": {
     "source": "wf_finetune_q3in/report.json",
-    "valQ2@0.58": {"trades": 2161, "avg_net_bps": 24.387, "win_rate_net": 0.5794},
-    "testQ4@0.58": {"trades": 2031, "avg_net_bps": 22.070, "win_rate_net": 0.5825, "total_net_bps": 44825.1, "profit_factor": 1.179}
+    "valQ2@0.58": {
+      "trades": 2161,
+      "avg_net_pct": 0.24387,
+      "win_rate_net": 0.5794
+    },
+    "testQ4@0.58": {
+      "trades": 2031,
+      "avg_net_pct": 0.2207,
+      "win_rate_net": 0.5825,
+      "total_net_pct": 448.251,
+      "profit_factor": 1.179
+    }
   },
   "exp_newdims_9": {
-    "dims": ["hour_sin", "hour_cos", "funding_gap_frac", "trend_align", "ret_align8", "vol_term_1h_4h", "funding_abs", "basis_x_funding_sign", "rsi_dispersion"],
-    "scratch68": {"valQ2@0.58": {"trades": 2085, "avg_net_bps": 22.212}, "testQ4@0.58": {"trades": 2154, "avg_net_bps": -0.917, "win_rate_net": 0.5743, "total_net_bps": -1974.5}, "note": "valQ2 过拟合，Q4 崩塌"},
-    "extend68_input_extension_finetune": {"valQ2@0.58": {"trades": 3054, "avg_net_bps": 10.814}, "testQ4@0.58": {"trades": 2437, "avg_net_bps": 14.879, "win_rate_net": 0.5806, "total_net_bps": 36259.5, "profit_factor": 1.123}},
-    "conclusion": "两种训练路径均未超过 59 维微调基线（valQ2 选择分 10.8/22.2 vs 24.4；Q4 总收益 36.3k vs 44.8k bps）。时间/资金费/跨周期结构维度在本数据上无增量信息。"
+    "dims": [
+      "hour_sin",
+      "hour_cos",
+      "funding_gap_frac",
+      "trend_align",
+      "ret_align8",
+      "vol_term_1h_4h",
+      "funding_abs",
+      "basis_x_funding_sign",
+      "rsi_dispersion"
+    ],
+    "scratch68": {
+      "valQ2@0.58": {
+        "trades": 2085,
+        "avg_net_pct": 0.22211999999999998
+      },
+      "testQ4@0.58": {
+        "trades": 2154,
+        "avg_net_pct": -0.009170000000000001,
+        "win_rate_net": 0.5743,
+        "total_net_pct": -19.745
+      },
+      "note": "valQ2 过拟合，Q4 崩塌"
+    },
+    "extend68_input_extension_finetune": {
+      "valQ2@0.58": {
+        "trades": 3054,
+        "avg_net_pct": 0.10814
+      },
+      "testQ4@0.58": {
+        "trades": 2437,
+        "avg_net_pct": 0.14879,
+        "win_rate_net": 0.5806,
+        "total_net_pct": 362.595,
+        "profit_factor": 1.123
+      }
+    },
+    "conclusion": "两种训练路径均未超过 59 维微调基线（valQ2 选择分 10.8/22.2 vs 24.4；Q4 总收益 36.3k vs 448%）。时间/资金费/跨周期结构维度在本数据上无增量信息。"
   },
   "exp_conformal_gate": {
     "setup": "生产混合（0.8*当前走步微调 + 0.2*旧生产，各自 valQ2 温度校准）的 blend short 概率；在 valQ2 上按分位数网格选最小 tau 使胜率≥目标，应用到 Q4",
-    "prod_gate_testQ4": {"trades": 1890, "win_rate_net": 0.5862, "avg_net_bps": 23.780, "total_net_bps": 44944.6, "profit_factor": 1.189},
-    "single_058_testQ4": {"trades": 1261, "win_rate_net": 0.5821, "avg_net_bps": 20.424, "total_net_bps": 25754.3},
-    "conformal_tau_0.612_testQ4": {"trades": 406, "win_rate_net": 0.5813, "avg_net_bps": 22.484, "total_net_bps": 9128.5, "profit_factor": 1.287},
+    "prod_gate_testQ4": {
+      "trades": 1890,
+      "win_rate_net": 0.5862,
+      "avg_net_pct": 0.2378,
+      "total_net_pct": 449.44599999999997,
+      "profit_factor": 1.189
+    },
+    "single_058_testQ4": {
+      "trades": 1261,
+      "win_rate_net": 0.5821,
+      "avg_net_pct": 0.20424,
+      "total_net_pct": 257.543
+    },
+    "conformal_tau_0.612_testQ4": {
+      "trades": 406,
+      "win_rate_net": 0.5813,
+      "avg_net_pct": 0.22484,
+      "total_net_pct": 91.285,
+      "profit_factor": 1.287
+    },
     "conclusion": "conformal 校准阈值跨期漂移（valQ2 目标 0.60 → Q4 实际 0.581），覆盖缩水到 406 笔、总收益仅为生产固定门的 20%。固定信任门更优。"
   },
   "exp_teacher_soft_filter": {
     "setup": "教师头（distill_pilot/teacher_standalone.pt，59→128→64→2）对生产门交易的 short 概率用于软仓位加权或硬跳过",
-    "teacher_diag_testQ4": {"mean_teacher_short": 0.4787, "pct_below_050": 0.674, "pct_below_045": 0.475},
-    "soft_weighted_testQ4": {"trades": 1890, "unweighted_total_net_bps": 44944.6, "weighted_total_net_bps": 20673.0},
-    "soft_skip050_testQ4": {"trades": 616, "win_rate_net": 0.5698, "avg_net_bps": 28.340, "total_net_bps": 17457.7},
+    "teacher_diag_testQ4": {
+      "mean_teacher_short": 0.4787,
+      "pct_below_050": 0.674,
+      "pct_below_045": 0.475
+    },
+    "soft_weighted_testQ4": {
+      "trades": 1890,
+      "unweighted_total_net_pct": 449.44599999999997,
+      "weighted_total_net_pct": 206.73
+    },
+    "soft_skip050_testQ4": {
+      "trades": 616,
+      "win_rate_net": 0.5698,
+      "avg_net_pct": 0.2834,
+      "total_net_pct": 174.577
+    },
     "conclusion": "教师头对生产信任门选出的交易无增量信息（平均 short 概率 0.479、67% 低于 0.5，与门控结果近乎无关甚至反向）；软加权使总收益减半，硬跳过使总收益降至 39%。教师过滤线关闭（此前硬过滤的高命中率来自教师自有样本集，不可迁移到生产门交易）。"
   },
   "overall_conclusion": "本轮三个方向（新维度、conformal 校准门、教师软过滤）均为诚实的负结果，生产混合模型（旧+新 80/20 + 跨专家信任门）保持不变。",

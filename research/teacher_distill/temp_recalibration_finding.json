@@ -4,7 +4,7 @@
   "findings": [
     {
       "finding": "secondary 温度陈旧是生产门的最大拖累",
-      "detail": "生产门（0.2cur+0.8old, 0.56/0.58/0.50）在 2026Q4：陈旧温度 180 笔/62.2%/总 +9,325bps；secondary 温度用 2026Q2 重校准后 677 笔/58.0%/总 +26,135bps（2.8 倍）。OOS 有效（Q2 拟合→Q4 测试）。2025Q4 重校准中性（+142.1k vs +129.2k）——陈旧只在跨年后显现。",
+      "detail": "生产门（0.2cur+0.8old, 0.56/0.58/0.50）在 2026Q4：陈旧温度 180 笔/62.2%/总 +93.25%；secondary 温度用 2026Q2 重校准后 677 笔/58.0%/总 +261.35%（2.8 倍）。OOS 有效（Q2 拟合→Q4 测试）。2025Q4 重校准中性（+142.1k vs +129.2k）——陈旧只在跨年后显现。",
       "action": "部署周期性温度重校准（每季度用最近一个季度数据重拟合专家温度并更新制品），零新模型依赖"
     },
     {
@@ -18,13 +18,39 @@
     }
   ],
   "numbers_2026Q4_production_weights": {
-    "prod_gate_stale_temp": {"trades": 180, "win_rate": 0.6222, "avg_net_bps": 51.81, "total_net_bps": 9325.0, "profit_factor": 1.572},
-    "prod_gate_recal_temp": {"trades": 677, "win_rate": 0.5803, "avg_net_bps": 38.78, "total_net_bps": 27534.4, "profit_factor": 1.385, "note": "secondary temp 1.529 为本快速检查口径；正确 logit 拟合为 3.228，结果 677 笔 +26.1k（见 hybrid_meta_prodweight.log）"},
-    "recal_plus_meta_tau_0.67": {"trades": 2199, "win_rate": 0.5962, "avg_net_bps": 9.84, "total_net_bps": 21627.9}
+    "prod_gate_stale_temp": {
+      "trades": 180,
+      "win_rate": 0.6222,
+      "avg_net_pct": 0.5181,
+      "total_net_pct": 93.25,
+      "profit_factor": 1.572
+    },
+    "prod_gate_recal_temp": {
+      "trades": 677,
+      "win_rate": 0.5803,
+      "avg_net_pct": 0.38780000000000003,
+      "total_net_pct": 275.344,
+      "profit_factor": 1.385,
+      "note": "secondary temp 1.529 为本快速检查口径；正确 logit 拟合为 3.228，结果 677 笔 +26.1k（见 hybrid_meta_prodweight.log）"
+    },
+    "recal_plus_meta_tau_0.67": {
+      "trades": 2199,
+      "win_rate": 0.5962,
+      "avg_net_pct": 0.0984,
+      "total_net_pct": 216.27900000000002
+    }
   },
   "numbers_2025Q4": {
-    "prod_gate_stale_temp": {"trades": 1404, "win_rate": 0.8034, "total_net_bps": 142080.7},
-    "prod_gate_recal_temp": {"trades": 1224, "win_rate": 0.8145, "total_net_bps": 129226.7}
+    "prod_gate_stale_temp": {
+      "trades": 1404,
+      "win_rate": 0.8034,
+      "total_net_pct": 1420.807
+    },
+    "prod_gate_recal_temp": {
+      "trades": 1224,
+      "win_rate": 0.8145,
+      "total_net_pct": 1292.267
+    }
   },
   "deployment_recommendation": "立即部署：专家温度周期性重校准（每季度，最近一季度数据，logit 上 LBFGS 拟合——与训练管线一致）。不部署：LightGBM meta 门（重校准后无增量）。",
   "artifacts": {

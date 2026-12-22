@@ -128,6 +128,9 @@ pub struct ModelState {
     /// 上次重校准时间（ms）；0 = 尚未校准（先收集样本）。
     #[serde(default)]
     pub temp_recal_at: i64,
+    /// 上次重校准的 CE 相对改善幅度（0.01 = 1%）；漂移监控指标。
+    #[serde(default)]
+    pub temp_ce_improvement: Option<f64>,
 }
 
 /// 一次神经驱动平仓的 (决策时专家 short 概率, 是否盈利) 样本。
@@ -185,6 +188,7 @@ impl Default for ModelState {
             temp_primary: None,
             temp_secondary: None,
             temp_recal_at: 0,
+            temp_ce_improvement: None,
         }
     }
 }
@@ -950,6 +954,8 @@ pub fn maybe_recalibrate_temperatures(
     });
     state.temp_primary = Some(new_p.clamp(TEMP_CLAMP.0, TEMP_CLAMP.1));
     state.temp_secondary = new_s.map(|t| t.clamp(TEMP_CLAMP.0, TEMP_CLAMP.1));
+    state.temp_ce_improvement =
+        Some(((ce_identity - ce_fit) / ce_identity.max(1e-9)).clamp(0.0, 1.0));
     state.temp_recal_at = now;
     Some((state.temp_primary.unwrap(), state.temp_secondary))
 }

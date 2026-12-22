@@ -14,13 +14,7 @@ use crate::ai_providers::{provider_chain_for_model, AiState};
 pub(crate) const SEED_SOURCE: &str = "docs/REJECTED_LOSS_FORENSICS.md";
 
 /// 共识强度线性缩放值（confidence×50）在特征袋里的键名。
-///
-/// 历史键名 expected_edge_bps 会被误读成「期望边际」——它其实只是共识占比的
-/// 读数刻度，不含手续费/滑点/波动。统一改用这个中性键名，并保留旧键的读取别名，
-/// 让历史特征与历史库条目继续可用。
 pub(crate) const CONSENSUS_FEATURE_KEY: &str = "consensus_confidence_x50";
-/// 伪边际历史键名：读取时映射到新键名，不再参与新写入。
-const LEGACY_PSEUDO_EDGE_KEY: &str = "expected_edge_bps";
 
 /// 判据只有两种比较方向；具体特征键、阈值完全由库数据决定。
 pub(crate) const OPERATOR_GT: &str = "gt";
@@ -85,8 +79,6 @@ const ENTRY_FEATURE_BLACKLIST: &[&str] = &[
     "direction_long",
     "mae_pct",
     "mfe_pct",
-    // 伪边际历史键：共识线性缩放值不得再以「期望边际」之名进入判据。
-    LEGACY_PSEUDO_EDGE_KEY,
 ];
 
 /// 只允许入场时可得、且不直接暴露结果的字段进入候选/门禁。
@@ -375,52 +367,15 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), String> {
     migrate_legacy_feature_keys(conn)?;
     seed(conn)?;
     migrate_seed_rows_v2(conn)?;
-    migrate_pseudo_edge_key_v4(conn)?;
     remove_seed_s7_v3(conn)?;
     remove_seed_s2_v4(conn)?;
     cleanup_leaky_candidates_v1(conn)?;
     cleanup_invalid_candidates_v2(conn)
 }
 
-/// v4：把伪边际特征键 expected_edge_bps 迁移为 consensus_confidence_x50。
+/// S2（伪边际特征键）整条种子永久移除。
 ///
-/// 数值口径完全不变（仍是 confidence×50），只是不再以「期望边际」命名：
-/// - 库条目与候选的 rule_kind 改键，判据方向、阈值、名称与分类一律不动，
-///   因此不改变开仓判定；
-/// - 旧特征文本里残留的旧键在 parse_entry_features 里按别名读取；
-/// - 迁移放在候选清理之前：先改键，再让「黑名单清理」按新键判泄漏。
-fn migrate_pseudo_edge_key_v4(conn: &Connection) -> Result<(), String> {
-    const KEY: &str = "migration.loss_signature_pseudo_edge_key_v4";
-    let done = conn
-        .query_row("SELECT 1 FROM engine_state WHERE key=?1", [KEY], |_| Ok(()))
-        .optional()
-        .map_err(|error| error.to_string())?
-        .is_some();
-    if done {
-        return Ok(());
-    }
-    let now = crate::now();
-    conn.execute(
-        "UPDATE loss_signatures SET rule_kind=?1, updated_at=?2 WHERE rule_kind=?3",
-        params![CONSENSUS_FEATURE_KEY, now, LEGACY_PSEUDO_EDGE_KEY],
-    )
-    .map_err(|error| format!("迁移败率库伪边际特征键失败: {error}"))?;
-    conn.execute(
-        "UPDATE loss_signature_candidates SET rule_kind=?1 WHERE rule_kind=?2",
-        params![CONSENSUS_FEATURE_KEY, LEGACY_PSEUDO_EDGE_KEY],
-    )
-    .map_err(|error| format!("迁移败率候选伪边际特征键失败: {error}"))?;
-    conn.execute(
-        "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'done',?2)",
-        params![KEY, now],
-    )
-    .map_err(|error| format!("写入败率伪边际迁移标记失败: {error}"))?;
-    Ok(())
-}
-
-/// S2（expected_edge_bps）整条种子永久移除。
-///
-/// 它建立在一个已经失效的前提上：expected_edge_bps 曾被当作「期望边际」，
+/// 它建立在一个已经失效的前提上：伪边际键曾被当作「期望边际」，
 /// 实际只是共识占比的读数刻度。当前模型 consensus≤1.0，缩放值上界 50，
 /// 而 S2 的阈值是 56（小于即命中）——一旦启用会命中**所有**候选。
 /// S2 从未以 active 状态上线（种子一律 pending/禁用），因此移除它不改变
@@ -1071,11 +1026,6 @@ pub(crate) fn parse_entry_features(features: &Value) -> BTreeMap<String, f64> {
                 }
             }
         }
-    }
-    // 历史特征文本里存的是伪边际键：按别名映射到中性键名，
-    // 历史样本与历史库条目因此仍可比较，但不会再以「期望边际」之名出现。
-    if let Some(legacy) = out.remove(LEGACY_PSEUDO_EDGE_KEY) {
-        out.insert(CONSENSUS_FEATURE_KEY.to_string(), legacy);
     }
     out
 }

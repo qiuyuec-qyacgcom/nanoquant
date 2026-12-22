@@ -2484,6 +2484,52 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
         started,
     ));
 
+    // 神经校准漂移：温度重校准的 CE 改善幅度是校准漂移的前瞻指标。
+    let started = std::time::Instant::now();
+    let godkiller_state = std::fs::read_to_string(
+        std::env::var("NQ_GODKILLER_STATE")
+            .unwrap_or_else(|_| "data/nq-godkiller-state.json".into()),
+    )
+    .ok()
+    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    .unwrap_or_else(|| serde_json::json!({}));
+    let last_recal_at = godkiller_state
+        .get("temp_recal_at")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let ce_improvement = godkiller_state
+        .get("temp_ce_improvement")
+        .and_then(Value::as_f64);
+    let samples = godkiller_state
+        .get("temp_samples")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let (calib_ok, calib_detail) = if last_recal_at == 0 {
+        (
+            true,
+            format!("运行时温度重校准尚未触发（样本收集中 {}/200）", samples),
+        )
+    } else if ce_improvement.unwrap_or(0.0) >= 0.05 {
+        (
+            false,
+            format!(
+                "上次温度重校准 CE 改善 {:.1}%（≥5%）：模型校准快速漂移，建议关注收益并评估再训练",
+                ce_improvement.unwrap_or(0.0) * 100.0
+            ),
+        )
+    } else {
+        (
+            true,
+            format!(
+                "上次温度重校准 CE 改善 {:.1}%，校准稳定（样本 {}/200）",
+                ce_improvement.unwrap_or(0.0) * 100.0,
+                samples
+            ),
+        )
+    };
+    checks.push(diag_check("神经校准漂移", calib_ok, calib_detail, started));
+
     let started = std::time::Instant::now();
     let health_24h = crate::ai::health_summary(&conn, crate::now() - 86_400);
     let health_30d = crate::ai::health_summary(&conn, crate::now() - 30 * 86_400);

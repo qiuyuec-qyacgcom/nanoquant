@@ -103,6 +103,25 @@ pub fn neural_model_path(model_dir: &Path) -> PathBuf {
     model_dir.join("model").join("nq_godkiller_sor.json")
 }
 
+/// 神经制品内建温度（主, 可选 secondary）；读取失败返回 (None, None)。
+pub fn neural_artifact_temps() -> (Option<f64>, Option<f64>) {
+    let Some(dir) = model_dir() else {
+        return (None, None);
+    };
+    let Ok(text) = std::fs::read_to_string(neural_model_path(&dir)) else {
+        return (None, None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (None, None);
+    };
+    let primary = value.get("temperature").and_then(|v| v.as_f64());
+    let secondary = value
+        .get("secondary")
+        .and_then(|s| s.get("temperature"))
+        .and_then(|v| v.as_f64());
+    (primary, secondary)
+}
+
 /// 当前模型版本号：优先读取安装目录的 `manifest.json`，缺失时回退默认版本。
 pub fn installed_version(model_dir: &Path) -> String {
     std::fs::read_to_string(model_dir.join("manifest.json"))

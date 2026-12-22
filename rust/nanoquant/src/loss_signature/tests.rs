@@ -714,65 +714,6 @@ fn gate_hits_are_written_with_phase_and_values() {
 }
 
 #[test]
-fn pseudo_edge_feature_key_is_migrated_and_blacklisted() {
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_tables(&conn).unwrap();
-    conn.execute(
-        "INSERT INTO loss_signatures(code,name,category,rule_kind,operator,threshold,unit,\
-         description,evidence_json,status,enabled,version,source,created_at,updated_at) \
-         VALUES('L1','人工条目','custom','consensus_confidence_x50','lt',30,'','手动','{}','active',1,1,'',1,1)",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO loss_signature_candidates(ts,code,name,rule_kind,operator,threshold,\
-         source_observation_ids,sample_n,loss_rate,status,note,created_at) \
-         VALUES(1,'L2','人工候选','consensus_confidence_x50','lt',30,'[1]',20,80.0,'watching','',1)",
-        [],
-    )
-    .unwrap();
-    // 迁移只在首次执行；清掉标记后重跑，验证库条目与候选都会改键。
-    conn.execute(
-        "DELETE FROM engine_state WHERE key='migration.loss_signature_pseudo_edge_key_v4'",
-        [],
-    )
-    .unwrap();
-    migrate_pseudo_edge_key_v4(&conn).unwrap();
-    let rule_key: String = conn
-        .query_row(
-            "SELECT rule_kind FROM loss_signatures WHERE code='L1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rule_key, CONSENSUS_FEATURE_KEY);
-    let candidate_key: String = conn
-        .query_row(
-            "SELECT rule_kind FROM loss_signature_candidates WHERE code='L2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(candidate_key, CONSENSUS_FEATURE_KEY);
-    // 旧键不再允许作为入场判据进入候选；中性键名允许。
-    assert!(!entry_feature_allowed("expected_edge_bps"));
-    assert!(entry_feature_allowed("consensus_confidence_x50"));
-}
-
-#[test]
-fn legacy_pseudo_edge_key_in_features_reads_as_consensus_key() {
-    let features = json!({
-        "journal_snapshot": { "consensus_confidence_x50": 15.4 }
-    });
-    let values = parse_entry_features(&features);
-    assert_eq!(values.get(CONSENSUS_FEATURE_KEY), Some(&15.4));
-    assert!(
-        !values.contains_key("expected_edge_bps"),
-        "特征袋不得再暴露伪边际键名"
-    );
-}
-
-#[test]
 fn repeated_hits_for_same_decision_are_ignored() {
     let conn = Connection::open_in_memory().unwrap();
     ensure_tables(&conn).unwrap();
