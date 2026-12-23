@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { FieldRow, ModelOption } from './types'
+import type { FieldRow } from './types'
 import {
   isOvernightRange,
   parseQuietHours,
@@ -19,13 +19,10 @@ const props = defineProps<{
   focus: boolean
   changed: boolean
   defaultValue?: unknown
-  models?: ModelOption[]
-  selectedModelId?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: any): void
-  (e: 'select-model', value: ModelOption): void
 }>()
 
 const tagDraft = ref('')
@@ -36,9 +33,6 @@ const numberText = ref('')
 const timeWindows = ref<EditableTimeWindow[]>([])
 const quietRange = ref<EditableTimeRange | null>(null)
 
-const selectedModel = computed(
-  () => (props.models || []).find((model) => model.id === Number(props.selectedModelId || 0)) || null,
-)
 const isWide = computed(() =>
   ['json', 'roi', 'tags', 'time-windows', 'time-range'].includes(props.field.widget),
 )
@@ -46,7 +40,7 @@ const defaultText = computed(() => shortFieldValue(props.defaultValue))
 const showDefault = computed(
   () =>
     props.defaultValue !== undefined &&
-    !['json', 'roi', 'tags', 'time-windows', 'time-range', 'model'].includes(
+    !['json', 'roi', 'tags', 'time-windows', 'time-range'].includes(
       props.field.widget,
     ),
 )
@@ -219,24 +213,6 @@ function enableQuiet() {
 function clearQuiet() {
   quietRange.value = null
   emit('update:modelValue', '')
-}
-
-/* ---------------------------------------------------------- 主模型 */
-function onModelChange(event: Event) {
-  const id = Number((event.target as HTMLSelectElement).value)
-  const model = (props.models || []).find((item) => item.id === id)
-  if (model) emit('select-model', model)
-  else emit('select-model', { ...emptyModel, id: 0 })
-}
-
-const emptyModel: ModelOption = {
-  id: 0,
-  model: '',
-  providerId: 0,
-  providerName: '',
-  protocol: '',
-  baseUrl: '',
-  enabled: false,
 }
 
 /** 时间阶梯止盈：两列档位编辑器，保存为 [[分钟, 保证金收益率%], ...] */
@@ -472,29 +448,6 @@ const MONO_KEYS = new Set(['base_url', 'proxy'])
           <button class="btn btn-xs" @click="enableQuiet">设置静默时段</button>
         </div>
 
-      </div>
-
-      <!-- 主模型：只显示已添加模型，选择后同时同步供应商与模型 ID -->
-      <div v-else-if="field.widget === 'model'" class="stack" style="gap: 5px">
-        <select
-          v-if="(models || []).length"
-          class="input"
-          :value="Number(selectedModelId || 0)"
-          @change="onModelChange"
-        >
-          <option :value="0">未选择（回退量化执行）</option>
-          <option v-for="model in models" :key="model.id" :value="model.id">
-            {{ model.model }} · {{ model.providerName }}{{ model.enabled ? '' : '（已停用）' }}
-          </option>
-        </select>
-        <div v-else class="note" style="margin: 0">
-          还没有可用模型：请先到
-          <router-link to="/admin/ai/models">AI 相关 → AI 供应商 → 模型接入</router-link>
-          探测并添加模型。
-        </div>
-        <div v-if="selectedModel" class="hint">
-          {{ selectedModel.providerName }} · {{ selectedModel.protocol }} · {{ selectedModel.baseUrl }}
-        </div>
       </div>
 
       <input

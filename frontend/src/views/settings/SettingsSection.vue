@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SettingsField from './SettingsField.vue'
-import type { ModelOption, SectionGroup } from './types'
+import type { SectionGroup } from './types'
 
 defineProps<{
   section: SectionGroup
@@ -9,13 +9,10 @@ defineProps<{
   focusKey: string
   groupId: string
   defaults?: Record<string, any>
-  models?: ModelOption[]
-  selectedModelId?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'update', key: string, value: any): void
-  (e: 'select-model', value: ModelOption): void
 }>()
 </script>
 
@@ -38,12 +35,9 @@ const emit = defineEmits<{
           :model-value="draft[f.key]"
           :field-id="`fld-${groupId}-${f.key}`"
           :focus="focusKey === f.key"
-          :changed="changedKeys.includes(f.key) || (f.widget === 'model' && changedKeys.includes('model_id'))"
+          :changed="changedKeys.includes(f.key)"
           :default-value="f.defaultValue"
-          :models="models"
-          :selected-model-id="selectedModelId"
           @update:model-value="(v) => emit('update', f.key, v)"
-          @select-model="(m) => emit('select-model', m)"
         />
       </div>
     </div>

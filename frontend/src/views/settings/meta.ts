@@ -36,34 +36,10 @@ export const BASE_META: Record<string, FieldMeta> = {
     widget: 'time-windows',
     hint: '只在时段内开新仓，持仓管理不受限；勾选「全天」即 00:00-24:00，支持跨夜与多段',
   },
-  loss_signature: {
-    label: '败率特征门禁',
-    widget: 'json',
-    hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
-  },
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',
     hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.5，与止损同源',
-  },
-  observe_enabled: {
-    label: '归因观察开关',
-    hint: '开启后每笔亏损平仓在预算与去重允许时调用 AI 提取结构化特征；失败只记录不阻断',
-  },
-  observe_daily_budget: {
-    label: '每日归因预算',
-    unit: '次',
-    hint: '每天最多调用多少次 AI 归因；0=不限制',
-  },
-  observe_min_evidence_n: {
-    label: '候选最少样本',
-    unit: '条',
-    hint: '同一新判据累计多少条亏损观察后才提示候选达到证据门槛',
-  },
-  observe_cooldown_hours: {
-    label: '同标的同向去重',
-    unit: '小时',
-    hint: '同一 symbol+方向在窗口内只归因一次；0=不去重',
   },
   timezone_offset: { label: '时区偏移', unit: '小时', hint: '交易时段所用时区，中国为 +8；仅此一处生效' },
   order_type: {
@@ -181,11 +157,11 @@ export const BASE_META: Record<string, FieldMeta> = {
     ],
     hint: '15 分钟–1 天主周期',
   },
-  ema_fast: { label: 'EMA 快线', unit: '根', hint: 'AI 特征与信号计算共用的快线周期；必须小于 EMA 慢线，非法组合回退 9/21' },
-  ema_slow: { label: 'EMA 慢线', unit: '根', hint: 'AI 特征与信号计算共用的慢线周期；必须大于 EMA 快线，不能超过可用 K 线窗口' },
-  rsi_period: { label: 'RSI 周期', unit: '根', hint: 'AI 特征快照使用的 RSI 周期；范围 2–200，默认 14' },
+  ema_fast: { label: 'EMA 快线', unit: '根', hint: '信号计算使用的快线周期；必须小于 EMA 慢线，非法组合回退 9/21' },
+  ema_slow: { label: 'EMA 慢线', unit: '根', hint: '信号计算使用的慢线周期；必须大于 EMA 快线，不能超过可用 K 线窗口' },
+  rsi_period: { label: 'RSI 周期', unit: '根', hint: '信号计算使用的 RSI 周期；范围 2–200，默认 14' },
   atr_period: { label: 'ATR 周期', unit: '根', hint: 'ATR、止损与波动率指标共用周期；范围 2–100，且不能超过行情 K 线长度' },
-  valid_bars: { label: 'AI 信号有效期', unit: '根', hint: 'AI 未给有效期时的默认信号有效根数；范围 1–24' },
+  valid_bars: { label: '信号有效期', unit: '根', hint: '默认信号有效根数；范围 1–24' },
   min_24h_quote_volume: { label: '最低 24h 成交额', unit: 'USDT', hint: '低于该成交额的标的跳过，避免流动性不足；默认 300 万' },
   max_spread_pct: { label: '点差上限', unit: '%', hint: '买一卖一价差超过该值拒绝开仓；默认 0.08%' },
   max_data_gaps: { label: '最大数据缺口', unit: '根', hint: 'K 线序列允许的最大缺口数，超过则该标的跳过' },
@@ -216,7 +192,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   max_pool_size: { label: '标的池上限', unit: '个', hint: '与 astra 规则一致，超限拒绝添加' },
 
 
-  review_on_close: { label: '平仓即复盘', hint: '每笔平仓后自动做一次复盘' },
 
   retention: { label: '备份保留份数', unit: '份', hint: '只保留最近几份备份' },
   encrypt: { label: '备份加密', hint: 'Fernet 对称加密' },
@@ -298,80 +273,6 @@ export const BASE_META: Record<string, FieldMeta> = {
 // 这里按分组覆盖，避免同名字段串成
 // "信号模型 trend/meanrev"这种完全不对的标签和选项。
 export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
-  ai: {
-    review_cache_ttl_sec: {
-      label: '复核结果缓存',
-      unit: '秒',
-      min: 0, max: 600, step: 1,
-      hint: '同一标的、方向与评分桶的 AI 结论在该时间内复用；0=关闭缓存',
-    },
-    review_concurrency: {
-      label: '复核并发',
-      unit: '路',
-      min: 1, max: 16, step: 1,
-      hint: '中间区候选并行调用 AI 的上限；越高越快，也更容易触发供应商限频',
-    },
-    review_budget_sec: {
-      label: '每轮复核时限',
-      unit: '秒',
-      min: 5, max: 120, step: 1,
-      hint: '一轮扫描里 AI 复核的总时长；耗尽后剩余候选不再调用 AI，直接降仓执行',
-    },
-    provider_id: {
-      label: '当前模型',
-      widget: 'model',
-      hint: 'AI 复核使用的主模型；从已添加模型中选择，选择后自动同步供应商。模型管理入口在「AI 相关 → AI 供应商」',
-    },
-    max_calls_per_hour: {
-      label: '每小时调用上限',
-      unit: '次',
-      min: 1, max: 10000, step: 1,
-      hint: '每小时最多调用多少次 AI；只限制调用次数，不涉及费用',
-    },
-    timeout_sec: {
-      label: '模型请求超时',
-      unit: '秒',
-      hint: '单次供应商 HTTP 请求超时；复核路径另受「单次复核超时」约束',
-    },
-    temperature: {
-      label: '模型温度',
-      min: 0, max: 2, step: 0.1,
-      hint: '越低输出越稳定；复核建议 0.1–0.3',
-    },
-
-    inject_news: { label: '注入资讯', hint: '把 1ms.news 最近资讯与情绪放进 AI 复核上下文' },
-
-
-    use_invalidation_price: { label: '启用 AI 失效价平仓', hint: '开启后持仓触及 AI 失效价即平仓' },
-    use_entry_price: { label: '启用 AI 建议限价', hint: '仅只做 Maker 模式生效；偏离现价超过 0.5% 或方向不符（BUY 高于现价 / SELL 低于现价）时忽略' },
-    provider_order_mode: {
-      label: '供应商排序',
-      widget: 'select',
-      options: [['fastest', '按延迟 P95 升序（最近 24h）'], ['config', '按配置顺序']],
-      hint: '样本不足 5 次时保持配置顺序；熔断中的供应商会被自动跳过',
-    },
-    prompt_profile: {
-      label: '提示词档位',
-      widget: 'select',
-      options: [['full', '完整上下文'], ['slim', '瘦身（8 根 K 线 / 4 条资讯）']],
-      hint: '瘦身只压缩注入上下文，不改 prompt 文本与输出上限；用于对比延迟与效果',
-    },
-    review_mode: {
-      label: '复核模式',
-      widget: 'select',
-      options: [['gate', 'gate：AI 结论生效'], ['shadow', 'shadow：只记录不执行'], ['off', 'off：不调用 AI']],
-      hint: 'shadow 用于验证 AI 是否有正期望；off 时量化信号独立开仓',
-    },
-    circuit_breaker_failures: {
-      label: '连续失败熔断阈值', unit: '次', min: 0, max: 10, step: 1,
-      hint: '连续失败达到该次数后暂停调用该供应商；0=关闭熔断',
-    },
-    circuit_breaker_sec: {
-      label: '熔断冷却时长', unit: '秒', min: 10, max: 600, step: 10,
-      hint: '熔断后跳过该供应商的秒数，到期自动恢复',
-    },
-
-  },
   news: {
     enabled: { label: '启用资讯', hint: '关闭后不再拉取 1ms.news' },
     base_url: { label: '1ms.news 地址', hint: '默认 https://api.1ms.news' },

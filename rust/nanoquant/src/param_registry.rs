@@ -11,34 +11,7 @@ pub(crate) struct ParamMeta {
     pub max: Option<f64>,
     pub step: Option<f64>,
     pub visible: bool,
-    pub ai_writable: bool,
 }
-
-/// 这些组的全部非敏感字段可写（含页面可见字段）。
-pub(crate) const AI_FULL_WRITABLE_GROUPS: &[&str] = &["strategy"];
-
-/// 组级黑名单：即使整组对 AI 不可见也不得写入，避免新组默认变成可写。
-const AI_BLOCKED_GROUPS: &[&str] = &["risk", "rl_exec"];
-
-/// 运行时开关：即使不可见也不交给 AI，避免它把自己关掉或切环境。
-/// v2 业务门槛同理：盈亏比门槛与信号有效期由人工配置，AI 不得自行放宽。
-const AI_BLOCKED_KEYS: &[(&str, &str)] = &[
-    ("engine", "mode"),
-    ("engine", "enabled"),
-    ("engine", "close_on_halt"),
-    ("backup", "encrypt"),
-    // 指标周期与扫描闸门由人工维护，AI 只能读取，不能改写。
-    ("strategy", "ema_fast"),
-    ("strategy", "ema_slow"),
-    ("strategy", "rsi_period"),
-    ("strategy", "atr_period"),
-    ("strategy", "valid_bars"),
-    ("strategy", "min_24h_quote_volume"),
-    ("strategy", "max_spread_pct"),
-    ("strategy", "max_data_gaps"),
-    ("strategy", "data_stale_mult"),
-    // 方向集中度由人工维护，AI 不得放宽或关闭以避免自我豁免。
-];
 
 /// 软参数：只有配置默认值/审计展示语义，不参与特征或信号计算。
 ///
@@ -120,14 +93,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("rl_exec", "max_wait_ms", 0.0, 10000.0, 500.0),
     ("rl_exec", "alpha", 0.01, 1.0, 0.01),
     ("rl_exec", "gamma", 0.5, 0.99, 0.01),
-    ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
-    ("ai", "timeout_sec", 1.0, 300.0, 1.0),
-    ("ai", "temperature", 0.0, 2.0, 0.1),
-    ("ai", "review_cache_ttl_sec", 0.0, 600.0, 1.0),
-    ("ai", "review_concurrency", 1.0, 16.0, 1.0),
-    ("ai", "review_budget_sec", 5.0, 120.0, 1.0),
-    ("ai", "circuit_breaker_failures", 0.0, 10.0, 1.0),
-    ("ai", "circuit_breaker_sec", 10.0, 600.0, 10.0),
     ("data", "kline_limit", 10.0, 1000.0, 10.0),
     ("data", "ticker_ttl_sec", 1.0, 3600.0, 1.0),
     ("data", "kline_ttl_sec", 1.0, 3600.0, 1.0),
@@ -141,7 +106,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("system", "alert_cooldown_sec", 0.0, 86400.0, 1.0),
     ("system", "alert_digest_minutes", 1.0, 1440.0, 1.0),
     ("system", "api_rate_limit_per_min", 0.0, 100000.0, 1.0),
-    ("loss_signature", "observe_daily_budget", 0.0, 10000.0, 1.0),
     (
         "loss_signature",
         "observe_min_evidence_n",
@@ -149,7 +113,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
         10000.0,
         1.0,
     ),
-    ("loss_signature", "observe_cooldown_hours", 0.0, 720.0, 1.0),
     ("exit_model", "reduce_fraction", 0.05, 0.95, 0.05),
     ("exit_model", "eval_hz", 0.1, 10.0, 0.1),
     ("exit_model", "seq_len", 120.0, 120.0, 1.0),
@@ -190,21 +153,6 @@ fn is_visible(group: &str, key: &str) -> bool {
     !is_sensitive(group, key)
 }
 
-fn is_ai_writable(group: &str, key: &str) -> bool {
-    if group == "ai"
-        || AI_BLOCKED_GROUPS.contains(&group)
-        || AI_BLOCKED_KEYS.contains(&(group, key))
-    {
-        return false;
-    }
-    if is_sensitive(group, key) {
-        return false;
-    }
-    // 参数页已全量显示非敏感字段，不再用「是否可见」推断 AI 可写范围；
-    // AI 只允许写显式开放的全可写组，其余组保持人工维护。
-    AI_FULL_WRITABLE_GROUPS.contains(&group)
-}
-
 pub(crate) fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "bool",
@@ -234,20 +182,15 @@ pub(crate) fn catalog() -> Value {
             continue;
         };
         let mut hidden = Vec::new();
-        let mut writable = Vec::new();
         let mut meta = Map::new();
         for (key, default) in object {
             if is_sensitive(group, key) {
                 continue;
             }
             let visible = is_visible(group, key);
-            let ai_writable = is_ai_writable(group, key);
             let (min, max, step) = range_of(group, key);
             if !visible {
                 hidden.push(json!(key));
-            }
-            if ai_writable {
-                writable.push(json!(key));
             }
             meta.insert(
                 key.clone(),
@@ -257,16 +200,12 @@ pub(crate) fn catalog() -> Value {
                     "max": max,
                     "step": step,
                     "visible": visible,
-                    "ai_writable": ai_writable,
 
                     "soft": is_soft(group, key),
                 }),
             );
         }
-        groups.insert(
-            group.clone(),
-            json!({ "hidden": hidden, "writable": writable, "meta": meta }),
-        );
+        groups.insert(group.clone(), json!({ "hidden": hidden, "meta": meta }));
     }
     json!({ "groups": groups })
 }
@@ -285,7 +224,6 @@ pub(crate) fn find(group: &str, key: &str) -> Option<ParamMeta> {
         max,
         step,
         visible: is_visible(group, key),
-        ai_writable: is_ai_writable(group, key),
     })
 }
 
@@ -403,17 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_and_runtime_switches_are_not_ai_writable() {
-        assert!(is_sensitive("system", "alert_webhook_url"));
-        assert!(is_sensitive("system", "alert_telegram_chat_id"));
-        assert!(find("system", "alert_webhook_url").is_none());
-        assert!(!find("engine", "enabled").unwrap().ai_writable);
-
-        assert!(!find("backup", "encrypt").unwrap().ai_writable);
-        assert!(!find("risk", "max_leverage").unwrap().ai_writable);
-    }
-
-    #[test]
     fn every_non_sensitive_default_field_is_registered() {
         let defaults: Value = serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).unwrap();
         for (group, object) in defaults.as_object().unwrap() {
@@ -430,75 +357,10 @@ mod tests {
     }
 
     #[test]
-    fn require_agreement_is_removed_from_defaults() {
-        let defaults: Value = serde_json::from_str(crate::config::DEFAULT_SETTINGS_JSON).unwrap();
-        assert!(
-            defaults
-                .get("ai")
-                .and_then(|ai| ai.get("require_agreement"))
-                .is_none(),
-            "default_settings.json 不应再包含 ai.require_agreement"
-        );
-        assert!(
-            find("ai", "require_agreement").is_none(),
-            "param_registry 不应再注册 ai.require_agreement"
-        );
-    }
-
-    #[test]
-    fn ai_cannot_write_its_own_config_or_engine_mode() {
-        assert!(!is_ai_writable("ai", "enabled"));
-        assert!(!is_ai_writable("engine", "mode"));
-    }
-
-    #[test]
-    fn ai_writable_covers_hidden_and_core_groups_only() {
-        assert!(
-            find("strategy", "range_entry_edge").unwrap().ai_writable,
-            "隐藏参数可写"
-        );
-        assert!(
-            !find("risk", "max_leverage").unwrap().ai_writable,
-            "风控核心不可写"
-        );
-        assert!(
-            !find("engine", "cycle_interval_sec").unwrap().ai_writable,
-            "可见运行参数不可写"
-        );
-        assert!(
-            !find("system", "log_level").unwrap().ai_writable,
-            "可见日志参数不可写"
-        );
-        assert!(
-            !is_ai_writable("ai", "enabled"),
-            "调参总开关必须由人工维护，AI 不可写"
-        );
-    }
-
-    #[test]
-    fn risk_is_not_ai_writable_after_a_phase() {
-        assert!(
-            !crate::param_registry::find("risk", "max_leverage")
-                .unwrap()
-                .ai_writable
-        );
-        assert!(
-            !crate::param_registry::find("risk", "stop_distance_atr_mult")
-                .unwrap()
-                .ai_writable
-        );
-        assert!(!is_ai_writable("risk", "future_hidden_field"));
-    }
-
-    #[test]
     fn v2_threshold_params_are_registered() {
         let d = defaults();
         assert_eq!(d["strategy"]["valid_bars"], json!(6));
         assert!(find("strategy", "valid_bars").is_some());
-        assert_eq!(d["ai"]["use_invalidation_price"], json!(false));
-        assert_eq!(d["ai"]["use_entry_price"], json!(false));
-        assert!(is_visible("ai", "use_invalidation_price"));
-        assert!(is_visible("ai", "use_entry_price"));
     }
 
     #[test]
@@ -511,36 +373,5 @@ mod tests {
             find("engine", "max_symbols_per_cycle").unwrap().min,
             Some(1.0)
         );
-    }
-
-    #[test]
-    fn provider_order_and_circuit_params_are_registered() {
-        let d = defaults();
-        assert_eq!(d["ai"]["provider_order_mode"], json!("fastest"));
-        assert_eq!(d["ai"]["circuit_breaker_failures"], json!(3));
-        assert_eq!(d["ai"]["circuit_breaker_sec"], json!(60));
-        for key in [
-            "provider_order_mode",
-            "circuit_breaker_failures",
-            "circuit_breaker_sec",
-        ] {
-            assert!(is_visible("ai", key), "{key} 应在 AI 参数页可见");
-        }
-        assert_eq!(
-            find("ai", "circuit_breaker_failures").unwrap().max,
-            Some(10.0)
-        );
-        assert_eq!(find("ai", "circuit_breaker_sec").unwrap().min, Some(10.0));
-        assert_eq!(find("ai", "circuit_breaker_sec").unwrap().max, Some(600.0));
-        assert!(!is_ai_writable("ai", "provider_order_mode"));
-    }
-
-    #[test]
-
-    fn prompt_profile_param_is_registered() {
-        assert_eq!(defaults()["ai"]["prompt_profile"], json!("full"));
-        assert!(is_visible("ai", "prompt_profile"), "档位应在 AI 参数页可见");
-        assert_eq!(find("ai", "prompt_profile").unwrap().kind, "string");
-        assert!(!is_ai_writable("ai", "prompt_profile"));
     }
 }

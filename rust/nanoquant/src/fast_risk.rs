@@ -62,15 +62,6 @@ pub(crate) async fn run_fast_risk_task(
     }
 }
 
-/// 开关只在消费点生效：关闭时一律回退旧行为，不采用 AI 值。
-pub(crate) fn gate_ai_value<T>(value: Option<T>, enabled: bool) -> Option<T> {
-    if enabled {
-        value
-    } else {
-        None
-    }
-}
-
 /// 快速风控判定输入：9 个量具名化，避免调用点位置参数错位。
 pub(crate) struct FastRiskInput<'a> {
     side: &'a str,
@@ -203,9 +194,8 @@ async fn fast_risk_cycle(
     control: &EngineControl,
     closing: &mut std::collections::HashSet<i64>,
 ) -> Result<(), String> {
-    let (rows, global_stop, global_tp, trend_stop_mult, ai_cfg) = {
+    let (rows, global_stop, global_tp, trend_stop_mult) = {
         let conn = db.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let ai_cfg = crate::ai_client::read_ai_config_conn(&conn);
         let mode: String = conn
             .query_row(
                 "SELECT value FROM engine_state WHERE key='mode'",
@@ -244,7 +234,7 @@ async fn fast_risk_cycle(
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        (rows, global_stop, global_tp, trend_stop_mult, ai_cfg)
+        (rows, global_stop, global_tp, trend_stop_mult)
     };
     if rows.is_empty() {
         return Ok(());
@@ -258,7 +248,7 @@ async fn fast_risk_cycle(
         .to_string();
     let provider =
         crate::providers::BinanceProvider::public(base).map_err(|error| format!("{error:?}"))?;
-    for (id, symbol, side, entry, sl, tp, leverage, qty, invalidation_price, strategy_type) in rows
+    for (id, symbol, side, entry, sl, tp, leverage, qty, _invalidation_price, strategy_type) in rows
     {
         if closing.contains(&id) {
             continue;
@@ -283,7 +273,7 @@ async fn fast_risk_cycle(
             sl,
             tp,
             leverage,
-            invalidation_price: gate_ai_value(invalidation_price, ai_cfg.use_invalidation_price),
+            invalidation_price: None,
             global_stop_pct: stop_pct,
             global_tp_pct: global_tp,
         });
@@ -383,40 +373,6 @@ mod tests {
                 15.0
             )),
             None
-        );
-    }
-
-    #[test]
-    fn fast_risk_ignores_invalidation_when_switch_off() {
-        // 开关关闭时消费点把 invalidation_price 置空，失效价不再触发平仓。
-        assert_eq!(
-            fast_risk_reason(&risk_input(
-                "long",
-                100.0,
-                96.0,
-                95.0,
-                110.0,
-                5.0,
-                gate_ai_value(Some(97.0), false),
-                30.0,
-                15.0,
-            )),
-            None
-        );
-        // 开关打开时与旧行为一致。
-        assert_eq!(
-            fast_risk_reason(&risk_input(
-                "long",
-                100.0,
-                96.0,
-                95.0,
-                110.0,
-                5.0,
-                gate_ai_value(Some(97.0), true),
-                30.0,
-                15.0,
-            )),
-            Some(ExitReason::Invalidation)
         );
     }
 

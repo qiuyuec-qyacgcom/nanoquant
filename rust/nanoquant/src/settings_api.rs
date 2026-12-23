@@ -31,20 +31,17 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 14] = [
+pub(crate) const GROUPS: [&str; 11] = [
     "engine",
     "risk",
     "strategy",
     "rl_exec",
-    "ai",
     "data",
     "news",
-    "evolution",
     "backup",
     "security",
     "system",
     "public",
-    "loss_signature",
     "exit_model",
 ];
 
@@ -566,14 +563,6 @@ fn migrate(name: &str, raw: &Value) -> Value {
             out.remove("exec_place_protection");
             out.remove("exec_ledger_authoritative");
         }
-        "ai" => {
-            out.remove("max_position_leverage");
-            // 决策模式与多席位议会已彻底移除；清掉旧库残留字段，避免参数页/API 再出现。
-            out.remove("mode");
-            out.remove("personas");
-            // 费用/月度预算已移除；老库残留键不再透出或参与运行时。
-            out.remove("monthly_budget_usd");
-        }
         _ => {}
     }
     Value::Object(out)
@@ -673,19 +662,6 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
             ] {
                 object.remove(key);
             }
-        }
-    }
-    if group == "ai" {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("require_agreement");
-            object.remove("veto_only");
-            object.remove("allow_ai_override");
-            object.remove("monthly_budget_usd");
-        }
-    }
-    if group == "evolution" {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("batch_review_size");
         }
     }
 }

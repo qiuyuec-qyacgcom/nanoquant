@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
       <div class="kpi">
         <div class="kpi-label">中性消息</div>
         <div class="kpi-value">{{ neutral }}</div>
-        <div class="kpi-foot">不参与否决，只作为 AI 上下文</div>
+        <div class="kpi-foot">不参与否决，仅作资讯参考</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">事件 / 来源</div>

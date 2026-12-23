@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  aiActionLabel,
   decisionChainFor,
   decisionIdOf,
   decisionLabel,
@@ -22,12 +21,10 @@ describe('decision stream utilities', () => {
     expect(decisionChainFor({ features: { decision_id: 'missing' } }, decisions)).toBeNull()
   })
 
-  it('决策与 AI 动作有稳定标签', () => {
+  it('决策标签稳定', () => {
     expect(decisionLabel('opened')).toEqual({ text: '已开仓', cls: 'tag-long' })
     expect(decisionLabel('rejected')).toEqual({ text: '被拒', cls: 'tag-warn' })
     expect(decisionLabel('unknown')).toEqual({ text: 'unknown', cls: 'tag-dim' })
-    expect(aiActionLabel('open_long')).toBe('AI 同意做多')
-    expect(aiActionLabel('')).toBe('未进入 AI')
   })
 
   it('识别默认隐藏的 0 分平盘噪音', () => {
@@ -43,10 +40,10 @@ describe('decision stream utilities', () => {
   })
 
   it('拒绝/开仓原因按优先级给出可读说明', () => {
-    expect(signalReason({ decision: 'rejected', reject_reason: 'AI 否决', ai_reason: 'x' })).toBe('AI 否决')
-    expect(signalReason({ decision: 'rejected', reject_reason: '', ai_reason: 'AI 观望' })).toBe('AI 观望')
-    expect(signalReason({ decision: 'opened', reject_reason: '', ai_reason: '' })).toBe('通过全部闸门并已开仓')
-    expect(signalReason({ decision: 'flat', reject_reason: '', ai_reason: '' })).toBe('无入场信号')
+    expect(signalReason({ decision: 'rejected', reject_reason: '本地校验否决' })).toBe('本地校验否决')
+    expect(signalReason({ decision: 'rejected', reject_reason: '' })).toBe('—')
+    expect(signalReason({ decision: 'opened', reject_reason: '' })).toBe('通过全部闸门并已开仓')
+    expect(signalReason({ decision: 'flat', reject_reason: '' })).toBe('无入场信号')
   })
 
   it('从 features 中提取模型摘要与因子票', () => {

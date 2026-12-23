@@ -6,7 +6,6 @@ describe('signal display', () => {
     const row = {
       direction: 'long',
       score: 0.397,
-      ai_action: 'hold',
       features: { filter_trace: { stage: 'evaluate' } },
     }
     expect(displayDirection(row)).toEqual({ text: '多(预)', cls: 'up' })
@@ -17,7 +16,6 @@ describe('signal display', () => {
     const row = {
       direction: 'flat',
       score: 0,
-      ai_action: 'none',
       features: { filter_trace: { stage: 'gate' } },
     }
     expect(displayDirection(row)).toEqual({ text: '—', cls: 'flat' })

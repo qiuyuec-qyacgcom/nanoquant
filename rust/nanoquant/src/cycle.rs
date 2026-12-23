@@ -16,10 +16,10 @@ pub struct CycleReport {
     pub skipped: String,
     pub reconcile: Vec<ReconcileAction>,
     pub manage: Vec<ManageAction>,
-    /// 本轮送给 AI 的标的。
+    /// 本轮进入候选的标的。
     pub scanned: Vec<String>,
-    /// 通过基础行情闸门的全部标的，供 AI 第一决策使用。
-    pub ai_symbols: Vec<String>,
+    /// 通过基础行情闸门的全部标的。
+    pub candidate_symbols: Vec<String>,
 }
 
 /// 一轮所需的输入，全部由调用方准备好，调度本身不碰网络和数据库。
@@ -48,7 +48,7 @@ pub fn run_cycle(input: &CycleInput) -> CycleReport {
             reconcile: vec![],
             manage: vec![],
             scanned: vec![],
-            ai_symbols: vec![],
+            candidate_symbols: vec![],
         };
     }
 
@@ -74,7 +74,7 @@ pub fn run_cycle(input: &CycleInput) -> CycleReport {
         input.scan_gates,
         input.budget,
     );
-    let ai_symbols = if skipped.is_empty() {
+    let candidate_symbols = if skipped.is_empty() {
         input
             .candidates
             .iter()
@@ -89,7 +89,7 @@ pub fn run_cycle(input: &CycleInput) -> CycleReport {
         reconcile: reconcile_actions,
         manage: manage_actions,
         scanned,
-        ai_symbols,
+        candidate_symbols,
     }
 }
 

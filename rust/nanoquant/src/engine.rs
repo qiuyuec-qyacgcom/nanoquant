@@ -1297,7 +1297,6 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
             "model_version": "",
             "reason": reason,
             "signal_count": 0,
-            "review_packet_count": 0,
             "elapsed_ms": 0,
             "state_bytes": 0,
             "neural_scale": 1.0,
@@ -1325,10 +1324,6 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
         return Json(empty("模型状态 JSON 损坏"));
     };
     let signal_count = value["signals"].as_array().map(Vec::len).unwrap_or(0);
-    let review_packet_count = value["review_packets"]
-        .as_object()
-        .map(|items| items.len())
-        .unwrap_or(0);
     Json(json!({
         "available": value["available"].as_bool().unwrap_or(false),
         "mode": mode,
@@ -1336,7 +1331,6 @@ async fn model_status(State(db): State<Db>) -> Json<Value> {
         "as_of": value["as_of"],
         "reason": value["reason"].as_str().unwrap_or(""),
         "signal_count": signal_count,
-        "review_packet_count": review_packet_count,
         "elapsed_ms": value["elapsed_ms"].as_u64().unwrap_or(0),
         "state_bytes": value["state_bytes"].as_u64().unwrap_or(0),
         "neural_scale": value["neural_scale"].as_f64().unwrap_or(1.0),
@@ -1592,7 +1586,6 @@ fn evaluate_admission(db: &Db) -> Value {
     };
     let engine = group("engine");
     let risk = group("risk");
-    let ai = group("ai");
     let strategy = group("strategy");
     let data = group("data");
     let mode = {
@@ -1679,29 +1672,6 @@ fn evaluate_admission(db: &Db) -> Value {
             ),
         };
     steps.push(model_step);
-    let ai_enabled = ai["enabled"].as_bool().unwrap_or(false);
-    let models: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM ai_providers WHERE enabled != 0",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    steps.push(step(
-        "ai",
-        "AI 复核",
-        !ai_enabled || models > 0,
-        if !ai_enabled {
-            "AI 已关闭: 纯量化决策, 不影响开仓".into()
-        } else if models > 0 {
-            "已接入可用模型, 开仓前会做方向/杠杆复核".into()
-        } else {
-            "AI 已开启但未配置模型: 当前自动回退纯量化 (不会阻塞开仓)".into()
-        },
-        "warn",
-        "#/ai",
-        "接入模型",
-    ));
     let symbols = load_symbol_rows(&conn);
     let enabled: Vec<_> = symbols.into_iter().filter(|row| row.enabled).collect();
     steps.push(step(

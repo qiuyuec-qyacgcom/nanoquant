@@ -60,15 +60,13 @@ export const WORKSPACES: readonly Workspace[] = [
     ],
   },
   {
-    id: 'ai',
-    label: 'AI 相关',
-    hint: '供应商接入、平仓模型与败率特征库',
+    id: 'models',
+    label: '模型',
+    hint: 'NQ-Exit 平仓模型',
     ico: '◉',
-    root: '/admin/ai',
+    root: '/admin/models',
     tabs: [
-      { path: '/admin/ai/models', name: 'ai-models', label: 'AI 供应商' },
-      { path: '/admin/ai/exit-model', name: 'ai-exit-model', label: '平仓模型' },
-      { path: '/admin/ai/loss-signatures', name: 'ai-loss-signatures', label: '败率特征库' },
+      { path: '/admin/models/exit-model', name: 'models-exit-model', label: '平仓模型' },
     ],
   },
   {

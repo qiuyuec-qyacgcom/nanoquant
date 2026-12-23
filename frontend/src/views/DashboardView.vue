@@ -31,9 +31,7 @@ const visibleAppEvents = computed(() =>
 const equity = ref<EquityPoint[]>([])
 const trades = ref<any[]>([])
 const signals = ref<any[]>([])
-const usage = ref<any>(null)
 const stages = ref<any>(null)
-const halfAiRaw = ref<any>(null)
 const protection = ref<any[]>([])
 const orders = ref<any[]>([])
 const busy = ref(false)
@@ -47,7 +45,7 @@ const initialLoading = ref(true)
 
 const PRESET_TEXT: Record<StudioPreset, string> = {
   monitor: '监控视图 · 聚焦持仓与执行',
-  research: '研究视图 · 权益、AI 与信号优先',
+  research: '研究视图 · 权益与信号优先',
   ops: '运维视图 · 风控与订单链路优先',
 }
 const presetCopy = computed(() => PRESET_TEXT[preset.value])
@@ -59,29 +57,6 @@ function selectPosition(position: any) {
 
 function closeDrawer() {
   selectedPosition.value = null
-}
-
-/** 成交表 AI 列：区分「AI 复核」与「复盘」两套状态。 */
-function aiTradeLabel(trade: any): string {
-  if (!trade?.ai_reviewed) return '未复核'
-  const side = trade.ai_action === 'open_long'
-    ? '多'
-    : trade.ai_action === 'open_short'
-      ? '空'
-      : (trade.ai_action || 'AI')
-  const parts = [side]
-
-  const scale = Number(trade.ai_scale || 0)
-  if (scale > 0 && Math.abs(scale - 1) > 1e-9) parts.push(`×${scale.toFixed(2)}`)
-  return parts.join(' · ')
-}
-
-function aiTradeTitle(trade: any): string {
-  if (!trade?.ai_reviewed) return '该笔未经过 AI 复核'
-  const provider = trade.ai_provider || 'AI'
-  const model = trade.ai_model ? ` / ${trade.ai_model}` : ''
-  const latency = Number(trade.ai_latency_ms || 0)
-  return `${provider}${model} · ${trade.ai_prompt_profile || 'prompt 未知'} · ${latency}ms\n${trade.ai_reason || ''}`
 }
 
 async function closeSelected() {
@@ -204,70 +179,6 @@ const scalp = computed(() => {
   }
 })
 
-/** 半 AI 运行指标（/engine/stats 最近 24h）：AI 否决、scale 分布、fail-open、闸门、延迟、盘口健康度 */
-const HALF_AI_GATE_LABELS: Record<string, string> = {
-  funding_veto: '资金费率',
-  news_veto: '负面资讯',
-  position_limit: '持仓数上限',
-  volatility_filter: '波动率过滤',
-  volume_filter: '量能过滤',
-  ai_loss_signature: '败率特征',
-  ai_fail_open: 'AI 失败放行',
-
-  ai_direction: 'AI 方向',
-  other: '其他',
-  none: '无闸门',
-}
-
-
-const halfAi = computed(() => {
-  const h: any = halfAiRaw.value?.half_ai || {}
-  const gates: Record<string, number> = h.gates || {}
-  const ranked = Object.entries(gates)
-    .filter(([key]) => key !== 'none')
-    .sort((a, b) => Number(b[1]) - Number(a[1]))
-  const topGate = ranked.length && Number(ranked[0][1]) > 0
-    ? `${HALF_AI_GATE_LABELS[ranked[0][0]] || ranked[0][0]} ${ranked[0][1]}`
-    : '--'
-  const byProvider: Record<string, any> = h.ai_latency_by_provider || {}
-  const topProviders = Object.entries(byProvider)
-    .map(([name, row]) => ({
-      name,
-      samples: Number(row?.samples || 0),
-      p95: Number(row?.p95_ms || 0),
-    }))
-    .filter((row) => row.samples > 0)
-    .sort((a, b) => b.samples - a.samples)
-    .slice(0, 2)
-  return {
-    total: Number(h.signals_total || 0),
-    opened: Number(h.opened || 0),
-    rejected: Number(h.rejected || 0),
-    reviewed: Number(h.ai_reviewed || 0),
-    vetoRate: Number(h.ai_veto_rate_pct || 0),
-    scale05: Number(h.scale_0_5 || 0),
-    scale075: Number(h.scale_0_75 || 0),
-    scale09: Number(h.scale_0_9_1 || 0),
-    scaleNone: Number(h.scale_none || 0),
-    failOpen: Number(h.ai_fail_open || 0),
-    highSkip: Number(h.high_score_skip || 0),
-    promptFull: Number(h.ai_prompt_full || 0),
-    promptSlim: Number(h.ai_prompt_slim || 0),
-    topGate,
-    p50: Number(h.ai_latency_p50_ms || 0),
-    p95: Number(h.ai_latency_p95_ms || 0),
-    p99: Number(h.ai_latency_p99_ms || 0),
-    max: Number(h.ai_latency_max_ms || 0),
-    samples: Number(h.ai_latency_samples || 0),
-    providerP95: Number(h.ai_latency_p95_ms || 0),
-    wallP95: Number(h.ai_wall_p95_ms || 0),
-    queueP95: Number(h.ai_queue_p95_ms || 0),
-    topProviders,
-    bookStale: Number(h.book_stale_pct || 0),
-    bookQueries: Number(h.book?.queries || 0),
-  }
-})
-
 /** 图表配色统一读取全局 CSS 变量。 */
 function cssVar(name: string, fallback: string) {
   const host = document.querySelector('.shell') as HTMLElement | null
@@ -342,25 +253,21 @@ const equityOption = computed(() => {
 
 async function load() {
 
-  const [eq, tr, sg, us, , ex, pr, od, hs] = await Promise.allSettled([
+  const [eq, tr, sg, , ex, pr, od] = await Promise.allSettled([
     http.get('/engine/equity?hours=48'),
     http.get('/engine/trades?limit=10'),
     http.get('/engine/signals?limit=12'),
-    http.get('/ai/usage'),
     app.loadEvents(40),
     http.get('/engine/execution'),
     http.get('/engine/protection'),
     http.get('/engine/orders?limit=30'),
-    http.get('/engine/stats'),
   ])
   if (eq.status === 'fulfilled') equity.value = eq.value.items
   if (tr.status === 'fulfilled') trades.value = tr.value.items
   if (sg.status === 'fulfilled') signals.value = sg.value.items
-  if (us.status === 'fulfilled') usage.value = us.value
   if (ex.status === 'fulfilled') stages.value = ex.value
   if (pr.status === 'fulfilled') protection.value = pr.value.items || []
   if (od.status === 'fulfilled') orders.value = od.value.items || []
-  if (hs.status === 'fulfilled') halfAiRaw.value = hs.value
 
   initialLoading.value = false
 }
@@ -442,11 +349,6 @@ useSilentRefresh(load, 3000)
         <div class="kpi-label">在仓 / 上限</div>
         <div class="kpi-value">{{ mainPositionCount }} <span class="muted" style="font-size: 14px">/ {{ positionLimitText(account) }}</span></div>
         <div class="kpi-foot">连亏 {{ stats.consecutive_losses || 0 }} 笔 · 冷却 {{ cooldowns.length }} 项</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">AI 用量 (30 天)</div>
-        <div class="kpi-value">{{ usage?.total_30d?.calls ?? 0 }} <span class="muted" style="font-size: 14px">次</span></div>
-        <div class="kpi-foot">近 24h {{ usage?.total_30d?.calls_24h ?? 0 }} 次 · 只统计调用次数</div>
       </div>
     </div>
 
@@ -594,114 +496,6 @@ useSilentRefresh(load, 3000)
           止损熔断在窗口内多次止损后全局暂停开仓。
         </div>
       </div>
-    </div>
-
-    <div class="panel studio-card" data-card="halfai">
-      <div class="panel-hd">
-        <span class="panel-title">半 AI 运行 · 24H</span>
-        <div class="right">
-          <span class="tag tag-dim">{{ halfAi.total }} 条信号</span>
-          <span class="tag tag-dim">开 {{ halfAi.opened }} · 拒 {{ halfAi.rejected }}</span>
-        </div>
-      </div>
-      <div class="panel-body stack" style="gap: 12px">
-        <div class="metric-group-title">复核概览</div>
-        <div class="grid g4" style="gap: 10px">
-          <div class="metric">
-            <span>AI 否决率</span>
-            <span
-              class="mono"
-              :class="halfAi.vetoRate > 0 ? 'down' : 'flat'"
-              :title="`AI 复核信号中否决占比（窗口内 ${halfAi.reviewed} 条 AI 复核）`"
-            >{{ halfAi.vetoRate.toFixed(1) }}%</span>
-          </div>
-          <div class="metric">
-            <span>fail-open</span>
-            <span class="mono" :class="halfAi.failOpen ? 'down' : 'up'">{{ halfAi.failOpen }} 次</span>
-          </div>
-          <div class="metric">
-            <span>高分区跳过</span>
-            <span class="mono">{{ halfAi.highSkip }} 次</span>
-          </div>
-          <div class="metric">
-            <span>Top 闸门</span>
-            <span class="mono">{{ halfAi.topGate }}</span>
-          </div>
-        </div>
-        <div class="metric-group-title">仓位缩放分布</div>
-        <div class="grid g4" style="gap: 10px">
-          <div class="metric"><span>scale 0.5</span><span class="mono">{{ halfAi.scale05 }}</span></div>
-          <div class="metric"><span>scale 0.75</span><span class="mono">{{ halfAi.scale075 }}</span></div>
-          <div class="metric"><span>scale 0.9~1</span><span class="mono">{{ halfAi.scale09 }}</span></div>
-          <div class="metric"><span>scale 无</span><span class="mono muted">{{ halfAi.scaleNone }}</span></div>
-        </div>
-        <div class="metric-group-title">提示词档位</div>
-        <div class="grid g2" style="gap: 10px">
-          <div class="metric"><span>提示词 完整</span><span class="mono">{{ halfAi.promptFull }}</span></div>
-          <div class="metric"><span>提示词 瘦身</span><span class="mono">{{ halfAi.promptSlim }}</span></div>
-        </div>
-        <div class="metric-group-title">延迟分位</div>
-        <div class="grid g4" style="gap: 10px">
-          <div class="metric">
-            <span>AI 延迟 P50</span>
-            <span class="mono">{{ halfAi.p50 ? halfAi.p50 + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>AI 延迟 P95</span>
-            <span class="mono" :class="halfAi.p95 > 3000 ? 'down' : 'flat'">{{ halfAi.p95 ? halfAi.p95 + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span title="nearest-rank 分位；样本很少时 P99 可能等于最大值，需结合样本数解读">AI 延迟 P99</span>
-            <span class="mono" :class="halfAi.p99 > 3000 ? 'down' : 'flat'">{{ halfAi.p99 ? halfAi.p99 + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span>AI 延迟 max</span>
-            <span class="mono" :class="halfAi.max > 3000 ? 'down' : 'flat'">{{ halfAi.max ? halfAi.max + 'ms' : '--' }}</span>
-          </div>
-        </div>
-        <div class="grid g3" style="gap: 10px">
-          <div class="metric">
-            <span title="候选进入复核到真正开始调用的等待，含线程调度与锁竞争">排队 P95</span>
-            <span class="mono" :class="halfAi.queueP95 > 3000 ? 'down' : 'flat'">{{ halfAi.queueP95 ? halfAi.queueP95 + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span title="整次复核总耗时，含排队、供应商调用与解析">总耗时 P95</span>
-            <span class="mono" :class="halfAi.wallP95 > 3000 ? 'down' : 'flat'">{{ halfAi.wallP95 ? halfAi.wallP95 + 'ms' : '--' }}</span>
-          </div>
-          <div class="metric">
-            <span title="供应商 HTTP 耗时 P95，全环境样本">供应商 P95</span>
-            <span class="mono" :class="halfAi.providerP95 > 3000 ? 'down' : 'flat'">{{ halfAi.providerP95 ? halfAi.providerP95 + 'ms' : '--' }}</span>
-          </div>
-        </div>
-        <div class="grid g2" style="gap: 10px">
-          <div class="metric">
-            <span>{{ halfAi.topProviders[0] ? halfAi.topProviders[0].name + ' P95' : '供应商 P95' }}</span>
-            <span class="mono" :class="halfAi.topProviders[0]?.p95 > 3000 ? 'down' : 'flat'">
-              {{ halfAi.topProviders[0]?.p95 ? halfAi.topProviders[0].p95 + 'ms' : '--' }}
-            </span>
-          </div>
-          <div class="metric">
-            <span>{{ halfAi.topProviders[1] ? halfAi.topProviders[1].name + ' P95' : '供应商 P95（Top2）' }}</span>
-            <span class="mono" :class="halfAi.topProviders[1]?.p95 > 3000 ? 'down' : 'flat'">
-              {{ halfAi.topProviders[1]?.p95 ? halfAi.topProviders[1].p95 + 'ms' : '--' }}
-            </span>
-          </div>
-        </div>
-        <div class="grid g3" style="gap: 10px">
-          <div class="metric">
-            <span title="窗口内正延迟的 AI 调用条数，样本越少 P99 越接近最大值">AI 延迟样本</span>
-            <span class="mono">{{ halfAi.samples }} 条</span>
-          </div>
-          <div class="metric">
-            <span>盘口 stale（进程累计）</span>
-            <span class="mono" :class="halfAi.bookStale > 0 ? 'down' : 'up'">{{ halfAi.bookStale.toFixed(1) }}%</span>
-          </div>
-          <div class="metric">
-            <span>盘口读取</span>
-            <span class="mono muted">{{ halfAi.bookQueries }} 次</span>
-          </div>
-        </div>
-              </div>
     </div>
 
 <div class="panel studio-card span2" data-card="positions">
@@ -934,7 +728,7 @@ useSilentRefresh(load, 3000)
         </div>
         <div class="panel-body flush table-scroll" style="max-height: 300px">
           <table class="table">
-            <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>出场</th><th>盈亏</th><th>AI</th><th>复盘</th></tr></thead>
+            <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>出场</th><th>盈亏</th><th>复盘</th></tr></thead>
             <tbody>
               <tr v-for="t in trades" :key="t.id">
                 <td class="mono muted">{{ timeStr(t.closed_at, false) }}</td>
@@ -945,12 +739,11 @@ useSilentRefresh(load, 3000)
                 </td>
                 <td class="muted">{{ exitLabel(t.exit_reason, t.pnl) }}</td>
                 <td class="mono" :class="numClass(t.pnl)">{{ usdt(t.pnl, 5) }}</td>
-                <td><span class="tag" :class="t.ai_reviewed ? 'tag-ai' : 'tag-dim'" :title="aiTradeTitle(t)">{{ aiTradeLabel(t) }}</span></td>
                 <td>
                   <span class="tag" :class="t.reviewed ? 'tag-long' : 'tag-dim'">{{ t.reviewed ? '已复盘' : '待复盘' }}</span>
                 </td>
               </tr>
-              <tr v-if="!trades.length"><td colspan="7" class="empty">暂无成交记录</td></tr>
+              <tr v-if="!trades.length"><td colspan="6" class="empty">暂无成交记录</td></tr>
             </tbody>
           </table>
         </div>
@@ -1024,7 +817,7 @@ useSilentRefresh(load, 3000)
       <div class="panel-body flush table-scroll" style="max-height: 320px">
         <table class="table">
           <thead>
-            <tr><th>时间</th><th>标的</th><th>方向</th><th>分数</th><th>AI 裁决</th><th>最终决策</th><th>说明</th></tr>
+            <tr><th>时间</th><th>标的</th><th>方向</th><th>分数</th><th>最终决策</th><th>说明</th></tr>
           </thead>
           <tbody>
             <tr v-for="s in signals" :key="s.id">
@@ -1037,17 +830,13 @@ useSilentRefresh(load, 3000)
               </td>
               <td class="mono">{{ displayScore(s).text }}</td>
               <td>
-                <span v-if="s.ai_action" class="tag tag-ai">{{ s.ai_action }}</span>
-                <span v-else class="muted">-</span>
-              </td>
-              <td>
                 <span class="tag" :class="s.decision === 'opened' ? 'tag-long' : s.decision === 'rejected' ? 'tag-warn' : 'tag-dim'">
                   {{ s.decision }}
                 </span>
               </td>
-              <td class="muted ellipsis" style="max-width: 420px">{{ s.reject_reason || s.ai_reason || '—' }}</td>
+              <td class="muted ellipsis" style="max-width: 420px">{{ s.reject_reason || '—' }}</td>
             </tr>
-            <tr v-if="!signals.length"><td colspan="7" class="empty">暂无信号, 引擎启动后每轮扫描会在此留痕</td></tr>
+            <tr v-if="!signals.length"><td colspan="6" class="empty">暂无信号, 引擎启动后每轮扫描会在此留痕</td></tr>
           </tbody>
         </table>
       </div>

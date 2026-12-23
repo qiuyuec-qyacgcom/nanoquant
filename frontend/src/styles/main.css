@@ -1,4 +1,4 @@
-﻿* {
+* {
   box-sizing: border-box;
 }
 
@@ -673,11 +673,6 @@ textarea.input {
   background: var(--warn-soft);
   color: var(--warn);
   border-color: rgba(240, 169, 42, 0.3);
-}
-.tag-ai {
-  background: rgba(139, 92, 246, 0.14);
-  color: #b39dfb;
-  border-color: rgba(139, 92, 246, 0.3);
 }
 .tag-blue {
   background: rgba(59, 130, 246, 0.12);

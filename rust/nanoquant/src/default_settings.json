@@ -75,9 +75,6 @@
     "loss_hedge_trigger_ratio": 0.15,
     "loss_hedge_ratio": 0.5,
     "loss_hedge_stop_r": 0.5,
-    "loss_signature": {
-      "enabled": true
-    },
     "max_spread_pct": 0.08
   },
   "rl_exec": {
@@ -86,26 +83,6 @@
     "max_wait_ms": 3000,
     "alpha": 0.1,
     "gamma": 0.9
-  },
-  "ai": {
-    "enabled": true,
-    "provider_id": 0,
-    "model_id": 0,
-    "fallback_provider_ids": [],
-    "review_cache_ttl_sec": 60,
-    "review_concurrency": 8,
-    "review_budget_sec": 20,
-    "max_calls_per_hour": 30,
-    "timeout_sec": 45,
-    "temperature": 0.2,
-    "provider_order_mode": "fastest",
-    "prompt_profile": "full",
-    "review_mode": "gate",
-    "circuit_breaker_failures": 3,
-    "circuit_breaker_sec": 60,
-    "inject_news": true,
-    "use_invalidation_price": false,
-    "use_entry_price": false
   },
   "data": {
     "live_base_url": "https://fapi.binance.com",
@@ -143,10 +120,6 @@
     "veto_window_min": 30,
     "veto_min_importance": 2,
     "veto_max_items": 3
-  },
-  "evolution": {
-    "enabled": true,
-    "review_on_close": true
   },
   "backup": {
     "retention": 10,
@@ -201,11 +174,5 @@
     "interval": "1m",
     "warmup_bars": 120,
     "block_new_entries_on_unavailable": true
-  },
-  "loss_signature": {
-    "observe_enabled": true,
-    "observe_daily_budget": 20,
-    "observe_min_evidence_n": 3,
-    "observe_cooldown_hours": 24
   }
 }

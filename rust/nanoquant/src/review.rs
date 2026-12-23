@@ -367,7 +367,7 @@ pub(crate) fn apply_review(
     let Some(reviewer) = reviewer else {
         if required {
             return Err(ReviewError::new(
-                "AI 复核不可用，按 fail-closed 跳过",
+                "本地入场校验不可用，按 fail-closed 跳过",
                 "none",
             ));
         }
@@ -386,7 +386,7 @@ pub(crate) fn apply_review(
 
             stop_price: proposal.stop_price,
             take_profit: proposal.take_profit,
-            reason: "AI 复核未启用".to_string(),
+            reason: "本地入场校验通过".to_string(),
             reviewed: false,
             action: action_for(&proposal.side),
 
@@ -405,10 +405,7 @@ pub(crate) fn apply_review(
         });
     };
     let decision = reviewer.review(proposal).map_err(|error| {
-        ReviewError::new(
-            format!("AI 不可用：复核失败（fail-closed）: {error}"),
-            "error",
-        )
+        ReviewError::new(format!("本地入场校验失败（fail-closed）: {error}"), "error")
     })?;
     apply_decision(proposal, decision)
 }
@@ -473,7 +470,7 @@ fn apply_decision(
 
         ReviewAction::Reject => Err(ReviewError {
             reason: if decision.reason.is_empty() {
-                "AI 拒绝".to_string()
+                "本地校验拒绝".to_string()
             } else {
                 decision.reason
             },

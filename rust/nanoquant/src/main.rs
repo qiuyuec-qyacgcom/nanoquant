@@ -1,6 +1,6 @@
 //! NanoQuant 主服务入口。
 //!
-//! Rust 单进程承载鉴权、行情、信号（NQ-Godkiller）、风控、交易、AI 复核、
+//! Rust 单进程承载鉴权、行情、信号（NQ-Godkiller）、风控、交易、
 //! 反馈/复盘与前端静态托管；运维命令通过 `nanoquant ops <command>` 提供。
 
 #![allow(
@@ -16,17 +16,10 @@
 /// 交易所请求统一 User-Agent；Cloudflare/WAF 对无 UA 的自动化请求可能返回 418。
 pub(crate) const USER_AGENT: &str = concat!("NanoQuant/", env!("CARGO_PKG_VERSION"));
 
-mod ai;
-
 #[cfg(test)]
 mod test_support;
 
 mod account_balance;
-mod ai_analysis;
-mod ai_client;
-mod ai_market;
-mod ai_providers;
-mod ai_review;
 
 mod api_error;
 mod app_state;
@@ -45,7 +38,6 @@ mod engine;
 mod engine_actions;
 mod events;
 
-mod evolution_review;
 mod exchange_time;
 mod exec_client;
 mod execution;
@@ -62,8 +54,6 @@ mod insight;
 mod kline_stream;
 mod liquidation_risk;
 mod live;
-mod loss_signature;
-mod loss_signature_api;
 mod manage;
 mod market_context;
 mod market_store;
@@ -78,7 +68,6 @@ mod protection_api;
 mod providers;
 mod public;
 mod quant;
-mod reasoning;
 mod reconcile;
 mod regime;
 mod rescue;
@@ -358,16 +347,13 @@ async fn main() {
     let cycle_signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let cycle_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let runtime_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let review_cache: runtime::ReviewCacheMap =
-        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let engine_control = runtime::EngineControl::with_cycle(
         db_handle.clone().expect("runtime database is available"),
         master_key.clone(),
         Some(cycle_signal.clone()),
         cycle_busy.clone(),
         runtime_active.clone(),
-    )
-    .with_review_cache(review_cache.clone());
+    );
     let state = AppState {
         started_at: now(),
         auth: auth_state,
@@ -398,14 +384,6 @@ async fn main() {
     // 签名时间戳依赖交易所时钟：先用 /fapi/v1/time 对时，之后每分钟刷新
     exchange_time::spawn_sync_task();
     let (stop_tx, stop_rx) = runtime::stop_channel();
-    // AI 复核/调参状态：GA 完成任务后要立即复用同一状态自动激活。
-    // AI 复核器必须注入引擎：漏了这一步，每个候选都会以「AI 复核不可用」被拒，
-    // 信号审计里全是同一句话，真正的复核原因根本落不了库。
-    let ai_state = database.as_ref().map(|db| {
-        ai_providers::AiState::new(db.clone(), master_key.clone()).with_market(std::sync::Arc::new(
-            ai_market::BinanceMarketSource::new(db.clone()),
-        ))
-    });
     if let Some(db) = database.clone() {
         // 引擎行情：markPrice + 全市场 ticker + 多周期 K 线，全部走 WebSocket；
         // REST 仅在冷启动补历史 K 线与 WS 未就绪时兜底。
@@ -467,14 +445,6 @@ async fn main() {
         ));
     }
 
-    // 独立调参任务已由 NQ-Godkiller 模型版本迭代替代，不再定时改 strategy。
-    if let Some(ai) = ai_state.clone() {
-        // 可选定时复盘：默认关闭，开启后按间隔自动跑批量复盘；平仓事务提交后仍会触发单笔复盘。
-        tokio::spawn(crate::evolution_review::spawn_scheduler(
-            ai,
-            stop_tx.subscribe(),
-        ));
-    }
     // 执行内核端点：EXEC_TCP 优先，其次 EXEC_SOCKET（与旧 exec_endpoint 同口径）。
     let exec_endpoint = std::env::var("EXEC_TCP")
         .ok()
@@ -543,40 +513,17 @@ async fn main() {
     // 先落一个「准备中」：任务真正跑起来会改成 alive，锁没拿到会改成 lock_failed。
     // 面板靠这个字段区分「引擎停了」和「引擎压根没起来」。
     set_runtime_task(database.as_ref(), "starting");
-    let runtime_task = match (database.clone(), ai_state.clone()) {
-        (Some(db), Some(ai)) if core_ready => match runtime::acquire_lock(&data_dir) {
-            Ok(lock) => {
-                let mut engine = runtime::EngineRuntime::new(db, lock, master_key, events_bus)
-                    .with_reviewer(std::sync::Arc::new(ai_review::EngineAiReviewer::new(
-                        ai,
-                        tokio::runtime::Handle::try_current().ok(),
-                    )))
-                    .with_review_cache(review_cache.clone())
-                    .with_cycle(cycle_signal, cycle_busy, runtime_active);
-                if let Some(client) = core_client.clone() {
-                    engine = engine.with_exec_client(client);
-                }
-                Some(tokio::spawn(engine.run(stop_rx)))
+    let runtime_task = match database.clone() {
+        Some(db) => {
+            if !core_ready {
+                // 执行内核只承担签名校验与延迟指标（下单走 provider REST），
+                // 它不可用不应一票否决交易引擎：降级启动，管仓/止损照常运行。
+                tracing::warn!("执行内核未连接，交易引擎降级启动（管仓/止损不受影响）");
+                set_runtime_task(database.as_ref(), "exec_degraded");
             }
-            Err(error) => {
-                tracing::warn!(%error, "无法获取引擎锁，仅启动 HTTP 服务");
-                set_runtime_task(database.as_ref(), "lock_failed");
-                None
-            }
-        },
-        // 执行内核只承担签名校验与延迟指标（下单走 provider REST），
-        // 它不可用不应一票否决交易引擎：降级启动，管仓/止损照常运行。
-        (Some(db), Some(ai)) => {
-            tracing::warn!("执行内核未连接，交易引擎降级启动（管仓/止损不受影响）");
-            set_runtime_task(database.as_ref(), "exec_degraded");
             match runtime::acquire_lock(&data_dir) {
                 Ok(lock) => {
                     let mut engine = runtime::EngineRuntime::new(db, lock, master_key, events_bus)
-                        .with_reviewer(std::sync::Arc::new(ai_review::EngineAiReviewer::new(
-                            ai,
-                            tokio::runtime::Handle::try_current().ok(),
-                        )))
-                        .with_review_cache(review_cache.clone())
                         .with_cycle(cycle_signal, cycle_busy, runtime_active);
                     if let Some(client) = core_client.clone() {
                         engine = engine.with_exec_client(client);
@@ -590,7 +537,7 @@ async fn main() {
                 }
             }
         }
-        _ => {
+        None => {
             set_runtime_task(database.as_ref(), "no_runtime");
             None
         }
@@ -626,20 +573,6 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
 
         api = api.merge(backup::routes().with_state(state.clone()));
 
-        let ai_state = ai_providers::AiState::new(
-            database.clone(),
-            state
-                .auth
-                .security
-                .lock()
-                .expect("security")
-                .master_key
-                .clone(),
-        )
-        .with_market(std::sync::Arc::new(ai_market::BinanceMarketSource::new(
-            database.clone(),
-        )));
-
         api = api.merge(public::routes().with_state(database.clone()));
         let news_state = news::NewsState::new(
             database.clone(),
@@ -656,10 +589,6 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
 
         api = api.merge(engine_actions::routes().with_state(state.clone()));
         api = api.merge(protection_api::routes().with_state(state.clone()));
-        api = api.merge(reasoning::routes());
-        api = api.merge(ai::routes().with_state(database.clone()));
-        api = api.merge(ai_providers::routes().with_state(ai_state.clone()));
-        api = api.merge(ai_analysis::routes().with_state(ai_state.clone()));
 
         let system_state = system::SystemState::new(database.clone(), state.started_at)
             .with_auth(state.auth.clone());
@@ -671,7 +600,6 @@ fn router(state: AppState, frontend: Option<PathBuf>) -> Router {
         system::spawn_alert_task(system_state.clone());
         api = api.merge(system::routes().with_state(system_state));
         api = api.merge(settings_api::routes().with_state(database.clone()));
-        api = api.merge(loss_signature_api::routes().with_state(database.clone()));
         api = api.merge(exit_model::api::routes().with_state(database.clone()));
         // 限流挂在 api 内层：外层 require_token 先跑，静态前端不经过这里。
         api = api.layer(axum::middleware::from_fn_with_state(

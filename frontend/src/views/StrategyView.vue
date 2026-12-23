@@ -25,7 +25,7 @@ import SettingsAudit from './settings/SettingsAudit.vue'
 import { BASE_META, GROUP_META, PLAIN_HINTS } from './settings/meta'
 import SettingsSection from './settings/SettingsSection.vue'
 import { SETTING_CATEGORIES, SETTINGS_GROUPS, SETTINGS_SECTIONS, visibleSettingKeys } from './settingsCatalog'
-import type { FieldMeta, ModelOption, Widget } from './settings/types'
+import type { FieldMeta, Widget } from './settings/types'
 import { normalizeNumericPayload } from '../utils/paramSets'
 
 
@@ -57,10 +57,6 @@ const SKIP: Record<string, string[]> = {
   // 运行开关三项已由页面顶部环境切换、引擎启停和「交易模式」卡片接管，
   // 不再出现在参数表的搜索、计数与表单中。
   engine: ['enabled', 'mode', 'isolated'],
-  // 单供应商模式不再提供备用供应商列表与供应商排序；月度费用预算已下线。
-  ai: ['fallback_provider_ids', 'provider_order_mode', 'model_id', 'monthly_budget_usd'],
-  // 历史字段：模型选择入口已移除，旧库残留值不回写。
-  evolution: ['model_id'],
   // 只读安全状态，不允许在表单里改。
   security: ['password_is_default'],
 }
@@ -98,54 +94,6 @@ const credSaving = ref<'' | 'demo' | 'live'>('')
 const pwd = reactive({ old_password: '', new_password: '' })
 
 const engineBusy = ref(false)
-
-// ---------------------------------------------------- 主模型选择
-/**
- * 主模型（AI 复核当前模型）仍在参数配置原位，只把「数字 ID 输入」升级成
- * 已添加模型下拉；模型接入与探测统一复用 AI 治理页的模型区块。
- */
-const modelOptions = ref<ModelOption[]>([])
-const selectedModelId = computed(() => {
-  const explicit = Number(draft.value.model_id || 0)
-  if (explicit) return explicit
-  const providerId = Number(draft.value.provider_id || 0)
-  if (!providerId) return 0
-  // 后端在 model_id=0 时使用该供应商的第一个模型，这里按同一口径回显。
-  return modelOptions.value.find((model) => model.providerId === providerId)?.id || 0
-})
-
-async function loadModels() {
-  try {
-    const res: any = await http.get('/ai/providers')
-    const list: ModelOption[] = []
-    for (const provider of res.items || []) {
-      for (const model of provider.models || []) {
-        list.push({
-          id: Number(model.id),
-          model: model.model,
-          providerId: Number(provider.id),
-          providerName: provider.name,
-          protocol: provider.protocol,
-          baseUrl: provider.base_url,
-          enabled: Boolean(provider.enabled),
-        })
-      }
-    }
-    modelOptions.value = list
-  } catch {
-    modelOptions.value = []
-  }
-}
-
-function selectPrimaryModel(model: ModelOption) {
-  if (!model?.id) {
-    draft.value.provider_id = 0
-    draft.value.model_id = 0
-    return
-  }
-  draft.value.provider_id = model.providerId
-  draft.value.model_id = model.id
-}
 
 const currentGroup = computed(() => groups.find((g) => g.id === current.value))
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(baseline.value))
@@ -347,9 +295,7 @@ const currentSections = computed(() => {
   for (const [key, value] of Object.entries(draft.value || {})) {
     if (!allowed.has(key)) continue
     if (keep && !keep.has(key)) {
-      // 主模型换同一供应商下的另一个模型时只有 model_id 变化，仍需保留当前模型行。
-      const keepPrimaryModel = current.value === 'ai' && key === 'provider_id' && keep.has('model_id')
-      if (!keepPrimaryModel) continue
+      continue
     }
     rows.set(key, rowOf(current.value, key, value))
   }
@@ -426,7 +372,6 @@ function loadGroup(id: string) {
 
   if (id === 'engine') loadTradeMode()
   if (id === 'risk') loadUnprotected()
-  if (id === 'ai' && !modelOptions.value.length) void loadModels()
   loadAudit()
 }
 
@@ -447,14 +392,6 @@ async function save() {
     if (current.value === 'engine') {
       delete payload.mode
       delete payload.enabled
-    }
-    // 历史字段 model_id 不再有选择入口，参数页不回写，避免覆盖旧值。
-    if (current.value === 'evolution') {
-      delete payload.model_id
-    }
-    // 月度费用预算已下线；老库字段不随表单回写。
-    if (current.value === 'ai') {
-      delete payload.monthly_budget_usd
     }
     const normalized = normalizeNumericPayload(
       current.value,
@@ -747,7 +684,7 @@ watch(current, (id) => {
 onMounted(async () => {
   window.addEventListener('keydown', onHotkey)
   if (!Object.keys(app.settings).length) await app.loadSettings()
-  await Promise.all([app.loadStatus(), paramCatalog.load(), loadModels()])
+  await Promise.all([app.loadStatus(), paramCatalog.load()])
   const wanted = String(route.query.group || '')
   const group = groups.some((g) => g.id === wanted) ? wanted : 'engine'
   loadGroup(group)
@@ -908,12 +845,6 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="current === 'ai'" class="note">
-          这里是 <b>AI 复核主模型</b> 与复核参数，主模型字段保持在「复核开关与主模型」原位；
-          模型的新增、探测与编辑统一在
-          <router-link to="/admin/ai/models">AI 相关 → AI 供应商</router-link>。
-        </div>
-
         <!-- 引擎: 交易模式（双向持仓 + 逐仓） -->
         <div v-if="current === 'engine'" class="panel">
           <div class="panel-body">
@@ -976,10 +907,7 @@ onUnmounted(() => {
           :focus-key="focusKey"
           :group-id="current"
           :defaults="app.defaults[current] || {}"
-          :models="modelOptions"
-          :selected-model-id="selectedModelId"
           @update="(key, value) => draft[key] = value"
-          @select-model="selectPrimaryModel"
         />
 
         <div v-if="auditRows.length" class="panel">
@@ -1018,7 +946,7 @@ onUnmounted(() => {
       <div class="stack" style="gap: 12px">
         <div class="note warn">
           将把「{{ resetTarget.label }}」分组全部参数恢复为出厂默认值并立即热生效；当前未保存的修改会丢失。
-          <template v-if="['risk', 'engine', 'strategy', 'ai', 'rl_exec'].includes(resetTarget.id)">
+          <template v-if="['risk', 'engine', 'strategy', 'rl_exec'].includes(resetTarget.id)">
             该分组直接控制实盘风控、仓位或执行链路，恢复后可能改变实际下单行为，请确认当前环境与持仓。
           </template>
         </div>

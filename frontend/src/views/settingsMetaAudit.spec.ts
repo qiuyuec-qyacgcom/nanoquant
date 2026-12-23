@@ -28,9 +28,5 @@ describe('参数配置字段说明', () => {
     expect(BASE_META.alert_quiet_hours?.widget).toBe('time-range')
   })
 
-  it('主模型字段保留在参数配置并改为模型下拉', () => {
-    const ai = SETTINGS_SECTIONS.ai.flatMap((section) => section.fields)
-    expect(ai).toContain('provider_id')
-    expect(GROUP_META.ai.provider_id?.widget).toBe('model')
-  })
+
 })

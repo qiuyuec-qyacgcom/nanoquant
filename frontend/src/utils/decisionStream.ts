@@ -7,8 +7,6 @@ export interface StreamSignal {
   direction: string
   score: number
   features?: Record<string, any> | null
-  ai_action?: string
-  ai_reason?: string
   decision: string
   reject_reason?: string
   repeats?: number
@@ -53,20 +51,6 @@ export function decisionLabel(decision: string | null | undefined): { text: stri
   return DECISION_LABELS[decision] || { text: decision, cls: 'tag-dim' }
 }
 
-const AI_ACTION_LABELS: Record<string, string> = {
-  open_long: 'AI 同意做多',
-  open_short: 'AI 同意做空',
-  hold: 'AI 观望',
-  reject: 'AI 否决',
-  none: '未进入 AI',
-  '': '未进入 AI',
-}
-
-export function aiActionLabel(action: string | null | undefined): string {
-  if (!action) return '未进入 AI'
-  return AI_ACTION_LABELS[action] || action
-}
-
 export function isNoiseSignal(row: Pick<StreamSignal, 'decision' | 'score' | 'reject_reason'>): boolean {
   return (
     row.decision === 'flat' &&
@@ -75,9 +59,8 @@ export function isNoiseSignal(row: Pick<StreamSignal, 'decision' | 'score' | 're
   )
 }
 
-export function signalReason(row: Pick<StreamSignal, 'decision' | 'reject_reason' | 'ai_reason'>): string {
+export function signalReason(row: Pick<StreamSignal, 'decision' | 'reject_reason'>): string {
   if (row.reject_reason) return row.reject_reason
-  if (row.ai_reason) return row.ai_reason
   if (row.decision === 'opened') return '通过全部闸门并已开仓'
   if (row.decision === 'flat') return '无入场信号'
   return '—'

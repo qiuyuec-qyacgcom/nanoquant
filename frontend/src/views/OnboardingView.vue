@@ -47,7 +47,6 @@ const CHAIN = [
   { key: 'signal', label: '信号', desc: '多策略竞争与模型评分' },
   { key: 'gates', label: '风控闸门', desc: '持仓数/回撤/冷却' },
   { key: 'size', label: '仓位计算', desc: '风险预算→数量' },
-  { key: 'ai', label: 'AI 复核', desc: '否决/降仓' },
   { key: 'order', label: '下单', desc: '市价 + 保护单' },
   { key: 'manage', label: '持仓管理', desc: '止损/移动/超时' },
 ]
@@ -59,7 +58,6 @@ const chainState = computed(() => {
     let state: 'ok' | 'warn' | 'fail' = 'ok'
     if (i === 0 && blockedKeys.has('channel')) state = 'fail'
     if (node.key === 'gates' && blockedKeys.has('funds')) state = 'fail'
-    if (node.key === 'ai' && warnKeys.has('ai')) state = 'warn'
     if ((node.key === 'signal' || node.key === 'size') && blockedKeys.has('symbols')) state = 'fail'
     if (node.key === 'order' && (blockedKeys.has('engine') || blockedKeys.has('channel'))) state = 'fail'
     return { ...node, state }
@@ -109,9 +107,9 @@ onMounted(load)
               {{ data.mode === 'live' ? 'LIVE 实盘' : 'DEMO 模拟盘' }}
             </span>
           </div>
-          <div class="brand-sub" style="margin-top: 6px">PRE-TRADE CHECKS · 7 STAGES</div>
+          <div class="brand-sub" style="margin-top: 6px">PRE-TRADE CHECKS · 6 STAGES</div>
           <div class="muted" style="font-size: 11.5px; margin-top: 7px; line-height: 1.7">
-            引擎每一轮会依次通过「交易通道 → 信号 → 风控闸门 → 仓位计算 → AI 复核 → 下单 → 持仓管理」七道关；
+            引擎每一轮会依次通过「交易通道 → 信号 → 风控闸门 → 仓位计算 → 下单 → 持仓管理」六道关；
             任何一道不通过都不会开仓，原因会写入「信号审计」。
           </div>
         </div>

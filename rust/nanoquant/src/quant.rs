@@ -4,8 +4,8 @@
 //! 输出候选开仓信号与落库所需的特征文本。这样实盘、回测与单测可以共用
 //! 同一套规则，不会因为取数路径不同而算出两种结论。
 //!
-//! 半 AI 边界：内核只产出「量化结论」，不判断 AI 是否同意；
-//! AI 复核与最终下单由 runtime 在上层处理。
+//! 内核只产出「量化结论」；
+//! 最终下单由 runtime 在上层处理。
 
 use nanoquant_model_sdk::{Action, Signal};
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ pub(crate) fn decision_id_of(mode: &str, symbol: &str, close_time: i64, side: &s
     format!("{mode}:{symbol}:{close_time}:{side}")
 }
 
-/// 半 AI 模式下由本地规则决定杠杆：基准杠杆按评分相对中性值 0.5 做加减，
+/// 由本地规则决定杠杆：基准杠杆按评分相对中性值 0.5 做加减，
 /// 最后夹到全局上下限并取整。杠杆只跟随信号强度，不再跟随波动目标。
 pub(crate) fn local_leverage(
     score: f64,

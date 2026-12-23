@@ -738,7 +738,7 @@ pub(crate) fn veto_reason(
     ))
 }
 
-/// 给 AI 复核/分析注入最近资讯。
+/// 读取最近资讯。
 pub(crate) fn digest_rows(db: &Db, symbol: Option<&str>, limit: i64) -> Vec<Value> {
     let Ok(conn) = db.read() else {
         return Vec::new();

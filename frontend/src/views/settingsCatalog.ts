@@ -27,13 +27,10 @@ export const SETTING_CATEGORIES: readonly SettingCategoryDef[] = [
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', category: 'trade', label: '交易节奏与执行', hint: '扫描节奏、交易时段、最大持仓与下单方式' },
   { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
-  { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
   { id: 'risk', category: 'trade', label: '仓位与风控', hint: '保证金、杠杆、止损、熔断与执行成本' },
   { id: 'rl_exec', category: 'trade', label: '执行优化', hint: '只决定下单时机、限价偏移与拆单，不改方向/杠杆/止损止盈；默认关闭' },
   { id: 'news', category: 'trade', label: '资讯与开仓否决', hint: '1ms.news 实时资讯、情绪与负面否决' },
   { id: 'data', category: 'system', label: '交易所接入', hint: '网络、代理与 API 凭证' },
-  { id: 'evolution', category: 'system', label: '自进化', hint: '平仓复盘执行记录' },
-  { id: 'loss_signature', category: 'system', label: '败率归因', hint: '平仓后 AI 特征归因观察；开仓门禁在「信号与开仓闸门」' },
   { id: 'system', category: 'system', label: '通知与系统', hint: '告警、日志与数据保留' },
   { id: 'public', category: 'system', label: '公开站点', hint: '公开前台展示开关与文案' },
   { id: 'backup', category: 'system', label: '备份', hint: '保留与加密' },
@@ -50,7 +47,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   strategy: [
     {
       title: '信号周期与指标',
-      hint: 'AI 特征快照与信号计算共用这些周期；EMA 快线必须短于慢线',
+      hint: '信号计算共用这些周期；EMA 快线必须短于慢线',
       fields: ['timeframe', 'ema_fast', 'ema_slow', 'rsi_period', 'atr_period', 'valid_bars'],
     },
     {
@@ -62,11 +59,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       title: '开仓保护',
       hint: '震荡市区间位置保护参数；命中后拒单',
       fields: ['range_entry_edge'],
-    },
-    {
-      title: '败率特征门禁',
-      hint: '硬门禁以「败率特征库」为准；本区只作为本地覆盖层，允许放宽阈值或停用单条，不能新增条目',
-      fields: ['loss_signature'],
     },
     {
       title: '出场与保护',
@@ -83,15 +75,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       hint: '统一信号层由 NQ-Godkiller 按策略 JSON 与神经权重输出方向、评分、交易计划与推理轨迹，作为候选与审计输入；模型资产位于 rust/models/nq-godkiller/1.0.0（安装后 data/models/nq-godkiller/1.0.0），运行状态见「总览 → 系统诊断」。',
       fields: [],
     },
-  ],
-  ai: [
-    { title: '复核开关与主模型', fields: ['enabled', 'provider_id'] },
-    { title: '复核行为', hint: 'gate=结论生效；shadow=只记录不执行；off=不调用 AI。AI 不可用/超时在 gate 下按 fail-closed 不开仓', fields: ['review_mode', 'use_invalidation_price', 'use_entry_price', 'review_budget_sec'] },
-    { title: '复核缓存与并发', hint: '结论按标的+方向+评分桶缓存；复核按并发上限并行执行', fields: ['review_cache_ttl_sec', 'review_concurrency'] },
-    { title: '供应商熔断', hint: '单个供应商连续失败达到阈值后暂停调用，避免反复打 503/超时', fields: ['circuit_breaker_failures', 'circuit_breaker_sec'] },
-    { title: '调用限制', fields: ['max_calls_per_hour', 'timeout_sec', 'temperature'] },
-    { title: '上下文注入', fields: ['inject_news'] },
-    { title: '提示词档位', hint: '完整=14 根 K 线；瘦身=8 根，仅压缩注入上下文，不改 prompt 文本与输出上限', fields: ['prompt_profile'] },
   ],
   rl_exec: [
     {
@@ -146,10 +129,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   ],
   news: [
     { title: '资讯接入', fields: ['enabled', 'base_url', 'request_timeout_sec', 'poll_interval_sec', 'hours', 'limit', 'keep_days', 'realtime_enabled'] },
-    { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「AI 相关 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
-  ],
-  evolution: [
-    { title: '开关与复盘', hint: '平仓后自动复盘写入 trades.reviewed/review_note', fields: ['enabled', 'review_on_close'] },
+    { title: '开仓否决', hint: '1ms.news 利空且命中交易对时否决同向开多；API Key 在「研究 → 资讯情绪」页配置', fields: ['veto_enabled', 'veto_window_min', 'veto_min_importance', 'veto_max_items'] },
   ],
   system: [
     { title: '运行与日志', fields: ['log_level'] },
@@ -168,9 +148,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   public: [
     { title: '站点信息', fields: ['site_enabled', 'site_title', 'site_tagline', 'hero_note'] },
     { title: '展示项', fields: ['show_engine_status', 'show_performance'] },
-  ],
-  loss_signature: [
-    { title: '平仓后归因', hint: '只对亏损平仓触发；AI 只提取特征，命中判定由引擎完成；失败不阻断复盘', fields: ['observe_enabled', 'observe_daily_budget', 'observe_min_evidence_n', 'observe_cooldown_hours'] },
   ],
   backup: [{ title: '备份策略', fields: ['retention', 'encrypt', 'auto_daily', 'include_logs'] }],
   security: [{ title: '登录与会话', fields: ['username', 'require_login', 'session_ttl_hours', 'login_fail_limit', 'login_fail_window_sec'] }],

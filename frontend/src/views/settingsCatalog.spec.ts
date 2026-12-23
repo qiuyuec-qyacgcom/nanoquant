@@ -12,26 +12,22 @@ describe('参数配置目录', () => {
     expect(groupIds).toEqual([
       'engine',
       'strategy',
-      'ai',
       'risk',
       'rl_exec',
       'news',
       'data',
-      'evolution',
-      'loss_signature',
       'system',
       'public',
       'backup',
       'security',
     ])
-    expect(groupIds).toContain('evolution')
     expect(groupIds).not.toContain('journal')
     expect(groupIds).toContain('public')
   })
 
   it('交易与开仓参数归入同一分类并排在前面', () => {
     const trade = SETTINGS_GROUPS.filter((group) => group.category === 'trade').map((group) => group.id)
-    expect(trade).toEqual(['engine', 'strategy', 'ai', 'risk', 'rl_exec', 'news'])
+    expect(trade).toEqual(['engine', 'strategy', 'risk', 'rl_exec', 'news'])
     expect(SETTINGS_GROUPS[0].category).toBe('trade')
   })
 
@@ -201,45 +197,10 @@ describe('参数配置目录', () => {
     }
   })
 
-  it('止盈 ATR 倍数与败率特征门禁出现在策略页', () => {
+  it('止盈 ATR 倍数出现在策略页', () => {
     const filter = SETTINGS_SECTIONS.strategy.find((s) => s.title === '行情准入闸门')
     expect(filter?.fields).not.toContain('min_entry_rr')
     expect(explicitKeys('strategy').has('take_profit_atr_mult')).toBe(true)
-    expect(explicitKeys('strategy').has('loss_signature')).toBe(true)
-  })
-
-  it('AI 复核分组覆盖复核与缓存开关', () => {
-    const keys = [...explicitKeys('ai')]
-    for (const key of [
-      'enabled',
-      'provider_id',
-
-      'review_budget_sec',
-      'review_cache_ttl_sec',
-      'review_concurrency',
-
-      'circuit_breaker_failures',
-      'circuit_breaker_sec',
-      'prompt_profile',
-    ]) {
-      expect(keys, key).toContain(key)
-    }
-    expect(keys).not.toContain('fail_open_scale')
-    expect(keys).not.toContain('high_score_threshold')
-    expect(keys).not.toContain('low_score_threshold')
-    expect(keys).not.toContain('allow_param_tuning')
-  })
-
-  it('AI 决策配置不再展示决策模式和多席位议会', () => {
-    const keys = [...explicitKeys('ai')]
-    expect(keys).not.toContain('mode')
-    expect(keys).not.toContain('personas')
-    expect(keys).toContain('provider_id')
-  })
-
-  it('AI 复核不再展示月度费用预算', () => {
-    const keys = [...explicitKeys('ai')]
-    expect(keys).not.toContain('monthly_budget_usd')
   })
 
   it('所有显式参数都有显示标签', () => {

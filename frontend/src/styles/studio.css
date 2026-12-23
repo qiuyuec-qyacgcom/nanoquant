@@ -123,7 +123,6 @@
 .shell .tag-long { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .shell .tag-short { color: var(--down); border-color: var(--down); background: var(--down-soft); }
 .shell .tag-warn { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
-.shell .tag-ai { color: var(--accent-2); border-color: var(--line); }
 .shell .tag-dim { color: var(--muted); }
 .shell .tag-blue { color: var(--accent-2); border-color: var(--line); }
 

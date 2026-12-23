@@ -1662,6 +1662,24 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
     Some(crate::funding::interval_ms(Some(prev), last.ts))
 }
 
+/// 解析 `/fapi/v1/depth` 的原始档位，供本地大单墙检测使用。
+fn parse_depth_levels(value: &Value) -> Option<(Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let levels = |rows: &Value| -> Option<Vec<(f64, f64)>> {
+        let rows = rows.as_array()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some((price, qty)) = depth_level(row) else {
+                continue;
+            };
+            if price > 0.0 && qty > 0.0 && price.is_finite() && qty.is_finite() {
+                out.push((price, qty));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    };
+    Some((levels(value.get("bids")?)?, levels(value.get("asks")?)?))
+}
+
 fn depth_level(row: &Value) -> Option<(f64, f64)> {
     let price = level_number(row.get(0)?)?;
     let qty = level_number(row.get(1)?)?;

@@ -10,7 +10,6 @@ const chain = [
   { step: '信号', desc: 'NQ-Godkiller 信号模型按策略 JSON 对全池标的逐轮评估并加权投票，输出方向、评分与交易计划作为候选和审计输入。' },
   { step: '风控闸门', desc: '权益、日内亏损、回撤、连亏、持仓数、冷却、交易时段逐项校验。' },
   { step: '仓位', desc: '风险预算反推名义额，再被保证金上限截断并按步进取整。' },
-  { step: 'AI 复核', desc: 'AI 复核只决定同意/否决/降仓，方向、杠杆与保证金由本地量化规则决定；震荡市可用 ATR 倍数调整止损止盈并下调杠杆。' },
   { step: '下单与持仓', desc: '市价开仓 + 止损止盈保护单，之后由循环持续管理至平仓。' },
 ]
 
@@ -29,7 +28,7 @@ onMounted(async () => {
       <div class="panel-body" style="padding: 26px">
         <h1 style="font-size: 22px; margin: 0 0 10px">关于 {{ cfg?.site_title || 'NanoQuant' }}</h1>
         <p class="muted" style="font-size: 12.5px; line-height: 1.9; max-width: 760px; margin: 0">
-          面向极小资金（最低 1 USDT）的币安 U 本位永续合约量化系统。将量化信号、风控闸门、AI 复核与自进化复盘
+          面向极小资金（最低 1 USDT）的币安 U 本位永续合约量化系统。将量化信号、风控闸门与执行纪律
           串成一条可解释、可审计的执行链；默认模拟盘模式，所有参数热更新，支持选择性备份与还原。
         </p>
         <div class="row" style="gap: 8px; margin-top: 16px; flex-wrap: wrap">
@@ -62,7 +61,7 @@ onMounted(async () => {
       <div class="panel-hd"><span class="panel-title">风险声明</span></div>
       <div class="panel-body" style="font-size: 12px; line-height: 1.95">
         <p style="margin: 0 0 10px">
-          合约交易具有高杠杆特性，价格小幅波动即可造成本金全部损失。本站展示的行情、信号、AI 建议与历史复盘
+          合约交易具有高杠杆特性，价格小幅波动即可造成本金全部损失。本站展示的行情、信号与历史复盘
           均不构成投资建议，也不承诺任何收益。
         </p>
         <p style="margin: 0 0 10px">

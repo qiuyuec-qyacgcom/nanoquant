@@ -31,17 +31,14 @@ const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_LISTED_FILES: usize = 200;
 
-const DEFAULT_TABLES: [&str; 21] = BACKUP_TABLES;
-const BACKUP_TABLES: [&str; 21] = [
+const DEFAULT_TABLES: [&str; 14] = BACKUP_TABLES;
+const BACKUP_TABLES: [&str; 14] = [
     "app_settings",
-    "ai_providers",
-    "ai_models",
     "trading_symbols",
     "signals",
     "orders",
     "positions",
     "trades",
-    "evolution_runs",
     "news_events",
     "news_messages",
     "equity_points",
@@ -50,10 +47,6 @@ const BACKUP_TABLES: [&str; 21] = [
     "backup_jobs",
     "model_versions",
     "model_active",
-    "loss_signatures",
-    "loss_signature_hits",
-    "loss_signature_observations",
-    "loss_signature_candidates",
 ];
 
 /// 从未执行过返回 0；否则是上次执行时间加一天。
@@ -1814,7 +1807,6 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
-             CREATE TABLE ai_providers(id INTEGER);
              CREATE TABLE trading_symbols(symbol TEXT);
 
              CREATE TABLE trades(id INTEGER);

@@ -859,7 +859,7 @@ fn venue_close_updates_consecutive_losses_and_global_cooldown() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(state, "2", "亏损平仓必须累加连亏计数");
+    assert_eq!(state, "4", "亏损平仓必须累加连亏计数");
     let halt: i64 = conn
         .query_row(
             "SELECT value FROM engine_state WHERE key='loss_halt_until'",

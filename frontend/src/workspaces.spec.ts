@@ -7,7 +7,7 @@ describe('workspaces', () => {
       'overview',
       'trading',
       'research',
-      'ai',
+      'models',
       'settings',
     ])
     const paths = WORKSPACES.flatMap((workspace) => workspace.tabs.map((tab) => tab.path))
@@ -23,8 +23,8 @@ describe('workspaces', () => {
   })
 
   it('按路径定位工作区，工作区根路径也算命中', () => {
-    expect(workspaceByPath('/admin/ai/models')?.id).toBe('ai')
-    expect(workspaceByPath('/admin/ai')?.id).toBe('ai')
+    expect(workspaceByPath('/admin/models/exit-model')?.id).toBe('models')
+    expect(workspaceByPath('/admin/models')?.id).toBe('models')
     expect(workspaceByPath('/admin/trading/signals')?.id).toBe('trading')
     expect(workspaceByPath('/admin/settings/params')?.id).toBe('settings')
     expect(workspaceByPath('/admin')).toBeUndefined()
@@ -33,7 +33,7 @@ describe('workspaces', () => {
 
   it('默认落点取第一个页签', () => {
     expect(workspaceHome(workspaceById('overview')!)).toBe('/admin/overview/dashboard')
-    expect(workspaceHome(workspaceById('ai')!)).toBe('/admin/ai/models')
+    expect(workspaceHome(workspaceById('models')!)).toBe('/admin/models/exit-model')
     expect(workspaceHome(workspaceById('settings')!)).toBe('/admin/settings/params')
   })
 })

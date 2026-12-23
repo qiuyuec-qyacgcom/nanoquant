@@ -167,11 +167,6 @@ useSilentRefresh(() => load(true), 15_000)
         <div class="kpi-foot">min_confidence · 覆盖率 ≥ {{ fmt(Number(thresholds.min_analysis_coverage ?? 0), 2) }}</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">AI 否决惩罚阈值</div>
-        <div class="kpi-value">{{ fmt(Number(thresholds.ai_veto_penalty_min_confidence ?? 0), 2) }}</div>
-        <div class="kpi-foot">低置信否决只留痕，不调整权重</div>
-      </div>
-      <div class="kpi">
         <div class="kpi-label">神经覆盖</div>
         <div class="kpi-value" :class="neural.available ? 'up' : 'down'">
           {{ neural.available ? `${neural.feature_count ?? 0} 维` : '不可用' }}

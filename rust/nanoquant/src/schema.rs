@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use rusqlite::{params, Connection};
 use serde::Deserialize;
+#[cfg(test)]
 use serde_json::Value;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -147,11 +148,7 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
         ensure_signal_model(conn)?;
         ensure_exit_model(conn)?;
         ensure_position_entry_fee(conn)?;
-        ensure_ai_metadata(conn)?;
-        ensure_ai_provider_models(conn)?;
-        ensure_ai_single_provider(conn)?;
         ensure_position_context(conn)?;
-        crate::loss_signature::ensure_tables(conn)?;
         crate::news::ensure_clean_data(conn)?;
 
         drop_legacy_default_leverage(conn)?;
@@ -165,70 +162,6 @@ pub fn migrate(conn: &Connection) -> Result<MigrationReport, String> {
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
     outcome?;
     Ok(report)
-}
-
-/// 供应商下的模型快照：模型参数从供应商表迁出，支持一家供应商挂多个模型。
-pub(crate) fn ensure_ai_provider_models(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ai_models(\
-         id INTEGER PRIMARY KEY, provider_id INTEGER NOT NULL, model VARCHAR(128) NOT NULL, \
-         temperature FLOAT NOT NULL DEFAULT 0.2, max_tokens INTEGER NOT NULL DEFAULT 3000, \
-         reasoning_effort VARCHAR(16) NOT NULL DEFAULT 'auto', timeout_sec INTEGER NOT NULL DEFAULT 45, \
-         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
-         UNIQUE(provider_id, model)); \
-         CREATE INDEX IF NOT EXISTS ix_ai_models_provider ON ai_models(provider_id);",
-    )
-    .map_err(|e| format!("建表 ai_models 失败: {e}"))?;
-    // 旧库每个供应商只有一个 model；启动时迁入 ai_models，保持原参数。
-    conn.execute(
-        "INSERT OR IGNORE INTO ai_models(provider_id, model, temperature, max_tokens, \
-         reasoning_effort, timeout_sec, created_at, updated_at) \
-         SELECT id, model, temperature, max_tokens, reasoning_effort, timeout_sec, created_at, updated_at \
-         FROM ai_providers WHERE TRIM(model) <> ''",
-        [],
-    )
-    .map_err(|e| format!("迁移旧供应商模型失败: {e}"))?;
-    Ok(())
-}
-
-/// AI 供应商单活迁移：旧库可能同时启用多家供应商，统一只保留一家。
-/// 优先保留 `ai.provider_id` 指向且仍启用的供应商，否则取优先级最高的一家。
-pub(crate) fn ensure_ai_single_provider(conn: &Connection) -> Result<(), String> {
-    let raw: Option<String> = conn
-        .query_row("SELECT value FROM app_settings WHERE key='ai'", [], |row| {
-            row.get(0)
-        })
-        .ok();
-    let configured = raw
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|value| value.get("provider_id").and_then(Value::as_i64))
-        .unwrap_or(0);
-    let selected: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM ai_providers WHERE enabled<>0 \
-             ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END, priority ASC, id ASC LIMIT 1",
-            [configured],
-            |row| row.get(0),
-        )
-        .ok();
-    let Some(selected) = selected else {
-        return Ok(());
-    };
-    conn.execute(
-        "UPDATE ai_providers SET enabled=CASE WHEN id=?1 THEN 1 ELSE 0 END",
-        [selected],
-    )
-    .map_err(|error| format!("规范化 AI 供应商单活失败: {error}"))?;
-    if configured != selected {
-        conn.execute(
-            "UPDATE app_settings SET value=json_set(value,'$.provider_id',?1) \
-             WHERE key='ai' AND json_valid(value)",
-            [selected],
-        )
-        .map_err(|error| format!("同步当前 AI 供应商失败: {error}"))?;
-    }
-    Ok(())
 }
 
 pub(crate) fn ensure_parameter_changes(conn: &Connection) -> Result<(), String> {
@@ -339,32 +272,6 @@ fn ensure_position_entry_fee(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 开仓 AI 复核结论独立成列：交易表要能直接按 reviewed/action/scale
-/// 归因，不能再从退出原因或 features JSON 里猜。`trades.reviewed` 仍是复盘状态，
-/// 与 AI 是否复核无关，所以新列叫 `ai_reviewed`。
-fn ensure_ai_metadata(conn: &Connection) -> Result<(), String> {
-    const COLUMNS: &[(&str, &str)] = &[
-        ("ai_action", "TEXT NOT NULL DEFAULT ''"),
-        ("ai_scale", "REAL NOT NULL DEFAULT 0"),
-        ("ai_reviewed", "BOOLEAN NOT NULL DEFAULT 0"),
-        ("ai_provider", "TEXT NOT NULL DEFAULT ''"),
-        ("ai_model", "TEXT NOT NULL DEFAULT ''"),
-        ("ai_prompt_profile", "TEXT NOT NULL DEFAULT ''"),
-        ("ai_latency_ms", "INTEGER NOT NULL DEFAULT 0"),
-    ];
-    for table in ["positions", "trades"] {
-        for (column, definition) in COLUMNS {
-            if !column_exists(conn, table, column)? {
-                conn.execute_batch(&format!(
-                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-                ))
-                .map_err(|e| format!("补列 {table}.{column} 失败: {e}"))?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// 已整链删除的旧表与孤儿列：旧库升级时直接清理，避免备份/查询引用不存在的表。
 fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
     for table in [
@@ -374,6 +281,14 @@ fn drop_legacy_removed_schema(conn: &Connection) -> Result<(), String> {
         "tuning_records",
         "model_role_active",
         "ai_role_models",
+        "ai_providers",
+        "ai_call_logs",
+        "ai_models",
+        "evolution_runs",
+        "loss_signatures",
+        "loss_signature_hits",
+        "loss_signature_observations",
+        "loss_signature_candidates",
         // 全局策略页已移除；文本策略不再注入 AI 复核。
         "strategy_profiles",
     ] {

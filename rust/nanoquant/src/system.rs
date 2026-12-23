@@ -2455,35 +2455,6 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
         started,
     ));
 
-    let started = std::time::Instant::now();
-    let ai_enabled = conn
-        .query_row("SELECT value FROM app_settings WHERE key='ai'", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|value| value.get("enabled").and_then(Value::as_bool))
-        .unwrap_or(false);
-    let providers: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM ai_providers WHERE enabled=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    checks.push(diag_check(
-        "AI 模型",
-        !ai_enabled || providers > 0,
-        if !ai_enabled {
-            "AI 未启用".to_string()
-        } else if providers == 0 {
-            "未配置 AI 供应商：AI 复核会 fail-closed 跳过开仓（去「AI 接入」页配置）".to_string()
-        } else {
-            format!("启用供应商 {providers} 个")
-        },
-        started,
-    ));
-
     // 神经校准漂移：温度重校准的 CE 改善幅度是校准漂移的前瞻指标。
     let started = std::time::Instant::now();
     let godkiller_state = std::fs::read_to_string(
@@ -2529,39 +2500,6 @@ async fn diagnostics(State(state): State<SystemState>) -> impl IntoResponse {
         )
     };
     checks.push(diag_check("神经校准漂移", calib_ok, calib_detail, started));
-
-    let started = std::time::Instant::now();
-    let health_24h = crate::ai::health_summary(&conn, crate::now() - 86_400);
-    let health_30d = crate::ai::health_summary(&conn, crate::now() - 30 * 86_400);
-    let calls_24h = health_24h["calls"].as_i64().unwrap_or(0);
-    let failures_24h = health_24h["failures"].as_i64().unwrap_or(0);
-    let calls_30d = health_30d["calls"].as_i64().unwrap_or(0);
-    let failures_30d = health_30d["failures"].as_i64().unwrap_or(0);
-    let rate_30d = health_30d["failure_rate_pct"].as_f64().unwrap_or(0.0);
-    let p95_ms = health_30d["latency_ms"]["p95_ms"].as_i64().unwrap_or(0);
-    let max_ms = health_30d["latency_ms"]["max_ms"].as_i64().unwrap_or(0);
-    let failure_problem = (calls_30d >= 20 && rate_30d > 2.0) || failures_24h >= 3;
-    let latency_problem = p95_ms > 20_000;
-    let calls_ok = !ai_enabled || calls_30d == 0 || (!failure_problem && !latency_problem);
-    let calls_detail = if !ai_enabled {
-        "AI 未启用".to_string()
-    } else if calls_30d == 0 {
-        "近 30 天无 AI 调用".to_string()
-    } else {
-        format!(
-            "近 24h 调用 {calls_24h} 次 / 失败 {failures_24h} 次；近 30 天失败 {failures_30d}/{calls_30d}（{rate_30d:.1}%）；P95 {:.1}s / 最大 {:.1}s{}",
-            p95_ms as f64 / 1000.0,
-            max_ms as f64 / 1000.0,
-            if failure_problem {
-                "；失败率偏高，复核失败会按 fail-closed 拒绝开仓"
-            } else if latency_problem {
-                "；复核延迟过高，会同步阻塞开仓链"
-            } else {
-                ""
-            }
-        )
-    };
-    checks.push(diag_check("AI 调用", calls_ok, calls_detail, started));
 
     let started = std::time::Instant::now();
     let storage_ok = std::fs::create_dir_all(&state.archives_dir).is_ok();

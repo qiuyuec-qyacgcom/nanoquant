@@ -39,7 +39,6 @@ const cycleSec = computed(() => Number(overview.value?.engine?.cycle_interval_se
 const capabilities = computed(() => [
   { title: `${timeframe.value} 周期短线执行`, desc: `主周期 ${timeframe.value}，${cycleSec.value} 秒一轮扫描；盘口点差超限直接放弃，不让滑点吃掉本就微薄的利润。` },
   { title: '风控闸门', desc: '权益 / 日内亏损 / 回撤 / 连亏 / 持仓数 / 冷却 / 时段，任一不通过即拒绝，并记录可读原因。' },
-  { title: 'AI 复核，震荡市可调结构', desc: '普通行情只决定同意、否决或降仓；震荡市可给出 ATR 止盈止损并在 1–8 倍内下调杠杆，方向与保证金仍由本地规则决定。' },
   { title: '模拟盘 / 实盘同构', desc: '模拟盘对接币安测试网，实盘对接主网，同一套风控与执行链路，切换环境不改策略。' },
 ])
 

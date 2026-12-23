@@ -72,8 +72,6 @@ export interface FactorSignalRow {
   features?: Record<string, any> | null
   decision?: string
   reject_reason?: string
-  ai_action?: string
-  ai_reason?: string
   repeats?: number
   regime?: string
   strategy_type?: string

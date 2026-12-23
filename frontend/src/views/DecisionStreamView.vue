@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 实时决策流：每轮 NQ-Godkiller 信号 → AI 复核 → 执行链的实时时间线。
+ * 实时决策流：每轮 NQ-Godkiller 信号 → 本地入场校验 → 执行链的实时时间线。
  * 数据源：/engine/signals（信号审计）+ /engine/decisions（订单/持仓/成交）+ /engine/model-status。
  * 只读展示，轮询刷新；暂停刷新不会停止引擎。
  */
@@ -10,7 +10,6 @@ import { useSilentRefresh } from '../composables/silentRefresh'
 import { exitLabel, fmt, px, timeStr, usdt } from '../utils/format'
 import { displayDirection, displayScore } from '../utils/signalDisplay'
 import {
-  aiActionLabel,
   decisionChainFor,
   decisionLabel,
   modelFeatureSummary,
@@ -45,7 +44,7 @@ const modelRuntime = computed(() => {
   return {
     text: status.model_version ? `模型 ${status.model_version}` : '模型可用',
     cls: 'tag-long',
-    detail: `信号 ${status.signal_count ?? 0} · 复核包 ${status.review_packet_count ?? 0} · ${status.elapsed_ms ?? 0}ms`,
+    detail: `信号 ${status.signal_count ?? 0} · ${status.elapsed_ms ?? 0}ms`,
   }
 })
 
@@ -78,10 +77,6 @@ function chainOf(row: StreamSignal): StreamDecision | null {
   return decisionChainFor(row, decisions.value)
 }
 
-function aiActionText(action: string | undefined): string {
-  return aiActionLabel(action)
-}
-
 function modelRows(row: StreamSignal): [string, string][] {
   const summaryValue = modelFeatureSummary(row.features)
   const features = row.features || {}
@@ -96,28 +91,6 @@ function modelRows(row: StreamSignal): [string, string][] {
     ['点差 / 趋势', `${fmt(Number(features.spread_pct || 0), 2)}% / ${fmt(Number(features.trend_consistency || 0), 2)}`],
     ['Regime', [row.regime, row.sub_regime].filter(Boolean).join(' / ')],
     ['信号原因', summaryValue.signalReason || features.signal_reason],
-  ]
-  return rows
-    .filter(([, value]) => value !== '' && value !== null && value !== undefined)
-    .map(([label, value]) => [label, String(value)])
-}
-
-function aiRows(row: StreamSignal): [string, string][] {
-  const features = row.features || {}
-  const latency = features.ai_latency || {}
-  const rows: [string, string | null | undefined][] = [
-    ['AI 结论', aiActionText(row.ai_action)],
-    ['AI 说明', row.ai_reason],
-    ['供应商 / 模型', [features.ai_provider, features.ai_model].filter(Boolean).join(' / ')],
-    ['Prompt', features.ai_prompt_profile],
-    ['延迟', latency.wall_ms ? `${latency.wall_ms}ms（provider ${latency.provider_ms ?? 0} / queue ${latency.queue_ms ?? 0}）` : ''],
-    ['仓位缩放', features.ai_scale != null ? Number(features.ai_scale).toFixed(2) : ''],
-    ['自评 dq', features.ai_dq != null ? Number(features.ai_dq).toFixed(2) : ''],
-    ['自评 rr', features.ai_rr != null ? Number(features.ai_rr).toFixed(2) : ''],
-    ['有效期', features.ai_vb != null ? `${features.ai_vb} 根` : ''],
-    ['失效价', features.ai_ip != null ? px(Number(features.ai_ip)) : ''],
-    ['失效条件', features.ai_inv],
-    ['风险提示', features.ai_risk],
   ]
   return rows
     .filter(([, value]) => value !== '' && value !== null && value !== undefined)
@@ -243,7 +216,7 @@ useSilentRefresh(() => {
       <div class="kpi">
         <div class="kpi-label">被拒</div>
         <div class="kpi-value down">{{ summary?.rejected ?? '—' }}</div>
-        <div class="kpi-foot">风控 / AI / 粗筛拒绝</div>
+        <div class="kpi-foot">风控 / 粗筛拒绝</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">挂单中</div>
@@ -293,7 +266,6 @@ useSilentRefresh(() => {
               <th>标的</th>
               <th>方向</th>
               <th class="num">分数</th>
-              <th>AI 复核</th>
               <th>最终决策</th>
               <th>原因</th>
               <th class="num">重复</th>
@@ -316,19 +288,13 @@ useSilentRefresh(() => {
                 </td>
                 <td class="mono" :class="displayScore(row).cls">{{ displayScore(row).text }}</td>
                 <td>
-                  <span v-if="row.ai_action && row.ai_action !== 'none'" class="tag tag-ai">
-                    {{ aiActionText(row.ai_action) }}
-                  </span>
-                  <span v-else class="muted">—</span>
-                </td>
-                <td>
                   <span class="tag" :class="decisionLabel(row.decision).cls">{{ decisionLabel(row.decision).text }}</span>
                 </td>
                 <td class="reason-cell muted">{{ reasonText(row) }}</td>
                 <td class="mono muted">×{{ row.repeats ?? 1 }}</td>
               </tr>
               <tr v-if="isExpanded(row)" class="detail-row">
-                <td colspan="9">
+                <td colspan="8">
                   <div class="detail-grid">
                     <div class="detail-card">
                       <div class="detail-title">量化 / 模型</div>
@@ -348,13 +314,6 @@ useSilentRefresh(() => {
                             {{ code }} {{ formatFactorScore(score) }}
                           </span>
                         </div>
-                      </div>
-                    </div>
-                    <div class="detail-card">
-                      <div class="detail-title">AI 复核</div>
-                      <div v-if="!aiRows(row).length" class="muted" style="font-size: 11px">未进入 AI 复核</div>
-                      <div v-for="[label, value] in aiRows(row)" :key="label" class="detail-kv">
-                        <span>{{ label }}</span><b>{{ value }}</b>
                       </div>
                     </div>
                     <div class="detail-card">
@@ -380,19 +339,19 @@ useSilentRefresh(() => {
                         </template>
                       </template>
                       <div v-else class="muted" style="font-size: 11px">
-                        {{ row.decision === 'opened' || row.decision === 'pending' ? '执行链尚未生成（等待下单回报/对账）' : '未进入执行链（量化粗筛或 AI 复核拒绝）' }}
+                        {{ row.decision === 'opened' || row.decision === 'pending' ? '执行链尚未生成（等待下单回报/对账）' : '未进入执行链（量化粗筛或本地入场校验拒绝）' }}
                       </div>
                     </div>
                   </div>
-                  <div v-if="row.reject_reason || row.ai_reason" class="detail-reason">
-                    <span class="muted">完整说明：</span>{{ row.reject_reason || row.ai_reason }}
+                  <div v-if="row.reject_reason" class="detail-reason">
+                    <span class="muted">完整说明：</span>{{ row.reject_reason }}
                   </div>
                 </td>
               </tr>
             </template>
             <tr v-if="!signals.length">
-              <td colspan="9" class="empty">
-                暂无决策记录；引擎运行后每轮扫描都会在这里留下信号 → 复核 → 执行链
+              <td colspan="8" class="empty">
+                暂无决策记录；引擎运行后每轮扫描都会在这里留下信号 → 校验 → 执行链
               </td>
             </tr>
           </tbody>

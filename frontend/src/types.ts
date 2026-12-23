@@ -41,7 +41,6 @@ interface Position {
   liquidation_price?: number
   liquidation_estimated?: boolean
 
-  ai_reason?: string
   signal_score?: number
   mode: string
   status: string
@@ -120,7 +119,6 @@ export interface NewsItem {
   tags?: string[]
   asset?: string | null
   category?: string | null
-  ai?: boolean
   original_truncated?: boolean
   event?: { id: number; sources: number; messages: number; title: string } | null
   sentiment_counts?: { up: number; down: number; neutral: number } | null

@@ -128,7 +128,6 @@ fn godkiller_drafts_use_model_direction_and_risk_terms() {
         model_version: "nq-godkiller-1.0.0".into(),
         available: true,
         reason: String::new(),
-        review_packets: std::collections::HashMap::new(),
         elapsed_ms: 0,
         state_bytes: 0,
         neural_scale: 1.0,
