@@ -62,30 +62,6 @@ onBeforeUnmount(() => window.clearInterval(timer))
     <!-- Hero: 定位 + 实时状态终端 -->
     <section class="landing-hero panel">
       <div class="landing-grid">
-        <div class="landing-copy">
-          <div class="row" style="gap: 8px; flex-wrap: wrap">
-            <span class="tag tag-blue">MICRO CAPITAL · BINANCE FUTURES</span>
-            <span class="tag tag-dim">{{ timeframe }} 周期</span>
-          </div>
-          <h1 class="landing-title">
-            先活下来，<br />再谈<span>收益</span>。
-          </h1>
-          <p class="landing-desc">
-            信号 → 风控闸门 → AI 复核 → 币安永续下单 → 自动复盘。
-            每一笔“为什么没开仓”都能在信号审计里找到原因，而不是黑盒调参。
-          </p>
-          <div class="row" style="gap: 8px; flex-wrap: wrap">
-            <router-link to="/insights" class="btn btn-primary">观点与资讯</router-link>
-            <router-link to="/admin/overview/dashboard" class="btn">进入后台</router-link>
-          </div>
-          <div class="landing-stats">
-            <div class="landing-stat"><b>{{ timeframe }}</b><span>主周期</span></div>
-            <div class="landing-stat"><b>{{ poolCount }}</b><span>跟踪标的</span></div>
-            <div class="landing-stat"><b>{{ overview?.engine?.mode === 'live' ? 'LIVE' : 'DEMO' }}</b><span>交易环境</span></div>
-            <div class="landing-stat"><b>{{ perf?.enabled ? perf.trades : '未公开' }}</b><span>闭环交易</span></div>
-          </div>
-        </div>
-
         <aside class="status-card">
           <div class="row" style="gap: 8px">
             <span class="dot" :class="engineOn ? 'on' : 'off'" />
@@ -178,54 +154,19 @@ onBeforeUnmount(() => window.clearInterval(timer))
 }
 .landing-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(0, 320px);
+  justify-content: center;
   gap: 30px;
   padding: 38px 34px 30px;
   align-items: center;
 }
-.landing-title {
-  margin: 16px 0 12px;
-  font-family: var(--sans);
-  font-size: 46px;
-  line-height: 1.02;
-  letter-spacing: -0.055em;
-  font-weight: 600;
-  color: var(--text);
-}
-.landing-title span {
-  color: var(--accent);
-}
-.landing-desc {
-  margin: 0 0 18px;
-  max-width: 610px;
-  font-size: 12.5px;
-  line-height: 1.95;
-  color: var(--muted);
-}
-.landing-stats {
-  display: flex;
-  gap: 26px;
-  margin-top: 22px;
-  flex-wrap: wrap;
-}
-.landing-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.landing-stat b {
-  font-family: var(--mono);
-  font-size: 20px;
-  font-weight: 500;
-  color: var(--text);
-}
-.landing-stat span {
-  font-size: 9.5px;
-  color: var(--muted);
-  font-family: var(--mono);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
+
+
+
+
+
+
+
 .status-card {
   position: relative;
   display: flex;
@@ -320,9 +261,6 @@ onBeforeUnmount(() => window.clearInterval(timer))
   .landing-grid {
     grid-template-columns: minmax(0, 1fr);
     padding: 24px 18px;
-  }
-  .landing-title {
-    font-size: 32px;
   }
   .status-card {
     order: 2;
