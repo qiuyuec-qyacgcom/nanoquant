@@ -210,7 +210,7 @@ pub fn all_ticker_rows() -> Vec<Value> {
 /// 缓存是否覆盖最近一根已收盘 K 线。
 ///
 /// WS 断线重连会漏掉某根 bar 的收盘事件；只按 `updated_ms` 判断新鲜度，
-/// 会把缺少最新 bar 的旧序列当成可用数据，换池扫描与信号审计因此看到不同的量比。
+/// 会把缺少最新 bar 的旧序列当成可用数据，行情快照与信号审计因此看到不同的量比。
 fn cache_covers_latest_closed(last_close_time: i64, now_ms: i64, interval_ms: i64) -> bool {
     let interval_ms = interval_ms.max(1);
     let latest_closed = crate::providers::latest_closed_close_time(now_ms, interval_ms);

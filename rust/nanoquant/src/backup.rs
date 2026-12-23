@@ -1666,17 +1666,15 @@ mod tests {
                 name: "manifest.json".into(),
                 data: serde_json::to_vec(&json!({
                     "version": 1,
-                    "settings_groups": ["symbol_scan", "evil_group"],
+                    "settings_groups": ["strategy", "evil_group"],
                     "tables": [],
                 }))
                 .unwrap(),
             },
             Entry {
-                name: "settings/symbol_scan.json".into(),
+                name: "settings/strategy.json".into(),
                 data: serde_json::to_vec(&json!({
-                    "enabled": true,
-                    "interval_hours": 3,
-                    "max_scan_symbols": 0,
+                    "timeframe": "4h",
                 }))
                 .unwrap(),
             },
@@ -1710,12 +1708,12 @@ mod tests {
         let conn = db.lock();
         let saved: String = conn
             .query_row(
-                "SELECT value FROM app_settings WHERE key='symbol_scan'",
+                "SELECT value FROM app_settings WHERE key='strategy'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(saved.contains("max_scan_symbols"), "合法组应写入");
+        assert!(saved.contains("timeframe"), "合法组应写入");
         let evil: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM app_settings WHERE key='evil_group'",

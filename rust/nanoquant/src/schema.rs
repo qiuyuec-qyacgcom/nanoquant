@@ -242,18 +242,10 @@ pub(crate) fn ensure_parameter_changes(conn: &Connection) -> Result<(), String> 
     .map_err(|e| format!("建表 parameter_changes 失败: {e}"))
 }
 
-/// NQ-Godkiller 数据面：全市场 universe 快照。旧库没有这张表，
-/// 由这里保证幂等创建，避免升级后扫描写快照失败。
+/// NQ-Godkiller 数据面：特征帧、特征快照与模型版本表。
 pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS universe_snapshots(\
-         id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, symbol TEXT NOT NULL, \
-         trading INTEGER NOT NULL, listing_age_days INTEGER, quote_volume_24h REAL, \
-         spread_pct REAL, depth_usd REAL, admitted INTEGER NOT NULL, \
-         reject_reasons TEXT NOT NULL DEFAULT '[]', UNIQUE(as_of, mode, symbol)); \
-         CREATE INDEX IF NOT EXISTS ix_universe_snapshots_symbol_ts ON universe_snapshots(symbol, as_of); \
-         CREATE INDEX IF NOT EXISTS ix_universe_snapshots_ts ON universe_snapshots(as_of); \
-         CREATE TABLE IF NOT EXISTS feature_frames(\
+        "CREATE TABLE IF NOT EXISTS feature_frames(\
          id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, frame_hash TEXT NOT NULL, \
          market TEXT NOT NULL, symbol_count INTEGER NOT NULL, \
          dropped_future_bars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, \
@@ -280,14 +272,6 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
 ",
     )
     .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))?;
-
-    // 旧库的 universe_snapshots 在点差旧口径时期创建（没有 spread_pct 列）：
-    // CREATE TABLE IF NOT EXISTS 不会补列，换池写快照会报 no column named spread_pct。
-    // 补可空列即可：存量行不回填（读路径不用它），新写入显式带值。
-    if !column_exists(conn, "universe_snapshots", "spread_pct")? {
-        conn.execute_batch("ALTER TABLE universe_snapshots ADD COLUMN spread_pct REAL;")
-            .map_err(|e| format!("补列 universe_snapshots.spread_pct 失败: {e}"))?;
-    }
 
     Ok(())
 }

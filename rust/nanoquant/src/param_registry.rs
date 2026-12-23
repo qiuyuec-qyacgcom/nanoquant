@@ -18,7 +18,7 @@ pub(crate) struct ParamMeta {
 pub(crate) const AI_FULL_WRITABLE_GROUPS: &[&str] = &["strategy"];
 
 /// 组级黑名单：即使整组对 AI 不可见也不得写入，避免新组默认变成可写。
-const AI_BLOCKED_GROUPS: &[&str] = &["risk", "symbol_scan", "rl_exec"];
+const AI_BLOCKED_GROUPS: &[&str] = &["risk", "rl_exec"];
 
 /// 运行时开关：即使不可见也不交给 AI，避免它把自己关掉或切环境。
 /// v2 业务门槛同理：盈亏比门槛与信号有效期由人工配置，AI 不得自行放宽。
@@ -120,20 +120,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("rl_exec", "max_wait_ms", 0.0, 10000.0, 500.0),
     ("rl_exec", "alpha", 0.01, 1.0, 0.01),
     ("rl_exec", "gamma", 0.5, 0.99, 0.01),
-    ("symbol_scan", "interval_hours", 1.0, 24.0, 1.0),
-    // 0=全市场；>0 时按成交额截断，仅作为请求保护。
-    ("symbol_scan", "max_scan_symbols", 0.0, 800.0, 10.0),
-    // 自动换池的目标池大小；缺省回落到 data.max_pool_size，且不超过它。
-    ("symbol_scan", "target_pool_size", 1.0, 200.0, 1.0),
-    ("symbol_scan", "min_listing_days", 0.0, 365.0, 1.0),
-    ("symbol_scan", "min_depth_usd", 0.0, 1.0e9, 1000.0),
-    // universe 历史快照保留天数：0=永久；长区间回测依赖该窗口避免幸存者偏差。
-    ("symbol_scan", "universe_retention_days", 0.0, 3650.0, 1.0),
-    // TP 速度回放。
-    ("symbol_scan", "min_resolved_samples", 1.0, 500.0, 1.0),
-    ("symbol_scan", "min_tp_hits", 0.0, 500.0, 1.0),
-    ("symbol_scan", "min_tp_hit_rate", 0.0, 1.0, 0.01),
-    ("symbol_scan", "max_timeout_rate", 0.0, 1.0, 0.01),
     ("ai", "max_calls_per_hour", 1.0, 10000.0, 1.0),
     ("ai", "timeout_sec", 1.0, 300.0, 1.0),
     ("ai", "temperature", 0.0, 2.0, 0.1),
@@ -502,84 +488,6 @@ mod tests {
                 .ai_writable
         );
         assert!(!is_ai_writable("risk", "future_hidden_field"));
-    }
-
-    #[test]
-    fn symbol_scan_group_is_visible_and_ai_blocked() {
-        let value = crate::param_registry::catalog();
-        let group = &value["groups"]["symbol_scan"];
-        assert_eq!(
-            group["meta"]["enabled"]["visible"],
-            serde_json::json!(true),
-            "enabled 应可见"
-        );
-        for key in [
-            "interval_hours",
-            "max_scan_symbols",
-            "min_listing_days",
-            "min_depth_usd",
-            "universe_retention_days",
-            "min_resolved_samples",
-            "min_tp_hits",
-            "min_tp_hit_rate",
-            "max_timeout_rate",
-        ] {
-            assert_eq!(
-                group["meta"][key]["visible"],
-                serde_json::json!(true),
-                "{key} 应可见"
-            );
-        }
-        assert_eq!(group["writable"], serde_json::json!([]));
-        assert_eq!(
-            find("symbol_scan", "interval_hours").unwrap().min,
-            Some(1.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "interval_hours").unwrap().max,
-            Some(24.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "max_scan_symbols").unwrap().min,
-            Some(0.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "max_scan_symbols").unwrap().max,
-            Some(800.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "min_listing_days").unwrap().min,
-            Some(0.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "min_listing_days").unwrap().max,
-            Some(365.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "min_listing_days").unwrap().step,
-            Some(1.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "interval_hours").unwrap().step,
-            Some(1.0)
-        );
-        assert_eq!(
-            find("symbol_scan", "max_scan_symbols").unwrap().step,
-            Some(10.0)
-        );
-        let defaults = defaults();
-        assert_eq!(defaults["symbol_scan"]["enabled"], json!(true));
-        assert_eq!(defaults["symbol_scan"]["interval_hours"], json!(3));
-        assert_eq!(defaults["symbol_scan"]["max_scan_symbols"], json!(0));
-        assert_eq!(defaults["symbol_scan"]["min_listing_days"], json!(30));
-        assert_eq!(defaults["symbol_scan"]["min_depth_usd"], json!(50000));
-        assert_eq!(defaults["symbol_scan"]["min_resolved_samples"], json!(20));
-        assert_eq!(
-            defaults["symbol_scan"]["universe_retention_days"],
-            json!(365)
-        );
-        assert!(!is_ai_writable("symbol_scan", "enabled"));
-        assert!(!is_ai_writable("symbol_scan", "future_hidden_field"));
     }
 
     #[test]

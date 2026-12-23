@@ -26,7 +26,6 @@ export const SETTING_CATEGORIES: readonly SettingCategoryDef[] = [
 
 export const SETTINGS_GROUPS: readonly SettingGroup[] = [
   { id: 'engine', category: 'trade', label: '交易节奏与执行', hint: '扫描节奏、交易时段、最大持仓与下单方式' },
-  { id: 'symbol_scan', category: 'trade', label: '自动换池', hint: '全市场扫描、TP 速度评分与上市/深度门槛' },
   { id: 'strategy', category: 'trade', label: '信号与开仓闸门', hint: '指标、行情准入、开仓保护、多策略与出场' },
   { id: 'ai', category: 'trade', label: 'AI 复核', hint: '复核开关、主模型、缓存、熔断与调用限制' },
   { id: 'risk', category: 'trade', label: '仓位与风控', hint: '保证金、杠杆、止损、熔断与执行成本' },
@@ -105,16 +104,6 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       hint: '等待与拆单暂无执行器支持时自动退化为限价挂单/单笔；alpha/gamma 用于离线回放训练',
       fields: ['max_wait_ms', 'alpha', 'gamma'],
     },
-  ],
-  symbol_scan: [
-    { title: '扫描与换池', fields: ['enabled', 'interval_hours', 'max_scan_symbols', 'target_pool_size'] },
-    { title: '标的质量门槛', hint: '上市时间不足或盘口深度不够的标的不进入交易池', fields: ['min_listing_days', 'min_depth_usd'] },
-    {
-      title: 'TP 速度门槛',
-      hint: '按真实 TP/SL 几何回放最近 K 线，优先选择中位止盈耗时更短的标的；达标候选不足时按速度补位',
-      fields: ['min_resolved_samples', 'min_tp_hits', 'min_tp_hit_rate', 'max_timeout_rate'],
-    },
-    { title: '快照保留', fields: ['universe_retention_days'] },
   ],
   risk: [
     {

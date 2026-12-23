@@ -11,9 +11,7 @@ pub const MODEL_NAME: &str = nq_godkiller::MODEL_NAME;
 /// 当前随仓库发布的默认模型版本。
 pub const MODEL_VERSION: &str = nq_godkiller::MODEL_VERSION;
 
-pub mod policy;
 pub mod registry;
-pub mod universe;
 
 /// NQ-Godkiller 模型目录（包含 `manifest.json`、`strategies/` 与 `model/`）。
 ///

@@ -184,7 +184,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   ema_fast: { label: 'EMA 快线', unit: '根', hint: 'AI 特征与信号计算共用的快线周期；必须小于 EMA 慢线，非法组合回退 9/21' },
   ema_slow: { label: 'EMA 慢线', unit: '根', hint: 'AI 特征与信号计算共用的慢线周期；必须大于 EMA 快线，不能超过可用 K 线窗口' },
   rsi_period: { label: 'RSI 周期', unit: '根', hint: 'AI 特征快照使用的 RSI 周期；范围 2–200，默认 14' },
-  atr_period: { label: 'ATR 周期', unit: '根', hint: 'ATR、止损与波动率指标共用周期；范围 2–100，且不能超过换池 K 线长度' },
+  atr_period: { label: 'ATR 周期', unit: '根', hint: 'ATR、止损与波动率指标共用周期；范围 2–100，且不能超过行情 K 线长度' },
   valid_bars: { label: 'AI 信号有效期', unit: '根', hint: 'AI 未给有效期时的默认信号有效根数；范围 1–24' },
   min_24h_quote_volume: { label: '最低 24h 成交额', unit: 'USDT', hint: '低于该成交额的标的跳过，避免流动性不足；默认 300 万' },
   max_spread_pct: { label: '点差上限', unit: '%', hint: '买一卖一价差超过该值拒绝开仓；默认 0.08%' },
@@ -390,19 +390,6 @@ export const GROUP_META: Record<string, Record<string, FieldMeta>> = {
     keep_days: { label: '行情保留天数', unit: '天', hint: '落库的 K 线保留多久；超期自动清理，0=不清理' },
   },
 
-  symbol_scan: {
-    enabled: { label: '启用自动换池', widget: 'switch', hint: '开启后按间隔自动扫描并替换标的' },
-    interval_hours: { label: '扫描间隔', unit: '小时', min: 1, max: 24, hint: '范围 1–24 小时' },
-    max_scan_symbols: { label: '全市场扫描上限', unit: '个', min: 0, max: 800, step: 10, hint: '0=全市场；大于 0 时按 24h 成交额截断，仅作为请求保护' },
-    target_pool_size: { label: '目标池大小', unit: '个', min: 1, max: 200, step: 1, hint: '自动换池把标的池补到该数量；缺省回落到「标的池上限」且不超过它。与「每轮扫描标的」互不影响' },
-    min_resolved_samples: { label: '速度样本下限', unit: '次', min: 1, max: 500, step: 1, hint: 'TP 速度回放至少需要多少次入场样本，默认 20' },
-    min_tp_hits: { label: 'TP 命中下限', unit: '次', min: 0, max: 500, step: 1, hint: '回放中至少命中多少次止盈；不足视为不可入池，默认 5' },
-    min_tp_hit_rate: { label: 'TP 命中率下限', unit: '比例', min: 0, max: 1, step: 0.01, hint: '0=不设死线；达标候选不足时会自动放宽并按速度补位' },
-    max_timeout_rate: { label: '超时率上限', unit: '比例', min: 0, max: 1, step: 0.01, hint: '回放中超出最长持仓仍未止盈/止损的比例上限，默认 0.6' },
-    min_listing_days: { label: '最短上线天数', unit: '天', min: 0, max: 365, step: 1, hint: '只挑选合约上线已满该天数的标的；0=不限制，默认 30 天' },
-    min_depth_usd: { label: '最低盘口深度', unit: 'USD', min: 0, max: 1000000000, step: 1000, hint: '盘口 ±1% 名义深度下限，低于该值不进入全市场可交易集合；0=不限制，默认 5 万美元' },
-    universe_retention_days: { label: 'universe 快照保留', unit: '天', min: 0, max: 3650, step: 1, hint: '历史全市场快照保留天数，0=永久；默认 365 天，长区间回测依赖它避免幸存者偏差' },
-  },
   rl_exec: {
     enabled: { label: '启用 RL 执行', widget: 'switch', hint: '只决定下单方式与限价偏移；关闭时完全走原执行逻辑' },
   },

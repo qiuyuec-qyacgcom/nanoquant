@@ -87,19 +87,6 @@
     "alpha": 0.1,
     "gamma": 0.9
   },
-  "symbol_scan": {
-    "enabled": true,
-    "interval_hours": 3,
-    "max_scan_symbols": 0,
-    "target_pool_size": 20,
-    "min_listing_days": 30,
-    "min_depth_usd": 50000,
-    "universe_retention_days": 365,
-    "min_resolved_samples": 20,
-    "min_tp_hits": 5,
-    "min_tp_hit_rate": 0,
-    "max_timeout_rate": 0.6
-  },
   "ai": {
     "enabled": true,
     "provider_id": 0,

@@ -4555,7 +4555,7 @@ impl EngineRuntime {
         // 策略级奖罚：冷却中的策略不进入竞争；表现权重只调整竞争排序，
         // 胜出后仍会还原原始分，仓位、AI 复核与审计口径不变。
         let _gates = Self::scan_gates_of(&strategy);
-        // 开仓语境门禁依赖交易池备注识别 TradFi；备注由换池扫描定期回填。
+        // 开仓语境门禁依赖交易池备注识别 TradFi；备注在手动添加标的时写入。
         // 老库/精简测试库可能没有 trading_symbols，此时按“无 TradFi 标记”放行。
         let _tradfi_notes = Self::load_tradfi_notes(tx).unwrap_or_default();
         let _regime = current_regime(tx, mode)?;
@@ -8232,50 +8232,12 @@ impl EngineRuntime {
         snapshot
     }
 
-    /// 用最近一轮 universe 快照补齐上市天数与 ±1% 深度，并按 1h 24 根收益计算截面排名/z-score。
+    /// 按 1h 24 根收益计算截面排名/z-score。上市天数与盘口深度不再由全市场扫描回填。
     fn enrich_godkiller_frame(
-        db: &crate::db::Db,
-        mode: &str,
+        _db: &crate::db::Db,
+        _mode: &str,
         frame: &mut nanoquant_model_sdk::FeatureFrame,
     ) {
-        let Ok(conn) = db.conn.lock() else {
-            return;
-        };
-        let latest: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(as_of) FROM universe_snapshots WHERE mode=?1 AND as_of<=?2",
-                rusqlite::params![mode, crate::now()],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .flatten();
-        if let Some(as_of) = latest {
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT symbol, listing_age_days, depth_usd FROM universe_snapshots \
-                 WHERE mode=?1 AND as_of=?2",
-            ) {
-                let rows: std::collections::HashMap<String, (i64, Option<f64>)> = stmt
-                    .query_map(rusqlite::params![mode, as_of], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            (row.get::<_, i64>(1)?, row.get::<_, Option<f64>>(2)?),
-                        ))
-                    })
-                    .ok()
-                    .map(|rows| rows.filter_map(Result::ok).collect())
-                    .unwrap_or_default();
-                for symbol in &mut frame.symbols {
-                    if let Some((age, depth)) = rows.get(&symbol.symbol) {
-                        if *age >= 0 {
-                            symbol.listing_age_days = Some(*age);
-                        }
-                        symbol.depth_usd = *depth;
-                    }
-                }
-            }
-        }
         let mut returns: Vec<(String, f64)> = frame
             .symbols
             .iter()

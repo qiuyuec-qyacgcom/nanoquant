@@ -93,19 +93,6 @@ async fn provider_rejects_non_finite_snapshot_values() {
 }
 
 #[test]
-fn depth_parser_counts_only_levels_inside_the_band() {
-    let value = serde_json::json!({
-        "bids": [["100.0","2.0"],["99.5","3.0"],["90.0","100.0"]],
-        "asks": [["100.2","1.0"],["101.0","2.0"],["120.0","100.0"]],
-        "lastUpdateId": 1
-    });
-    let depth = parse_depth_usd(&value, 1.0).unwrap();
-    assert!((depth - 800.7).abs() < 1e-6, "{depth}");
-    assert!(parse_depth_usd(&serde_json::json!({"bids": [], "asks": []}), 1.0).is_err());
-    assert!(parse_depth_usd(&value, 0.0).is_err());
-}
-
-#[test]
 fn depth_levels_parser_keeps_price_and_quantity() {
     let value = serde_json::json!({
         "bids": [["100.0","2.0"],["99.5","3.0"],["bad","1.0"]],

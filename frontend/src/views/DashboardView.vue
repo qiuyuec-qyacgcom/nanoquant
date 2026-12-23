@@ -18,7 +18,6 @@ interface EquityPoint { ts: number; wallet: number; unrealized: number; availabl
 const app = useAppStore()
 const eventLevel = ref('')
 const eventCategory = ref('')
-const hideScanEvents = ref(true)
 const eventCategories = computed(() =>
   Array.from(new Set(app.events.map((event) => event.category).filter(Boolean))).sort(),
 )
@@ -26,7 +25,6 @@ const visibleAppEvents = computed(() =>
   app.events.filter((event) => {
     if (eventLevel.value && event.level !== eventLevel.value) return false
     if (eventCategory.value && event.category !== eventCategory.value) return false
-    if (hideScanEvents.value && !eventCategory.value && event.category === 'SYMBOL_SCAN') return false
     return true
   }),
 )
@@ -972,9 +970,6 @@ useSilentRefresh(load, 3000)
               <option value="">全部分类</option>
               <option v-for="category in eventCategories" :key="category" :value="category">{{ category }}</option>
             </select>
-            <button class="btn btn-xs" :class="{ 'btn-primary': hideScanEvents }" title="默认隐藏换池扫描噪音" @click="hideScanEvents = !hideScanEvents">
-              {{ hideScanEvents ? '隐藏换池' : '显示换池' }}
-            </button>
             <span class="tag tag-dim">{{ visibleAppEvents.length }} / {{ app.events.length }}</span>
           </div>
         </div>

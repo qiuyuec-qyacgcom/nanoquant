@@ -10,8 +10,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { http } from '../api/client'
 import Modal from '../components/Modal.vue'
 import { useAppStore } from '../stores/app'
-import { fmt, timeStr } from '../utils/format'
-import { deleteReason, keepRest, resultCount, scanCounts, scanFreshness, skippedText } from '../utils/symbolScan'
+import { fmt } from '../utils/format'
 
 interface PoolRow {
   symbol: string
@@ -43,11 +42,6 @@ interface Candidate {
   in_pool: boolean
 }
 
-interface ScanState {
-  last_run_ts: number
-  last_result: any
-}
-
 const app = useAppStore()
 const pool = ref<PoolRow[]>([])
 const candidates = ref<Candidate[]>([])
@@ -67,27 +61,9 @@ const phrase = ref('')
 const deleteError = ref('')
 const deleting = ref(false)
 
-const scan = ref<ScanState | null>(null)
-const scanIntervalHours = ref(3)
-const scanning = ref(false)
-const scanPlan = ref<any | null>(null)
-const showScanPlan = ref(false)
-const scanError = ref('')
-
 const requiredPhrase = computed(() => (pendingDelete.value ? `REMOVE ${pendingDelete.value.symbol}` : ''))
 const canDelete = computed(() => phrase.value.trim().toUpperCase() === requiredPhrase.value)
 const full = computed(() => count.value >= limits.maximum)
-const lastScan = computed(() => scanCounts(scan.value?.last_result))
-/** 后端首次启用只写时间基线、last_result 为 null，此时尚未真正扫描过。 */
-const hasScanResult = computed(() => scan.value?.last_result != null)
-const scanFresh = computed(() => scanFreshness(scan.value?.last_run_ts || 0, scanIntervalHours.value))
-const planKeepRest = computed(() =>
-  keepRest(scanPlan.value?.keep, scanPlan.value?.held, scanPlan.value?.suspended),
-)
-/** dry-run 阶段两路跳过名单都为 null，此时只提示一次「执行时二次检查」。 */
-const skipPending = computed(
-  () => scanPlan.value?.delete_skipped == null && scanPlan.value?.add_skipped == null,
-)
 const normalized = computed(() => {
   const cleaned = Array.from(keyword.value.trim())
     .filter((ch) => /[\p{L}\p{N}]/u.test(ch))
@@ -109,60 +85,13 @@ async function loadPool() {
     }
     state.status = res.state?.status || ''
     state.detail = res.state?.detail || ''
-    scan.value = res.scan || null
-    scanIntervalHours.value = Number(res.scan?.interval_hours || 3)
     envLabel.value = app.status?.env_label || ''
-    scanError.value = ''
   } catch (err: any) {
     app.notify(err.message, 'error')
   } finally {
     loading.value = false
   }
 }
-
-async function runScan(apply: boolean) {
-  if (scanning.value) return
-  scanning.value = true
-  scanError.value = ''
-  try {
-    const res = await http.post('/symbols/auto-scan', { apply }, 180_000)
-    if (apply) {
-      showScanPlan.value = false
-      scanPlan.value = null
-      await loadPool()
-      const skipped = resultCount(res.delete_skipped) + resultCount(res.add_skipped)
-      app.notify(
-        `已替换 ${resultCount(res.delete)} 个，新增 ${resultCount(res.add)} 个，跳过 ${skipped} 个`,
-        'ok',
-      )
-    } else {
-      scanPlan.value = res
-      showScanPlan.value = true
-    }
-  } catch (err: any) {
-    if (apply && err?.status === 0) {
-      // 超时/网络中断时服务端可能已经执行：先刷新，再让用户核对「上次扫描」
-      try {
-        await loadPool()
-      } catch {
-        // 刷新失败不覆盖原错误
-      }
-      scanError.value = '执行结果未知，请核对上方「上次扫描」数据'
-    } else {
-      scanError.value = err?.message || '扫描失败'
-    }
-    app.notify(scanError.value, 'error')
-  } finally {
-    scanning.value = false
-  }
-}
-
-function closeScanPlan() {
-  if (scanning.value) return
-  showScanPlan.value = false
-  scanPlan.value = null
-}
-
 
 async function search() {
   const q = keyword.value.trim()
@@ -352,32 +281,11 @@ onMounted(loadPool)
     </div>
 
     <div class="panel">
-      <div class="panel-hd scan-hd">
+      <div class="panel-hd">
         <span class="panel-title">当前标的池</span>
         <div class="right">
           <span class="tag tag-dim">{{ count }} 个</span>
           <span v-if="state.detail" class="tag tag-warn">{{ state.detail }}</span>
-          <span class="scan-meta">
-            <template v-if="hasScanResult">
-              上次扫描：{{ scan?.last_run_ts ? timeStr(scan.last_run_ts, false) : '时间未知' }}
-              <span v-if="scan?.last_run_ts" :class="scanFresh.overdue ? 'down' : ''">
-                （{{ scanFresh.ageText }}<template v-if="scanFresh.overdue"> · 已超过 {{ scanIntervalHours }} 小时周期</template>）
-              </span>
-              · 扫描 {{ lastScan.scanned }} 个 · 候选 {{ lastScan.candidates }} 个 · 新增 {{ lastScan.added }} 个 · 替换
-              {{ lastScan.deleted }} 个 · 跳过 {{ lastScan.skipped }} 个 · 保留 {{ lastScan.kept }} 个（含持仓/休市）
-            </template>
-            <template v-else>尚未扫描（等待首轮）</template>
-          </span>
-          <span v-if="scanError" class="scan-error">{{ scanError }}</span>
-          <router-link to="/admin/settings/params?group=symbol_scan" class="btn btn-sm">换池参数</router-link>
-          <button class="btn btn-sm" :disabled="scanning" @click="runScan(false)">
-            {{ scanning ? '扫描中…' : '立即扫描' }}
-          </button>
-        </div>
-      </div>
-      <div v-if="hasScanResult && scanFresh.overdue" class="panel-body" style="padding-bottom: 0">
-        <div class="note warn">
-          上次扫描已超过配置周期（{{ scanIntervalHours }} 小时）：当前展示的是历史扫描结果，不代表最新候选；可等待下一轮自动扫描或点「立即扫描」。
         </div>
       </div>
       <div class="panel-body flush table-scroll" style="max-height: 520px">
@@ -450,199 +358,8 @@ onMounted(loadPool)
       </template>
     </Modal>
 
-    <Modal v-if="showScanPlan && scanPlan" title="自动换池计划" wide @close="closeScanPlan">
-      <div class="stack scan-plan" style="gap: 12px">
-        <div class="scan-summary">
-          <span class="tag tag-dim">扫描 {{ scanPlan.scanned ?? 0 }} 个</span>
-          <span class="tag tag-dim">候选 {{ scanPlan.candidates?.length || 0 }} 个</span>
-          <span class="tag tag-warn">将替换 {{ scanPlan.delete?.length || 0 }} 个</span>
-          <span class="tag tag-dim">闸门未通过 {{ scanPlan.blocked?.length || 0 }} 个</span>
-          <span v-if="scanPlan.tradfi_cap !== undefined" class="tag tag-dim">
-            股票/商品类上限 {{ scanPlan.tradfi_cap }} 个
-          </span>
-          <span
-            v-if="scanPlan.tradfi_cap_skipped?.length"
-            class="tag tag-warn"
-            :title="scanPlan.tradfi_cap_skipped.join(' · ')"
-          >
-            占比上限跳过 {{ scanPlan.tradfi_cap_skipped.length }} 个
-          </span>
-          <span class="tag tag-long">将新增 {{ scanPlan.add?.length || 0 }} 个</span>
-          <span v-if="scanPlan.relaxed" class="tag tag-warn">速度达标不足，已按速度补位</span>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">候选速度（{{ scanPlan.candidate_metrics?.length || 0 }}）</div>
-          <div v-if="scanPlan.candidate_metrics?.length" class="scan-list">
-            <span v-for="metric in scanPlan.candidate_metrics" :key="metric.symbol" class="scan-item">
-              <b class="mono">{{ metric.symbol }}</b>
-              <span class="scan-reason">
-                速度 {{ Number(metric.speed_score ?? 0).toFixed(2) }} · TP {{ (Number(metric.tp_rate ?? 0) * 100).toFixed(0) }}% · 中位 {{ Number(metric.median_bars_to_tp ?? 0).toFixed(1) }} 根 · 超时 {{ (Number(metric.timeout_rate ?? 0) * 100).toFixed(0) }}%
-              </span>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">将替换（{{ scanPlan.delete?.length || 0 }}）</div>
-          <div v-if="scanPlan.delete?.length" class="scan-list">
-            <span v-for="symbol in scanPlan.delete" :key="symbol" class="scan-item">
-              <b class="mono">{{ symbol }}</b>
-              <span v-if="deleteReason(scanPlan, symbol)" class="scan-reason">{{ deleteReason(scanPlan, symbol) }}</span>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">闸门未通过（{{ scanPlan.blocked?.length || 0 }}）</div>
-          <div v-if="scanPlan.blocked?.length" class="scan-list">
-            <span v-for="item in scanPlan.blocked" :key="item.symbol" class="scan-item">
-              <b class="mono">{{ item.symbol }}</b>
-              <span class="scan-reason">{{ item.reason }}</span>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">将新增（{{ scanPlan.add?.length || 0 }}）</div>
-          <div v-if="scanPlan.add?.length" class="scan-list">
-            <span v-for="symbol in scanPlan.add" :key="symbol" class="scan-item">
-              <b class="mono">{{ symbol }}</b>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">保留（其余）· {{ planKeepRest.length }} 个</div>
-          <div v-if="planKeepRest.length" class="scan-list">
-            <span v-for="symbol in planKeepRest" :key="symbol" class="scan-item">
-              <b class="mono">{{ symbol }}</b>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">持仓保留（{{ scanPlan.held?.length || 0 }}）</div>
-          <div v-if="scanPlan.held?.length" class="scan-list">
-            <span v-for="symbol in scanPlan.held" :key="symbol" class="scan-item scan-item-held">
-              <b class="mono">{{ symbol }}</b>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">休市保留（{{ scanPlan.suspended?.length || 0 }}）</div>
-          <div v-if="scanPlan.suspended?.length" class="scan-list">
-            <span v-for="symbol in scanPlan.suspended" :key="symbol" class="scan-item">
-              <b class="mono">{{ symbol }}</b>
-            </span>
-          </div>
-          <div v-else class="hint">无</div>
-        </div>
-
-        <div class="scan-row">
-          <div class="scan-row-hd">跳过</div>
-          <div v-if="skipPending" class="scan-skipped">
-            <span>跳过项将在执行时二次检查</span>
-          </div>
-          <div v-else class="scan-skipped">
-            <span>删除跳过：{{ skippedText(scanPlan.delete_skipped) }}</span>
-            <span>新增跳过：{{ skippedText(scanPlan.add_skipped) }}</span>
-          </div>
-        </div>
-
-        <div class="hint">
-          计划仅为预览，不会自动执行。确认后将按上述替换/新增写入标的池；执行时会再次检查持仓与合约可用性，
-          被跳过的标的会保留在原池。有持仓的标的不会替换，但闸门原因仍会列在「闸门未通过」里。
-        </div>
-      </div>
-      <div v-if="scanError" class="scan-error scan-error-inline" role="alert" aria-live="assertive">
-        {{ scanError }}
-      </div>
-      <template #footer>
-        <button class="btn btn-sm" :disabled="scanning" @click="closeScanPlan">取消</button>
-        <button class="btn btn-sm btn-primary" :disabled="scanning" @click="runScan(true)">
-          {{ scanning ? '执行中…' : '确认执行' }}
-        </button>
-      </template>
-    </Modal>
   </div>
 </template>
 
 <style scoped>
-.scan-hd {
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-.scan-hd .right {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.scan-meta {
-  font-size: 10.5px;
-  color: var(--muted);
-  white-space: normal;
-}
-.scan-error {
-  font-size: 11px;
-  color: var(--warn);
-}
-.scan-error-inline {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--warn);
-  background: rgba(255, 176, 32, 0.1);
-  line-height: 1.6;
-  text-align: left;
-}
-.scan-plan {
-  max-height: 60vh;
-  overflow-y: auto;
-}
-.scan-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.scan-row-hd {
-  font-size: 11px;
-  color: var(--muted);
-  margin-bottom: 5px;
-}
-.scan-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.scan-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: var(--r-sm);
-  background: var(--panel-2);
-  border: 1px solid var(--line-soft);
-  font-size: 11px;
-}
-.scan-item-held {
-  border-color: var(--up-soft);
-}
-.scan-reason {
-  color: var(--warn);
-  font-size: 10.5px;
-}
-.scan-skipped {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
 </style>

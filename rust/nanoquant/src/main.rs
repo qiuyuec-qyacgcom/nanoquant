@@ -98,8 +98,6 @@ mod signal_model;
 mod user_stream;
 
 mod submit;
-mod symbol_scan;
-mod symbol_speed;
 mod symbols;
 mod system;
 
@@ -408,12 +406,7 @@ async fn main() {
             ai_market::BinanceMarketSource::new(db.clone()),
         ))
     });
-    // 自动换池独立任务：与交易引擎解耦，进程退出时随 stop_tx 一起收敛。
     if let Some(db) = database.clone() {
-        tokio::spawn(crate::symbol_scan::run_loop(
-            db.clone(),
-            stop_tx.subscribe(),
-        ));
         // 引擎行情：markPrice + 全市场 ticker + 多周期 K 线，全部走 WebSocket；
         // REST 仅在冷启动补历史 K 线与 WS 未就绪时兜底。
         tokio::spawn(crate::market_stream::run_task(

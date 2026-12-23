@@ -11,7 +11,6 @@ describe('参数配置目录', () => {
   it('只保留量化系统常见的分组', () => {
     expect(groupIds).toEqual([
       'engine',
-      'symbol_scan',
       'strategy',
       'ai',
       'risk',
@@ -32,7 +31,7 @@ describe('参数配置目录', () => {
 
   it('交易与开仓参数归入同一分类并排在前面', () => {
     const trade = SETTINGS_GROUPS.filter((group) => group.category === 'trade').map((group) => group.id)
-    expect(trade).toEqual(['engine', 'symbol_scan', 'strategy', 'ai', 'risk', 'rl_exec', 'news'])
+    expect(trade).toEqual(['engine', 'strategy', 'ai', 'risk', 'rl_exec', 'news'])
     expect(SETTINGS_GROUPS[0].category).toBe('trade')
   })
 
@@ -127,23 +126,6 @@ describe('参数配置目录', () => {
     }
   })
 
-
-  it('自动换池分组覆盖全市场扫描与速度门槛字段', () => {
-    const keys = [...explicitKeys('symbol_scan')].sort()
-    expect(keys).toEqual([
-      'enabled',
-      'interval_hours',
-      'max_scan_symbols',
-      'max_timeout_rate',
-      'min_depth_usd',
-      'min_listing_days',
-      'min_resolved_samples',
-      'min_tp_hit_rate',
-      'min_tp_hits',
-      'target_pool_size',
-      'universe_retention_days',
-    ])
-  })
 
   it('风控不再提供默认杠杆，只保留上下限', () => {
     const risk = explicitKeys('risk')

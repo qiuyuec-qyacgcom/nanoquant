@@ -167,7 +167,7 @@ fn cached_klines(key: &str, now_ms: i64) -> Option<Value> {
 
 fn store_klines(key: String, raw: &Value, expires_ms: i64) {
     if let Ok(mut cache) = kline_cache().lock() {
-        // 标的池可能换池，超过上限直接清空，避免缓存无界增长。
+        // 标的池可能变化，超过上限直接清空，避免缓存无界增长。
         if cache.len() >= 1_024 {
             cache.clear();
         }
@@ -688,22 +688,6 @@ impl BinanceProvider {
             .get_json("/fapi/v1/ticker/bookTicker", &[], false)
             .await?;
         parse_book_tops(&value)
-    }
-
-    /// 盘口 ±`band_pct` 范围内的名义深度合计（USD），供 universe 流动性闸门使用。
-    /// 缺失或异常返回错误，由调用方记录为缺失，不得填 0 冒充有效深度。
-    pub async fn depth_usd(&self, symbol: &str, band_pct: f64) -> Result<f64, ProviderError> {
-        let value = self
-            .get_json(
-                "/fapi/v1/depth",
-                &[
-                    ("symbol".to_string(), symbol.to_string()),
-                    ("limit".to_string(), "100".to_string()),
-                ],
-                false,
-            )
-            .await?;
-        parse_depth_usd(&value, band_pct)
     }
 
     /// 结算周期（ms）：按 `/fapi/v1/fundingRate` 历史相邻两期时间差推断，
@@ -1676,76 +1660,6 @@ pub fn parse_funding_interval_ms(value: &Value) -> Option<i64> {
     let last = points.last()?;
     let prev = points.len().checked_sub(2).map(|index| points[index].ts)?;
     Some(crate::funding::interval_ms(Some(prev), last.ts))
-}
-
-/// 解析 `/fapi/v1/depth` 响应，累计中间价 ±`band_pct` 范围内的名义深度。
-/// 只统计有效价位；空盘口或没有落在带宽内的档位视为缺失。
-pub fn parse_depth_usd(value: &Value, band_pct: f64) -> Result<f64, ProviderError> {
-    if !band_pct.is_finite() || band_pct <= 0.0 {
-        return Err(ProviderError::InvalidData("深度带宽必须为正".into()));
-    }
-    let bids = value["bids"]
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidData("盘口买盘不是数组".into()))?;
-    let asks = value["asks"]
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidData("盘口卖盘不是数组".into()))?;
-    let best_bid = bids
-        .first()
-        .and_then(depth_level)
-        .map(|(price, _)| price)
-        .ok_or_else(|| ProviderError::InvalidData("盘口缺少有效买一".into()))?;
-    let best_ask = asks
-        .first()
-        .and_then(depth_level)
-        .map(|(price, _)| price)
-        .ok_or_else(|| ProviderError::InvalidData("盘口缺少有效卖一".into()))?;
-    if best_bid <= 0.0 || best_ask <= 0.0 || best_ask < best_bid {
-        return Err(ProviderError::InvalidData("盘口买卖价无效".into()));
-    }
-    let mid = (best_bid + best_ask) / 2.0;
-    let band = mid * band_pct / 100.0;
-    let mut depth = 0.0;
-    for (rows, is_bid) in [(bids, true), (asks, false)] {
-        for row in rows {
-            let Some((price, qty)) = depth_level(row) else {
-                continue;
-            };
-            if price <= 0.0 || qty <= 0.0 {
-                continue;
-            }
-            let within = if is_bid {
-                price <= mid && price >= mid - band
-            } else {
-                price >= mid && price <= mid + band
-            };
-            if within {
-                depth += price * qty;
-            }
-        }
-    }
-    if !depth.is_finite() || depth <= 0.0 {
-        return Err(ProviderError::InvalidData("盘口深度为空".into()));
-    }
-    Ok(depth)
-}
-
-/// 解析 `/fapi/v1/depth` 的原始档位，供本地大单墙检测使用。
-fn parse_depth_levels(value: &Value) -> Option<(Vec<(f64, f64)>, Vec<(f64, f64)>)> {
-    let levels = |rows: &Value| -> Option<Vec<(f64, f64)>> {
-        let rows = rows.as_array()?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let Some((price, qty)) = depth_level(row) else {
-                continue;
-            };
-            if price > 0.0 && qty > 0.0 && price.is_finite() && qty.is_finite() {
-                out.push((price, qty));
-            }
-        }
-        (!out.is_empty()).then_some(out)
-    };
-    Some((levels(value.get("bids")?)?, levels(value.get("asks")?)?))
 }
 
 fn depth_level(row: &Value) -> Option<(f64, f64)> {

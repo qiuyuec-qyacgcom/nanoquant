@@ -31,12 +31,11 @@ pub fn routes() -> Router<Db> {
         .route("/system/system-settings", get(system_settings))
 }
 
-pub(crate) const GROUPS: [&str; 15] = [
+pub(crate) const GROUPS: [&str; 14] = [
     "engine",
     "risk",
     "strategy",
     "rl_exec",
-    "symbol_scan",
     "ai",
     "data",
     "news",
@@ -436,19 +435,6 @@ pub(crate) fn cleanup_legacy_keys(conn: &rusqlite::Connection) -> Result<(), Str
             .map_err(|error| format!("清理 {group} 旧参数失败: {error}"))?;
         }
     }
-    // 换池滞后已移除：清掉旧库遗留的轮换状态，以及 last_result 里的待确认字段。
-    conn.execute(
-        "DELETE FROM engine_state WHERE key IN \
-         ('symbol_scan.candidate_streak','symbol_scan.removed_until','symbol_scan.added_at')",
-        [],
-    )
-    .map_err(|error| format!("清理换池滞后状态失败: {error}"))?;
-    conn.execute(
-        "UPDATE engine_state SET value=json_remove(value,'$.pending_confirm') \
-         WHERE key='symbol_scan.last_result' AND json_valid(value)",
-        [],
-    )
-    .map_err(|error| format!("清理换池待确认结果失败: {error}"))?;
     // 旧版本遗留的整个分组行（已删除功能的参数组）整体删除：
     // `ai_tuning`=旧自动调参、`journal`=旧交易日志。schema_version 是活元数据，保留。
     conn.execute(
@@ -852,9 +838,9 @@ fn validate(group: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 跨组校验：指标周期不能超过引擎实际 K 线窗口，换池扫描的 K 线数必须大于 ATR 周期。
+/// 跨组校验：指标周期不能超过引擎实际 K 线窗口，K 线数必须大于 ATR 周期。
 ///
-/// 这些组合不会让进程崩溃，但会让信号内核或换池扫描静默地完全不出结果，
+/// 这些组合不会让进程崩溃，但会让信号内核静默地完全不出结果，
 /// 必须挡在保存前，而不是在内核里悄悄收缩窗口改变策略数值。
 pub(crate) fn validate_indicator_windows(strategy: &Value, data: &Value) -> Result<(), String> {
     let available = crate::providers::SNAPSHOT_KLINE_LIMIT.saturating_sub(1);
@@ -869,13 +855,13 @@ pub(crate) fn validate_indicator_windows(strategy: &Value, data: &Value) -> Resu
     let kline_limit = data["kline_limit"].as_f64().unwrap_or(200.0);
     if !kline_limit.is_finite() || kline_limit < 20.0 {
         return Err(format!(
-            "kline_limit={kline_limit} 低于换池扫描所需的最小 K 线数 20"
+            "kline_limit={kline_limit} 低于信号内核所需的最小 K 线数 20"
         ));
     }
     let kline_limit = kline_limit as usize;
     if kline_limit <= atr_period {
         return Err(format!(
-            "kline_limit={kline_limit} 必须大于 atr_period={atr_period}，否则换池扫描拿不到 ATR，所有标的会被判为数据无效"
+            "kline_limit={kline_limit} 必须大于 atr_period={atr_period}，否则信号内核拿不到 ATR，所有标的会被判为数据无效"
         ));
     }
     Ok(())
@@ -1040,23 +1026,6 @@ mod tests {
             )
             .unwrap();
         }
-        for key in [
-            "symbol_scan.candidate_streak",
-            "symbol_scan.removed_until",
-            "symbol_scan.added_at",
-        ] {
-            conn.execute(
-                "INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES(?1,'{}',0)",
-                [key],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT OR REPLACE INTO engine_state(key,value,updated_at) \
-             VALUES('symbol_scan.last_result','{\"pending_confirm\":[{\"symbol\":\"AAA\"}],\"relaxed\":false}',0)",
-            [],
-        )
-        .unwrap();
         cleanup_legacy_keys(&conn).unwrap();
         let strategy: Value = serde_json::from_str(
             &conn
@@ -1082,27 +1051,6 @@ mod tests {
         assert_eq!(engine["reverse_entry"], json!(true), "活的运行开关必须保留");
         assert!(engine.get("legacy_dead").is_none());
         assert_eq!(engine["mode"], json!("live"));
-        let leftover_state: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM engine_state WHERE key IN \
-                 ('symbol_scan.candidate_streak','symbol_scan.removed_until','symbol_scan.added_at')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(leftover_state, 0, "换池滞后状态必须清理");
-        let last: Value = serde_json::from_str(
-            &conn
-                .query_row(
-                    "SELECT value FROM engine_state WHERE key='symbol_scan.last_result'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(last.get("pending_confirm").is_none());
-        assert_eq!(last["relaxed"], json!(false));
         for key in ["ai_tuning", "journal"] {
             let leftover: i64 = conn
                 .query_row(

@@ -1018,7 +1018,7 @@ onUnmounted(() => {
       <div class="stack" style="gap: 12px">
         <div class="note warn">
           将把「{{ resetTarget.label }}」分组全部参数恢复为出厂默认值并立即热生效；当前未保存的修改会丢失。
-          <template v-if="['risk', 'engine', 'strategy', 'ai', 'rl_exec', 'symbol_scan'].includes(resetTarget.id)">
+          <template v-if="['risk', 'engine', 'strategy', 'ai', 'rl_exec'].includes(resetTarget.id)">
             该分组直接控制实盘风控、仓位或执行链路，恢复后可能改变实际下单行为，请确认当前环境与持仓。
           </template>
         </div>

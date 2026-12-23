@@ -14,68 +14,11 @@ pub fn routes() -> Router<Db> {
     Router::new()
         .route("/symbols", get(list_symbols).post(add_symbol))
         .route("/symbols/bulk", post(add_symbols_bulk))
-        .route("/symbols/auto-scan", post(auto_scan_symbols))
         .route("/symbols/available", get(available_symbols))
         .route(
             "/symbols/{symbol}",
             delete(delete_symbol).patch(patch_symbol),
         )
-}
-
-#[derive(Deserialize, Default)]
-struct AutoScanInput {
-    #[serde(default)]
-    apply: bool,
-}
-
-/// 手动触发一轮自动换池。默认 `apply=false` 只返回计划；`run` 内部负责防重入与事务。
-///
-/// 没有 JSON body 时也按 dry-run 处理，避免“先看一看”的请求被 415 拒绝。
-async fn auto_scan_symbols(
-    State(db): State<Db>,
-    input: Option<Json<AutoScanInput>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let apply = input.map(|Json(input)| input.apply).unwrap_or(false);
-    crate::symbol_scan::run(&db, apply)
-        .await
-        .map(Json)
-        .map_err(scan_error)
-}
-
-/// `run` 只返回扁平字符串，无法携带错误类别，这里按调用链的固定文案分类：
-/// - 防重入失败是正常并发冲突 -> 409；
-/// - 数据库、配置、事务等本地故障 -> 500，不能伪装成上游故障；
-/// - 其余视为合约表/行情网络失败 -> 502。
-fn scan_error(error: String) -> (StatusCode, Json<Value>) {
-    if error == crate::symbol_scan::BUSY_ERROR {
-        return pool_error(StatusCode::CONFLICT, &error);
-    }
-    const INTERNAL_MARKERS: [&str; 18] = [
-        "数据库锁不可用",
-        "读取配置 ",
-        "读取标的池失败",
-        "读取全部标的失败",
-        "读取持仓失败",
-        "读取上次换池时间失败",
-        "事务失败",
-        "写入换池事件失败",
-        "写入 engine_state.",
-        "初始化行情客户端失败",
-        "检查 ",
-        "删除标的 ",
-        "是否已在池中失败",
-        "标的名称无效",
-        "不在币安合约表中",
-        "仅允许当前可交易的 USDT 永续合约",
-        "币安合约规格无效",
-        "标的写入失败",
-    ];
-    let status = if INTERNAL_MARKERS.iter().any(|marker| error.contains(marker)) {
-        StatusCode::INTERNAL_SERVER_ERROR
-    } else {
-        StatusCode::BAD_GATEWAY
-    };
-    pool_error(status, &error)
 }
 
 #[derive(Deserialize)]
@@ -424,55 +367,6 @@ pub(crate) fn is_tradfi_note(note: &str) -> bool {
     note.contains("股票") || note.contains("商品")
 }
 
-/// 当前币安合约表里的全部 TradFi 标的（股票/商品类永续）。
-pub(crate) fn tradfi_symbols(contracts: &[Value]) -> std::collections::HashSet<String> {
-    contracts
-        .iter()
-        .filter(|row| tradfi_underlying(row["underlyingType"].as_str().unwrap_or("")))
-        .filter_map(|row| row["symbol"].as_str().map(str::to_string))
-        .collect()
-}
-
-/// 用最新合约表刷新交易池的 TradFi 标记。
-///
-/// 只覆盖空备注或旧标记，保留用户自定义备注；返回实际更新行数。
-pub(crate) fn refresh_pool_notes(
-    conn: &rusqlite::Connection,
-    contracts: &[Value],
-) -> Result<usize, String> {
-    let rows: Vec<(String, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT symbol, COALESCE(note, '') FROM trading_symbols")
-            .map_err(|error| error.to_string())?;
-        let mapped = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|error| error.to_string())?;
-        mapped
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?
-    };
-    let mut updated = 0;
-    for (symbol, current) in rows {
-        let Some(raw) = contracts
-            .iter()
-            .find(|row| row["symbol"].as_str() == Some(symbol.as_str()))
-        else {
-            continue;
-        };
-        let expected = tradfi_note(raw["underlyingType"].as_str().unwrap_or(""));
-        let current_is_managed = current.trim().is_empty() || current == "股票/商品类永续";
-        if current_is_managed && expected != current {
-            conn.execute(
-                "UPDATE trading_symbols SET note=?1, updated_at=?2 WHERE symbol=?3",
-                (&expected, crate::now(), &symbol),
-            )
-            .map_err(|error| error.to_string())?;
-            updated += 1;
-        }
-    }
-    Ok(updated)
-}
-
 fn filter_value(row: &Value, kind: &str, key: &str, default: &str) -> String {
     row["filters"]
         .as_array()
@@ -712,17 +606,9 @@ fn mode_from_conn(conn: &rusqlite::Connection) -> String {
 }
 
 async fn list_symbols(State(db): State<Db>) -> Json<Value> {
-    let (items, maximum, scan_last, scan_result, scan_interval) = {
+    let (items, maximum) = {
         let conn = db.lock();
-        let (items, maximum, scan_last, scan_result) =
-            pool_snapshot(&conn).expect("symbols snapshot");
-        (
-            items,
-            maximum,
-            scan_last,
-            scan_result,
-            scan_interval_hours(&conn),
-        )
+        pool_snapshot(&conn).expect("symbols snapshot")
     };
     let symbols: Vec<Value> = items.iter().map(|item| item["symbol"].clone()).collect();
     json!({
@@ -734,11 +620,6 @@ async fn list_symbols(State(db): State<Db>) -> Json<Value> {
             "detail": if items.is_empty() { "标的池为空, 请在「标的池」页添加币安 USDT 永续合约" } else { "" },
             "symbols": symbols,
             "limits": {"minimum": 0, "maximum": maximum, "update_interval_hint": "每次保存即时生效"},
-        },
-        "scan": {
-            "last_run_ts": scan_last,
-            "last_result": scan_result,
-            "interval_hours": scan_interval,
         },
         "limits": {"minimum": 0, "maximum": maximum, "update_interval_hint": "每次保存即时生效"},
     })
@@ -786,56 +667,11 @@ fn read_symbols_from(conn: &Connection) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-/// 换池周期（小时），用于前端判断「上次扫描」是否已过期。
-fn scan_interval_hours(conn: &Connection) -> i64 {
-    conn.query_row(
-        "SELECT value FROM app_settings WHERE key='symbol_scan'",
-        [],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    .and_then(|value| value["interval_hours"].as_i64())
-    .unwrap_or(3)
-    .clamp(1, 24)
-}
-
-/// 列表页的一次性快照：同一把连接锁内读取标的、池上限与换池状态。
-fn pool_snapshot(conn: &Connection) -> Result<(Vec<Value>, i64, i64, Value), String> {
+/// 列表页的一次性快照：同一把连接锁内读取标的与池上限。
+fn pool_snapshot(conn: &Connection) -> Result<(Vec<Value>, i64), String> {
     let items = read_symbols_from(conn)?;
     let maximum = pool_maximum_from(conn);
-    let (last_run_ts, last_result) = scan_state_from(conn);
-    Ok((items, maximum, last_run_ts, last_result))
-}
-
-/// 读取 scan 的两个状态键。`engine_state` 在测试夹具或旧库里可能不存在：
-/// 查询失败一律当成“尚无扫描记录”，不能拖垮列表接口。
-fn scan_state_from(conn: &Connection) -> (i64, Value) {
-    let mut last_run = None;
-    let mut last_result = None;
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT key, value FROM engine_state WHERE key IN \
-         ('symbol_scan.last_run_ts','symbol_scan.last_result')",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }) {
-            for (key, value) in rows.flatten() {
-                match key.as_str() {
-                    "symbol_scan.last_run_ts" => last_run = Some(value),
-                    "symbol_scan.last_result" => last_result = Some(value),
-                    _ => {}
-                }
-            }
-        }
-    }
-    let last_run_ts = last_run
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-    let last_result = last_result
-        .and_then(|raw| serde_json::from_str::<Value>(raw.trim()).ok())
-        .unwrap_or(Value::Null);
-    (last_run_ts, last_result)
+    Ok((items, maximum))
 }
 
 fn pool_maximum_from(conn: &Connection) -> i64 {
@@ -885,7 +721,7 @@ mod tests {
 
     #[test]
     fn upsert_contract_row_inserts_known_contract() {
-        let path = std::env::temp_dir().join("nq-symbol-scan-upsert.db");
+        let path = std::env::temp_dir().join("nq-symbol-upsert.db");
         let db = seed(&path);
         let contracts = vec![contract("ETHUSDT", "PERPETUAL", "TRADING", "USDT")];
         let row = upsert_contract_row(&db, &contracts, "ETHUSDT").unwrap();
@@ -931,64 +767,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_pool_notes_backfills_legacy_rows_and_keeps_custom_notes() {
-        let path = std::env::temp_dir().join("nq-symbol-refresh-notes.db");
-        let db = seed(&path);
-        db.lock()
-            .execute_batch(
-                "INSERT INTO trading_symbols VALUES('SAMSUNGUSDT','SAMSUNG','tier_2',1,16,2,'0.01','0.01',5.0,1.0,0.0,'',2,100,100); \
-                 INSERT INTO trading_symbols VALUES('PAXGUSDT','PAXG','tier_2',1,16,3,'0.01','0.001',5.0,1.0,0.0,'核心持仓',3,100,100);",
-            )
-            .unwrap();
-        let contracts = vec![
-            crate::test_support::contract_json_underlying(
-                "SAMSUNGUSDT",
-                "TRADIFI_PERPETUAL",
-                "TRADING",
-                "USDT",
-                "KR_EQUITY",
-            ),
-            crate::test_support::contract_json_underlying(
-                "PAXGUSDT",
-                "TRADIFI_PERPETUAL",
-                "TRADING",
-                "USDT",
-                "COMMODITY",
-            ),
-            crate::test_support::contract_json_underlying(
-                "BTCUSDT",
-                "PERPETUAL",
-                "TRADING",
-                "USDT",
-                "COIN",
-            ),
-        ];
-        let updated = refresh_pool_notes(&db.lock(), &contracts).unwrap();
-        assert_eq!(updated, 1, "只回填空备注，用户自定义备注不覆盖");
-        let samsung: String = db
-            .lock()
-            .query_row(
-                "SELECT note FROM trading_symbols WHERE symbol='SAMSUNGUSDT'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let paxg: String = db
-            .lock()
-            .query_row(
-                "SELECT note FROM trading_symbols WHERE symbol='PAXGUSDT'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(samsung, "股票/商品类永续");
-        assert_eq!(paxg, "核心持仓");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
     fn upsert_contract_row_does_not_overwrite_existing_configuration() {
-        let path = std::env::temp_dir().join("nq-symbol-scan-upsert-conflict.db");
+        let path = std::env::temp_dir().join("nq-symbol-upsert-conflict.db");
         let db = seed(&path);
         db.lock()
             .execute(
@@ -1017,7 +797,7 @@ mod tests {
 
     #[test]
     fn add_with_contracts_conflicts_when_symbol_already_in_pool() {
-        let path = std::env::temp_dir().join("nq-symbol-scan-add-conflict.db");
+        let path = std::env::temp_dir().join("nq-symbol-add-conflict.db");
         let db = seed(&path);
         let contracts = vec![contract("BTCUSDT", "PERPETUAL", "TRADING", "USDT")];
         let err = add_with_contracts(&db, &contracts, "BTCUSDT").unwrap_err();
@@ -1034,7 +814,7 @@ mod tests {
 
     #[test]
     fn upsert_contract_row_rejects_symbol_missing_from_contracts() {
-        let path = std::env::temp_dir().join("nq-symbol-scan-upsert-missing.db");
+        let path = std::env::temp_dir().join("nq-symbol-upsert-missing.db");
         let db = seed(&path);
         let contracts = vec![contract("ETHUSDT", "PERPETUAL", "TRADING", "USDT")];
         let err = upsert_contract_row(&db, &contracts, "SOLUSDT").unwrap_err();
@@ -1118,124 +898,7 @@ mod tests {
         assert_eq!(body["state"]["limits"]["maximum"], 20);
         assert_eq!(body["limits"]["maximum"], 20);
         assert_eq!(body["state"]["symbols"][0], "BTCUSDT");
-        assert_eq!(body["scan"]["last_run_ts"], 0);
-        assert!(
-            body["scan"]["last_result"].is_null(),
-            "夹具未建 engine_state 时 scan 必须兜底而非 500"
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn scan_error_classifies_busy_internal_and_network_failures() {
-        assert_eq!(
-            scan_error(crate::symbol_scan::BUSY_ERROR.to_string()).0,
-            StatusCode::CONFLICT,
-            "并发扫描属于正常冲突"
-        );
-        assert_eq!(
-            scan_error("数据库锁不可用".to_string()).0,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "本地数据库故障不能伪装成上游故障"
-        );
-        assert_eq!(
-            scan_error("读取配置 symbol_scan 失败: x".to_string()).0,
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-        assert_eq!(
-            scan_error("读取 24h 成交额失败: timeout".to_string()).0,
-            StatusCode::BAD_GATEWAY
-        );
-        for message in [
-            "标的名称无效",
-            "NOPEUSDT 不在币安合约表中",
-            "仅允许当前可交易的 USDT 永续合约",
-            "币安合约规格无效",
-            "标的写入失败: disk I/O error",
-        ] {
-            assert_eq!(
-                scan_error(message.to_string()).0,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "本地校验/落库失败（{message}）应归为 500，而不是上游 502"
-            );
-        }
-        assert_eq!(
-            scan_error("完全未知的故障".to_string()).0,
-            StatusCode::BAD_GATEWAY,
-            "未知错误默认按上游故障处理"
-        );
-    }
-
-    #[test]
-    fn auto_scan_input_defaults_to_dry_run() {
-        let input: AutoScanInput = serde_json::from_str("{}").unwrap();
-        assert!(!input.apply, "缺少 apply 时必须默认 dry-run，不能误删标的");
-        let apply: AutoScanInput = serde_json::from_str(r#"{"apply":true}"#).unwrap();
-        assert!(apply.apply);
-    }
-
-    #[tokio::test]
-    async fn list_symbols_includes_scan_state() {
-        let path = std::env::temp_dir().join("nq-symbols-scan-state.db");
-        let db = seed(&path);
-        {
-            let conn = db.lock();
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-                 INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('symbol_scan.last_run_ts','123',0); \
-                 INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('symbol_scan.last_result','{\"delete\":[\"AAAUSDT\"]}',0);",
-            )
-            .unwrap();
-        }
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/symbols")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = crate::test_support::response_json(response).await;
-        assert_eq!(body["scan"]["last_run_ts"], 123);
-        assert_eq!(body["scan"]["last_result"]["delete"][0], "AAAUSDT");
-        assert_eq!(body["state"]["status"], "ok", "scan 字段不能覆盖既有 state");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[tokio::test]
-    async fn list_symbols_tolerates_corrupt_scan_state() {
-        let path = std::env::temp_dir().join("nq-symbols-scan-corrupt.db");
-        let db = seed(&path);
-        {
-            let conn = db.lock();
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS engine_state(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
-                 INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('symbol_scan.last_run_ts','abc',0); \
-                 INSERT OR REPLACE INTO engine_state(key,value,updated_at) VALUES('symbol_scan.last_result','{not json',0);",
-            )
-            .unwrap();
-        }
-        let app = Router::new().nest("/api/v1", routes()).with_state(db);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/symbols")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = crate::test_support::response_json(response).await;
-        assert_eq!(body["scan"]["last_run_ts"], 0, "损坏的时间戳必须回退 0");
-        assert!(
-            body["scan"]["last_result"].is_null(),
-            "损坏的结果 JSON 必须回退 null"
-        );
-        assert_eq!(body["state"]["status"], "ok");
+        assert!(body.get("scan").is_none(), "旧扫描响应字段已下线");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1428,7 +1091,7 @@ mod tests {
 
     #[test]
     fn upsert_contract_row_accepts_five_char_symbol() {
-        let path = std::env::temp_dir().join("nq-symbol-scan-five-char.db");
+        let path = std::env::temp_dir().join("nq-symbol-five-char.db");
         let db = seed(&path);
         let contracts = vec![contract("SUSDT", "PERPETUAL", "TRADING", "USDT")];
         let row = upsert_contract_row(&db, &contracts, "SUSDT").unwrap();
