@@ -102,8 +102,8 @@ fn apply_plan_keeps_held_symbols_and_replaces_the_rest() {
         held: vec!["BBBUSDT".into()],
         suspended: vec![],
         candidates: vec!["CCCUSDT".into()],
-        delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
-        blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+        delete_reasons: vec![("AAAUSDT".into(), "盘口点差过大".into())],
+        blocked: vec![("AAAUSDT".into(), "盘口点差过大".into())],
         ..ScanPlan::default()
     };
     let contracts = vec![contract("CCCUSDT")];
@@ -215,8 +215,8 @@ fn apply_plan_skips_delete_when_position_is_open() {
         held: vec!["AAAUSDT".into()],
         suspended: vec![],
         candidates: vec![],
-        delete_reasons: vec![("AAAUSDT".into(), "量能不足".into())],
-        blocked: vec![("AAAUSDT".into(), "量能不足".into())],
+        delete_reasons: vec![("AAAUSDT".into(), "盘口点差过大".into())],
+        blocked: vec![("AAAUSDT".into(), "盘口点差过大".into())],
         ..ScanPlan::default()
     };
     let applied = apply_plan(&conn, "live", &plan, &[]).unwrap();
@@ -255,11 +255,11 @@ fn apply_plan_skips_disabled_and_missing_symbols_on_delete() {
         suspended: vec![],
         candidates: vec![],
         delete_reasons: vec![
-            ("AAAUSDT".into(), "量能不足".into()),
+            ("AAAUSDT".into(), "盘口点差过大".into()),
             ("MISSINGUSDT".into(), "缺少行情数据".into()),
         ],
         blocked: vec![
-            ("AAAUSDT".into(), "量能不足".into()),
+            ("AAAUSDT".into(), "盘口点差过大".into()),
             ("MISSINGUSDT".into(), "缺少行情数据".into()),
         ],
         ..ScanPlan::default()
@@ -299,11 +299,11 @@ fn merge_applied_result_aligns_reasons_and_keeps_skipped() {
         suspended: vec![],
         candidates: vec!["CCCUSDT".into()],
         delete_reasons: vec![
-            ("AAAUSDT".into(), "量能不足".into()),
+            ("AAAUSDT".into(), "盘口点差过大".into()),
             ("DDDUSDT".into(), "缺少行情数据".into()),
         ],
         blocked: vec![
-            ("AAAUSDT".into(), "量能不足".into()),
+            ("AAAUSDT".into(), "盘口点差过大".into()),
             ("DDDUSDT".into(), "缺少行情数据".into()),
         ],
         ..ScanPlan::default()
@@ -324,7 +324,7 @@ fn merge_applied_result_aligns_reasons_and_keeps_skipped() {
     );
     assert_eq!(
         result["delete_reasons"],
-        json!([{"symbol": "AAAUSDT", "reason": "量能不足"}]),
+        json!([{"symbol": "AAAUSDT", "reason": "盘口点差过大"}]),
         "删除原因必须与实际的 delete 一一对应"
     );
     let keep: Vec<String> = serde_json::from_value(result["keep"].clone()).unwrap();
@@ -544,11 +544,11 @@ fn load_config_clamps_and_follows_mode() {
 fn load_config_reads_gate_keys() {
     let db = memory_db(&[(
         "strategy",
-        json!({"spread_pct_max": 0.06, "max_spread_pct": 0.02, "atr_pct_min": 1.0}),
+        json!({"spread_pct_max": 0.06, "max_spread_pct": 0.02, "min_24h_quote_volume": 5000000.0}),
     )]);
     let gates = load_config(&db).unwrap().gates;
     assert_eq!(gates.spread_pct_max, 0.02);
-    assert_eq!(gates.atr_pct_min, 1.0);
+    assert_eq!(gates.min_24h_quote_volume, 5000000.0);
 }
 
 #[test]
@@ -701,7 +701,7 @@ fn plan_with_listing_never_adds_new_listing_candidate() {
 }
 
 fn gates() -> ScanGates {
-    crate::test_support::scan_gates(0.05, 4.0, 0.8, 3_000_000.0, 0.08, 0.0)
+    crate::test_support::scan_gates(3_000_000.0, 0.08)
 }
 
 fn speed_with(score: f64, median: f64) -> crate::symbol_speed::TpSpeed {
@@ -731,6 +731,13 @@ fn scanned(symbol: &str, vol: f64) -> ScannedSymbol {
         spread_pct: 0.02,
         speed: Some(speed_with(vol, 1.0)),
     }
+}
+
+/// 构造不达标的扫描行：速度分照常给，但点差过大被闸门拒绝。
+fn gate_failing(symbol: &str, score: f64) -> ScannedSymbol {
+    let mut row = scanned(symbol, score);
+    row.spread_pct = 0.2;
+    row
 }
 
 fn scanned_with_speed(symbol: &str, score: f64, median: f64) -> ScannedSymbol {
@@ -768,7 +775,7 @@ fn failing_current_symbols_are_replaced_by_top_candidates() {
     let current = owned(&["AAAUSDT", "BBBUSDT"]);
     let rows = vec![
         scanned("AAAUSDT", 1.5),
-        scanned("BBBUSDT", 0.5),
+        gate_failing("BBBUSDT", 0.5),
         scanned("CCCUSDT", 1.0),
         scanned("DDDUSDT", 2.0),
     ];
@@ -806,8 +813,8 @@ fn blocked_lists_every_gate_failure_even_when_nothing_can_be_replaced() {
     let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
     let held: HashSet<String> = ["AAAUSDT".to_string()].into_iter().collect();
     let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned("BBBUSDT", 0.5),
+        gate_failing("AAAUSDT", 0.5),
+        gate_failing("BBBUSDT", 0.5),
         scanned("CCCUSDT", 1.5),
     ];
     // 没有任何可替换候选：old 实现会把 BBB 并回 keep 且丢掉原因。
@@ -820,18 +827,21 @@ fn blocked_lists_every_gate_failure_even_when_nothing_can_be_replaced() {
     );
     assert!(
         blocked_plan.blocked[0].0 == "AAAUSDT"
-            && blocked_plan.blocked[0].1.starts_with("持仓保留；量能不足"),
+            && blocked_plan.blocked[0]
+                .1
+                .starts_with("持仓保留；盘口点差过大"),
         "持仓标的要带上保留前缀: {blocked_plan:?}"
     );
     assert!(
-        blocked_plan.blocked[1].0 == "BBBUSDT" && blocked_plan.blocked[1].1.starts_with("量能不足"),
+        blocked_plan.blocked[1].0 == "BBBUSDT"
+            && blocked_plan.blocked[1].1.starts_with("盘口点差过大"),
         "没有候选时也必须保留不达标原因: {blocked_plan:?}"
     );
 
     // 有候选时 BBB 被替换，但 blocked 仍保留完整原因，供面板对照。
     let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned("BBBUSDT", 0.5),
+        gate_failing("AAAUSDT", 0.5),
+        gate_failing("BBBUSDT", 0.5),
         scanned("CCCUSDT", 1.5),
         scanned("DDDUSDT", 2.0),
     ];
@@ -887,9 +897,9 @@ fn short_pool_is_filled_to_target_from_candidates() {
 fn insufficient_candidates_only_replace_what_is_available() {
     let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
     let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned("BBBUSDT", 0.5),
-        scanned("CCCUSDT", 0.5),
+        gate_failing("AAAUSDT", 0.5),
+        gate_failing("BBBUSDT", 0.5),
+        gate_failing("CCCUSDT", 0.5),
         scanned("DDDUSDT", 1.0),
     ];
     let plan = plan(
@@ -937,15 +947,15 @@ fn oversized_passing_pool_is_not_trimmed() {
 #[test]
 fn full_gate_applies_to_pool_and_candidates() {
     let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
-    let mut high_atr = scanned("AAAUSDT", 1.0);
-    high_atr.atr_pct = 5.0;
+    let mut too_wide = scanned("AAAUSDT", 1.0);
+    too_wide.spread_pct = 0.13;
     let mut thin = scanned("BBBUSDT", 1.0);
     thin.quote_volume = 2_000_000.0;
     let mut wide = scanned("CCCUSDT", 1.0);
     wide.spread_pct = 0.09;
     let mut bad_candidate = scanned("EEEUSDT", 5.0);
     bad_candidate.spread_pct = 0.09;
-    let rows = vec![high_atr, thin, wide, scanned("DDDUSDT", 1.0), bad_candidate];
+    let rows = vec![too_wide, thin, wide, scanned("DDDUSDT", 1.0), bad_candidate];
     let plan = plan(
         &current,
         &HashSet::new(),
@@ -990,14 +1000,14 @@ fn missing_scanned_symbol_is_deleted_with_reason() {
 #[test]
 fn delete_reasons_capture_all_gate_failures() {
     let current = owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
-    let mut high_atr = scanned("AAAUSDT", 1.0);
-    high_atr.atr_pct = 5.0;
+    let mut too_wide = scanned("AAAUSDT", 1.0);
+    too_wide.spread_pct = 0.13;
     let mut thin = scanned("BBBUSDT", 1.0);
     thin.quote_volume = 2_000_000.0;
     let mut wide = scanned("CCCUSDT", 1.0);
     wide.spread_pct = 0.09;
     let rows = vec![
-        high_atr,
+        too_wide,
         thin,
         wide,
         scanned("DDDUSDT", 3.0),
@@ -1016,7 +1026,7 @@ fn delete_reasons_capture_all_gate_failures() {
     assert_eq!(plan.delete, owned(&["AAAUSDT", "BBBUSDT", "CCCUSDT"]));
     assert_eq!(plan.delete_reasons.len(), 3);
     assert!(
-        plan.delete_reasons[0].1.contains("波动率过高"),
+        plan.delete_reasons[0].1.contains("盘口点差过大"),
         "实际原因: {:?}",
         plan.delete_reasons[0].1
     );
@@ -1056,7 +1066,7 @@ fn duplicate_scanned_symbols_are_deduplicated() {
 fn duplicate_current_symbols_are_deduplicated() {
     let current = owned(&["AAAUSDT", "AAAUSDT", "BBBUSDT"]);
     let rows = vec![
-        scanned("AAAUSDT", 0.5),
+        gate_failing("AAAUSDT", 0.5),
         scanned("BBBUSDT", 1.5),
         scanned("CCCUSDT", 1.8),
         scanned("DDDUSDT", 2.0),
@@ -1253,8 +1263,8 @@ fn relaxed_fills_when_strict_floors_fail() {
 fn replacement_is_immediate_and_uses_speed_order() {
     let current = owned(&["AAAUSDT", "BBBUSDT"]);
     let rows = vec![
-        scanned("AAAUSDT", 0.5),
-        scanned("BBBUSDT", 0.5),
+        gate_failing("AAAUSDT", 0.5),
+        gate_failing("BBBUSDT", 0.5),
         scanned_with_speed("DDDUSDT", 0.5, 1.0),
         scanned_with_speed("CCCUSDT", 1.0, 1.0),
     ];
@@ -1271,8 +1281,8 @@ fn replacement_prefers_slowest_incumbent() {
         scanned_with_speed("BBBUSDT", 0.1, 2.0),
         scanned_with_speed("CCCUSDT", 0.5, 1.0),
     ];
-    rows[0].vol_ratio = 0.5;
-    rows[1].vol_ratio = 0.5;
+    rows[0].spread_pct = 0.2;
+    rows[1].spread_pct = 0.2;
     let plan = plan_custom(&current, &rows, 2, &SpeedFloors::default(), None);
     assert_eq!(plan.delete, owned(&["AAAUSDT"]), "最慢的原池标的优先被替换");
     assert_eq!(plan.add, owned(&["CCCUSDT"]));

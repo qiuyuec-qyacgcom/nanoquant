@@ -120,12 +120,8 @@ fn godkiller_drafts_use_model_direction_and_risk_terms() {
     )]);
     let filters = Map::from([("BTCUSDT".to_string(), SymbolFilter::default())]);
     let gates = ScanGates {
-        atr_pct_min: 0.0,
-        atr_pct_max: 100.0,
-        volume_ratio_min: 0.0,
         min_24h_quote_volume: 0.0,
         spread_pct_max: 1.0,
-        funding_veto_pct: 0.0,
     };
     let state = ModelSignalState {
         as_of: 40 * 3_600_000,

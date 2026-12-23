@@ -562,7 +562,7 @@ mod tests {
             Box::pin(async move {
                 Ok(crate::ai_client::HttpReply {
                     status: 200,
-                    body: r#"{"choices":[{"message":{"content":"{\"a\":\"L\",\"c\":0.9,\"p\":[{\"g\":\"strategy\",\"k\":\"atr_pct_min\",\"v\":0.7,\"w\":\"x\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
+                    body: r#"{"choices":[{"message":{"content":"{\"a\":\"L\",\"c\":0.9,\"p\":[{\"g\":\"strategy\",\"k\":\"ema_fast\",\"v\":7,\"w\":\"x\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
                 })
             })
         }
@@ -648,7 +648,7 @@ mod tests {
         );
         let strategy = stored_strategy(&db);
         assert!(
-            strategy.get("atr_pct_min").is_none(),
+            strategy.get("ema_fast").is_none(),
             "开仓复核不得改写 strategy 参数: {strategy}"
         );
         let _ = std::fs::remove_file(&path);

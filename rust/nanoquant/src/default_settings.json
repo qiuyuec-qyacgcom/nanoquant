@@ -73,9 +73,6 @@
     "atr_period": 14,
     "exit_threshold": 0.45,
     "valid_bars": 6,
-    "atr_pct_min": 0.05,
-    "atr_pct_max": 4,
-    "volume_ratio_min": 0.8,
     "min_24h_quote_volume": 3000000,
     "max_data_gaps": 1,
     "data_stale_mult": 1,
@@ -121,8 +118,7 @@
     "loss_signature": {
       "enabled": true
     },
-    "max_spread_pct": 0.08,
-    "funding_veto_pct": 0.05
+    "max_spread_pct": 0.08
   },
   "rl_exec": {
     "enabled": false,

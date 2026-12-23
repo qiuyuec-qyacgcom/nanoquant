@@ -172,8 +172,6 @@ fn as_candidate(row: &ScannedSymbol) -> Candidate {
         vol_ratio: row.vol_ratio,
         quote_volume: row.quote_volume,
         spread_pct: row.spread_pct,
-        // 换池只判断「能不能做」，不带方向；资金费率否决依赖 preview_side，这里恒为空。
-        funding_rate: 0.0,
         strength: row.vol_ratio,
         preview_side: None,
     }
@@ -672,12 +670,8 @@ struct Config {
 impl Clone for ScanGates {
     fn clone(&self) -> Self {
         Self {
-            atr_pct_min: self.atr_pct_min,
-            atr_pct_max: self.atr_pct_max,
-            volume_ratio_min: self.volume_ratio_min,
             min_24h_quote_volume: self.min_24h_quote_volume,
             spread_pct_max: self.spread_pct_max,
-            funding_veto_pct: self.funding_veto_pct,
         }
     }
 }
@@ -685,12 +679,8 @@ impl Clone for ScanGates {
 impl std::fmt::Debug for ScanGates {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScanGates")
-            .field("atr_pct_min", &self.atr_pct_min)
-            .field("atr_pct_max", &self.atr_pct_max)
-            .field("volume_ratio_min", &self.volume_ratio_min)
             .field("min_24h_quote_volume", &self.min_24h_quote_volume)
             .field("spread_pct_max", &self.spread_pct_max)
-            .field("funding_veto_pct", &self.funding_veto_pct)
             .finish()
     }
 }
@@ -716,24 +706,12 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
 
     // 扫描闸门从 strategy 组读取，缺失时使用内部默认值。
     let gates = ScanGates {
-        atr_pct_min: strategy["atr_pct_min"]
-            .as_f64()
-            .unwrap_or(crate::scan::ATR_PCT_MIN),
-        atr_pct_max: strategy["atr_pct_max"]
-            .as_f64()
-            .unwrap_or(crate::scan::ATR_PCT_MAX),
-        volume_ratio_min: strategy["volume_ratio_min"]
-            .as_f64()
-            .unwrap_or(crate::scan::VOLUME_RATIO_MIN),
         min_24h_quote_volume: strategy["min_24h_quote_volume"]
             .as_f64()
             .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
         spread_pct_max: strategy["max_spread_pct"]
             .as_f64()
             .unwrap_or(crate::scan::SPREAD_PCT_MAX),
-        funding_veto_pct: strategy["funding_veto_pct"]
-            .as_f64()
-            .unwrap_or(crate::scan::FUNDING_VETO_PCT),
     };
     let (endpoint, fallback) = if mode == "live" {
         ("live_base_url", "https://fapi.binance.com")

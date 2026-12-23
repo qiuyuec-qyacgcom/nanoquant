@@ -205,8 +205,7 @@ describe('参数配置目录', () => {
     const keys = explicitKeys('strategy')
     for (const key of [
       'ema_fast', 'ema_slow', 'rsi_period', 'atr_period', 'valid_bars',
-      'atr_pct_min', 'atr_pct_max', 'volume_ratio_min', 'min_24h_quote_volume',
-      'max_spread_pct', 'funding_veto_pct', 'max_data_gaps', 'data_stale_mult',
+      'min_24h_quote_volume', 'max_spread_pct', 'max_data_gaps', 'data_stale_mult',
     ]) {
       expect(keys.has(key), key).toBe(true)
     }

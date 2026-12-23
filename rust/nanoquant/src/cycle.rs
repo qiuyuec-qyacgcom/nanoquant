@@ -157,12 +157,8 @@ mod tests {
 
     fn scan_gates() -> ScanGates {
         ScanGates {
-            atr_pct_min: 0.3,
-            atr_pct_max: 5.0,
-            volume_ratio_min: 0.8,
             min_24h_quote_volume: 3e6,
             spread_pct_max: 0.08,
-            funding_veto_pct: 0.0,
         }
     }
 
@@ -234,7 +230,6 @@ mod tests {
             vol_ratio: 1.0,
             quote_volume: 1e8,
             spread_pct: 0.02,
-            funding_rate: 0.0,
             strength: 0.9,
             preview_side: None,
         }];
@@ -276,7 +271,6 @@ mod tests {
             vol_ratio: 1.0,
             quote_volume: 1e8,
             spread_pct: 0.02,
-            funding_rate: 0.0,
             strength: 0.9,
             preview_side: None,
         }];

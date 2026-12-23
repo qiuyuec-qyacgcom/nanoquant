@@ -33,21 +33,10 @@ CREATE INDEX ix_ai_models_provider ON ai_models(provider_id);
 
 "#;
 
-pub(crate) fn scan_gates(
-    atr_pct_min: f64,
-    atr_pct_max: f64,
-    volume_ratio_min: f64,
-    min_24h_quote_volume: f64,
-    spread_pct_max: f64,
-    funding_veto_pct: f64,
-) -> crate::scan::ScanGates {
+pub(crate) fn scan_gates(min_24h_quote_volume: f64, spread_pct_max: f64) -> crate::scan::ScanGates {
     crate::scan::ScanGates {
-        atr_pct_min,
-        atr_pct_max,
-        volume_ratio_min,
         min_24h_quote_volume,
         spread_pct_max,
-        funding_veto_pct,
     }
 }
 

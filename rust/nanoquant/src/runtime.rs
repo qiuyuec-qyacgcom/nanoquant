@@ -3310,24 +3310,12 @@ impl EngineRuntime {
     /// 扫描闸门配置；参数缺失时使用内部默认值。
     fn scan_gates_of(strategy: &Value) -> crate::scan::ScanGates {
         crate::scan::ScanGates {
-            atr_pct_min: strategy["atr_pct_min"]
-                .as_f64()
-                .unwrap_or(crate::scan::ATR_PCT_MIN),
-            atr_pct_max: strategy["atr_pct_max"]
-                .as_f64()
-                .unwrap_or(crate::scan::ATR_PCT_MAX),
-            volume_ratio_min: strategy["volume_ratio_min"]
-                .as_f64()
-                .unwrap_or(crate::scan::VOLUME_RATIO_MIN),
             min_24h_quote_volume: strategy["min_24h_quote_volume"]
                 .as_f64()
                 .unwrap_or(crate::scan::MIN_24H_QUOTE_VOLUME),
             spread_pct_max: strategy["max_spread_pct"]
                 .as_f64()
                 .unwrap_or(crate::scan::SPREAD_PCT_MAX),
-            funding_veto_pct: strategy["funding_veto_pct"]
-                .as_f64()
-                .unwrap_or(crate::scan::FUNDING_VETO_PCT),
         }
     }
 
@@ -4300,7 +4288,6 @@ impl EngineRuntime {
                     vol_ratio: metric.vol_ratio,
                     quote_volume: market.quote_volume,
                     spread_pct: market.spread_pct,
-                    funding_rate: market.funding_rate,
                     strength,
                     preview_side,
                 }
@@ -4687,7 +4674,6 @@ impl EngineRuntime {
                 vol_ratio: metric.vol_ratio,
                 quote_volume: market.quote_volume,
                 spread_pct: market.spread_pct,
-                funding_rate: market.funding_rate,
                 strength: signal.score,
                 preview_side: Some(signal.action.as_str()),
             };
