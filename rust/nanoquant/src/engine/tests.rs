@@ -33,13 +33,13 @@ async fn strategies_endpoint_exposes_catalog_and_neural_features() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = crate::test_support::response_json(response).await;
     assert_eq!(body["available"], true, "{body}");
-    assert_eq!(body["counts"]["total"], 8);
-    assert_eq!(body["counts"]["enabled"], 8);
+    assert_eq!(body["counts"]["total"], 9);
+    assert_eq!(body["counts"]["enabled"], 9);
     assert_eq!(body["counts"]["archived"], 15);
     let strategies = body["strategies"]
         .as_array()
         .expect("strategies 必须是数组");
-    assert_eq!(strategies.len(), 8);
+    assert_eq!(strategies.len(), 9);
     assert!(strategies.iter().any(|item| item["code"] == "BBRSI"));
     assert!(strategies
         .iter()

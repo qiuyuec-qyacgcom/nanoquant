@@ -55,8 +55,9 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     // 实盘净边际估算使用的单边滑点假设；不影响实际下单价格。
     // 开仓止损距离 = 该倍数 × ATR%，与杠杆无关。
     ("risk", "stop_distance_atr_mult", 0.5, 8.0, 0.1),
-    // 止盈距离至少是该倍数 × 止损距离，防止结构变成负期望。
-    ("risk", "min_reward_risk_ratio", 1.0, 10.0, 0.05),
+    // 止盈距离至少是该倍数 × 止损距离；允许 0.5 以支持高胜率小止盈结构，
+    // 回测验证必须同时看扣费后的 profit factor，不能只看胜率。
+    ("risk", "min_reward_risk_ratio", 0.5, 10.0, 0.05),
     // 下单 RTT 超过该阈值时暂停开仓（不阻塞平仓），单位毫秒。
     ("strategy", "ema_fast", 1.0, 400.0, 1.0),
     ("strategy", "ema_slow", 2.0, 400.0, 1.0),

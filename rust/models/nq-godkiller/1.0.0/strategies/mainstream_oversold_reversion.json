@@ -1,0 +1,50 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "mainstream_oversold_reversion",
+  "name": "Mainstream Oversold Reversion",
+  "code": "MOR",
+  "family": "mean_reversion",
+  "version": 1,
+  "enabled": true,
+  "weight": 1.0,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "long_only",
+  "long_when": "rsi(14) < 45 and ret(8) < -0.03 and close < ema(24) and (ema(24)-ema(48))/close < -0.02",
+  "short_when": "rsi(14) < 30 and ret(8) < -0.04 and close < ema(24)",
+  "score": "clamp((45-rsi(14))/45,0,1)",
+  "edge_pct": null,
+  "filters": [
+    "quote_volume > 3000000",
+    "spread_pct < 0.15"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 1.0,
+    "max_hold_hours": 6,
+    "min_rr": 0.5
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "2025-2026 mainstream oversold reversion study",
+    "url": "https://data.binance.vision/",
+    "kind": "research"
+  },
+  "notes": "Faster long-side complement to SOR: 10 liquid USDT perps, 1h RSI14<45, 8-bar return<-3%, close below EMA24, EMA24-EMA48 gap<-2%. 2025 discovery: 577 trades, 65.2% win, PF 1.09, avg +10.3 bps; 2026 validation: 276 trades, 67.4% win, PF 1.13, avg +13.1 bps. Fixed ATR TP/SL, 6h max hold, 12 bps roundtrip fee; historical study, not exchange fills.",
+  "compact": "MOR:rsi<45&ret8<-3%&gap<-2%",
+  "tags": [
+    "mean_reversion",
+    "long_only",
+    "mainstream",
+    "fast"
+  ]
+}

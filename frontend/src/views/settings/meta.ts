@@ -39,7 +39,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   take_profit_atr_mult: {
     label: '止盈 ATR 倍数',
     unit: '×',
-    hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；默认 2.5，与止损同源',
+    hint: '止盈价差 = 该倍数 × ATR%，与杠杆无关；当前默认 1.0，与止损同源',
   },
   timezone_offset: { label: '时区偏移', unit: '小时', hint: '交易时段所用时区，中国为 +8；仅此一处生效' },
   order_type: {
@@ -92,7 +92,7 @@ export const BASE_META: Record<string, FieldMeta> = {
   min_reward_risk_ratio: {
     label: '最低盈亏比',
     unit: '倍',
-    hint: '止盈距离至少是止损距离的该倍数；防止止盈比止损还近导致负期望',
+    hint: '止盈距离至少是止损距离的该倍数；允许 0.5 支持高胜率小止盈，但必须同时检查扣费后利润因子与期望',
   },
   range_entry_edge: {
     label: '震荡市边缘阈值',

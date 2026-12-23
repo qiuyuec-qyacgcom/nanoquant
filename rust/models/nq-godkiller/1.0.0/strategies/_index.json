@@ -1,6 +1,6 @@
 {
   "schema": "nq-godkiller.strategy-index/v1",
-  "count": 8,
+  "count": 9,
   "strategies": [
     {
       "id": "bb_rsi_reversion",
@@ -10,7 +10,7 @@
       "version": 1,
       "enabled": true,
       "weight": 0.8,
-      "hash": "4d111ce1852ba84cb819230e6218e3fc7484ebacab212a468f029fa6a050f10d"
+      "hash": "e528e4a6891280873b37d837960651bc25b7b459d2419593ba1d4e2d5f9623c5"
     },
     {
       "id": "cross_section_reversal",
@@ -20,7 +20,7 @@
       "version": 1,
       "enabled": true,
       "weight": 1.268,
-      "hash": "04c7664d901d442f5845d5c738a07a10947df4106768dc50882250c689d5f26f"
+      "hash": "8972dedc5fa797ffc9f3328cf922d15c95b86325736e870d830e1a4356c5635b"
     },
     {
       "id": "liquidation_fade",
@@ -30,7 +30,7 @@
       "version": 2,
       "enabled": true,
       "weight": 0.8,
-      "hash": "a0625e35b4630162ae52ae7ba53670b44b862ed9dedd56d3246ffb04eb3ab31b"
+      "hash": "fe1e5efd6373d2e4305d00ff7ac7833ee7771aad8ed885c9262fe2d2a6fbdf03"
     },
     {
       "id": "liquidity_sweep",
@@ -40,7 +40,17 @@
       "version": 1,
       "enabled": true,
       "weight": 1.24,
-      "hash": "ca4f125ff96dbbd5007def218a33ca4735d93034232af6e9ce37ded43df2c2c9"
+      "hash": "f050f86b871974a7e7a78f2c647c5da8cdaf95f4636595be8440ee84c2eef559"
+    },
+    {
+      "id": "mainstream_oversold_reversion",
+      "code": "MOR",
+      "name": "Mainstream Oversold Reversion",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": true,
+      "weight": 1.0,
+      "hash": "af90516842434e24d0a0ce48029fd106109d02391367bbc0057dfb40e849846d"
     },
     {
       "id": "news_momentum",
@@ -50,7 +60,7 @@
       "version": 2,
       "enabled": true,
       "weight": 0.8,
-      "hash": "6a279311bdadebd70ed158e7449be65136d9fcab20451ac17b94498c8eb489c5"
+      "hash": "347f5a616dd10d9bc67a4ac6e32b052459cd5e15b48cdd9d6143012023b2c1f5"
     },
     {
       "id": "oi_surge",
@@ -60,7 +70,7 @@
       "version": 2,
       "enabled": true,
       "weight": 0.8,
-      "hash": "eed66479ca42de5fc9c80720bd37c54834b39b48e70cee01d49e90a8b923f31f"
+      "hash": "3de4e0401ddec2fe8176eb6162d98b2de74034f5de14a0000c3cb1ea206a6e02"
     },
     {
       "id": "pairs_zscore",
@@ -70,7 +80,7 @@
       "version": 2,
       "enabled": true,
       "weight": 1.104,
-      "hash": "3751a4d0cb52ed53668a89b0aee8df7cea1761f78d1e2dc2184900a97f5582be"
+      "hash": "c74fb8dfe91c4efad48547c15222aacb06aec710772b38c11b852f2d59fa39f3"
     },
     {
       "id": "short_overbought_reversion",
@@ -80,7 +90,7 @@
       "version": 1,
       "enabled": true,
       "weight": 1.308,
-      "hash": "b05224f61cc79e13c9ac18384a02b8229ecb37354a21659541e713e59c841bf7"
+      "hash": "2ca931b87e43555f745230597ca40f9a9336ac46e244d236f939924eb9abdefc"
     }
   ]
 }

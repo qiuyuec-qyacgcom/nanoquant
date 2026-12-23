@@ -1,0 +1,75 @@
+{
+  "protocol": {
+    "strategy": "mainstream_oversold_reversion (MOR) + existing SOR short",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "BNBUSDT",
+      "SOLUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "ADAUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "SUIUSDT"
+    ],
+    "period": "2025-01-01..2026-11-30",
+    "fee_roundtrip_pct": 0.12,
+    "entry": "1h signal bar close",
+    "risk": {
+      "stop_atr": 2.0,
+      "take_profit_atr": 1.0,
+      "max_hold_hours": 6,
+      "min_rr": 0.5
+    },
+    "note": "Signal-level study: one position per symbol/overlap avoided per strategy; long and short signals combined without portfolio position cap. 2026 was inspected during candidate screening, so it is a holdout estimate, not an untouched pre-registered test."
+  },
+  "long_only_2025": {
+    "trades": 577,
+    "win_rate": 0.6516464471403813,
+    "profit_factor": 1.0884405406349407,
+    "avg_net_bps": 10.284078173379443
+  },
+  "long_only_2026": {
+    "trades": 276,
+    "win_rate": 0.6739130434782609,
+    "profit_factor": 1.1310502726682268,
+    "avg_net_bps": 13.132505459223509
+  },
+  "sor_short_2025": {
+    "trades": 133,
+    "win_rate": 0.7894736842105262,
+    "profit_factor": 4.009929763155891,
+    "avg_net_bps": 100.64418701989808
+  },
+  "sor_short_2026": {
+    "trades": 33,
+    "win_rate": 0.4242424242424242,
+    "profit_factor": 1.4364008050273758,
+    "avg_net_bps": 18.85213799275662
+  },
+  "combined_2025": {
+    "trades": 710,
+    "win_rate": 0.6774647887323944,
+    "profit_factor": 1.2700449884748868,
+    "avg_net_bps": 27.210690112234335
+  },
+  "combined_2026": {
+    "trades": 309,
+    "win_rate": 0.6472491909385114,
+    "profit_factor": 1.1460175181080503,
+    "avg_net_bps": 13.74334000163967
+  },
+  "change": {
+    "new_strategy": "mainstream_oversold_reversion, long_only, RSI14<45, ret8<-3%, close<EMA24, EMA24-EMA48 gap<-2%",
+    "holding": "max_hold_hours 12 -> 6",
+    "take_profit": "2.5 ATR -> 1.0 ATR",
+    "min_rr": "1.25 -> 0.5",
+    "frequency": "mainstream simulated signals increase from 166 short-only (133 in 2025, 33 in 2026) to 1,019 combined (710 in 2025, 309 in 2026), about 6.1x"
+  },
+  "limitations": [
+    "Not exchange fills; no funding/slippage, no partial fills; trailing/partial take-profit settings not modeled.",
+    "2026 was used while screening candidates; treat as validation estimate rather than clean pre-registered OOS.",
+    "Long side was not part of the prior production report; live behavior still depends on consensus, neural override, spread filters and portfolio limits."
+  ]
+}

@@ -25,9 +25,9 @@
   ],
   "risk": {
     "stop_atr": 2.0,
-    "take_profit_atr": 3.0,
-    "max_hold_hours": 8,
-    "min_rr": 1.2
+    "take_profit_atr": 1.0,
+    "max_hold_hours": 6,
+    "min_rr": 0.5
   },
   "news": {
     "sensitive": false,
