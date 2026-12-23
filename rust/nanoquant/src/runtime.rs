@@ -2586,6 +2586,7 @@ impl EngineRuntime {
         &self,
         mode: &str,
         snapshot: &crate::providers::TradingSnapshot,
+        entries_blocked: Option<String>,
     ) -> Result<Vec<LivePlan>, String> {
         let strategy_raw = {
             let conn = self
@@ -2602,13 +2603,7 @@ impl EngineRuntime {
             .unwrap_or("15m");
         // 快照校验失败只跳过开仓扫描：管仓/止损/对账必须照常执行，
         // 否则一个标的的过期 K 线会让所有持仓失去监控。
-        let entries_blocked = match Self::validate_snapshot(mode, snapshot, interval) {
-            Ok(()) => None,
-            Err(error) => {
-                tracing::warn!(%error, "快照校验失败：本轮跳过开仓扫描，管仓与对账照常执行");
-                Some(error)
-            }
-        };
+        // 校验已在 refresh 阶段完成：失败时上游置 entries_blocked，这里直接置空指标。
         let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
         let atr_period = crate::param_registry::strategy_int(&strategy_raw, "atr_period")
             .unwrap_or(crate::ai_analysis::ATR_PERIOD);
@@ -7973,7 +7968,15 @@ impl EngineRuntime {
             .as_str()
             .unwrap_or("15m")
             .to_string();
-        Self::validate_snapshot(mode, &snapshot, &timeframe)?;
+        // 校验失败只跳过开仓（模型请求一并跳过）：管仓/止损/对账必须照常执行，
+        // 否则一个标的的过期 K 线会让所有持仓失去监控。
+        let entries_blocked = match Self::validate_snapshot(mode, &snapshot, &timeframe) {
+            Ok(()) => None,
+            Err(error) => {
+                tracing::warn!(%error, "快照校验失败：本轮跳过开仓扫描，管仓与对账照常执行");
+                Some(error)
+            }
+        };
         // 4h K 线每轮独立刷新并覆盖缓存：模型不可用/拉取失败时清空，绝不沿用上一轮旧数据。
         let symbols: Vec<String> = snapshot
             .markets
@@ -7988,8 +7991,10 @@ impl EngineRuntime {
             *cache = candles_4h.clone();
         }
         let t_model = Instant::now();
-        let model_state = self
-            .model_signals(
+        let model_state = if entries_blocked.is_some() {
+            model_unavailable("快照校验失败，本轮跳过开仓")
+        } else {
+            self.model_signals(
                 mode,
                 &snapshot,
                 &candles_1h,
@@ -7997,13 +8002,14 @@ impl EngineRuntime {
                 &candles_15m,
                 &candles_30m,
             )
-            .await;
+            .await
+        };
         self.record_phase("model", elapsed_ms(t_model));
         if let Err(error) = self.store_model_signals(mode, &model_state) {
             tracing::warn!(%error, "模型信号状态写入失败，本轮按模型不可用处理");
         }
         let t_persist = Instant::now();
-        let plans = self.persist_snapshot(mode, &snapshot)?;
+        let plans = self.persist_snapshot(mode, &snapshot, entries_blocked)?;
         self.record_phase("persist", elapsed_ms(t_persist));
         Ok(plans)
     }
