@@ -133,18 +133,42 @@ struct Health {
     kernel: &'static str,
 }
 
+/// 日志文件体积上限：超过后轮转成 .1，只保留一份旧文件。
+/// 之前 append 无上限，长期运行的 nanoquant.log 会无限增长。
+const LOG_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+struct LogFile {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    written: u64,
+}
+
 /// 日志双写：stdout（systemd journal 里能看到）+ 日志文件（面板「服务日志」读它）。
 /// 之前只写 stdout，面板的「服务日志」永远是空的——引擎出错根本无从查起。
 #[derive(Clone)]
 struct TeeWriter {
-    file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+    file: std::sync::Arc<std::sync::Mutex<LogFile>>,
 }
 
 impl std::io::Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if let Ok(mut file) = self.file.lock() {
-            let _ = file.write_all(buf);
-            let _ = file.flush();
+            if file.written + buf.len() as u64 > LOG_MAX_BYTES {
+                let old = file.path.with_extension("log.1");
+                let _ = std::fs::rename(&file.path, &old);
+                if let Ok(reopened) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file.path)
+                {
+                    file.file = reopened;
+                    file.written = 0;
+                }
+            }
+            if file.file.write_all(buf).is_ok() {
+                let _ = file.file.flush();
+                file.written += buf.len() as u64;
+            }
         }
         std::io::stdout().write_all(buf)?;
         Ok(buf.len())
@@ -210,12 +234,18 @@ fn init_tracing(home: &std::path::Path, level: &str) {
     let logs_dir = std::env::var_os("NANOQUANT_LOG_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| home.join("logs"));
+    let log_path = logs_dir.join("nanoquant.log");
     let file = std::fs::create_dir_all(&logs_dir).ok().and_then(|_| {
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(logs_dir.join("nanoquant.log"))
+            .open(&log_path)
             .ok()
+            .map(|handle| LogFile {
+                written: handle.metadata().map(|meta| meta.len()).unwrap_or(0),
+                path: log_path.clone(),
+                file: handle,
+            })
     });
     match file {
         Some(file) => {

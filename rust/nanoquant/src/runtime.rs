@@ -2604,7 +2604,27 @@ impl EngineRuntime {
         // 快照校验失败只跳过开仓扫描：管仓/止损/对账必须照常执行，
         // 否则一个标的的过期 K 线会让所有持仓失去监控。
         // 校验已在 refresh 阶段完成：失败时上游置 entries_blocked，这里直接置空指标。
-        let payload = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
+        // 快照落库只保留读方用到的字段（账户 + 标的现价）：
+        // 全量 K 线数组（13 标的 × 600 根 ≈ 2MB）每轮序列化并写 SQLite，CPU 与 WAL 都是白耗。
+        let payload = {
+            let slim = serde_json::json!({
+                "account": snapshot.account,
+                "positions": snapshot.positions,
+                "open_orders": snapshot.open_orders,
+                "markets": snapshot.markets.iter().map(|market| serde_json::json!({
+                    "symbol": market.symbol,
+                    "mark_price": market.mark_price,
+                    "timestamp": market.timestamp,
+                    "quote_volume": market.quote_volume,
+                    "funding_rate": market.funding_rate,
+                    "open_interest": market.open_interest,
+                    "bid": market.bid,
+                    "ask": market.ask,
+                    "spread_pct": market.spread_pct,
+                })).collect::<Vec<_>>(),
+            });
+            serde_json::to_string(&slim).map_err(|error| error.to_string())?
+        };
         let atr_period = crate::param_registry::strategy_int(&strategy_raw, "atr_period")
             .unwrap_or(crate::ai_analysis::ATR_PERIOD);
         let metrics: std::collections::BTreeMap<_, _> = if entries_blocked.is_some() {
