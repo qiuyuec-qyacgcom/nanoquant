@@ -233,8 +233,9 @@ else
   if [ "$SKIP_DEPS" -eq 0 ]; then
     ensure_rust
   fi
-  info "编译 exec-core（cargo test --release --locked + build）..."
-  ( cd "$CORE_SRC" && cargo test --release --locked "${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}" && cargo build --release --locked "${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}" )
+  # 安装路径只构建：单测由 CI 覆盖（全量 release 测试会额外编译测试二进制并拖慢每次安装/更新）。
+  info "编译 exec-core（cargo build --release --locked）..."
+  ( cd "$CORE_SRC" && cargo build --release --locked "${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}" )
   [ -x "$CORE_BIN" ] || die "编译后未找到二进制: $CORE_BIN"
   ok "编译完成：$CORE_BIN（$(du -h "$CORE_BIN" | cut -f1)）"
 fi

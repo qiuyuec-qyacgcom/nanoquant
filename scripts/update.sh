@@ -94,9 +94,13 @@ fi
 [ -f "$ROOT/scripts/install.sh" ] || { echo "缺少 scripts/install.sh" >&2; exit 1; }
 
 
-args=(--force-frontend)
+# 默认不强制重建前端：install.sh 按源码 mtime 判定是否过期（dist 不入库，
+# git pull 只会把改动过的源码 mtime 更新到当前），后端/配置类更新不再白跑 npm ci + build。
+args=()
 if [ "$NO_FRONTEND" -eq 1 ]; then
   args=(--no-frontend)
+elif [ "$FORCE" -eq 1 ]; then
+  args+=(--force-frontend)
 fi
 if [ "$NO_EXEC_CORE" -eq 1 ]; then
   args+=(--no-exec-core)

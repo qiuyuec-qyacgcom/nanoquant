@@ -20,7 +20,7 @@ die()  { printf "${C_ERR}[失败]${C_RESET} %s\n" "$*" >&2; exit 1; }
 # ---------------------------------------------------------------- 1. 定位已部署仓库
 # 优先级：显式环境变量 > 当前目录 > systemd unit 里的 WorkingDirectory（最可靠）> 常见路径 > 浅层搜索
 ROOT=""
-is_repo() { [[ -d "$1/.git" && -d "$1/backend" ]]; }
+is_repo() { [[ -d "$1/.git" && -d "$1/rust/nanoquant" ]]; }
 
 if [[ -n "${NANOQUANT_HOME:-}" ]]; then
   ROOT="$NANOQUANT_HOME"
