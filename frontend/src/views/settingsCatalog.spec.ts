@@ -106,13 +106,7 @@ describe('参数配置目录', () => {
 
       'min_leverage',
       'max_leverage',
-      'min_equity_usdt',
-      'auto_protect_external',
       'daily_loss_limit_pct',
-      'max_drawdown_pct',
-      'consecutive_loss_limit',
-      'fee_rate_taker',
-      'fee_rate_maker',
       'live_base_url',
       'proxy',
 
@@ -158,17 +152,31 @@ describe('参数配置目录', () => {
     expect(risk.has('max_leverage')).toBe(true)
   })
 
-  it('风控暴露仓位规模与频率约束（单笔/组合风险预算 + 每日开仓上限）', () => {
+  it('风控组只保留 AstraQuant 口径的字段', () => {
+    expect([...explicitKeys('risk')].sort()).toEqual([
+      'daily_loss_limit_pct',
+      'margin_pct',
+      'max_leverage',
+      'max_portfolio_risk_pct',
+      'max_trade_risk_pct',
+      'min_leverage',
+      'min_reward_risk_ratio',
+      'stop_distance_atr_mult',
+      'symbol_cooldown_minutes',
+    ])
+  })
+
+  it('风控只暴露单笔/组合风险预算，不再暴露每日开仓上限', () => {
     const risk = explicitKeys('risk')
     expect(risk.has('max_trade_risk_pct')).toBe(true)
     expect(risk.has('max_portfolio_risk_pct')).toBe(true)
-    expect(risk.has('max_daily_entries')).toBe(true)
+    expect(risk.has('max_daily_entries')).toBe(false)
   })
 
-  it('风控暴露本地杠杆规则参数', () => {
+  it('风控不再暴露本地杠杆规则参数', () => {
     const risk = explicitKeys('risk')
-    expect(risk.has('local_leverage_base')).toBe(true)
-    expect(risk.has('local_leverage_score_weight')).toBe(true)
+    expect(risk.has('local_leverage_base')).toBe(false)
+    expect(risk.has('local_leverage_score_weight')).toBe(false)
     expect(risk.has('local_leverage_vol_target')).toBe(false)
   })
 

@@ -119,13 +119,13 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
   risk: [
     {
       title: '仓位与杠杆',
-      hint: '单仓保证金 = 权益 × margin_pct% × 杠杆；杠杆由本地规则按 ATR% 与信号评分计算，并夹在上下限之间',
-      fields: ['margin_pct', 'trend_global_stop_mult', 'min_leverage', 'max_leverage', 'local_leverage_base', 'local_leverage_score_weight', 'atr_leverage_enabled', 'atr_leverage_buffer_pct', 'atr_leverage_min', 'atr_leverage_max'],
+      hint: '单仓保证金 = 权益 × margin_pct% × 杠杆；杠杆夹在上下限之间',
+      fields: ['margin_pct', 'min_leverage', 'max_leverage'],
     },
     {
-      title: '仓位与频率约束',
-      hint: '单笔/组合风险按止损距离压缩名义额；每日开仓上限按自然日限制新开仓笔数，三项 0 均为关闭',
-      fields: ['max_trade_risk_pct', 'max_portfolio_risk_pct', 'max_daily_entries'],
+      title: '单笔与组合风险',
+      hint: '单笔/组合风险按止损距离压缩名义额；0 为关闭',
+      fields: ['max_trade_risk_pct', 'max_portfolio_risk_pct'],
     },
     {
       title: '止损与盈亏比',
@@ -133,44 +133,9 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
       fields: ['stop_distance_atr_mult', 'min_reward_risk_ratio'],
     },
     {
-      title: '资金止盈止损',
-      hint: '0.5 秒快速风控按保证金收益率逐仓检查，命中立即整仓平仓；0=关闭',
-      fields: ['global_stop_loss_pct', 'global_take_profit_pct'],
-    },
-    {
-      title: 'ADL 防护',
-      hint: '浮盈价格比例 × 有效杠杆达到阈值时主动减仓，避免高杠杆浮盈仓被自动减仓；冷却期内不重复触发',
-      fields: ['adl_reduce_score_pct', 'adl_reduce_ratio', 'adl_reduce_cooldown_minutes'],
-    },
-    {
-      title: '清算风控开关',
-      hint: '原 LiquidationReversal 已降级：清算级联期间暂停开仓、滑点 ×倍数并对同向持仓主动降仓；无强平流时回测用 OI+价格代理模拟级联日',
-      fields: ['liquidation_risk_enabled', 'liquidation_cascade_min_usd', 'liquidation_cascade_volume_ratio', 'liquidation_cascade_ratio', 'liquidation_cascade_slippage_mult', 'liquidation_cascade_reduce_ratio', 'liquidation_cascade_cooldown_minutes', 'liquidation_cascade_oi_drop_pct', 'liquidation_cascade_price_move_pct'],
-    },
-    {
-      title: '结算窗口',
-      hint: '资金费结算前后盘口深度收缩时回避开仓，并把额外滑点计入成本',
-      fields: ['settlement_avoid_minutes'],
-    },
-    {
-
-      title: '熔断与冷却',
+      title: '日亏熔断与冷却',
       hint: '触发后只锁新开仓，不强制平仓',
-      fields: ['daily_loss_limit_pct', 'max_drawdown_pct', 'consecutive_loss_limit', 'cooldown_minutes', 'symbol_cooldown_minutes', 'range_cooldown_minutes'],
-    },
-    {
-      title: '策略级奖罚',
-      hint: '单个策略止损过多或近期平均亏损时只冷却该策略；触发后不强制平仓，其他策略照常开仓',
-      fields: ['strategy_stop_loss_limit', 'strategy_stop_loss_window_minutes', 'strategy_low_profit_min_trades', 'strategy_low_profit_threshold', 'strategy_cooldown_minutes'],
-    },
-    {
-      title: '高级风控',
-      hint: '默认关闭或保持保守值；这些参数会实际参与仓位与保护判定',
-      fields: ['min_equity_usdt', 'tradfi_entry_enabled', 'auto_protect_external'],
-    },
-    {
-      title: '执行成本',
-      fields: ['min_notional_buffer', 'fee_rate_taker', 'fee_rate_maker', 'max_order_rtt_ms'],
+      fields: ['daily_loss_limit_pct', 'symbol_cooldown_minutes'],
     },
   ],
   data: [
