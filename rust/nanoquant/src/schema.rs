@@ -281,6 +281,14 @@ pub(crate) fn ensure_signal_model(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("建表 signal_model 数据面失败: {e}"))?;
 
+    // 旧库的 universe_snapshots 在点差旧口径时期创建（没有 spread_pct 列）：
+    // CREATE TABLE IF NOT EXISTS 不会补列，换池写快照会报 no column named spread_pct。
+    // 补可空列即可：存量行不回填（读路径不用它），新写入显式带值。
+    if !column_exists(conn, "universe_snapshots", "spread_pct")? {
+        conn.execute_batch("ALTER TABLE universe_snapshots ADD COLUMN spread_pct REAL;")
+            .map_err(|e| format!("补列 universe_snapshots.spread_pct 失败: {e}"))?;
+    }
+
     Ok(())
 }
 
@@ -334,7 +342,7 @@ fn ensure_position_context(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+pub(crate) fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
     Ok(column_names(conn, table)?.contains(column))
 }
 

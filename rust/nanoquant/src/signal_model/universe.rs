@@ -282,3 +282,50 @@ mod tests {
         assert_eq!(prune(&conn, AS_OF + 1).unwrap(), 1);
     }
 }
+
+#[cfg(test)]
+mod legacy_schema_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_universe_table_gets_spread_pct_column_and_persists() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 模拟旧口径建的表：没有 spread_pct（只有历史列）。
+        conn.execute_batch(
+            "CREATE TABLE universe_snapshots(\
+             id INTEGER PRIMARY KEY, as_of INTEGER NOT NULL, mode TEXT NOT NULL, symbol TEXT NOT NULL, \
+             trading INTEGER NOT NULL, listing_age_days INTEGER, quote_volume_24h REAL, \
+             depth_usd REAL, admitted INTEGER NOT NULL, \
+             reject_reasons TEXT NOT NULL DEFAULT '[]', UNIQUE(as_of, mode, symbol));",
+        )
+        .unwrap();
+        // 模拟启动迁移链的补列步骤（ensure_signal_model 的 CREATE IF NOT EXISTS 不会补列）。
+        crate::schema::ensure_signal_model(&conn).unwrap();
+        assert!(
+            crate::schema::column_exists(&conn, "universe_snapshots", "spread_pct").unwrap(),
+            "旧表必须补齐 spread_pct 列"
+        );
+        let row = UniverseRow {
+            symbol: "ETHUSDT".into(),
+            trading: true,
+            listing_age_days: 200,
+            quote_volume_24h: Some(1e8),
+            spread_pct: Some(0.02),
+            depth_usd: Some(1_000_000.0),
+            admitted: true,
+            reasons: vec![],
+        };
+        let written = persist(&conn, 1_700_000_000, "demo", &[row]).unwrap();
+        assert_eq!(written, 1, "补列后写入快照必须成功");
+        let got: f64 = conn
+            .query_row(
+                "SELECT spread_pct FROM universe_snapshots WHERE symbol='ETHUSDT'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!((got - 0.02).abs() < 1e-12);
+        // 幂等：再跑一次迁移链不报错。
+        crate::schema::ensure_signal_model(&conn).unwrap();
+    }
+}
