@@ -153,7 +153,6 @@ pub(crate) const RANGES: &[(&str, &str, f64, f64, f64)] = &[
     ("strategy", "max_spread_pct", 0.0, 1.0, 0.001),
     ("strategy", "max_data_gaps", 0.0, 20.0, 1.0),
     ("strategy", "data_stale_mult", 1.0, 20.0, 0.1),
-    ("strategy", "entry_position_guard_pct", 0.5, 1.0, 0.01),
     ("strategy", "range_entry_edge", 0.05, 0.5, 0.01),
     // OI 4h 暴增阈值与大户持仓比分位门禁；分位取 0-1。
     // 最长持仓小时数；0=关闭。
@@ -400,7 +399,7 @@ mod tests {
         let catalog = catalog();
         let strategy = &catalog["groups"]["strategy"];
         assert_eq!(
-            strategy["meta"]["entry_position_guard_pct"]["visible"],
+            strategy["meta"]["range_entry_edge"]["visible"],
             json!(true),
             "非敏感隐藏参数应恢复到参数页: {catalog}"
         );
@@ -409,7 +408,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|value| value == "entry_position_guard_pct"),
+                .any(|value| value == "range_entry_edge"),
             "{catalog}"
         );
         assert!(catalog["groups"].get("security").is_none());

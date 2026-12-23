@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = crate::test_support::response_json(response).await;
         assert_eq!(
-            body["groups"]["strategy"]["meta"]["entry_position_guard_pct"]["visible"],
+            body["groups"]["strategy"]["meta"]["range_entry_edge"]["visible"],
             json!(true),
             "{body}"
         );
@@ -1245,7 +1245,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|value| value == "entry_position_guard_pct"),
+                .any(|value| value == "range_entry_edge"),
             "{body}"
         );
         assert!(!body.to_string().contains("api_key"));

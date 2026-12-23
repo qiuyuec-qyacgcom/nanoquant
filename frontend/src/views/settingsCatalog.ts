@@ -61,8 +61,8 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     },
     {
       title: '开仓保护',
-      hint: '高位追多与区间位置保护参数；命中后降杠杆或直接拒单',
-      fields: ['entry_position_guard_pct', 'range_entry_edge'],
+      hint: '震荡市区间位置保护参数；命中后拒单',
+      fields: ['range_entry_edge'],
     },
     {
       title: '败率特征门禁',
@@ -208,7 +208,7 @@ export const SETTINGS_SECTIONS: Record<string, readonly SettingSection[]> = {
     {
       title: '安全与观测',
       hint: 'API 限频按 IP 计；健康检查与 /metrics 不计数',
-      fields: ['api_rate_limit_per_min', 'metrics_enabled', 'risk_disclaimer_accepted'],
+      fields: ['api_rate_limit_per_min', 'metrics_enabled'],
     },
   ],
   public: [

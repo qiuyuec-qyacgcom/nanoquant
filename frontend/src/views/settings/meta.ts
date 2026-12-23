@@ -265,11 +265,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     unit: 'x',
     hint: 'ATR 动态上限的最高值；低波动时杠杆不会高于该值',
   },
-  entry_position_guard_pct: {
-    label: '高位阈值',
-    unit: '%',
-    hint: '价格位于前 24h 区间上方的比例；75 表示进入区间最高 25% 时触发保护',
-  },
   range_entry_edge: {
     label: '震荡市边缘阈值',
     unit: '比例',
@@ -433,7 +428,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   event_retention_days: { label: '事件保留', unit: '天', hint: '事件日志保留天数，过期清理' },
   signal_retention_days: { label: '信号保留', unit: '天', hint: '过期先归档到 data/archive/ 再删除' },
   equity_retention_days: { label: '权益曲线保留', unit: '天', hint: '权益采样保留天数' },
-  risk_disclaimer_accepted: { label: '已确认风险声明', hint: '首次进入实盘前需要确认；仅展示状态' },
   alert_enabled: { label: '启用告警', hint: '事件级别达到阈值时推送，失败不影响交易' },
   alert_min_level: {
     label: '最低级别',

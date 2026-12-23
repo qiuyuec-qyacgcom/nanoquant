@@ -105,7 +105,6 @@
         0.2
       ]
     ],
-    "entry_position_guard_pct": 0.75,
     "range_entry_edge": 0.3,
     "max_hold_hours": 12,
     "profit_hedge_enabled": false,
@@ -223,7 +222,6 @@
     "event_retention_days": 14,
     "signal_retention_days": 14,
     "equity_retention_days": 30,
-    "risk_disclaimer_accepted": false,
     "alert_enabled": false,
     "alert_min_level": "warn",
     "alert_webhook_url": "",
