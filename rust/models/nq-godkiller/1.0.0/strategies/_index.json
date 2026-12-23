@@ -1,6 +1,6 @@
 {
   "schema": "nq-godkiller.strategy-index/v1",
-  "count": 9,
+  "count": 16,
   "strategies": [
     {
       "id": "bb_rsi_reversion",
@@ -71,6 +71,76 @@
       "enabled": true,
       "weight": 0.8,
       "hash": "3de4e0401ddec2fe8176eb6162d98b2de74034f5de14a0000c3cb1ea206a6e02"
+    },
+    {
+      "id": "oversold_balanced_40",
+      "code": "OS40",
+      "name": "Mainstream Oversold Balanced 40",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "fbe6f1f8eb812ca1eba50c69ded1a51c3806517a2f7421b1f7f2c65994a10c65"
+    },
+    {
+      "id": "oversold_deep_34",
+      "code": "OS34",
+      "name": "Mainstream Oversold Deep 34",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "1eca87f07e91b98d76b788da0f532d019144474debd8738b50b062b0c0632182"
+    },
+    {
+      "id": "oversold_deep_36",
+      "code": "OS36",
+      "name": "Mainstream Oversold Deep 36",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "6e053eba18dee7746fe72cda68d20c82134622a7d85f0839b8e7cf669b8c42ba"
+    },
+    {
+      "id": "oversold_deep_gap15",
+      "code": "OSG15",
+      "name": "Mainstream Oversold Gap 1.5",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "947c2ee93c65f2223286631a6b362841fdd462fca118cf1e1f140cfb0d25984a"
+    },
+    {
+      "id": "oversold_deep_ret25",
+      "code": "OSR25",
+      "name": "Mainstream Oversold Ret 2.5",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "d3fd7d923a1d88d4f8e1861213c783d805ad599dfb81700c49a509193f32cd5c"
+    },
+    {
+      "id": "oversold_wide_42",
+      "code": "OS42",
+      "name": "Mainstream Oversold Wide 42",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "6a856be960e953c940efa08bf0a57731a2cc8239e242ea8a8a750847f01324ff"
+    },
+    {
+      "id": "oversold_wide_ret25",
+      "code": "OSW25",
+      "name": "Mainstream Oversold Wide Ret 2.5",
+      "family": "mean_reversion",
+      "version": 1,
+      "enabled": false,
+      "weight": 1.0,
+      "hash": "ab709f1eb713e4b965e5d84fbecea42f4c0fd81324c40c9d0773cfddc31e01c3"
     },
     {
       "id": "pairs_zscore",

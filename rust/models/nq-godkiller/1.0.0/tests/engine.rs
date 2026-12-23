@@ -85,13 +85,16 @@ fn root() -> std::path::PathBuf {
 #[test]
 fn registry_loads_catalog() {
     let registry = StrategyRegistry::load(root()).unwrap();
-    assert_eq!(registry.len(), 9);
+    assert_eq!(registry.len(), 16);
     assert_eq!(registry.enabled().count(), 9);
     let codes: Vec<&str> = registry
         .iter()
         .map(|strategy| strategy.code.as_str())
         .collect();
-    for code in ["BBRSI", "XSR", "LS", "SOR", "LQ", "NM", "OI24", "PZ", "MOR"] {
+    for code in [
+        "BBRSI", "XSR", "LS", "SOR", "LQ", "NM", "OI24", "PZ", "MOR", "OS34", "OS36", "OS40",
+        "OS42", "OSG15", "OSR25", "OSW25",
+    ] {
         assert!(codes.contains(&code), "策略 {code} 应在目录中");
     }
 }

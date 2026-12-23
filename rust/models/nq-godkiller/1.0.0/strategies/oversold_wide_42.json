@@ -1,0 +1,51 @@
+{
+  "schema": "nq-godkiller.strategy/v1",
+  "id": "oversold_wide_42",
+  "name": "Mainstream Oversold Wide 42",
+  "code": "OS42",
+  "family": "mean_reversion",
+  "version": 1,
+  "enabled": false,
+  "weight": 1.0,
+  "regimes": [
+    "all"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "direction": "long_only",
+  "long_when": "rsi(14) < 42 and ret(8) < -0.030 and close < ema(24) and (ema(24)-ema(48))/close < -0.020",
+  "short_when": "rsi(14) < 30 and ret(8) < -0.04 and close < ema(24)",
+  "score": "clamp((42-rsi(14))/42,0,1)",
+  "edge_pct": null,
+  "filters": [
+    "quote_volume > 3000000",
+    "spread_pct < 0.15"
+  ],
+  "risk": {
+    "stop_atr": 2.0,
+    "take_profit_atr": 1.0,
+    "max_hold_hours": 6,
+    "min_rr": 0.5
+  },
+  "news": {
+    "sensitive": false,
+    "veto_abs": 0.75,
+    "boost": 0.15
+  },
+  "source": {
+    "title": "2025-2026 mainstream oversold reversion study",
+    "url": "https://data.binance.vision/",
+    "kind": "research"
+  },
+  "notes": "Candidate variant of MOR, long-only oversold reversion. 10 mainstream, 2025 discovery: n=563, win=64.7%, PF=1.084, avg net 9.8 bps; 2026 validation: n=275, win=67.3%, PF=1.127, avg net 12.8 bps. Fixed ATR TP/SL, 6h max hold, 12 bps roundtrip. Disabled pending selection; correlated with MOR.",
+  "compact": "OS42:rsi<42&ret8<-3%&gap<-2.0%",
+  "tags": [
+    "mean_reversion",
+    "long_only",
+    "mainstream",
+    "oversold_variant",
+    "candidate"
+  ]
+}

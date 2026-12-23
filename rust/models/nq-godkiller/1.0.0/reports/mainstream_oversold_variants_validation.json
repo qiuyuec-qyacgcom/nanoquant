@@ -1,0 +1,146 @@
+{
+  "protocol": {
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "BNBUSDT",
+      "SOLUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "ADAUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "SUIUSDT"
+    ],
+    "period": "2025-01-01..2026-11-30",
+    "fee_roundtrip_pct": 0.12,
+    "risk": {
+      "stop_atr": 2.0,
+      "take_profit_atr": 1.0,
+      "max_hold_hours": 6,
+      "min_rr": 0.5
+    },
+    "note": "Long-only signal-level study; no overlap per symbol; 2025 used for candidate discovery, 2026 used as validation estimate after screening. All candidates are correlated variants of the same oversold-reversion edge; they are not independent strategies."
+  },
+  "candidates": [
+    {
+      "id": "oversold_deep_34",
+      "code": "OS34",
+      "enabled": false,
+      "2025": {
+        "trades": 467,
+        "win_rate": 0.6402569593147751,
+        "profit_factor": 1.0877634039774304,
+        "avg_net_bps": 10.15824659670321
+      },
+      "2026": {
+        "trades": 245,
+        "win_rate": 0.6693877551020408,
+        "profit_factor": 1.0901388991137733,
+        "avg_net_bps": 9.174349689402876
+      }
+    },
+    {
+      "id": "oversold_deep_36",
+      "code": "OS36",
+      "enabled": false,
+      "2025": {
+        "trades": 495,
+        "win_rate": 0.6363636363636364,
+        "profit_factor": 1.0599221904194234,
+        "avg_net_bps": 7.076680035337627
+      },
+      "2026": {
+        "trades": 256,
+        "win_rate": 0.6796875,
+        "profit_factor": 1.1544232957333203,
+        "avg_net_bps": 15.09902510900934
+      }
+    },
+    {
+      "id": "oversold_balanced_40",
+      "code": "OS40",
+      "enabled": false,
+      "2025": {
+        "trades": 548,
+        "win_rate": 0.6423357664233577,
+        "profit_factor": 1.0662632479265477,
+        "avg_net_bps": 7.799367384837382
+      },
+      "2026": {
+        "trades": 274,
+        "win_rate": 0.6751824817518248,
+        "profit_factor": 1.12913822591676,
+        "avg_net_bps": 12.943284045630437
+      }
+    },
+    {
+      "id": "oversold_wide_42",
+      "code": "OS42",
+      "enabled": false,
+      "2025": {
+        "trades": 563,
+        "win_rate": 0.6465364120781527,
+        "profit_factor": 1.083526134059163,
+        "avg_net_bps": 9.776910873589342
+      },
+      "2026": {
+        "trades": 275,
+        "win_rate": 0.6727272727272727,
+        "profit_factor": 1.1273808778399077,
+        "avg_net_bps": 12.811214031833913
+      }
+    },
+    {
+      "id": "oversold_deep_gap15",
+      "code": "OSG15",
+      "enabled": false,
+      "2025": {
+        "trades": 687,
+        "win_rate": 0.6215429403202329,
+        "profit_factor": 1.0687365173090584,
+        "avg_net_bps": 7.204382731682425
+      },
+      "2026": {
+        "trades": 405,
+        "win_rate": 0.674074074074074,
+        "profit_factor": 1.067074989783968,
+        "avg_net_bps": 6.0189940267231075
+      }
+    },
+    {
+      "id": "oversold_deep_ret25",
+      "code": "OSR25",
+      "enabled": false,
+      "2025": {
+        "trades": 515,
+        "win_rate": 0.6407766990291263,
+        "profit_factor": 1.0633032193193417,
+        "avg_net_bps": 7.257301572301715
+      },
+      "2026": {
+        "trades": 273,
+        "win_rate": 0.6593406593406593,
+        "profit_factor": 1.071381119146817,
+        "avg_net_bps": 7.1904828578567415
+      }
+    },
+    {
+      "id": "oversold_wide_ret25",
+      "code": "OSW25",
+      "enabled": false,
+      "2025": {
+        "trades": 641,
+        "win_rate": 0.641185647425897,
+        "profit_factor": 1.0598070497892387,
+        "avg_net_bps": 6.872261277725948
+      },
+      "2026": {
+        "trades": 311,
+        "win_rate": 0.6591639871382636,
+        "profit_factor": 1.106844197967928,
+        "avg_net_bps": 10.528304162790889
+      }
+    }
+  ]
+}
