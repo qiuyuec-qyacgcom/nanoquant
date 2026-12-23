@@ -16,6 +16,7 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 const RECONNECT_BASE: Duration = Duration::from_millis(250);
 const RECONNECT_CAP: Duration = Duration::from_secs(8);
 const RESPONSE_TIMEOUT: Duration = Duration::from_millis(800);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 static GLOBAL: std::sync::OnceLock<Arc<ExecClient>> = std::sync::OnceLock::new();
 
@@ -52,8 +53,12 @@ struct Connection {
 impl Connection {
     async fn open(endpoint: &str) -> Result<Self, String> {
         if let Some(address) = endpoint.strip_prefix("tcp:") {
-            let stream = tokio::net::TcpStream::connect(address)
+            let stream = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                tokio::net::TcpStream::connect(address),
+            )
                 .await
+                .map_err(|_| "连接执行内核超时".to_string())?
                 .map_err(|e| format!("连接执行内核失败: {e}"))?;
             let (reader, writer) = stream.into_split();
             return Ok(Self {
@@ -63,8 +68,12 @@ impl Connection {
         }
         #[cfg(unix)]
         if let Some(path) = endpoint.strip_prefix("unix:") {
-            let stream = tokio::net::UnixStream::connect(path)
+            let stream = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                tokio::net::UnixStream::connect(path),
+            )
                 .await
+                .map_err(|_| "连接执行内核超时".to_string())?
                 .map_err(|e| format!("连接执行内核失败: {e}"))?;
             let (reader, writer) = stream.into_split();
             return Ok(Self {
