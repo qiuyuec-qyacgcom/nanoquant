@@ -163,6 +163,46 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TeeWriter {
     }
 }
 
+/// 北京时间（UTC+8）日志计时器：面板服务日志直接可读，不再显示 UTC。
+struct BeijingTime;
+
+impl BeijingTime {
+    fn now_parts() -> (i64, u32, u32, u32, u32, u32, u32) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = now.as_secs() as i64 + 8 * 3_600;
+        let millis = now.subsec_millis();
+        let days = secs.div_euclid(86_400);
+        let day_secs = secs.rem_euclid(86_400);
+        let hour = (day_secs / 3_600) as u32;
+        let minute = (day_secs % 3_600 / 60) as u32;
+        let second = (day_secs % 60) as u32;
+        // Howard Hinnant civil_from_days：天数 → (年, 月, 日)。
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+        let year = if m <= 2 { y + 1 } else { y };
+        (year, m, d, hour, minute, second, millis)
+    }
+}
+
+impl tracing_subscriber::fmt::time::FormatTime for BeijingTime {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        let (year, month, day, hour, minute, second, millis) = Self::now_parts();
+        write!(
+            w,
+            "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03} +08:00"
+        )
+    }
+}
+
 /// 装好日志订阅器：文件写不进去就退回 stdout，不能因为日志把服务拖垮。
 fn init_tracing(home: &std::path::Path, level: &str) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -182,13 +222,17 @@ fn init_tracing(home: &std::path::Path, level: &str) {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
+                .with_timer(BeijingTime)
                 .with_writer(TeeWriter {
                     file: std::sync::Arc::new(std::sync::Mutex::new(file)),
                 })
                 .init();
         }
         None => {
-            tracing_subscriber::fmt().with_env_filter(filter).init();
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_timer(BeijingTime)
+                .init();
         }
     }
 }

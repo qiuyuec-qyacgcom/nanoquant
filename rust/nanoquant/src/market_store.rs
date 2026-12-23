@@ -115,7 +115,23 @@ pub(crate) fn upsert_metrics(
                available_at=excluded.available_at",
         )
         .map_err(|e| format!("准备写入资金费快照失败: {e}"))?;
+    // NaN 会被 rusqlite 绑定成 NULL，撞 NOT NULL 约束且中断整批写入：
+    // 新上市标的的 OI/盘口字段常为 NaN，按行跳过而不是让整轮快照失败。
+    let mut skipped = 0usize;
+    let mut written = 0usize;
     for market in markets {
+        let values = [
+            market.funding_rate,
+            market.open_interest,
+            market.open_interest_change_pct,
+            market.bid,
+            market.ask,
+            market.spread_pct,
+        ];
+        if values.iter().any(|value| !value.is_finite()) {
+            skipped += 1;
+            continue;
+        }
         stmt.execute(params![
             market.symbol,
             ts_ms,
@@ -128,8 +144,12 @@ pub(crate) fn upsert_metrics(
             now_ms,
         ])
         .map_err(|e| format!("写入 {} 资金费快照失败: {e}", market.symbol))?;
+        written += 1;
     }
-    Ok(markets.len())
+    if skipped > 0 {
+        tracing::debug!(skipped, written, "资金费快照跳过含 NaN 的标的");
+    }
+    Ok(written)
 }
 
 /// 写入一轮快照里的新 K 线，返回新增行数。

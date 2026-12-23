@@ -171,23 +171,31 @@ pub struct NewsClient {
     http: reqwest::Client,
     base: String,
     key: Option<String>,
+    timeout_sec: u64,
 }
 
 impl NewsClient {
     pub fn new(base: &str, key: Option<String>, timeout_sec: u64) -> Result<Self, String> {
+        // 只设连接超时：总超时在 REST 请求上逐请求设置。
+        // SSE 流永不结束，客户端级总超时会在 timeout_sec 后杀死流——
+        // 这正是「SSE 断开 error decoding response body」每 18 秒重连的根因。
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(timeout_sec.max(1)))
+            .connect_timeout(Duration::from_secs(timeout_sec.max(1)))
             .build()
             .map_err(|error| format!("创建资讯 HTTP 客户端失败: {error}"))?;
         Ok(Self {
             http,
             base: base.trim_end_matches('/').to_string(),
             key,
+            timeout_sec: timeout_sec.max(1),
         })
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let request = self.http.request(method, format!("{}{}", self.base, path));
+        let request = self
+            .http
+            .request(method, format!("{}{}", self.base, path))
+            .timeout(Duration::from_secs(self.timeout_sec));
         match self.key.as_deref() {
             Some(key) if !key.is_empty() => request.bearer_auth(key),
             _ => request,
@@ -199,6 +207,16 @@ impl NewsClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ClientError> {
+        let value = self.get_value(path, query).await?;
+        serde_json::from_value(value).map_err(|error| ClientError {
+            status: 200,
+            code: "parse".into(),
+            message: error.to_string(),
+            retry_after_sec: 0,
+        })
+    }
+
+    async fn get_value(&self, path: &str, query: &[(&str, String)]) -> Result<Value, ClientError> {
         let response = self
             .request(reqwest::Method::GET, path)
             .query(query)
@@ -214,27 +232,31 @@ impl NewsClient {
     }
 
     pub async fn news_since(&self, since_id: i64, limit: usize) -> Result<NewsList, ClientError> {
-        self.get(
-            "/v1/news",
-            &[
-                ("since_id", since_id.to_string()),
-                ("limit", limit.clamp(1, 200).to_string()),
-                ("fields", "compact".into()),
-            ],
-        )
-        .await
+        let value = self
+            .get_value(
+                "/v1/news",
+                &[
+                    ("since_id", since_id.to_string()),
+                    ("limit", limit.clamp(1, 200).to_string()),
+                    ("fields", "compact".into()),
+                ],
+            )
+            .await?;
+        Ok(news_list_from_value(value))
     }
 
     pub async fn news_backfill(&self, hours: i64, limit: usize) -> Result<NewsList, ClientError> {
-        self.get(
-            "/v1/news",
-            &[
-                ("hours", hours.clamp(1, 336).to_string()),
-                ("limit", limit.clamp(1, 100).to_string()),
-                ("fields", "compact".into()),
-            ],
-        )
-        .await
+        let value = self
+            .get_value(
+                "/v1/news",
+                &[
+                    ("hours", hours.clamp(1, 336).to_string()),
+                    ("limit", limit.clamp(1, 100).to_string()),
+                    ("fields", "compact".into()),
+                ],
+            )
+            .await?;
+        Ok(news_list_from_value(value))
     }
 
     pub async fn search(&self, q: &str, hours: i64, limit: usize) -> Result<NewsList, ClientError> {
@@ -320,9 +342,14 @@ impl NewsClient {
 
     /// SSE 长连接；调用方负责逐块读取响应体。
     pub async fn open_stream(&self, since_id: i64) -> Result<reqwest::Response, ClientError> {
+        // SSE 长连接：不带逐请求总超时，只保留连接超时。
         let mut request = self
-            .request(reqwest::Method::GET, "/v1/stream")
+            .http
+            .request(reqwest::Method::GET, format!("{}/v1/stream", self.base))
             .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if !self.key.as_deref().unwrap_or_default().is_empty() {
+            request = request.bearer_auth(self.key.as_deref().unwrap_or_default());
+        }
         if since_id > 0 {
             request = request.query(&[("since_id", since_id.to_string())]);
         }
@@ -344,6 +371,35 @@ impl NewsClient {
             });
         }
         Ok(response)
+    }
+}
+
+/// 容错解析资讯列表：正常返回 `{"data":[...]}`；偶发返回裸数组或
+/// map 形状的 data（线上约 1% 轮次）。map 形状按空批软跳过，下一轮对账自愈，
+/// 不再让整轮 REST 对账失败刷屏。
+fn news_list_from_value(value: Value) -> NewsList {
+    let items = match &value {
+        Value::Array(items) => items.clone(),
+        value => match value.get("data") {
+            Some(Value::Array(items)) => items.clone(),
+            _ => Vec::new(),
+        },
+    };
+    let data = items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<NewsItem>(item).ok())
+        .collect();
+    NewsList {
+        data,
+        has_more: value
+            .get("has_more")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        next_before_id: value.get("next_before_id").and_then(|v| v.as_i64()),
+        next_cursor: value
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     }
 }
 

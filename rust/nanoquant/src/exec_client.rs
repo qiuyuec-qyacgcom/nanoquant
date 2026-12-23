@@ -53,13 +53,11 @@ struct Connection {
 impl Connection {
     async fn open(endpoint: &str) -> Result<Self, String> {
         if let Some(address) = endpoint.strip_prefix("tcp:") {
-            let stream = tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                tokio::net::TcpStream::connect(address),
-            )
-                .await
-                .map_err(|_| "连接执行内核超时".to_string())?
-                .map_err(|e| format!("连接执行内核失败: {e}"))?;
+            let stream =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(address))
+                    .await
+                    .map_err(|_| "连接执行内核超时".to_string())?
+                    .map_err(|e| format!("连接执行内核失败: {e}"))?;
             let (reader, writer) = stream.into_split();
             return Ok(Self {
                 reader: BufReader::new(Box::new(reader)),
@@ -68,13 +66,11 @@ impl Connection {
         }
         #[cfg(unix)]
         if let Some(path) = endpoint.strip_prefix("unix:") {
-            let stream = tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                tokio::net::UnixStream::connect(path),
-            )
-                .await
-                .map_err(|_| "连接执行内核超时".to_string())?
-                .map_err(|e| format!("连接执行内核失败: {e}"))?;
+            let stream =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(path))
+                    .await
+                    .map_err(|_| "连接执行内核超时".to_string())?
+                    .map_err(|e| format!("连接执行内核失败: {e}"))?;
             let (reader, writer) = stream.into_split();
             return Ok(Self {
                 reader: BufReader::new(Box::new(reader)),
