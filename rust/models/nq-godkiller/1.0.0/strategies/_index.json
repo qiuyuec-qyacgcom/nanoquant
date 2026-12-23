@@ -1,47 +1,7 @@
 {
   "schema": "nq-godkiller.strategy-index/v1",
-  "count": 16,
+  "count": 8,
   "strategies": [
-    {
-      "id": "bb_rsi_reversion",
-      "code": "BBRSI",
-      "name": "Bollinger + RSI Reversion",
-      "family": "mean_reversion",
-      "version": 1,
-      "enabled": true,
-      "weight": 0.8,
-      "hash": "e528e4a6891280873b37d837960651bc25b7b459d2419593ba1d4e2d5f9623c5"
-    },
-    {
-      "id": "cross_section_reversal",
-      "code": "XSR",
-      "name": "Cross-Sectional Reversal",
-      "family": "cross_section",
-      "version": 1,
-      "enabled": true,
-      "weight": 1.268,
-      "hash": "8972dedc5fa797ffc9f3328cf922d15c95b86325736e870d830e1a4356c5635b"
-    },
-    {
-      "id": "liquidation_fade",
-      "code": "LQ",
-      "name": "Liquidation Cascade Fade",
-      "family": "flow",
-      "version": 2,
-      "enabled": true,
-      "weight": 0.8,
-      "hash": "fe1e5efd6373d2e4305d00ff7ac7833ee7771aad8ed885c9262fe2d2a6fbdf03"
-    },
-    {
-      "id": "liquidity_sweep",
-      "code": "LS",
-      "name": "Liquidity Sweep Reversal",
-      "family": "flow",
-      "version": 1,
-      "enabled": true,
-      "weight": 1.24,
-      "hash": "f050f86b871974a7e7a78f2c647c5da8cdaf95f4636595be8440ee84c2eef559"
-    },
     {
       "id": "mainstream_oversold_reversion",
       "code": "MOR",
@@ -51,26 +11,6 @@
       "enabled": true,
       "weight": 1.0,
       "hash": "af90516842434e24d0a0ce48029fd106109d02391367bbc0057dfb40e849846d"
-    },
-    {
-      "id": "news_momentum",
-      "code": "NM",
-      "name": "News Sentiment Momentum",
-      "family": "news",
-      "version": 2,
-      "enabled": true,
-      "weight": 0.8,
-      "hash": "347f5a616dd10d9bc67a4ac6e32b052459cd5e15b48cdd9d6143012023b2c1f5"
-    },
-    {
-      "id": "oi_surge",
-      "code": "OI24",
-      "name": "Open Interest Surge",
-      "family": "flow",
-      "version": 2,
-      "enabled": true,
-      "weight": 0.8,
-      "hash": "3de4e0401ddec2fe8176eb6162d98b2de74034f5de14a0000c3cb1ea206a6e02"
     },
     {
       "id": "oversold_balanced_40",
@@ -141,26 +81,6 @@
       "enabled": false,
       "weight": 1.0,
       "hash": "ab709f1eb713e4b965e5d84fbecea42f4c0fd81324c40c9d0773cfddc31e01c3"
-    },
-    {
-      "id": "pairs_zscore",
-      "code": "PZ",
-      "name": "Statistical Pairs Z-Score",
-      "family": "stat_arb",
-      "version": 2,
-      "enabled": true,
-      "weight": 1.104,
-      "hash": "c74fb8dfe91c4efad48547c15222aacb06aec710772b38c11b852f2d59fa39f3"
-    },
-    {
-      "id": "short_overbought_reversion",
-      "code": "SOR",
-      "name": "Short Overbought Reversion",
-      "family": "mean_reversion",
-      "version": 1,
-      "enabled": true,
-      "weight": 1.308,
-      "hash": "2ca931b87e43555f745230597ca40f9a9336ac46e244d236f939924eb9abdefc"
     }
   ]
 }

@@ -10,7 +10,7 @@ fn root() -> std::path::PathBuf {
 #[test]
 fn compact_roundtrip() {
     let registry = StrategyRegistry::load(root()).unwrap();
-    let strategy = registry.get("short_overbought_reversion").unwrap();
+    let strategy = registry.get("mainstream_oversold_reversion").unwrap();
     let token = pack(strategy).unwrap();
     assert!(token.starts_with("NQG1."));
     let decoded = unpack(&token).unwrap();

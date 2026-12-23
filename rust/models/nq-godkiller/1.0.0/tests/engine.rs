@@ -78,6 +78,50 @@ fn frame() -> FeatureFrame {
     }
 }
 
+fn oversold_frame() -> FeatureFrame {
+    let bars: Vec<Bar> = (0..120)
+        .map(|i| candle(i, 100.0 * (0.995f64).powi(i as i32)))
+        .collect();
+    let bars4: Vec<Bar> = (0..40)
+        .map(|i| candle(i, 100.0 * (0.996f64).powi(i as i32)))
+        .collect();
+    FeatureFrame {
+        as_of: 120 * 3_600_000 - 1,
+        mode: "replay".into(),
+        symbols: vec![SymbolFeatures {
+            symbol: "BTCUSDT".into(),
+            candles_1h: bars,
+            candles_4h: bars4,
+            candles_15m: vec![],
+            candles_30m: vec![],
+            candles_1d: vec![],
+            funding_rate: Some(0.00001),
+            funding_percentile: Some(0.4),
+            open_interest: Some(10_000_000.0),
+            oi_change_pct: Some(2.0),
+            book_imbalance: Some(0.1),
+            taker_buy_sell_delta: Some(0.08),
+            cvd_usd: Some(500_000.0),
+            spread_pct: Some(0.02),
+            depth_usd: Some(1_000_000.0),
+            quote_volume_24h: Some(50_000_000.0),
+            listing_age_days: Some(400),
+            cross_section_rank: Some(0.7),
+            cross_section_zscore: Some(0.8),
+            basis_pct: None,
+            premium_pct: None,
+        }],
+        market: MarketContext {
+            regime: "trend_up".into(),
+            btc_return_24h: Some(2.0),
+            universe_size: 1,
+            median_spread_pct: Some(0.02),
+        },
+        extras: BTreeMap::new(),
+        footprints: BTreeMap::new(),
+    }
+}
+
 fn root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("strategies")
 }
@@ -85,15 +129,14 @@ fn root() -> std::path::PathBuf {
 #[test]
 fn registry_loads_catalog() {
     let registry = StrategyRegistry::load(root()).unwrap();
-    assert_eq!(registry.len(), 16);
-    assert_eq!(registry.enabled().count(), 9);
+    assert_eq!(registry.len(), 8);
+    assert_eq!(registry.enabled().count(), 1);
     let codes: Vec<&str> = registry
         .iter()
         .map(|strategy| strategy.code.as_str())
         .collect();
     for code in [
-        "BBRSI", "XSR", "LS", "SOR", "LQ", "NM", "OI24", "PZ", "MOR", "OS34", "OS36", "OS40",
-        "OS42", "OSG15", "OSR25", "OSW25",
+        "MOR", "OS34", "OS36", "OS40", "OS42", "OSG15", "OSR25", "OSW25",
     ] {
         assert!(codes.contains(&code), "策略 {code} 应在目录中");
     }
@@ -248,7 +291,7 @@ fn close_feedback_changes_weight() {
         exit_price: 102.0,
         pnl_pct: 200.0,
         closed_at: 1_800_000_000_000,
-        contributors: vec!["short_overbought_reversion".into()],
+        contributors: vec!["mainstream_oversold_reversion".into()],
         market_snapshot: serde_json::json!({}),
         note: String::new(),
     };
@@ -280,7 +323,7 @@ fn opposite_ai_review_fails_closed_and_feeds_model() {
     let news = NewsSnapshot::default();
     let round = model
         .engine
-        .evaluate(&frame(), &MarketExtras::default(), &news)
+        .evaluate(&oversold_frame(), &MarketExtras::default(), &news)
         .unwrap();
     let intent = round.intents.first().expect("intent");
     let decision = round
@@ -330,7 +373,7 @@ fn ai_veto_penalty_is_conditional_on_strategy_confidence() {
         .unwrap();
         let round = model
             .engine
-            .evaluate(&frame(), &MarketExtras::default(), &news)
+            .evaluate(&oversold_frame(), &MarketExtras::default(), &news)
             .unwrap();
         let intent = round.intents.first().expect("intent").clone();
         let decision = round
@@ -415,7 +458,7 @@ fn ingest_close_feedback_file_applies_once() {
         exit_price: 102.0,
         pnl_pct: 200.0,
         closed_at: 1_800_000_000_000,
-        contributors: vec!["short_overbought_reversion".into()],
+        contributors: vec!["mainstream_oversold_reversion".into()],
         market_snapshot: serde_json::json!({}),
         note: String::new(),
     };
@@ -460,8 +503,8 @@ fn every_enabled_strategy_is_analyzed_for_every_symbol() {
 fn replay_inference_reports_coverage_and_statuses() {
     let registry = StrategyRegistry::load(root()).unwrap();
     let engine = nq_godkiller::engine::GodkillerEngine::new(registry, EngineConfig::default());
-    let first = frame();
-    let mut second = frame();
+    let first = oversold_frame();
+    let mut second = oversold_frame();
     for symbol in &mut second.symbols {
         for bar in &mut symbol.candles_1h {
             bar.close *= 1.01;
@@ -953,7 +996,7 @@ fn feedback_cursor_applies_only_new_lines_even_after_dedupe_window_eviction() {
         confidence: 0.9,
         summary: "test".into(),
         reason: "test".into(),
-        contributors: vec!["short_overbought_reversion".into()],
+        contributors: vec!["mainstream_oversold_reversion".into()],
         packet: serde_json::json!({}),
         response: AiReviewResponse {
             summary: "test".into(),
