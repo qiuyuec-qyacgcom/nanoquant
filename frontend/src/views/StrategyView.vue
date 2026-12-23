@@ -226,11 +226,8 @@ const QUICK_LINKS: { label: string; group: string; key: string }[] = [
   { label: 'K 线周期', group: 'strategy', key: 'timeframe' },
 
   { label: '最大杠杆', group: 'risk', key: 'max_leverage' },
-  { label: '本地杠杆基准', group: 'risk', key: 'local_leverage_base' },
   { label: '日亏上限', group: 'risk', key: 'daily_loss_limit_pct' },
-  { label: '最大回撤', group: 'risk', key: 'max_drawdown_pct' },
 
-  { label: '手续费率', group: 'risk', key: 'fee_rate_taker' },
 ]
 
 function sectionMapOf(group: string): Map<string, string> {
@@ -755,7 +752,7 @@ onMounted(async () => {
   const group = groups.some((g) => g.id === wanted) ? wanted : 'engine'
   loadGroup(group)
   await loadCredentials()
-  // 支持 ?group=risk&key=max_drawdown_pct 直达某个参数（文档与提示可以精确指路）
+  // 支持 ?group=risk&key=<字段名> 直达某个参数（文档与提示可以精确指路）
   const key = String(route.query.key || '')
   if (key) await jumpTo(group, key)
 })

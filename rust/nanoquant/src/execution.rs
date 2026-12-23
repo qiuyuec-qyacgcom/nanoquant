@@ -1079,10 +1079,10 @@ fn register_global_loss_halt(tx: &Transaction<'_>, now: i64, trade_pnl: f64) -> 
         return Ok(());
     }
     let risk = crate::settings_api::group_value_public(tx, "risk");
-    let limit = risk["consecutive_loss_limit"].as_i64().unwrap_or(0);
+    let limit = risk["consecutive_loss_limit"].as_i64().unwrap_or(4);
     let cooldown_seconds = risk["cooldown_minutes"]
         .as_i64()
-        .unwrap_or(0)
+        .unwrap_or(10)
         .clamp(0, 1440)
         * 60;
     if state_ready {

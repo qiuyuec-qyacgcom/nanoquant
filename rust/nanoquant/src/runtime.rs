@@ -2405,7 +2405,7 @@ impl EngineRuntime {
             roi_table: roi_table(&strategy["roi_table"]),
             adl_reduce_score_pct: risk["adl_reduce_score_pct"]
                 .as_f64()
-                .unwrap_or(0.0)
+                .unwrap_or(80.0)
                 .max(0.0),
             adl_reduce_ratio: risk["adl_reduce_ratio"]
                 .as_f64()
@@ -4228,9 +4228,7 @@ impl EngineRuntime {
             daily_loss_limit_pct: risk_cfg["daily_loss_limit_pct"].as_f64().unwrap_or(25.0),
             max_drawdown_pct: risk_cfg["max_drawdown_pct"].as_f64().unwrap_or(50.0),
             consecutive_losses: int_state("consecutive_losses")?,
-            consecutive_loss_limit: risk_cfg["consecutive_loss_limit"]
-                .as_i64()
-                .unwrap_or(i64::MAX),
+            consecutive_loss_limit: risk_cfg["consecutive_loss_limit"].as_i64().unwrap_or(4),
             cooldown_until: int_state("loss_halt_until")?,
             now,
             halted: state("halted")?.unwrap_or_default(),
@@ -4407,7 +4405,7 @@ impl EngineRuntime {
             // X4：ADL 防护的每仓位冷却与实盘告警；命中后仍保留减仓动作。
             let adl_threshold = risk_cfg["adl_reduce_score_pct"]
                 .as_f64()
-                .unwrap_or(0.0)
+                .unwrap_or(80.0)
                 .max(0.0);
             if adl_threshold > 0.0 {
                 let cooldown_minutes = risk_cfg["adl_reduce_cooldown_minutes"]
@@ -4567,7 +4565,7 @@ impl EngineRuntime {
         let settlement_avoid_minutes = crate::settings_api::group_value_public(tx, "risk")
             ["settlement_avoid_minutes"]
             .as_f64()
-            .unwrap_or(0.0)
+            .unwrap_or(15.0)
             .max(0.0);
         let now_ms = crate::now_millis();
         let settlement_window_ms = (settlement_avoid_minutes * 60_000.0) as i64;

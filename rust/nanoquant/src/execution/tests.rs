@@ -835,8 +835,7 @@ fn venue_close_updates_consecutive_losses_and_global_cooldown() {
             "CREATE TABLE engine_state(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); \
              CREATE TABLE cooldowns(symbol TEXT PRIMARY KEY,until_ts INTEGER,reason TEXT,kind TEXT); \
              CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); \
-             INSERT INTO app_settings VALUES('risk','{\"consecutive_loss_limit\":2,\"cooldown_minutes\":7}',0); \
-             INSERT INTO engine_state VALUES('consecutive_losses','1',0);",
+             INSERT INTO engine_state VALUES('consecutive_losses','3',0);",
         )
         .unwrap();
     let tx = conn.unchecked_transaction().unwrap();
@@ -870,7 +869,7 @@ fn venue_close_updates_consecutive_losses_and_global_cooldown() {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(halt, 42 + 7 * 60, "达到上限必须写入冷静期");
+    assert_eq!(halt, 42 + 10 * 60, "达到固定连亏上限必须写入冷静期");
     let kind: String = conn
         .query_row(
             "SELECT kind FROM cooldowns WHERE symbol=?1",

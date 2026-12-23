@@ -5,26 +5,16 @@ export const PLAIN_HINTS: Record<string, string> = {
   cycle_interval_sec: '多久扫描一次行情；15 秒以上，间隔越短越耗交易所额度',
   max_symbols_per_cycle: '每轮最多检查几个标的（按标的池顺序）',
   scan_concurrency: '同时拉几路 K 线；只影响信号新旧，不增加请求数',
-  local_leverage_base: '波动与评分都中性时的杠杆；实际值再按 ATR 与评分加减并夹在上下限内',
-  local_leverage_score_weight: '评分每高出中性值 1.0 就多加这么多倍杠杆；0=评分不影响杠杆',
   daily_loss_limit_pct: '当天亏到这个比例就停止开新仓',
-  max_drawdown_pct: '权益从最高点回撤到这个比例就停机',
 
   trailing_pct: '价格从浮盈高点回撤这么多就离场（与杠杆无关）；0=关闭',
   partial_tp_at_r: '浮盈达到初始止损距离的几倍时，先平掉一部分仓位；0=关闭',
   partial_tp_ratio: '部分止盈先平掉几成仓位（0.5 = 平一半）',
   roi_table: '按保证金收益率自动平仓：每档填「持仓分钟 + 保证金赚到百分之几就全平」，清空=关闭',
-  min_notional_buffer: '交易所最小下单额的倍数，防止下单被拒',
-  fee_rate_taker: '吃单手续费率，0.0005 = 0.05%',
-  fee_rate_maker: '挂单手续费率，0.0002 = 0.02%',
 }
 
 export const BASE_META: Record<string, FieldMeta> = {
 
-  auto_protect_external: {
-    label: '自动补挂保护单',
-    hint: '发现没有止损/止盈的外部（手动）仓位时，自动按 ATR 挂保护单；默认关，先告警由人决定更稳',
-  },
   enabled: { label: '启用', hint: '关闭后该模块不参与运行' },
   cycle_interval_sec: {
     label: '轮询间隔',
@@ -88,10 +78,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   recv_window_ms: { label: '签名有效窗口', unit: 'ms', hint: '建议 5000，系统时钟漂移时调大' },
   close_on_halt: { label: '熔断时平仓', hint: '关闭则只锁新开仓，不动已有持仓' },
 
-  tradfi_entry_enabled: {
-    label: '允许 TradFi 开仓',
-    hint: '股票/商品类永续开关；关闭时只交易加密标的，换池扫描也会把 TradFi 替换掉；开启时最多占整池 1/3',
-  },
 
   min_leverage: {
     label: '杠杆下限', unit: 'x', min: 1,
@@ -118,80 +104,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     max: 100,
     hint: '在途仓位合计风险上限 = 权益 × 该比例，超出部分不再开新仓；0 = 关闭',
   },
-  max_daily_entries: {
-    label: '每日开仓上限',
-    unit: '笔',
-    min: 0,
-    max: 200,
-    hint: '每个自然日（按引擎时区）最多新开的仓位数，独立于 max_positions 的持仓槽位；失败/撤单不计，0 = 关闭',
-  },
-  liquidation_risk_enabled: {
-    label: '清算级联风控',
-    hint: '清算级联期间暂停该标的新开仓、滑点按倍数惩罚并对同向持仓主动降仓',
-  },
-  liquidation_cascade_min_usd: {
-    label: '级联强平金额下限',
-    unit: 'USDT',
-    min: 0,
-    max: 100000000,
-    hint: '5 分钟单边强平金额超过该值才视为级联；与 24h 成交额折算门槛取较大值',
-  },
-  liquidation_cascade_volume_ratio: {
-    label: '级联成交额折算比例',
-    unit: '比例',
-    min: 0,
-    max: 5,
-    hint: '阈值 = max(强平金额下限, 24h 成交额 / 288 × 该比例)，避免小币噪声；0=只用下限',
-  },
-  liquidation_cascade_ratio: {
-    label: '级联方向强平倍数',
-    unit: '×',
-    min: 1,
-    max: 20,
-    hint: '单边 5 分钟强平金额 > 反向 × 该倍数，才判定为单边清算级联',
-  },
-  liquidation_cascade_slippage_mult: {
-    label: '级联滑点倍数',
-    unit: '×',
-    min: 1,
-    max: 50,
-    hint: '级联期间该标的退出/减仓的滑点按基础滑点乘该倍数计价；回测按此模拟',
-  },
-  liquidation_cascade_reduce_ratio: {
-    label: '级联主动降仓比例',
-    unit: '比例',
-    min: 0,
-    max: 0.95,
-    hint: '级联方向与持仓同向时减掉的比例；0=不自动降仓；冷却期内不重复触发',
-  },
-  liquidation_cascade_cooldown_minutes: {
-    label: '级联冷却',
-    unit: '分钟',
-    min: 0,
-    max: 1440,
-    hint: '触发后暂停该标的新开仓与重复降仓的冷却时长；0=不冷却',
-  },
-  liquidation_cascade_oi_drop_pct: {
-    label: '回测代理 OI 降幅',
-    unit: '%',
-    min: 0,
-    max: 50,
-    hint: '无真实强平流的回测/代理模式：4h OI 降幅达到该值才视为级联；0=关闭代理',
-  },
-  liquidation_cascade_price_move_pct: {
-    label: '回测代理价格波动',
-    unit: '%',
-    min: 0,
-    max: 50,
-    hint: '无真实强平流的回测/代理模式：2 根 K 线价格涨跌达到该值才视为级联；0=关闭代理',
-  },
-  trend_global_stop_mult: {
-    label: '趋势/突破资金止损倍数',
-    unit: '×',
-    min: 1,
-    max: 4,
-    hint: '趋势/突破仓的资金止损 = global_stop_loss_pct × 该倍数，避免趋势刚起步就被 15% ROI 扫掉',
-  },
   max_leverage: {
     label: '杠杆上限', unit: 'x', max: 100,
     hint: '本地杠杆规则的硬上限；单标的配置也只能收紧不能突破',
@@ -205,65 +117,6 @@ export const BASE_META: Record<string, FieldMeta> = {
     label: '最低盈亏比',
     unit: '倍',
     hint: '止盈距离至少是止损距离的该倍数；防止止盈比止损还近导致负期望',
-  },
-  global_stop_loss_pct: {
-    label: '单仓资金止损',
-    unit: '%',
-    hint: '按保证金收益率止损：该仓位亏损达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
-  },
-  global_take_profit_pct: {
-    label: '单仓资金止盈',
-    unit: '%',
-    hint: '按保证金收益率止盈：该仓位盈利达到此比例时，0.5 秒快速风控立即整仓平仓；0=关闭',
-  },
-  settlement_avoid_minutes: {
-    label: '结算窗口回避',
-    unit: '分钟',
-    hint: '资金费结算前后该窗口内不开新仓，等下一轮扫描重新评估；0=关闭',
-  },
-  adl_reduce_score_pct: {
-    label: 'ADL 减仓阈值',
-    unit: '%',
-    hint: 'ADL 优先级 = 浮盈价格比例 × 有效杠杆；达到该阈值时主动减仓，0=关闭',
-  },
-  adl_reduce_ratio: {
-    label: 'ADL 减仓比例',
-    unit: '%',
-    hint: '触发 ADL 防护时按该比例减仓；例如 0.25 表示减掉 25% 仓位',
-  },
-  adl_reduce_cooldown_minutes: {
-    label: 'ADL 减仓冷却',
-    unit: '分钟',
-    hint: '同一仓位触发 ADL 减仓后的冷却时间，冷却期内不重复减仓；0=不限制',
-  },
-  local_leverage_base: {
-    label: '本地杠杆基准',
-    unit: 'x',
-    hint: '波动率中性（ATR% = 波动目标）且评分中性（0.5）时的杠杆；实际值再按波动与评分加减并夹在上限内',
-  },
-  local_leverage_score_weight: {
-    label: '杠杆评分权重',
-    unit: 'x',
-    hint: '评分相对 0.5 每高 1.0 增加的杠杆；0=评分不影响杠杆',
-  },
-  atr_leverage_enabled: {
-    label: 'ATR 动态杠杆',
-    hint: '按 ATR 止损距离自动压低杠杆，保证止损距离小于强平距离；关闭后只受上下限约束',
-  },
-  atr_leverage_buffer_pct: {
-    label: '强平缓冲',
-    unit: '%',
-    hint: 'ATR 止损之外的强平缓冲，覆盖维持保证金与滑点；0.8 表示 0.8%',
-  },
-  atr_leverage_min: {
-    label: 'ATR 杠杆下限',
-    unit: 'x',
-    hint: 'ATR 动态上限的最低值；高波动时杠杆不会低于该值',
-  },
-  atr_leverage_max: {
-    label: 'ATR 杠杆上限',
-    unit: 'x',
-    hint: 'ATR 动态上限的最高值；低波动时杠杆不会高于该值',
   },
   range_entry_edge: {
     label: '震荡市边缘阈值',
@@ -314,44 +167,7 @@ export const BASE_META: Record<string, FieldMeta> = {
     hint: '对冲腿自身止损距离，以主仓 R（开仓价到止损价）为单位',
   },
   daily_loss_limit_pct: { label: '日内亏损上限', unit: '%', hint: '触发后当日停止开新仓' },
-  max_drawdown_pct: { label: '最大回撤', unit: '%', hint: '基于权益峰值' },
-  consecutive_loss_limit: { label: '连亏熔断', unit: '笔', hint: '连续亏损达到该笔数就暂停开新仓' },
-  cooldown_minutes: { label: '熔断冷静期', unit: '分钟', hint: '熔断后暂停开新仓的分钟数' },
   symbol_cooldown_minutes: { label: '单标的冷却', unit: '分钟', hint: '亏损后该标的的冷却时间' },
-  range_cooldown_minutes: {
-    label: '震荡市冷却',
-    unit: '分钟',
-    hint: '震荡市止损后该标的的冷却时间，取它与单标的冷却的较大值，避免被同一段行情二次扫损',
-  },
-  strategy_stop_loss_limit: {
-    label: '策略止损上限',
-    unit: '次',
-    hint: '单个策略在统计窗口内止损达到该次数就冷却该策略；0=关闭',
-  },
-  strategy_stop_loss_window_minutes: {
-    label: '策略止损统计窗口',
-    unit: '分钟',
-    hint: '统计策略止损次数的时间窗口',
-  },
-  strategy_low_profit_min_trades: {
-    label: '策略低盈利样本',
-    unit: '笔',
-    hint: '最近这么多笔的平均盈利低于阈值时冷却该策略；0=关闭',
-  },
-  strategy_low_profit_threshold: {
-    label: '策略低盈利阈值',
-    unit: 'USDT',
-    hint: '最近样本的平均每笔净盈亏低于该值时触发冷却',
-  },
-  strategy_cooldown_minutes: {
-    label: '策略冷却时长',
-    unit: '分钟',
-    hint: '策略触发止损上限或低盈利规则后暂停该策略的分钟数；0=关闭',
-  },
-  min_equity_usdt: { label: '最低运行权益', unit: 'USDT', hint: '低于该值停止开仓' },
-  min_notional_buffer: { label: '最小名义额缓冲', unit: '×', hint: '交易所下限的倍数，防止 -1013' },
-  fee_rate_taker: { label: '吃单费率', hint: '0.0005 = 0.05%' },
-  fee_rate_maker: { label: '挂单费率', hint: '0.0002 = 0.02%' },
 
   timeframe: {
     label: 'K 线周期',
@@ -475,7 +291,6 @@ export const BASE_META: Record<string, FieldMeta> = {
   alpha: { label: '学习率 α', min: 0.01, max: 1, step: 0.01, hint: '离线回放更新 Q 值的步长' },
   gamma: { label: '折扣因子 γ', min: 0.5, max: 0.99, step: 0.01, hint: '未来奖励折扣；越接近 1 越看重后续滑点' },
 
-  max_order_rtt_ms: { label: '最大下单 RTT', unit: '毫秒', hint: '下单往返超过该值时暂停开新仓，不阻塞平仓' },
   request_timeout_sec: { label: '请求超时', unit: '秒', hint: '1ms.news REST/SSE 单次请求的最长等待' },
 }
 

@@ -643,7 +643,50 @@ fn drop_removed_keys(group: &str, value: &mut Value) {
     }
     if group == "risk" {
         if let Some(object) = value.as_object_mut() {
-            object.remove("default_leverage");
+            for key in [
+                "default_leverage",
+                "trend_global_stop_mult",
+                "local_leverage_base",
+                "local_leverage_score_weight",
+                "atr_leverage_enabled",
+                "atr_leverage_buffer_pct",
+                "atr_leverage_min",
+                "atr_leverage_max",
+                "max_daily_entries",
+                "global_stop_loss_pct",
+                "global_take_profit_pct",
+                "adl_reduce_score_pct",
+                "adl_reduce_ratio",
+                "adl_reduce_cooldown_minutes",
+                "liquidation_risk_enabled",
+                "liquidation_cascade_min_usd",
+                "liquidation_cascade_volume_ratio",
+                "liquidation_cascade_ratio",
+                "liquidation_cascade_slippage_mult",
+                "liquidation_cascade_reduce_ratio",
+                "liquidation_cascade_cooldown_minutes",
+                "liquidation_cascade_oi_drop_pct",
+                "liquidation_cascade_price_move_pct",
+                "settlement_avoid_minutes",
+                "max_drawdown_pct",
+                "consecutive_loss_limit",
+                "cooldown_minutes",
+                "range_cooldown_minutes",
+                "strategy_stop_loss_limit",
+                "strategy_stop_loss_window_minutes",
+                "strategy_low_profit_min_trades",
+                "strategy_low_profit_threshold",
+                "strategy_cooldown_minutes",
+                "min_equity_usdt",
+                "tradfi_entry_enabled",
+                "auto_protect_external",
+                "min_notional_buffer",
+                "fee_rate_taker",
+                "fee_rate_maker",
+                "max_order_rtt_ms",
+            ] {
+                object.remove(key);
+            }
         }
     }
     if group == "ai" {

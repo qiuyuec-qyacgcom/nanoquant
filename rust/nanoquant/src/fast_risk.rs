@@ -198,18 +198,6 @@ fn effective_global_stop(strategy_type: &str, base: f64, mult: f64) -> f64 {
     }
 }
 
-/// 风险参数取值：库里存的值优先（必须是数字），否则回落默认值。
-///
-/// 缺键、类型不对或整组读不到时不能回落 0：`global_stop_loss_pct` / `global_take_profit_pct`
-/// 用 `> 0.0` 当开关，回落 0 等于把全局资金止损/止盈整条关掉，而循环仍照常跑、面板仍显示存活。
-fn risk_number(stored: Option<&Value>, defaults: &Value, key: &str) -> f64 {
-    stored
-        .and_then(|value| value.get(key))
-        .and_then(Value::as_f64)
-        .or_else(|| defaults.get(key).and_then(Value::as_f64))
-        .unwrap_or(0.0)
-}
-
 async fn fast_risk_cycle(
     db: &crate::db::Db,
     control: &EngineControl,
@@ -228,20 +216,10 @@ async fn fast_risk_cycle(
         if mode != "live" {
             return Ok(());
         }
-        let risk = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key='risk'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-        let risk_defaults = crate::settings_api::defaults_of("risk");
-        let global_stop = risk_number(risk.as_ref(), &risk_defaults, "global_stop_loss_pct");
-        let global_tp = risk_number(risk.as_ref(), &risk_defaults, "global_take_profit_pct");
-        // 趋势/突破族需要更宽的资金止损，否则 ATR 止损还没走到就被 15% ROI 扫掉。
-        let trend_stop_mult =
-            risk_number(risk.as_ref(), &risk_defaults, "trend_global_stop_mult").clamp(1.0, 4.0);
+        // 这三个资金兜底参数已从参数页和配置 schema 下线，固定为原生产默认值。
+        let global_stop = 15.0;
+        let global_tp = 30.0;
+        let trend_stop_mult = 2.0;
         let mut stmt = conn
             .prepare(
 "SELECT id,symbol,side,entry_price,sl_price,tp_price,leverage,qty,invalidation_price,COALESCE(strategy_type,'') \
@@ -331,49 +309,6 @@ mod tests {
         assert_eq!(effective_global_stop("trend", 15.0, 2.0), 30.0);
         assert_eq!(effective_global_stop("composite_factor", 15.0, 2.0), 30.0);
         assert_eq!(effective_global_stop("mean_reversion", 15.0, 2.0), 15.0);
-    }
-
-    #[test]
-    fn missing_or_corrupt_risk_never_silently_disables_protection() {
-        let defaults = crate::settings_api::defaults_of("risk");
-        // 整组读不到、缺键、类型不对：都必须回落到默认保护值，而不是 0（0 = 关闭）。
-        assert_eq!(
-            risk_number(None, &defaults, "global_stop_loss_pct"),
-            defaults["global_stop_loss_pct"].as_f64().unwrap()
-        );
-        assert_eq!(
-            risk_number(
-                Some(&serde_json::json!({})),
-                &defaults,
-                "global_take_profit_pct"
-            ),
-            defaults["global_take_profit_pct"].as_f64().unwrap()
-        );
-        assert_eq!(
-            risk_number(
-                Some(&serde_json::json!({"global_stop_loss_pct": "abc"})),
-                &defaults,
-                "global_stop_loss_pct"
-            ),
-            defaults["global_stop_loss_pct"].as_f64().unwrap()
-        );
-        // 显式写入的值仍然生效，包括操作员主动填 0 关闭。
-        assert_eq!(
-            risk_number(
-                Some(&serde_json::json!({"global_stop_loss_pct": 12.5})),
-                &defaults,
-                "global_stop_loss_pct"
-            ),
-            12.5
-        );
-        assert_eq!(
-            risk_number(
-                Some(&serde_json::json!({"global_stop_loss_pct": 0.0})),
-                &defaults,
-                "global_stop_loss_pct"
-            ),
-            0.0
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
