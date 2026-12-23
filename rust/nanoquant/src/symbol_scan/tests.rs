@@ -488,8 +488,12 @@ fn load_config_uses_defaults_when_groups_are_missing() {
     assert_eq!(cfg.speed.stop_mult, 2.0);
     assert_eq!(cfg.speed.max_hold_bars, 3, "4h 周期下 12h 上限 = 3 根");
     assert_eq!(cfg.speed.stale_bars, 2, "8h 时间止损 = 2 根");
-    assert_eq!(cfg.floors.min_resolved, 20);
-    assert_eq!(cfg.floors.min_tp_hits, 5);
+    // SOR 门控后样本只有「过热 bar」的入场：默认下限相应下调。
+    assert_eq!(cfg.floors.min_resolved, 10);
+    assert_eq!(cfg.floors.min_tp_hits, 2);
+    assert_eq!(cfg.floors.min_sor_entries, 3);
+    assert!(cfg.speed.short_only, "生产模型只做短向");
+    assert!(cfg.speed.sor_filter.is_some(), "回放必须带模型入场过滤");
     assert_eq!(cfg.gates.spread_pct_max, 0.08);
     assert_eq!(cfg.base_url, "https://testnet.binancefuture.com");
 }
@@ -711,6 +715,7 @@ fn speed_with(score: f64, median: f64) -> crate::symbol_speed::TpSpeed {
         timeout_rate: 0.25,
         median_bars_to_tp: median,
         speed_score: score,
+        sor_entries: 20,
         efficiency_ratio: 0.5,
         wick_ratio: 0.3,
     }
@@ -1237,6 +1242,7 @@ fn relaxed_fills_when_strict_floors_fail() {
         min_tp_hits: 5,
         min_tp_rate: 0.5,
         max_timeout_rate: 0.5,
+        min_sor_entries: 0,
     };
     let plan = plan_custom(&[], &[row], 1, &floors, None);
     assert_eq!(plan.add, owned(&["BBBUSDT"]), "达标不足时按速度补位");
@@ -1405,4 +1411,69 @@ fn held_and_suspended_tradfi_are_never_evicted() {
         plan.cap_skipped.contains(&"EEEUSDT".to_string()),
         "名额已被持仓/休市占满时，新 TradFi 候选必须跳过"
     );
+}
+
+#[test]
+fn low_model_opportunity_symbol_is_replaced_and_never_preferred() {
+    // SOR 触发机会不足：标的到不了模型入场状态。原池内的要被替换；
+    // 作为候选时只在严格达标者不足时才允许放宽补位。
+    let floors = SpeedFloors {
+        min_resolved: 10,
+        min_tp_hits: 2,
+        min_tp_rate: 0.5,
+        max_timeout_rate: 0.5,
+        min_sor_entries: 3,
+    };
+    let mut slow = scanned_with_speed("SLOWUSDT", 0.24, 2.0);
+    slow.speed = Some(crate::symbol_speed::TpSpeed {
+        tp_hits: 10,
+        sl_hits: 2,
+        breakeven_hits: 0,
+        timeouts: 2,
+        resolved: 14,
+        tp_rate: 0.71,
+        timeout_rate: 0.14,
+        median_bars_to_tp: 2.0,
+        speed_score: 0.24,
+        sor_entries: 1,
+        efficiency_ratio: 0.5,
+        wick_ratio: 0.3,
+    });
+
+    // 原池内 + 有合格替换候选：触发机会不足 → 被替换并写明原因。
+    // （无候选时不达标标的留在池里：绝不无替换缩池。）
+    let mut fast = scanned_with_speed("FASTUSDT", 0.5, 2.0);
+    fast.speed = Some(crate::symbol_speed::TpSpeed {
+        sor_entries: 8,
+        ..slow.speed.clone().unwrap()
+    });
+    let plan = plan_custom(
+        &["SLOWUSDT".to_string()],
+        &[slow.clone(), fast],
+        1,
+        &floors,
+        None,
+    );
+    assert!(plan.delete.contains(&"SLOWUSDT".to_string()));
+    assert!(
+        plan.delete_reasons
+            .iter()
+            .any(|(symbol, reason)| symbol == "SLOWUSDT" && reason.contains("模型触发机会不足")),
+        "删除原因必须写明是模型触发机会不足：{:?}",
+        plan.delete_reasons
+    );
+
+    // 候选路径：严格达标者优先占位，触发机会不足者不补位。
+    let mut fast = scanned_with_speed("FASTUSDT", 0.5, 2.0);
+    fast.speed = Some(crate::symbol_speed::TpSpeed {
+        sor_entries: 8,
+        ..slow.speed.clone().unwrap()
+    });
+    let plan = plan_custom(&[], &[fast, slow], 1, &floors, None);
+    assert_eq!(
+        plan.add,
+        owned(&["FASTUSDT"]),
+        "严格达标者优先，放宽者不占位"
+    );
+    assert!(!plan.relaxed, "有严格达标候选时不得标记放宽");
 }

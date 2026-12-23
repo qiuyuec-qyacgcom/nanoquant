@@ -103,6 +103,19 @@ pub fn neural_model_path(model_dir: &Path) -> PathBuf {
     model_dir.join("model").join("nq_godkiller_sor.json")
 }
 
+/// 信号模型制品的入场过滤（SOR）：RSI 下限、8 根收益下限、EMA 差下限。
+/// 读取制品 \`filter\` 字段；缺失或读取失败返回 None，调用方回退生产基线值。
+pub fn neural_entry_filter() -> Option<(f64, f64, f64)> {
+    let dir = model_dir()?;
+    let text = std::fs::read_to_string(neural_model_path(&dir)).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let filter = value.get("filter")?;
+    let rsi = filter.get("1h_rsi_min")?.as_f64()?;
+    let ret8 = filter.get("1h_ret8_min")?.as_f64()?;
+    let gap = filter.get("1h_ema_gap_min")?.as_f64()?;
+    Some((rsi, ret8, gap))
+}
+
 /// 神经制品内建温度（主, 可选 secondary）；读取失败返回 (None, None)。
 pub fn neural_artifact_temps() -> (Option<f64>, Option<f64>) {
     let Some(dir) = model_dir() else {

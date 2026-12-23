@@ -93,6 +93,9 @@ pub struct SpeedFloors {
     pub min_tp_hits: usize,
     pub min_tp_rate: f64,
     pub max_timeout_rate: f64,
+    /// 信号模型触发机会下限：回放窗口内 SOR 状态成立的 bar 数。
+    /// 低于它说明标的根本到不了模型的入场状态，留在池里只会饿着模型。
+    pub min_sor_entries: usize,
 }
 
 impl Default for SpeedFloors {
@@ -102,6 +105,7 @@ impl Default for SpeedFloors {
             min_tp_hits: 0,
             min_tp_rate: 0.0,
             max_timeout_rate: 1.0,
+            min_sor_entries: 0,
         }
     }
 }
@@ -128,6 +132,12 @@ impl SpeedFloors {
             return format!(
                 "超时率偏高 {:.2} > {:.2}",
                 speed.timeout_rate, self.max_timeout_rate
+            );
+        }
+        if speed.sor_entries < self.min_sor_entries {
+            return format!(
+                "模型触发机会不足 {}/{}（SOR 状态 bar 数）",
+                speed.sor_entries, self.min_sor_entries
             );
         }
         String::new()
@@ -766,19 +776,32 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
     } else {
         0
     };
+    // 入场过滤直接读信号模型制品的 filter 字段：换池回放与模型触发分布同源，
+    // 模型重训后过滤变化会自动反映到换池口径。读取失败回退生产基线值。
+    let (artifact_rsi, artifact_ret8, artifact_gap) =
+        crate::signal_model::neural_entry_filter().unwrap_or((55.0, 0.025, 0.01));
     let speed = SpeedParams {
         atr_period,
         take_profit_mult: strategy["take_profit_atr_mult"].as_f64().unwrap_or(2.5),
         stop_mult: risk["stop_distance_atr_mult"].as_f64().unwrap_or(2.0),
         max_hold_bars,
         stale_bars,
+        sor_filter: Some(crate::symbol_speed::SorFilter {
+            rsi_min: artifact_rsi,
+            ret8_min: artifact_ret8,
+            ema_gap_min: artifact_gap,
+        }),
+        // 生产模型只做短向（信任门屏蔽长向）；模型放开长向时同步改这里。
+        short_only: true,
     };
+    // SOR 门控后样本只有「过热 bar」的入场：默认样本下限从 20 降到 10，
+    // 触发机会下限 3 次——低于它说明标的在整窗内都到不了模型入场状态。
     let floors = SpeedFloors {
         min_resolved: scan["min_resolved_samples"]
             .as_i64()
-            .unwrap_or(20)
+            .unwrap_or(10)
             .clamp(1, 500) as usize,
-        min_tp_hits: scan["min_tp_hits"].as_i64().unwrap_or(5).clamp(0, 500) as usize,
+        min_tp_hits: scan["min_tp_hits"].as_i64().unwrap_or(2).clamp(0, 500) as usize,
         min_tp_rate: scan["min_tp_hit_rate"]
             .as_f64()
             .unwrap_or(0.0)
@@ -787,6 +810,7 @@ fn load_config(db: &crate::db::Db) -> Result<Config, String> {
             .as_f64()
             .unwrap_or(0.6)
             .clamp(0.0, 1.0),
+        min_sor_entries: scan["min_sor_entries"].as_i64().unwrap_or(3).clamp(0, 500) as usize,
     };
 
     Ok(Config {

@@ -8,6 +8,18 @@
 
 use crate::providers::CandleSnapshot;
 
+/// 信号模型入场过滤（SOR）：与生产制品 `filter` 字段同口径。
+/// 回放只在过滤状态成立的 bar 入场，使速度统计反映模型真实的触发分布。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SorFilter {
+    /// RSI(14) 下限（0-100）。
+    pub(crate) rsi_min: f64,
+    /// 8 根收益下限（比例，0.025 = 2.5%）。
+    pub(crate) ret8_min: f64,
+    /// EMA9/EMA21 - 1 下限（比例）。
+    pub(crate) ema_gap_min: f64,
+}
+
 /// 回放参数。倍数与 ATR 周期来自现有 strategy/risk 配置，避免另建一套口径。
 #[derive(Debug, Clone)]
 pub(crate) struct SpeedParams {
@@ -18,6 +30,10 @@ pub(crate) struct SpeedParams {
     pub(crate) max_hold_bars: usize,
     /// 到该 bar 数后把止损移到保本；0 表示关闭。
     pub(crate) stale_bars: usize,
+    /// 信号模型入场过滤；None 时退化为逐 bar 双向回放（旧口径，仅测试用）。
+    pub(crate) sor_filter: Option<SorFilter>,
+    /// 信号模型只做短向（信任门屏蔽长向）：true 时回放只计空头腿。
+    pub(crate) short_only: bool,
 }
 
 /// 单只标的的回放统计。
@@ -34,6 +50,8 @@ pub(crate) struct TpSpeed {
     pub(crate) median_bars_to_tp: f64,
     /// 速度分：tp_rate / (median_bars_to_tp + 1)，越高越快。
     pub(crate) speed_score: f64,
+    /// SOR 状态成立的 bar 数：信号模型在本窗口的触发机会数。
+    pub(crate) sor_entries: usize,
     /// Kaufman 效率比（最近 20 根），仅作诊断。
     pub(crate) efficiency_ratio: f64,
     /// 平均影线占振幅比例（最近 20 根），仅作诊断。
@@ -66,13 +84,30 @@ pub(crate) fn metrics(candles: &[CandleSnapshot], params: &SpeedParams) -> Optio
     let mut sl_hits = 0usize;
     let mut breakeven_hits = 0usize;
     let mut timeouts = 0usize;
+    let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
+    let mut sor_entries = 0usize;
 
     for index in params.atr_period..candles.len() - 1 {
         let Some(atr) = atr_at(candles, index, params.atr_period) else {
             continue;
         };
-        for long in [true, false] {
-            match simulate_entry(candles, index, atr, long, params, max_hold, stale) {
+        // 信号模型入场过滤：只在 SOR 状态成立的 bar 入场，并统计触发机会数。
+        // 过滤口径与模型特征一致（RSI(14)、8 根收益、EMA9/EMA21 差），在回放周期上近似。
+        if let Some(filter) = params.sor_filter {
+            let sor_ok = sor_state(&closes, index, filter);
+            if sor_ok {
+                sor_entries += 1;
+            } else {
+                continue;
+            }
+        }
+        let directions: &[bool] = if params.short_only {
+            &[false]
+        } else {
+            &[true, false]
+        };
+        for long in directions {
+            match simulate_entry(candles, index, atr, *long, params, max_hold, stale) {
                 Outcome::Tp(bars) => {
                     tp_hits += 1;
                     tp_bars.push(bars);
@@ -106,6 +141,7 @@ pub(crate) fn metrics(candles: &[CandleSnapshot], params: &SpeedParams) -> Optio
         timeout_rate,
         median_bars_to_tp,
         speed_score,
+        sor_entries,
         efficiency_ratio: efficiency_ratio(candles, 20),
         wick_ratio: wick_ratio(candles, 20),
     })
@@ -197,6 +233,51 @@ fn median(values: &mut [usize]) -> f64 {
     }
 }
 
+/// SOR 状态判定：与信号模型入场过滤同口径（RSI(14)、8 根收益、EMA9/EMA21 差）。
+/// 在回放周期上近似模型的 1h 特征；bar 数不足时返回 false。
+fn sor_state(closes: &[f64], index: usize, filter: SorFilter) -> bool {
+    if index < 21 || closes.len() <= index {
+        return false;
+    }
+    let ret8 = closes[index] / closes[index - 8] - 1.0;
+    if !(ret8.is_finite() && ret8 > filter.ret8_min) {
+        return false;
+    }
+    let ema = |span: usize| -> f64 {
+        let alpha = 2.0 / (span as f64 + 1.0);
+        let mut value = closes[0];
+        for &close in &closes[1..=index] {
+            value = alpha * close + (1.0 - alpha) * value;
+        }
+        value
+    };
+    let ema9 = ema(9);
+    let ema21 = ema(21);
+    if !(ema9.is_finite() && ema21.is_finite() && ema21 > 0.0) {
+        return false;
+    }
+    if ema9 / ema21 - 1.0 <= filter.ema_gap_min {
+        return false;
+    }
+    // RSI(14)：涨跌幅均值口径，与 pandas rolling RSI 近似。
+    let period = 14usize;
+    let mut up = 0.0;
+    let mut down = 0.0;
+    for bar in index + 1 - period..=index {
+        let delta = closes[bar] - closes[bar - 1];
+        if delta > 0.0 {
+            up += delta;
+        } else {
+            down -= delta;
+        }
+    }
+    if down <= 0.0 {
+        return up > 0.0; // 全涨：RSI=100，必然过阈值
+    }
+    let rsi = 100.0 - 100.0 / (1.0 + up / down);
+    rsi > filter.rsi_min
+}
+
 /// Kaufman 效率比：净位移 / 路径长度，1 表示一路单边，0 表示完全来回。
 fn efficiency_ratio(candles: &[CandleSnapshot], window: usize) -> f64 {
     if window < 2 || candles.len() < window + 1 {
@@ -260,7 +341,98 @@ mod tests {
             stop_mult: 2.0,
             max_hold_bars: 3,
             stale_bars: 0,
+            // 旧口径回放（逐 bar 双向）：几何测试保持原语义。
+            sor_filter: None,
+            short_only: false,
         }
+    }
+
+    fn sor_params(sor_filter: Option<SorFilter>, short_only: bool) -> SpeedParams {
+        SpeedParams {
+            atr_period: 3,
+            take_profit_mult: 2.5,
+            stop_mult: 2.0,
+            max_hold_bars: 3,
+            stale_bars: 0,
+            sor_filter,
+            short_only,
+        }
+    }
+
+    fn rising_candles(n: usize) -> Vec<CandleSnapshot> {
+        // 单边上行：每根收盘 +5%，便于构造 SOR 过热状态。
+        (0..n)
+            .map(|i| {
+                let close = 100.0 * 1.05f64.powi(i as i32);
+                CandleSnapshot {
+                    close_time: i as i64 * 3_600_000,
+                    open: close * 0.995,
+                    high: close * 1.005,
+                    low: close * 0.99,
+                    close,
+                    volume: 100.0,
+                    quote_volume: 10_000.0,
+                    taker_buy_quote_volume: 5_000.0,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn short_only_replay_counts_half_the_legs() {
+        let candles = flat_candles(20);
+        let mut both = params();
+        both.short_only = false;
+        let mut short_only = params();
+        short_only.short_only = true;
+        let a = metrics(&candles, &both).unwrap();
+        let b = metrics(&candles, &short_only).unwrap();
+        assert_eq!(a.resolved, 2 * b.resolved, "双向样本数应为短向的两倍");
+        assert_eq!(
+            b.tp_hits + b.sl_hits + b.breakeven_hits + b.timeouts,
+            b.resolved
+        );
+    }
+
+    #[test]
+    fn sor_gating_enters_only_on_pumped_bars_and_counts_opportunities() {
+        let candles = rising_candles(40);
+        let filter = SorFilter {
+            rsi_min: 55.0,
+            ret8_min: 0.025,
+            ema_gap_min: 0.01,
+        };
+        let mut params = sor_params(Some(filter), true);
+        params.atr_period = 3;
+        params.max_hold_bars = 5;
+        let speed = metrics(&candles, &params).unwrap();
+        assert!(speed.sor_entries > 0, "单边上行应持续处于 SOR 状态");
+        assert!(
+            speed.resolved <= speed.sor_entries,
+            "入场数不得超过触发机会数"
+        );
+        // 无过滤时逐 bar 入场：样本数应远大于门控后。
+        let mut ungated = sor_params(None, true);
+        ungated.atr_period = 3;
+        ungated.max_hold_bars = 5;
+        let raw = metrics(&candles, &ungated).unwrap();
+        assert!(raw.resolved > speed.resolved, "门控必须减少入场样本");
+    }
+
+    #[test]
+    fn sor_state_rejects_flat_series() {
+        let closes: Vec<f64> = (0..40).map(|_| 100.0).collect();
+        let filter = SorFilter {
+            rsi_min: 55.0,
+            ret8_min: 0.025,
+            ema_gap_min: 0.01,
+        };
+        assert!(
+            !sor_state(&closes, 30, filter),
+            "横盘序列不满足任何 SOR 条件"
+        );
+        let rising: Vec<f64> = (0..40).map(|i| 100.0 * 1.05f64.powi(i)).collect();
+        assert!(sor_state(&rising, 39, filter), "单边上行满足全部 SOR 条件");
     }
 
     #[test]
