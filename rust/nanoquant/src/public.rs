@@ -21,6 +21,7 @@ pub fn routes() -> Router<Db> {
         .route("/public/klines/batch", get(klines_batch))
         .route("/public/quotes", get(quotes))
         .route("/public/oi", get(oi_signal))
+        .route("/public/positions", get(positions))
 }
 
 fn field<'a>(group: &'a Value, key: &str) -> Option<&'a Value> {
@@ -79,6 +80,48 @@ async fn home(State(db): State<Db>) -> Result<Json<Value>, MarketError> {
             "timeframe": strategy["timeframe"].as_str().unwrap_or("15m")});
     }
     Ok(Json(payload))
+}
+
+/// 当前持仓的脱敏价格线：只给方向与入场/止盈/止损价，不给数量、保证金与盈亏。
+/// 供前台 K 线绘制持仓的止盈止损线。
+async fn positions(State(db): State<Db>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_site(&db)?;
+    let engine = db
+        .setting("engine")
+        .map_err(|_| public_unavailable())?
+        .unwrap_or(Value::Null);
+    let mode = if engine["mode"] == "live" {
+        "live"
+    } else {
+        "demo"
+    };
+    let conn = db.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT symbol, side, entry_price, sl_price, tp_price, opened_at \
+             FROM positions WHERE mode=?1 AND status='open' ORDER BY opened_at, id",
+        )
+        .map_err(|_| public_unavailable())?;
+    let rows = stmt
+        .query_map([mode], |row| {
+            let symbol: String = row.get(0)?;
+            let side: String = row.get(1)?;
+            let entry: Option<f64> = row.get(2)?;
+            let sl: Option<f64> = row.get(3)?;
+            let tp: Option<f64> = row.get(4)?;
+            let opened_at: Option<i64> = row.get(5)?;
+            Ok(json!({
+                "symbol": symbol,
+                "side": side,
+                "entry_price": entry.unwrap_or(0.0),
+                "sl_price": sl.unwrap_or(0.0),
+                "tp_price": tp.unwrap_or(0.0),
+                "opened_at": opened_at.unwrap_or(0),
+            }))
+        })
+        .map_err(|_| public_unavailable())?;
+    let positions: Vec<Value> = rows.filter_map(Result::ok).collect();
+    Ok(Json(json!({"mode": mode, "positions": positions})))
 }
 
 #[derive(Deserialize)]
@@ -1112,5 +1155,60 @@ CREATE TABLE trading_symbols(symbol TEXT, name TEXT, tier TEXT, enabled INTEGER,
         assert_eq!(parse_price_change(&items), Some(3.0));
         assert_eq!(parse_price_change(&items[..1]), Some(0.0));
         assert!(parse_price_change(&[json!({"c": 0.0}), json!({"c": 1.0})]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod positions_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use rusqlite::Connection;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn public_positions_only_expose_price_lines() {
+        let path = std::env::temp_dir().join("nq-public-positions.db");
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER); \
+             INSERT INTO app_settings VALUES('engine','{\"mode\":\"demo\"}',0); \
+             CREATE TABLE trading_symbols(symbol TEXT PRIMARY KEY, name TEXT, tier TEXT, enabled INTEGER, sort_order INTEGER, created_at INTEGER); \
+             CREATE TABLE positions(id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, entry_price REAL, sl_price REAL, tp_price REAL, qty REAL, margin REAL, realized_pnl REAL, opened_at INTEGER, status TEXT, mode TEXT); \
+             INSERT INTO positions(symbol,side,entry_price,sl_price,tp_price,qty,margin,realized_pnl,opened_at,status,mode) \
+               VALUES('ETHUSDT','short',1500,1600,1400,5,750,999,1000,'open','demo'); \
+             INSERT INTO positions(symbol,side,entry_price,sl_price,tp_price,qty,margin,realized_pnl,opened_at,status,mode) \
+               VALUES('BTCUSDT','long',90000,88000,94000,1,90000,0,1000,'closed','demo'); \
+             INSERT INTO positions(symbol,side,entry_price,sl_price,tp_price,qty,margin,realized_pnl,opened_at,status,mode) \
+               VALUES('SOLUSDT','long',100,95,110,1,100,0,1000,'open','live');",
+        )
+        .unwrap();
+        drop(conn);
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let app = Router::new().nest("/api/v1", routes()).with_state(db);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/positions")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = crate::test_support::response_json(response).await;
+        let rows = body["positions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "只给当前环境的在持仓位");
+        let row = &rows[0];
+        assert_eq!(row["symbol"], "ETHUSDT");
+        assert_eq!(row["side"], "short");
+        assert!((row["sl_price"].as_f64().unwrap() - 1600.0).abs() < 1e-9);
+        assert!((row["tp_price"].as_f64().unwrap() - 1400.0).abs() < 1e-9);
+        // 脱敏：不得暴露数量/保证金/盈亏
+        for key in ["qty", "margin", "realized_pnl"] {
+            assert!(row.get(key).is_none(), "公开持仓不得暴露 {key}");
+        }
+        assert_eq!(body["mode"], "demo");
     }
 }

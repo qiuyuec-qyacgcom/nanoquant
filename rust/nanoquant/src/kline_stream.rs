@@ -537,9 +537,15 @@ impl KlineSource for BinanceWsSource {
     fn connect(&self, url: &str) -> BoxFuture<'static, Result<Box<dyn Upstream>, String>> {
         let url = url.to_string();
         Box::pin(async move {
-            let (ws, _response) = tokio_tungstenite::connect_async(&url)
-                .await
-                .map_err(|error| error.to_string())?;
+            // 上游连接必须有超时：没有超时的话一次挂起的握手会让管理器永远卡在
+            // connecting，所有订阅者都收不到帧（首访者看到「连接中」一直不动）。
+            let connect = tokio::time::timeout(
+                Duration::from_secs(8),
+                tokio_tungstenite::connect_async(&url),
+            )
+            .await
+            .map_err(|_| "连接上游超时（8s）".to_string())?;
+            let (ws, _response) = connect.map_err(|error| error.to_string())?;
             Ok(Box::new(TungsteniteUpstream { ws }) as Box<dyn Upstream>)
         })
     }

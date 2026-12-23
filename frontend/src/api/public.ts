@@ -86,3 +86,16 @@ export const publicNews = (limit = 30, source = '') =>
     `/news?limit=${limit}${source ? `&source=${encodeURIComponent(source)}` : ''}`,
   )
 export const publicPerformance = () => pubGet('/performance')
+
+/** 当前持仓的脱敏价格线（方向 + 入场/止盈/止损），供 K 线绘制止盈止损线。 */
+export interface PublicPosition {
+  symbol: string
+  side: 'long' | 'short' | string
+  entry_price: number
+  sl_price: number
+  tp_price: number
+  opened_at: number
+}
+
+export const publicPositions = () =>
+  pubGet<{ mode: string; positions: PublicPosition[] }>('/positions')

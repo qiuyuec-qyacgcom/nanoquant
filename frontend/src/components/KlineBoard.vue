@@ -13,8 +13,8 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getToken } from '../api/client'
-import { publicKlines, publicOi, publicPool, publicQuotes } from '../api/public'
-import type { PublicOiSignal } from '../api/public'
+import { publicKlines, publicOi, publicPool, publicPositions, publicQuotes } from '../api/public'
+import type { PublicOiSignal, PublicPosition } from '../api/public'
 import { useSilentRefresh } from '../composables/silentRefresh'
 import type { Candle, PoolSymbol } from '../types/candle'
 import { fmt, numClass, pct, px, timeStr } from '../utils/format'
@@ -54,6 +54,9 @@ const subIndicator = ref('VOL')
 const items = ref<Candle[]>([])
 const tickers = ref<Record<string, TickerBrief>>({})
 const oiSignal = ref<PublicOiSignal | null>(null)
+const positions = ref<PublicPosition[]>([])
+/** 最近一帧 WS K 线的到达时刻（ms）；0 = 还没收到过。 */
+const lastFrameAt = ref(0)
 const loading = ref(true)
 const chartLoading = ref(false)
 const chartError = ref('')
@@ -68,6 +71,10 @@ const current = computed(() => pool.value.find((p) => p.symbol === selected.valu
 const currentTicker = computed(() => tickers.value[selected.value] || null)
 const lastBar = computed<Candle | null>(() => (items.value.length ? items.value[items.value.length - 1] : null))
 const lastPrice = computed(() => currentTicker.value?.last || lastBar.value?.c || 0)
+/** 当前选中标的的在持仓位（脱敏价格线），没有则为 null。 */
+const currentPosition = computed<PublicPosition | null>(
+  () => positions.value.find((row) => row.symbol === selected.value) || null,
+)
 
 /** 模拟盘里有 92 个合约没有 24h ticker（无真实成交），K 线是交易所返回的静态价格：
  *  连续多根 high==low 且无成交量 —— 画出来就是一条直线，不是图表坏了。 */
@@ -97,6 +104,15 @@ const oiTagClass = computed(() => {
   return tone === 'up' ? 'tag-long' : tone === 'down' ? 'tag-short' : tone === 'warn' ? 'tag-warn' : 'tag-dim'
 })
 
+async function loadPositions() {
+  try {
+    const res = await publicPositions()
+    positions.value = res.positions || []
+  } catch {
+    /* 持仓价格线失败不影响 K 线主链路 */
+  }
+}
+
 async function loadOi() {
   const symbol = selected.value
   if (!symbol) {
@@ -116,6 +132,7 @@ watch([selected, interval], () => {
 })
 
 useSilentRefresh(loadOi, 30000)
+useSilentRefresh(loadPositions, 30000)
 
 const countdown = computed(() => {
   if (!nextCloseAt.value) return '--'
@@ -238,6 +255,7 @@ function applyBar(bar: any) {
   } else {
     return
   }
+  lastFrameAt.value = Date.now()
   if (bar.next_close_at) nextCloseAt.value = Number(bar.next_close_at)
   const eventTime = Number(bar.event_time || 0)
   if (eventTime) skew.value = eventTime - Date.now()
@@ -280,6 +298,7 @@ function connectStream() {
     const token = getToken()
     if (token) ws.send(JSON.stringify({ type: 'auth', token }))
     wsRetry = 0
+    lastFrameAt.value = 0
     wsState.value = 'live'
   }
   ws.onmessage = (evt) => {
@@ -310,7 +329,7 @@ async function bootstrap() {
   try {
     await syncPool()
     if (pool.value.length) {
-      await Promise.all([reloadChart(), fetchQuotes()])
+      await Promise.all([reloadChart(), fetchQuotes(), loadPositions()])
       connectStream()
     }
   } catch (err: any) {
@@ -323,7 +342,7 @@ async function bootstrap() {
 async function refreshNow() {
   await syncPool()
   if (pool.value.length) {
-    await Promise.all([reloadChart(), fetchQuotes()])
+    await Promise.all([reloadChart(), fetchQuotes(), loadPositions()])
     connectStream()
   }
 }
@@ -361,9 +380,15 @@ onMounted(() => {
   // 每 20 秒再拉一整窗历史只会重复消耗权重。
   refreshTimer = window.setInterval(() => {
     if (document.hidden || !selected.value) return
-    if (wsState.value === 'live' && socket && socket.readyState === WebSocket.OPEN) return
+    const wsFresh =
+      wsState.value === 'live' &&
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      lastFrameAt.value > 0 &&
+      Date.now() - lastFrameAt.value < 15000
+    if (wsFresh) return
     reloadChart()
-  }, 20000)
+  }, 15000)
   // 24h 快照权重 40, 60 秒一次足够
   quoteTimer = window.setInterval(() => {
     if (document.hidden) return
@@ -491,6 +516,15 @@ onBeforeUnmount(() => {
                   <span v-if="current" class="tag" :class="current.tier === 'tier_1_bluechip' ? 'tag-blue' : 'tag-dim'">
                     {{ current.tier_label }}
                   </span>
+                  <span
+                    v-if="currentPosition"
+                    class="tag"
+                    :class="currentPosition.side === 'short' ? 'tag-short' : 'tag-long'"
+                  >
+                    持仓{{ currentPosition.side === 'short' ? '空' : '多' }}
+                    <template v-if="currentPosition.tp_price > 0"> · 止盈 {{ px(currentPosition.tp_price) }}</template>
+                    <template v-if="currentPosition.sl_price > 0"> · 止损 {{ px(currentPosition.sl_price) }}</template>
+                  </span>
                 </div>
               </div>
 
@@ -528,6 +562,7 @@ onBeforeUnmount(() => {
                 v-if="items.length > 1"
                 :key="`${mainIndicator}-${subIndicator}`"
                 :items="items"
+                :position="currentPosition"
                 height="430px"
                 :main="mainIndicator"
                 :sub="subIndicator"

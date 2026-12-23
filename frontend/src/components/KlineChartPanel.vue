@@ -7,8 +7,9 @@
  *   并在全量重建后恢复缩放级别, 避免每 3 秒把用户视角重置。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { dispose, init, type Chart } from 'klinecharts'
+import { LineType, dispose, init, type Chart } from 'klinecharts'
 import type { Candle } from '../types/candle'
+import type { PublicPosition } from '../api/public'
 
 const props = withDefaults(
   defineProps<{
@@ -18,8 +19,10 @@ const props = withDefaults(
     main?: string
     /** 副图指标: VOL / MACD / RSI / NONE */
     sub?: string
+    /** 持仓价格线：止盈/止损/入场（脱敏后的公开持仓）。null 表示该标的无持仓。 */
+    position?: PublicPosition | null
   }>(),
-  { height: '430px', main: 'MA', sub: 'VOL' }
+  { height: '430px', main: 'MA', sub: 'VOL', position: null }
 )
 
 const emit = defineEmits<{ (e: 'ready', chart: Chart): void }>()
@@ -183,6 +186,45 @@ function syncData() {
     chart.applyNewData(data)
   }
   rendered = { length: items.length, first: items[0].t }
+  syncPriceLines()
+}
+
+// ---- 持仓价格线（止盈/止损/入场）：klinecharts priceLine overlay ----------------
+let priceLineIds: string[] = []
+
+function clearPriceLines() {
+  if (!chart || !priceLineIds.length) return
+  for (const id of priceLineIds) chart.removeOverlay({ id })
+  priceLineIds = []
+}
+
+function syncPriceLines() {
+  if (!chart) return
+  clearPriceLines()
+  const pos = props.position
+  const items = props.items || []
+  if (!pos || !items.length) return
+  const timestamp = items[items.length - 1].t
+  const up = cssVar('--up', '#2ee6a6')
+  const down = cssVar('--down', '#ff6b6b')
+  const muted = cssVar('--muted', '#a1a1aa')
+  const panel = cssVar('--panel', '#111113')
+  const addLine = (value: number, color: string) => {
+    if (!Number.isFinite(value) || value <= 0) return
+    const id = chart!.createOverlay({
+      name: 'priceLine',
+      points: [{ timestamp, value }],
+      lock: true,
+      styles: {
+        line: { color, size: 1, style: LineType.Dashed },
+        text: { color, size: 10, backgroundColor: panel, paddingLeft: 2, paddingRight: 2, paddingTop: 1, paddingBottom: 1 },
+      },
+    })
+    if (typeof id === 'string') priceLineIds.push(id)
+  }
+  addLine(pos.entry_price, muted)
+  addLine(pos.tp_price, up)
+  addLine(pos.sl_price, down)
 }
 
 function buildChart() {
@@ -210,6 +252,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  priceLineIds = []
   observer?.disconnect()
   observer = null
   if (el.value) {
@@ -220,6 +263,7 @@ onBeforeUnmount(() => {
 })
 
 watch(() => props.items, syncData)
+watch(() => props.position, syncPriceLines, { deep: true })
 </script>
 
 <template>
